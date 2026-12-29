@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, generate_es256_signing_key, sign_es256_jwt,
-    verify_oidc_jwt, BootstrapOptions, JwkKey, OidcConfig, OidcGroupBinding,
+    verify_oidc_jwt, with_allowed_private_jwks_hosts, BootstrapOptions, JwkKey, OidcConfig,
+    OidcGroupBinding,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -178,47 +179,55 @@ fn oidc_jwks_discovery_refreshes_on_kid_miss_and_enforces_rate_limit() {
             repository_ids: Vec::new(),
         }],
     };
-    cfg.validate().expect("dynamic jwks_uri config valid");
-
-    // 1. Initial verification populates cache from local TLS 1.3 JWKS server (1 fetch).
-    let verified1 = verify_oidc_jwt(&jwt_k1, &cfg, base_secs).expect("verify kid-1");
-    assert_eq!(verified1.subject, "alice@example.com");
-    assert_eq!(server.fetch_count(), 1);
-
-    // 2. Subsequent verification within TTL hits cache (still 1 fetch).
-    verify_oidc_jwt(&jwt_k1, &cfg, base_secs + 5).expect("cached verify kid-1");
-    assert_eq!(server.fetch_count(), 1);
-
-    // 3. IdP rotates to kid-2, but within the 30s rate-limit cooldown (+10s) a kid-miss
-    //    MUST NOT trigger an upstream fetch.
-    server.set_keys(vec![jwk2]);
+    // Loopback JWKS discovery requires explicit host-side allowlisting.
     assert!(
-        verify_oidc_jwt(&jwt_k2, &cfg, base_secs + 10).is_err(),
-        "kid-miss within 30s cooldown must be rate-limited"
-    );
-    assert_eq!(
-        server.fetch_count(),
-        1,
-        "rate limit must prevent IdP fetch flood"
+        cfg.validate().is_err(),
+        "localhost jwks_uri must be rejected by default without host-side allowlist"
     );
 
-    // 4. After the 30s cooldown (+31s), kid-miss refreshes keys and verifies kid-2 seamlessly.
-    let verified2 = verify_oidc_jwt(&jwt_k2, &cfg, base_secs + 31).expect("refresh on kid-2");
-    assert_eq!(verified2.subject, "alice@example.com");
-    assert_eq!(server.fetch_count(), 2);
+    with_allowed_private_jwks_hosts(&["localhost"], || {
+        cfg.validate().expect("dynamic jwks_uri config valid");
 
-    // 5. Another immediate rotation (+40s, only 9s after previous fetch) is rate-limited again,
-    //    then succeeds after cooldown (+62s).
-    server.set_keys(vec![jwk3]);
-    assert!(verify_oidc_jwt(&jwt_k3, &cfg, base_secs + 40).is_err());
-    assert_eq!(server.fetch_count(), 2);
-    verify_oidc_jwt(&jwt_k3, &cfg, base_secs + 62).expect("refresh on kid-3 after cooldown");
-    assert_eq!(server.fetch_count(), 3);
+        // 1. Initial verification populates cache from local TLS 1.3 JWKS server (1 fetch).
+        let verified1 = verify_oidc_jwt(&jwt_k1, &cfg, base_secs).expect("verify kid-1");
+        assert_eq!(verified1.subject, "alice@example.com");
+        assert_eq!(server.fetch_count(), 1);
 
-    // 6. Plaintext http:// jwks_uri is rejected fail-closed.
-    let mut insecure = cfg.clone();
-    insecure.jwks_uri = Some("http://idp.example.com/jwks.json".to_owned());
-    assert!(insecure.validate().is_err());
+        // 2. Subsequent verification within TTL hits cache (still 1 fetch).
+        verify_oidc_jwt(&jwt_k1, &cfg, base_secs + 5).expect("cached verify kid-1");
+        assert_eq!(server.fetch_count(), 1);
+
+        // 3. IdP rotates to kid-2, but within the 30s rate-limit cooldown (+10s) a kid-miss
+        //    MUST NOT trigger an upstream fetch.
+        server.set_keys(vec![jwk2]);
+        assert!(
+            verify_oidc_jwt(&jwt_k2, &cfg, base_secs + 10).is_err(),
+            "kid-miss within 30s cooldown must be rate-limited"
+        );
+        assert_eq!(
+            server.fetch_count(),
+            1,
+            "rate limit must prevent IdP fetch flood"
+        );
+
+        // 4. After the 30s cooldown (+31s), kid-miss refreshes keys and verifies kid-2 seamlessly.
+        let verified2 = verify_oidc_jwt(&jwt_k2, &cfg, base_secs + 31).expect("refresh on kid-2");
+        assert_eq!(verified2.subject, "alice@example.com");
+        assert_eq!(server.fetch_count(), 2);
+
+        // 5. Another immediate rotation (+40s, only 9s after previous fetch) is rate-limited again,
+        //    then succeeds after cooldown (+62s).
+        server.set_keys(vec![jwk3]);
+        assert!(verify_oidc_jwt(&jwt_k3, &cfg, base_secs + 40).is_err());
+        assert_eq!(server.fetch_count(), 2);
+        verify_oidc_jwt(&jwt_k3, &cfg, base_secs + 62).expect("refresh on kid-3 after cooldown");
+        assert_eq!(server.fetch_count(), 3);
+
+        // 6. Plaintext http:// jwks_uri is rejected fail-closed.
+        let mut insecure = cfg.clone();
+        insecure.jwks_uri = Some("http://idp.example.com/jwks.json".to_owned());
+        assert!(insecure.validate().is_err());
+    });
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -370,8 +379,11 @@ fn concurrent_jwks_cold_start_and_ttl_expiry_coalesce_to_single_fetch() {
             let t = jwt.clone();
             handles.push(thread::spawn(move || {
                 b.wait();
-                let verified = verify_oidc_jwt(&t, &c, now_secs).expect("verify concurrent jwt");
-                assert_eq!(verified.subject, "burst@example.com");
+                with_allowed_private_jwks_hosts(&["localhost"], || {
+                    let verified =
+                        verify_oidc_jwt(&t, &c, now_secs).expect("verify concurrent jwt");
+                    assert_eq!(verified.subject, "burst@example.com");
+                });
             }));
         }
         for h in handles {
@@ -473,7 +485,9 @@ fn concurrent_kid_miss_rotation_coalesces_to_single_refresh() {
     });
 
     // Seed cache with kid-1.
-    verify_oidc_jwt(&jwt_k1, &cfg, base_secs).expect("seed kid-1");
+    with_allowed_private_jwks_hosts(&["localhost"], || {
+        verify_oidc_jwt(&jwt_k1, &cfg, base_secs).expect("seed kid-1");
+    });
     assert_eq!(server.fetch_count(), 1);
 
     // Rotate IdP key to kid-2 and burst 8 concurrent logins after the 30s cooldown.
@@ -486,8 +500,11 @@ fn concurrent_kid_miss_rotation_coalesces_to_single_refresh() {
         let t = jwt_k2.clone();
         handles.push(thread::spawn(move || {
             b.wait();
-            let verified = verify_oidc_jwt(&t, &c, base_secs + 31).expect("verify rotated kid-2");
-            assert_eq!(verified.subject, "rotated@example.com");
+            with_allowed_private_jwks_hosts(&["localhost"], || {
+                let verified =
+                    verify_oidc_jwt(&t, &c, base_secs + 31).expect("verify rotated kid-2");
+                assert_eq!(verified.subject, "rotated@example.com");
+            });
         }));
     }
     for h in handles {
@@ -601,12 +618,15 @@ fn tls_root_store_cache_reuses_parsed_ca_across_clients_and_invalidates_on_chang
             repository_ids: Vec::new(),
         }],
     };
-    verify_oidc_jwt(&jwt, &oidc_cfg, base_secs).expect("jwks verify 1");
-    assert_eq!(tls_root_store_load_count_for_path(&ca_pem_path), 1);
+    with_allowed_private_jwks_hosts(&["127.0.0.1"], || {
+        verify_oidc_jwt(&jwt, &oidc_cfg, base_secs).expect("jwks verify 1");
+        assert_eq!(tls_root_store_load_count_for_path(&ca_pem_path), 1);
 
-    // Second JWKS fetch after TTL expiry reuses cached TLS config (still 1 parse).
-    verify_oidc_jwt(&jwt, &oidc_cfg, base_secs + DEFAULT_JWKS_REFRESH_SECS).expect("jwks verify 2");
-    assert_eq!(tls_root_store_load_count_for_path(&ca_pem_path), 1);
+        // Second JWKS fetch after TTL expiry reuses cached TLS config (still 1 parse).
+        verify_oidc_jwt(&jwt, &oidc_cfg, base_secs + DEFAULT_JWKS_REFRESH_SECS)
+            .expect("jwks verify 2");
+        assert_eq!(tls_root_store_load_count_for_path(&ca_pem_path), 1);
+    });
 
     // 2. SIEM HTTPS forwarder using the same CA bundle reuses the cached TLS config (still 1 parse).
     let siem_provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());

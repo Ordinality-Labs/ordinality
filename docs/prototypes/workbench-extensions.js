@@ -97,7 +97,7 @@
       planBox.hidden = false;
       planBox.innerHTML =
         '<div class="card-header" style="padding: 0; border-bottom: none;">' +
-          '<span class="section-label">MERGE PLAN (' + steps.length + ' steps)</span>' +
+          '<h3 class="section-label">MERGE PLAN (' + steps.length + ' steps)</h3>' +
           '<span class="code-chip">' + escapeHtml(['ord rehearse plan', '--base', base].join(' ')) + '</span>' +
         '</div>' +
         '<ol class="rehearsal-plan-steps">' +

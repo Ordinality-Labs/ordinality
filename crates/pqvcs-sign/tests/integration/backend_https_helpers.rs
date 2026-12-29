@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! End-to-end integration tests for pluggable hardware/KMS/keychain signers,
 //! online HTTPS OIDC discovery & JWKS caching (with offline fallback and `kid`
 //! rotation), transparency log submission & offline Merkle inclusion proof
@@ -23,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
 use pqvcs_kernel::crypto::jws::sha256_digest;
+#[cfg(feature = "https-transport")]
 use pqvcs_kernel::hash::HashAlgorithm;
 use rcgen::{
     CertificateParams, PublicKeyData, SignatureAlgorithm, SigningKey, PKCS_ECDSA_P256_SHA256,
@@ -35,6 +34,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 pub(crate) struct AwsLcP256Key {
     key_pair: EcdsaKeyPair,
     public_key: Vec<u8>,
+    #[cfg(feature = "https-transport")]
     pkcs8: Vec<u8>,
 }
 
@@ -49,6 +49,7 @@ impl AwsLcP256Key {
         Self {
             key_pair,
             public_key,
+            #[cfg(feature = "https-transport")]
             pkcs8: pkcs8_doc.as_ref().to_vec(),
         }
     }
@@ -102,6 +103,7 @@ pub(crate) fn self_signed_params(subject_alt_names: Vec<String>, serial: u8) -> 
     params
 }
 
+#[cfg(feature = "https-transport")]
 pub(crate) fn node_hash(alg: HashAlgorithm, left: &[u8], right: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(1 + left.len() + right.len());
     buf.push(0x01);
@@ -375,6 +377,7 @@ pub(crate) fn b64_url(input: &[u8]) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "https-transport")]
 pub(crate) fn b64_std_decode(input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = 0u32;
@@ -402,6 +405,7 @@ pub(crate) fn b64_std_decode(input: &str) -> Vec<u8> {
 }
 
 /// Extracts a JSON string field from a simple JSON object in tests.
+#[cfg(feature = "https-transport")]
 pub(crate) fn extract_json_str(json: &str, key: &str) -> String {
     let needle = format!("\"{key}\":\"");
     let start = json.find(&needle).expect("missing key") + needle.len();
