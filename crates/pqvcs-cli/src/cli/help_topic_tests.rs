@@ -39,6 +39,25 @@ fn help_topics_cover_all_revset_functions_and_template_placeholders() {
         );
     }
 
+    let git_migration = help_topic_text(&os_args(&["help", "git-migration"])).unwrap();
+    for required in [
+        "Ordinality Git Migration Guide",
+        "MENTAL-MODEL SHIFTS",
+        "ord save -m",
+        "ord fetch",
+        "ord push",
+        "ord git remote",
+        "ord file search",
+        "ord undo",
+        "ord workspace",
+        "ord op log",
+    ] {
+        assert!(
+            git_migration.contains(required),
+            "ord help git-migration missing {required:?}"
+        );
+    }
+
     assert_eq!(help_topic_text(&os_args(&["help"])), None);
     assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
     assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
@@ -47,7 +66,11 @@ fn help_topics_cover_all_revset_functions_and_template_placeholders() {
 #[test]
 fn help_topics_honor_presentation_flags_env_and_invalid_flag_fallback() {
     // Plain formatter emits zero ANSI bytes; colored formatter strips back to exact plain text.
-    for topic in [HelpTopic::Revsets, HelpTopic::Templates] {
+    for topic in [
+        HelpTopic::Revsets,
+        HelpTopic::Templates,
+        HelpTopic::GitMigration,
+    ] {
         let plain = format_help_topic(topic, Style::plain());
         assert_eq!(plain, topic.raw_text());
         assert!(!plain.contains('\x1b'));
