@@ -529,6 +529,7 @@ fn run_race(
         include: Vec::new(),
         allow_empty: false,
         amend: false,
+        no_rebase: false,
         no_verify: false,
         verbose: false,
         patch: false,
