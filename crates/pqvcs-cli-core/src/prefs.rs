@@ -93,7 +93,9 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "clone",
+    "fetch",
     "pull",
+    "push",
     "status",
     "diff",
     "show",
@@ -910,7 +912,11 @@ impl LayeredPreferences {
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
-/// shell. Supports single quotes, double quotes, and backslash escapes.
+/// shell, using the target OS's quoting rules.
+///
+/// On Unix, supports single quotes, double quotes, and POSIX backslash escapes.
+/// On Windows, every backslash is literal; wrap an argument in single quotes to
+/// embed a literal double quote instead of writing `\"`.
 pub fn tokenize_alias_value(input: &str) -> Result<Vec<String>, CliError> {
     alias::tokenize_alias_value_impl(input)
 }

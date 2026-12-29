@@ -79,6 +79,10 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "PR suite subprocess checks (pending dedicated PR-suite migration)",
     ),
     (
+        "cli_rebase_resume_and_guards.rs",
+        "`ord rebase -i` `$EDITOR` child invocations and active-rebase guard tests",
+    ),
+    (
         "cli_rehearse.rs",
         "single binary `--help` smoke check (`ord rehearse --help`)",
     ),
@@ -124,6 +128,10 @@ const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "verifies `ORD_KEY_DIR` redaction in bugreport output",
     ),
     (
+        "cli_save_amend_replay.rs",
+        "mid-stack `ord save --amend` replay tests with isolated harness directory",
+    ),
+    (
         "cli_status.rs",
         "crash-recovery test with isolated repository and key directory",
     ),
@@ -147,6 +155,10 @@ const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_pr_trust.rs",
         "tests `ord pr check` signer trust-gating with an isolated device keystore",
+    ),
+    (
+        "cli_rebase_resume_and_guards.rs",
+        "interactive rebase resume/guard tests with isolated harness directory",
     ),
     (
         "cli_rebase_splice_interactive.rs",

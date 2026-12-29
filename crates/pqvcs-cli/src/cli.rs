@@ -16,6 +16,8 @@ mod color_tests;
 mod command_name;
 mod complete;
 #[cfg(test)]
+mod complete_coverage_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
@@ -27,6 +29,8 @@ mod fast_path_tests;
 mod help;
 #[cfg(test)]
 mod help_topic_tests;
+#[cfg(test)]
+mod hint_guard_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -71,7 +75,7 @@ use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
 use crate::commands::gc::{self, GcArgs};
-use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
+use crate::commands::git::{self, CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
@@ -218,8 +222,12 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
+    /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
+    Fetch(FetchArgs),
     /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
+    /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
+    Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
@@ -507,7 +515,9 @@ fn run_with_sinks(
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Clone(a) => git::clone_top(a, &ctx),
+        Command::Fetch(a) => git::fetch_top(a, &ctx),
         Command::Pull(a) => git::pull_top(a, &ctx),
+        Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),

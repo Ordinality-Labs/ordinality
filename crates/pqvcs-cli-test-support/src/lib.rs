@@ -19,17 +19,13 @@ pub mod git;
 pub mod git_in_process;
 pub mod lib_fixture;
 pub mod m9_support;
+mod parallel;
 pub mod reference;
 pub mod rng;
-mod sharding;
 mod test_dir;
 
+pub use parallel::{panic_text, run_parallel, run_property_shard, workers, workers_from};
 pub use rng::Rng;
-pub use sharding::{
-    cases, panic_text, run_parallel, run_property_shard, shard_case_count, shard_indices,
-    shard_indices_with_offset, shard_offset, shard_range, shard_range_with_offset, workers,
-    workers_from, SHARDED_PROPERTY_SCHEDULE,
-};
 pub use test_dir::TestDir;
 
 use std::ffi::OsStr;
@@ -111,6 +107,22 @@ impl OrdHarness {
             }
         }
         Self { dir, keys: None }
+    }
+
+    /// Wraps an already-published read-only cached template directory without
+    /// modifying or deleting it on drop.
+    pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
+        Self {
+            dir: TestDir::persistent(path),
+            keys: None,
+        }
+    }
+
+    /// Initializes a staging harness in `path` (which is managed externally by
+    /// the caller's staging guard rather than deleted by `TestDir::drop`).
+    pub(crate) fn in_staging_dir(path: PathBuf) -> Self {
+        Self::with_dir(TestDir::persistent(path))
     }
 
     fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
@@ -575,13 +587,19 @@ pub fn agent_signer(
     agent_signer_with_key(repo, device, key, run, workload, publish)
 }
 
-/// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix `0o700` permissions.
+/// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix group/other
+/// permission bits are cleared while preserving read-only (`0o500`) cached
+/// template key directories.
 pub fn key_store(ord: &OrdHarness) -> KeyStore {
     let dir = ord.key_dir();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if let Ok(meta) = std::fs::metadata(&dir)
+            && meta.permissions().mode() & 0o077 != 0
+        {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
     KeyStore::file(dir)
 }
@@ -698,6 +716,131 @@ pub fn inspect_read_only_clean<T>(ord: &OrdHarness, f: impl FnOnce(&Repo, &OpInd
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
     assert_eq!(report.unrecovered_tail_bytes, 0);
     f(&repo, &idx)
+}
+
+/// A property test's case count: `default`, or `PROPTEST_CASES` when that is
+/// a smaller positive number, so a quick loop (`check.ps1 -Quick`) runs fewer
+/// cases. CI and checkpoint runs leave it unset and run the full count.
+pub fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|&count| count > 0)
+        .map_or(default, |count| count.min(default))
+}
+
+/// Partitions sequential `0..total` case indices into `shards` disjoint
+/// deterministic shards without dropping or duplicating any index.
+pub fn shard_indices(total: u32, shard: usize, shards: usize) -> Vec<u64> {
+    shard_indices_with_offset(total, shard, shards, 0)
+}
+
+/// Like [`shard_indices`], but rotates the remainder start index by `offset`
+/// (modulo `shards`) so modules with `total % shards != 0` can stagger which
+/// shards receive the extra case without dropping or duplicating any index.
+pub fn shard_indices_with_offset(
+    total: u32,
+    shard: usize,
+    shards: usize,
+    offset: usize,
+) -> Vec<u64> {
+    assert!(shards > 0, "shard count must be positive");
+    assert!(
+        shard < shards,
+        "shard index {shard} out of range for {shards} shards"
+    );
+    let rotated = (shard + shards - (offset % shards)) % shards;
+    let start = u64::try_from(rotated).expect("shard index fits in u64");
+    (start..u64::from(total)).step_by(shards).collect()
+}
+
+/// Canonical remainder-rotation schedule for all 22 8-way sharded property
+/// modules in `crates/pqvcs-cli/tests/integration/*.rs`.
+///
+/// Each entry is `(module_name, default_cases, offset, uses_contiguous_range)`.
+/// Complementary offsets (`o` and `(o + 4) % 8`) ensure that when
+/// `default_cases % 8 == 4` (100 cases across 8 shards), remainder cases are
+/// distributed evenly across shards 0..7 rather than stacking on shards 0..3.
+pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, bool)] = &[
+    // Priority-100 Git subprocess-heavy modules (every shard gets 2 remainders)
+    ("prop_git_export", 100, 0, false),
+    ("prop_git_import", 100, 4, false),
+    ("prop_git_no_panic", 100, 2, true),
+    ("prop_git_smudge", 100, 6, false),
+    // Remaining cli_integration Git subprocess-heavy modules
+    ("prop_git_index", 100, 2, false),
+    ("prop_git_agent", 100, 6, false),
+    ("prop_git_clean", 100, 0, false),
+    ("prop_git_drift", 100, 4, false),
+    ("prop_git_ignore", 100, 1, false),
+    ("prop_git_objects", 100, 5, false),
+    ("prop_git_undo", 100, 3, false),
+    ("prop_git_verify", 100, 7, false),
+    ("prop_git_wc", 100, 1, false),
+    // backend_integration + cli_integration ord property modules
+    ("backend_prop_no_panic", 100, 5, true),
+    ("prop_roundtrip", 100, 0, false),
+    ("prop_unmaterialized", 100, 4, false),
+    ("prop_undo", 100, 2, false),
+    ("prop_undo_run", 100, 6, false),
+    ("prop_verify", 100, 3, false),
+    ("prop_no_escape", 256, 7, false),
+    // fault_integration modules (paired 0/4)
+    ("backend_prop_git_crash", 100, 0, false),
+    ("prop_checkout_safety", 100, 4, false),
+];
+
+/// Returns the configured remainder-rotation offset for a sharded property
+/// module listed in [`SHARDED_PROPERTY_SCHEDULE`].
+pub fn shard_offset(module: &str) -> usize {
+    SHARDED_PROPERTY_SCHEDULE
+        .iter()
+        .find(|&&(name, _, _, _)| name == module)
+        .map(|&(_, _, offset, _)| offset)
+        .unwrap_or_else(|| panic!("unknown sharded property module: {module}"))
+}
+
+/// Partitions sequential `0..total` case indices into `shards` disjoint
+/// contiguous balanced ranges without dropping or duplicating any index.
+///
+/// Unlike strided [`shard_indices`], contiguous ranges preserve consecutive
+/// seed residues (`seed % 8`, `seed % 2`, etc.) within every shard so each
+/// shard exercises every mutation mode.
+pub fn shard_range(total: u32, shard: usize, shards: usize) -> std::ops::Range<u64> {
+    shard_range_with_offset(total, shard, shards, 0)
+}
+
+/// Like [`shard_range`], but rotates the remainder start shard by `offset`
+/// (modulo `shards`) so contiguous-range modules with `total % shards != 0`
+/// can stagger which shards receive the extra case while keeping contiguous
+/// seed residues (`seed % 8`, `seed % 2`, etc.) inside every shard.
+pub fn shard_range_with_offset(
+    total: u32,
+    shard: usize,
+    shards: usize,
+    offset: usize,
+) -> std::ops::Range<u64> {
+    assert!(shards > 0, "shard count must be positive");
+    assert!(
+        shard < shards,
+        "shard index {shard} out of range for {shards} shards"
+    );
+    let rotated = (shard + shards - (offset % shards)) % shards;
+    let total = u64::from(total);
+    let shards = u64::try_from(shards).expect("shard count fits in u64");
+    let rotated = u64::try_from(rotated).expect("shard index fits in u64");
+    let base = total / shards;
+    let remainder = total % shards;
+    let start = rotated * base + rotated.min(remainder);
+    let len = base + u64::from(rotated < remainder);
+    start..(start + len)
+}
+
+/// Returns the number of cases assigned to `shard` out of `shards` total
+/// shards for a property whose default case count is `default_cases`.
+pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset: usize) -> u32 {
+    u32::try_from(shard_indices_with_offset(cases(default_cases), shard, shards, offset).len())
+        .expect("shard case count fits in u32")
 }
 
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing

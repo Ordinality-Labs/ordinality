@@ -37,15 +37,16 @@ fn log_configs_measure_every_metric_and_match_the_file_size() {
         let share = r.signature_share.unwrap();
         assert!(share > 0.0 && share < 1.0, "share {share}");
         // The reported sizes are what the file holds: the per-entry sizes
-        // (with framing) add up to the file length, and their median and
-        // maximum are the reported ones.
+        // (with framing) add up to the logical log end, and the preallocated
+        // file length is at least that large.
         let file_len = std::fs::metadata(&path).unwrap().len();
         let (storage, _) = FileLogStorage::open(&path).unwrap();
         let mut sizes: Vec<u64> = pqvcs_kernel::log::LogStorage::iter(&storage)
             .map(|e| e.unwrap().encode().unwrap().len() as u64 + FRAME_OVERHEAD)
             .collect();
         assert_eq!(sizes.len(), 10);
-        assert_eq!(sizes.iter().sum::<u64>(), file_len);
+        assert_eq!(sizes.iter().sum::<u64>(), storage.end);
+        assert!(file_len >= storage.end);
         sizes.sort_unstable();
         let b = r.bytes_per_action.unwrap();
         assert_eq!(b.max, *sizes.last().unwrap());

@@ -15,9 +15,7 @@ use std::os::fd::OwnedFd;
 #[cfg(test)]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use pqvcs_cli_core::error::CliError;
@@ -32,6 +30,7 @@ use super::batch::FileOutcome;
 use super::helpers::{DirListingEntry, Warning};
 use super::meta::{EntryMeta, LazyPath};
 use super::parallel_worker::{walk_dir_task, worker_loop};
+use super::paths::store_blob;
 use super::{Scan, ScanInput};
 
 /// Upper bound on total worker threads (including the calling thread) for
@@ -55,6 +54,10 @@ pub(super) const FILE_CHUNK_MIN_ENTRIES: usize = 128;
 /// Number of entries per parallel flat-directory chunk.
 pub(super) const FILE_CHUNK_SIZE: usize = 64;
 
+/// Maximum total pre-read blob bytes held in RAM across parallel workers before
+/// falling back to deferred coordinator reads (`WalkEvent::DirtyFile`).
+pub(super) const PARALLEL_PREREAD_BUDGET_BYTES: usize = 64 << 20;
+
 /// Returns the bounded parallel worker budget for this process.
 pub(super) fn default_worker_budget() -> usize {
     #[cfg(test)]
@@ -67,6 +70,9 @@ std::thread_local! {
     static LAST_SCAN_BG_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAST_SCAN_LOOKUP_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAST_SCAN_QUEUE_NOTIFIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_SCAN_PREREAD_FILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_SCAN_PREREAD_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PREREAD_BUDGET_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static WORKER_BUDGET_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -83,6 +89,33 @@ pub(super) fn last_scan_lookup_searches() -> usize {
 #[cfg(test)]
 pub(super) fn last_scan_queue_notifies() -> usize {
     LAST_SCAN_QUEUE_NOTIFIES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn last_scan_preread_files() -> usize {
+    LAST_SCAN_PREREAD_FILES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn last_scan_preread_fallbacks() -> usize {
+    LAST_SCAN_PREREAD_FALLBACKS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn set_preread_budget_override(limit: Option<usize>) {
+    PREREAD_BUDGET_OVERRIDE.with(|c| c.set(limit));
+}
+
+#[cfg(test)]
+fn active_preread_budget() -> usize {
+    PREREAD_BUDGET_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or(PARALLEL_PREREAD_BUDGET_BYTES)
+}
+
+#[cfg(not(test))]
+fn active_preread_budget() -> usize {
+    PARALLEL_PREREAD_BUDGET_BYTES
 }
 
 #[cfg(test)]
@@ -110,9 +143,17 @@ fn record_queue_notifies(count: usize) {
     LAST_SCAN_QUEUE_NOTIFIES.with(|c| c.set(count));
 }
 
+#[cfg(test)]
+fn record_preread_stats(preread_files: usize, fallbacks: usize) {
+    LAST_SCAN_PREREAD_FILES.with(|c| c.set(preread_files));
+    LAST_SCAN_PREREAD_FALLBACKS.with(|c| c.set(fallbacks));
+}
+
 /// Ordered traversal result for one directory or flat-directory chunk.
 pub(super) struct DirResult {
     pub(super) events: Vec<WalkEvent>,
+    #[cfg(any(test, debug_assertions))]
+    pub(super) file_opens: usize,
     #[cfg(test)]
     pub(super) metadata_log: Vec<PathBuf>,
 }
@@ -142,17 +183,40 @@ pub(super) enum WalkEvent {
         size: u64,
         mtime: u64,
     },
+    /// Dirty small file already read into a canonical pre-prefixed `Blob`
+    /// buffer on a worker thread, ready to enqueue into `small_batch`.
+    PreReadFile {
+        encoded: Vec<u8>,
+        path: Vec<u8>,
+        size: u64,
+        mtime: u64,
+        fingerprint: Option<WcFingerprint>,
+        kind: EntryKind,
+        git_link_target: Option<ObjectId>,
+        rec_idx: Option<usize>,
+    },
+    /// Dirty symlink whose target bytes were already read on a worker thread.
+    PreReadSymlink {
+        path: Vec<u8>,
+        target_bytes: Vec<u8>,
+        size: u64,
+        mtime: u64,
+    },
     /// Dirty, untracked, or non-fresh regular file to open/hash on coordinator.
     DirtyFile {
         abs: PathBuf,
         path: Vec<u8>,
         meta: EntryMeta,
+        old_idx: Option<usize>,
+        rec_idx: Option<usize>,
     },
     /// Dirty, untracked, or non-fresh symlink to read_link/store on coordinator.
     DirtySymlink {
         abs: PathBuf,
         path: Vec<u8>,
         meta: EntryMeta,
+        old_idx: Option<usize>,
+        rec_idx: Option<usize>,
     },
     /// Watched path observed on disk.
     MarkSeen(Vec<u8>),
@@ -199,6 +263,12 @@ pub(super) struct WorkQueue {
     lock: Mutex<QueueState>,
     cv: Condvar,
     panicked: AtomicBool,
+    preread_bytes: AtomicUsize,
+    preread_budget: usize,
+    #[cfg(test)]
+    preread_files: AtomicUsize,
+    #[cfg(test)]
+    preread_fallbacks: AtomicUsize,
     #[cfg(test)]
     notify_count: AtomicUsize,
 }
@@ -214,9 +284,66 @@ impl WorkQueue {
             }),
             cv: Condvar::new(),
             panicked: AtomicBool::new(false),
+            preread_bytes: AtomicUsize::new(0),
+            preread_budget: active_preread_budget(),
+            #[cfg(test)]
+            preread_files: AtomicUsize::new(0),
+            #[cfg(test)]
+            preread_fallbacks: AtomicUsize::new(0),
             #[cfg(test)]
             notify_count: AtomicUsize::new(0),
         }
+    }
+
+    /// Attempts to reserve `bytes` from the shared pre-read memory budget.
+    pub(super) fn try_reserve_preread(&self, bytes: usize) -> bool {
+        let mut current = self.preread_bytes.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = current.checked_add(bytes) else {
+                return false;
+            };
+            if next > self.preread_budget {
+                return false;
+            }
+            match self.preread_bytes.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Releases `bytes` back to the shared pre-read memory budget.
+    pub(super) fn release_preread(&self, bytes: usize) {
+        if bytes > 0 {
+            self.preread_bytes.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_preread_file(&self) {
+        self.preread_files.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_preread_fallback(&self) {
+        self.preread_fallbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_budget(budget: usize) -> Self {
+        let mut q = Self::new();
+        q.preread_budget = budget;
+        q
+    }
+
+    #[cfg(test)]
+    pub(super) fn preread_bytes_used(&self) -> usize {
+        self.preread_bytes.load(Ordering::Relaxed)
     }
 
     fn notify_one(&self) {
@@ -406,6 +533,7 @@ impl<'a> Scan<'a> {
             record_bg_threads(0);
             record_lookup_searches(0);
             record_queue_notifies(0);
+            record_preread_stats(0, 0);
         }
 
         let res = if !should_enter_parallel(&self.input, worker_override, min_entries) {
@@ -447,6 +575,7 @@ impl<'a> Scan<'a> {
                 initial_in_scope,
                 root_rules,
                 &self.input,
+                &queue,
                 &mut root_pending,
             );
             #[cfg(test)]
@@ -523,6 +652,10 @@ impl<'a> Scan<'a> {
         #[cfg(test)]
         {
             record_queue_notifies(queue.notify_count());
+            record_preread_stats(
+                queue.preread_files.load(Ordering::Relaxed),
+                queue.preread_fallbacks.load(Ordering::Relaxed),
+            );
             log_guard.restore();
         }
 
@@ -538,6 +671,8 @@ impl<'a> Scan<'a> {
     /// Replays a `DirResult` tree iteratively in exact depth-first
     /// lexicographic order on the coordinator thread.
     fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        super::helpers::add_file_open_count(root.file_opens);
         #[cfg(test)]
         if !root.metadata_log.is_empty() {
             super::helpers::append_symlink_metadata_log(root.metadata_log);
@@ -556,6 +691,8 @@ impl<'a> Scan<'a> {
                         .ok_or_else(|| {
                             KernelError::Io(io::Error::other("missing parallel subtree result"))
                         })?;
+                    #[cfg(any(test, debug_assertions))]
+                    super::helpers::add_file_open_count(child.file_opens);
                     #[cfg(test)]
                     if !child.metadata_log.is_empty() {
                         super::helpers::append_symlink_metadata_log(child.metadata_log);
@@ -611,12 +748,70 @@ impl<'a> Scan<'a> {
                         None,
                     );
                 }
-                WalkEvent::DirtyFile { abs, path, meta } => {
-                    let lookup = self.input.lookup_entry(&path);
+                WalkEvent::PreReadFile {
+                    encoded,
+                    path,
+                    size,
+                    mtime,
+                    fingerprint,
+                    kind,
+                    git_link_target,
+                    rec_idx,
+                } => {
+                    let old_state = rec_idx
+                        .and_then(|i| self.input.old_state.records.get_index(i))
+                        .map(|(_, r)| &r.state);
+                    self.enqueue_small_file(
+                        encoded,
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint,
+                            kind,
+                            git_link_target,
+                            old_state,
+                        },
+                    )?;
+                }
+                WalkEvent::PreReadSymlink {
+                    path,
+                    target_bytes,
+                    size,
+                    mtime,
+                } => {
+                    let target = store_blob(self.batch, &target_bytes)?;
+                    let entry = Entry {
+                        kind: EntryKind::Symlink,
+                        target,
+                    };
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        size,
+                        mtime,
+                        None,
+                    );
+                }
+                WalkEvent::DirtyFile {
+                    abs,
+                    path,
+                    meta,
+                    old_idx,
+                    rec_idx,
+                } => {
+                    let lookup = self.input.lookup_from_indices(old_idx, rec_idx);
                     self.file(LazyPath::Full(&abs), &path, &meta, lookup)?;
                 }
-                WalkEvent::DirtySymlink { abs, path, meta } => {
-                    let lookup = self.input.lookup_entry(&path);
+                WalkEvent::DirtySymlink {
+                    abs,
+                    path,
+                    meta,
+                    old_idx,
+                    rec_idx,
+                } => {
+                    let lookup = self.input.lookup_from_indices(old_idx, rec_idx);
                     self.symlink(LazyPath::Full(&abs), &path, &meta, lookup)?;
                 }
                 WalkEvent::MarkSeen(path) => self.mark_seen(&path),

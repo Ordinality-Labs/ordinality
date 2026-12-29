@@ -5,25 +5,9 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::{text, OrdHarness};
+use pqvcs_cli::term::strip_ansi;
 
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut bytes = s.bytes().peekable();
-    while let Some(b) = bytes.next() {
-        if b == 0x1b && bytes.peek() == Some(&b'[') {
-            bytes.next();
-            for c in bytes.by_ref() {
-                if (0x40..=0x7e).contains(&c) {
-                    break;
-                }
-            }
-        } else {
-            out.push(b as char);
-        }
-    }
-    out
-}
+use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn assert_ok(out: &std::process::Output, label: &str) {
     assert_eq!(
