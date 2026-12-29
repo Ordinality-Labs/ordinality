@@ -273,11 +273,29 @@ class DocHonestySyntheticTests(unittest.TestCase):
         sample = (
             "## Important limitations\n\n"
             "- `pqvcs-sign` supports native OS keychain storage (macOS Keychain,\n"
-            "  Linux Secret Service, and Windows Credential Manager), native PKCS#11\n"
-            "  module loading via `cryptoki` (or optional `PQVCS_PKCS11_HELPER`), and\n"
-            "  native HTTPS cloud KMS signers (AWS KMS, GCP KMS, Azure Key Vault;\n"
-            "  requires `--features https-transport`) or optional `PQVCS_KMS_ENDPOINT`\n"
-            "  / `PQVCS_KMS_HELPER` bridges.\n"
+            "  Linux Secret Service, and Windows Credential Manager), opt-in native\n"
+            "  PKCS#11 module loading via `cryptoki` (`--features pkcs11`) or optional\n"
+            "  `PQVCS_PKCS11_HELPER`, and native HTTPS cloud KMS signers (AWS KMS,\n"
+            "  GCP KMS, Azure Key Vault; requires `--features https-transport`) or\n"
+            "  optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges.\n"
+        )
+        violations = scan_markdown_text("README.md", sample)
+        self.assertEqual(violations, [])
+
+    def test_rejects_unqualified_native_cryptoki_pkcs11_in_markdown(self) -> None:
+        sample = (
+            "- `pqvcs-sign` supports native PKCS#11 module loading via `cryptoki` "
+            "or optional `PQVCS_PKCS11_HELPER`.\n"
+        )
+        violations = scan_markdown_text("README.md", sample)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertIn("--features pkcs11", violations[0])
+
+    def test_allows_helper_only_pkcs11_and_feature_qualified_cryptoki_in_markdown(self) -> None:
+        sample = (
+            "- `pqvcs-sign` supports PKCS#11 HSMs via `PQVCS_PKCS11_HELPER` by default.\n"
+            "- Direct `cryptoki` loading requires the opt-in `pkcs11` feature (`--features pkcs11`).\n"
+            "- `ord` device keys are software keys, not hardware-backed keys.\n"
         )
         violations = scan_markdown_text("README.md", sample)
         self.assertEqual(violations, [])
@@ -323,12 +341,24 @@ class DocHonestySyntheticTests(unittest.TestCase):
         good_rust = (
             "/// Early developer preview: supports local software keys, native OS keychain\n"
             "/// storage (macOS Keychain, Linux Secret Service, Windows Credential Manager),\n"
-            "/// native PKCS#11 module loading (`cryptoki`) and optional `PQVCS_PKCS11_HELPER`,\n"
-            "/// and native HTTPS cloud KMS signers (`--features https-transport`) or optional\n"
-            "/// `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges.\n"
+            "/// native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`)\n"
+            "/// and optional `PQVCS_PKCS11_HELPER`, and native HTTPS cloud KMS signers\n"
+            "/// (`--features https-transport`) or optional `PQVCS_KMS_ENDPOINT` /\n"
+            "/// `PQVCS_KMS_HELPER` bridges.\n"
             "pub struct Cli {}\n"
         )
         self.assertEqual(scan_rust_cli_doc_comments("crates/pqvcs-sign/src/cli/mod.rs", good_rust), [])
+
+    def test_rejects_unqualified_native_cryptoki_pkcs11_in_rust_cli_doc_comments(self) -> None:
+        bad_rust = (
+            "/// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`) or optional\n"
+            "/// external helper bridge (`PQVCS_PKCS11_HELPER`).\n"
+            "pub enum Backend { Pkcs11 }\n"
+        )
+        violations = scan_rust_cli_doc_comments("crates/pqvcs-sign/src/keys.rs", bad_rust)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertTrue(violations[0].startswith("crates/pqvcs-sign/src/keys.rs:1:"), violations)
+        self.assertIn("--features pkcs11", violations[0])
 
     def test_rejects_stale_helper_only_and_unix_only_signer_backends_in_rust_cli_doc_comments(self) -> None:
         stale_rust = (
