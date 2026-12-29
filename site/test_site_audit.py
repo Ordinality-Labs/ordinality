@@ -27,6 +27,9 @@ class SiteAuditTests(unittest.TestCase):
         summary_copy = root / "docs" / "SUMMARY.md"
         summary_copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(site_audit.REPO_ROOT / "docs" / "SUMMARY.md", summary_copy)
+        tokens_copy = root / "docs" / "prototypes" / "tokens.css"
+        tokens_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css", tokens_copy)
         return site_copy, summary_copy
 
     def test_rejects_false_1_0_claim_and_stale_commit_hash(self) -> None:

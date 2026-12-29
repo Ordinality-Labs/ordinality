@@ -549,6 +549,86 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
             self.assertEqual(len(errs), 1)
             self.assertIn("`prompt`", errs[0])
 
+    def test_load_clap_cli_schema_lazy_fallback_resolves_non_clap_definitions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_dir = Path(tmp) / "src"
+            src_dir.mkdir()
+            entry = src_dir / "cli.rs"
+            entry.write_text(
+                "enum Command { Run(RunArgs) }\n"
+                "struct RunArgs { #[command(flatten)] pub shared: SharedFlags }\n",
+                encoding="utf-8",
+            )
+            # Plain struct without clap/Args/Parser/Subcommand/#[derive markers:
+            (src_dir / "helper.rs").write_text(
+                "pub struct SharedFlags {\n    #[arg(long)]\n    pub dry_run: bool,\n}\n",
+                encoding="utf-8",
+            )
+            # Plain enum without any clap attributes referenced by subcommand:
+            (src_dir / "plain_sub.rs").write_text(
+                "pub enum PlainSub { Alpha, Beta }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "sub_entry.rs").write_text(
+                "enum Command { #[command(subcommand)] Group(PlainSub) }\n",
+                encoding="utf-8",
+            )
+            _, cmds = parity.load_clap_cli_schema((entry,), (src_dir,))
+            self.assertIn("--dry-run", cmds["run"].flags)
+            _, sub_cmds = parity.load_clap_cli_schema((src_dir / "sub_entry.rs",), (src_dir,))
+            self.assertEqual(set(sub_cmds["group"].subcommands), {"alpha", "beta"})
+
+    def test_plan_cli_docs_scope_and_changed_files_drift_detection(self) -> None:
+        readme_scope = drift.plan_cli_docs_scope(["README.md"])
+        self.assertTrue(readme_scope.load_ord_top_level)
+        self.assertFalse(readme_scope.load_ord_full)
+        self.assertTrue(readme_scope.check_readme)
+        self.assertFalse(readme_scope.check_pqvcs_sign)
+        self.assertFalse(readme_scope.check_guides)
+
+        docs_scope = drift.plan_cli_docs_scope(["docs/README.md"])
+        self.assertTrue(docs_scope.load_ord_top_level)
+        self.assertFalse(docs_scope.load_ord_full)
+        self.assertTrue(docs_scope.check_docs_readme)
+        self.assertFalse(docs_scope.check_readme)
+
+        sign_scope = drift.plan_cli_docs_scope(["docs/onramp/README.md"])
+        self.assertFalse(sign_scope.load_ord_top_level)
+        self.assertFalse(sign_scope.load_ord_full)
+        self.assertTrue(sign_scope.check_pqvcs_sign)
+
+        full_scope = drift.plan_cli_docs_scope(["scripts/cli_docs_parity.py"])
+        self.assertTrue(full_scope.load_ord_full and full_scope.check_pqvcs_sign and full_scope.check_actions)
+
+        fail_open = drift.plan_cli_docs_scope(["CONTRIBUTING.md"])
+        self.assertTrue(fail_open.load_ord_full and fail_open.check_pqvcs_sign)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            cli_rs, guide, cmd_ref, docs_readme, readme = _write_minimal_fixture(
+                tmp_root,
+                docs_readme_text="Ships 99 visible `ord` commands.\n",
+                readme_text=(
+                    "# Ord\n\n## Command overview\n\nThe `ord` CLI ships 99 commands.\n\n"
+                    "- [Guide](docs/m2/README.md)\n- [CLI](docs/reference/cli-commands.md)\n"
+                ),
+            )
+            r1 = coverage.check_coverage_details(
+                main_rs=cli_rs, guides=(guide,), readme=readme, root=tmp_root,
+                command_reference=cmd_ref, docs_readme=docs_readme, changed_files=("README.md",),
+            )
+            self.assertTrue(any("99 commands" in e for e in r1.errors), r1.errors)
+            self.assertFalse(any("docs/README.md" in e for e in r1.errors), r1.errors)
+
+            r2 = coverage.check_coverage_details(
+                main_rs=cli_rs, guides=(guide,), readme=readme, root=tmp_root,
+                command_reference=cmd_ref, docs_readme=docs_readme, changed_files=("docs/README.md",),
+            )
+            self.assertTrue(any("docs/README.md states 99" in e for e in r2.errors), r2.errors)
+            self.assertFalse(any("README.md `## Command overview`" in e for e in r2.errors), r2.errors)
+            self.assertEqual(coverage.main(["--changed-files", "README.md"]), 0)
+            self.assertEqual(coverage.main(["--changed-files", "docs/README.md"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,14 +11,12 @@ use pqvcs_cli_git::git::objects::{
     NewCommit,
 };
 use pqvcs_cli_git::git::refs::GitState;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -339,3 +337,4 @@ mod part_1;
 mod part_2;
 mod part_3;
 mod reuse_tests;
+mod unchanged_ref_probe_tests;
