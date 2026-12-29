@@ -21,9 +21,10 @@ impl TestDir {
         p
     }
 
-    /// Wraps an existing persistent directory (such as a cross-process template
-    /// cache entry) without deleting it when dropped.
+    /// Wraps an existing persistent or externally managed directory (such as a
+    /// cross-process template cache entry) without deleting it when dropped.
     pub(crate) fn persistent(path: PathBuf) -> Self {
+        pqvcs_cli::register_runtime_hooks();
         Self {
             path,
             remove_on_drop: false,

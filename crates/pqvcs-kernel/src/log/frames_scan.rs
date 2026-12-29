@@ -83,7 +83,7 @@ fn init_scan_reader(
     #[cfg(not(unix))]
     {
         let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-        if start_offset > 0 && start_offset < file_len {
+        if start_offset < file_len {
             reader.seek(SeekFrom::Start(start_offset))?;
         }
         Ok(Some(reader))
@@ -222,6 +222,7 @@ fn scan_from_single_pass<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     mut frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
@@ -258,7 +259,7 @@ fn scan_from_single_pass<T>(
             )?;
         }
 
-        let index = frame_index(&frames);
+        let index = base_index.saturating_add(frame_index(&frames));
         let prefix_end = buf_cursor.saturating_add(4);
         let prefix_bytes = buf_guard
             .buf
@@ -517,6 +518,7 @@ pub(super) fn scan_from_raw<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     mut frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
@@ -524,7 +526,15 @@ pub(super) fn scan_from_raw<T>(
     if remaining < u64::try_from(PARALLEL_CRC_MIN_BYTES).unwrap_or(u64::MAX)
         || crate::store::available_parallel_workers() <= 1
     {
-        return scan_from_single_pass(file, file_len, rule, start_offset, frames, decode);
+        return scan_from_single_pass(
+            file,
+            file_len,
+            rule,
+            start_offset,
+            base_index,
+            frames,
+            decode,
+        );
     }
 
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
@@ -540,12 +550,12 @@ pub(super) fn scan_from_raw<T>(
     let mut raw_batch: Vec<RawFrameSpan> = Vec::new();
 
     'outer: loop {
-        let base_index = frame_index(&frames);
+        let batch_base_index = base_index.saturating_add(frame_index(&frames));
         let batch_bytes = collect_chunk_spans(
             file,
             &mut seq_reader,
             file_len,
-            base_index,
+            batch_base_index,
             &mut buf_guard.buf,
             &mut buf_cursor,
             &mut buf_len,
@@ -571,7 +581,7 @@ pub(super) fn scan_from_raw<T>(
                     rule,
                     &buf_guard.buf,
                     &raw_batch,
-                    base_index,
+                    batch_base_index,
                     &mut frames,
                     &mut bodies,
                     &mut good_end,
@@ -592,7 +602,7 @@ pub(super) fn scan_from_raw<T>(
                 .zip(crc_chunks.into_iter().flatten())
                 .enumerate()
             {
-                let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+                let index = batch_base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 if !crc_ok {
                     if span.frame_end == file_len {
                         break 'outer;
@@ -673,7 +683,15 @@ pub(super) fn scan_from_parallel<T: Send>(
         || crate::store::available_parallel_workers() <= 1
     {
         let mut seq_decode = |_raw: &[u8], body: &[u8]| decode(body);
-        return scan_from_single_pass(file, file_len, rule, start_offset, frames, &mut seq_decode);
+        return scan_from_single_pass(
+            file,
+            file_len,
+            rule,
+            start_offset,
+            0,
+            frames,
+            &mut seq_decode,
+        );
     }
 
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
