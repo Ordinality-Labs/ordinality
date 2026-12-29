@@ -2,12 +2,25 @@ import os
 import shutil
 import signal
 import subprocess
-import sys
 import time
 
 try:
+    from scripts.automation.githooks_signal_test_support import (
+        _force_kill_pids,
+        _is_pid_alive,
+        _sigint_hook_command,
+        _wait_for_path,
+        _wait_for_pids_dead,
+    )
     from scripts.automation.githooks_test_support import git, shell_path, write_executable, write_text
 except ModuleNotFoundError:
+    from githooks_signal_test_support import (
+        _force_kill_pids,
+        _is_pid_alive,
+        _sigint_hook_command,
+        _wait_for_path,
+        _wait_for_pids_dead,
+    )
     from githooks_test_support import git, shell_path, write_executable, write_text
 
 PINNED_SHA = "a" * 40
@@ -29,53 +42,6 @@ SLOW_CHILD_AUTOMATION_STUB = (
     "        h.write('ready\\n')\n"
     "sys.exit(child.wait())\n"
 )
-
-
-def _wait_for_path(path, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.exists():
-            return True
-        time.sleep(0.02)
-    return path.exists()
-
-
-def _is_pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _wait_for_pids_dead(pids, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        alive = [pid for pid in pids if _is_pid_alive(pid)]
-        if not alive:
-            return []
-        time.sleep(0.02)
-    return [pid for pid in pids if _is_pid_alive(pid)]
-
-
-def _force_kill_pids(pids):
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
-
-
-def _sigint_hook_command(*command):
-    return [
-        sys.executable,
-        "-c",
-        "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
-        "os.execv(sys.argv[1], sys.argv[1:])",
-        *command,
-    ]
 
 
 class ParallelPreCommitHooksMixin:

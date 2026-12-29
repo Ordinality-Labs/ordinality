@@ -38,11 +38,9 @@ from typing import Any
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 PARALLEL_RUNNER_ENV_VAR = "ORD_AUTOMATION_PARALLEL_RUNNER"
-ISOLATED_TIMING_METHODS = frozenset(
-    {
-        "test_live_repo_compact_build_median_latency_under_80ms",
-        "test_live_repo_compact_cli_median_latency_under_80ms",
-    }
+ISOLATED_TIMING_SUFFIXES = (
+    ".test_live_repo_compact_build_median_latency_under_80ms",
+    ".test_live_repo_compact_cli_median_latency_under_80ms",
 )
 CARGO_METADATA_MODULES: frozenset[str] = frozenset(
     {
@@ -261,23 +259,18 @@ def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:
 
 
 def _run_batches(
-    start_dir: str,
-    batches: list[list[str]],
-    isolated_test_ids: list[str],
-    workers: int,
-    start_method: str | None,
+    start_dir: str, batches: list[list[str]], isolated_test_ids: list[str],
+    workers: int, start_method: str | None,
 ) -> Iterator[dict[str, Any]]:
     if workers <= 1:
-        for batch in batches:
-            yield _run_batch(start_dir, batch)
+        yield from (_run_batch(start_dir, batch) for batch in batches)
     else:
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=workers,
             mp_context=multiprocessing.get_context(start_method),
         ) as executor:
             futures = [executor.submit(_run_batch, start_dir, batch) for batch in batches]
-            for future in concurrent.futures.as_completed(futures):
-                yield future.result()
+            yield from (future.result() for future in concurrent.futures.as_completed(futures))
     if isolated_test_ids:
         yield _run_batch(start_dir, isolated_test_ids)
 
@@ -658,10 +651,8 @@ def main(argv: list[str] | None = None) -> int:
             discovery_failures.append(case)
         else:
             test_id = case.id()
-            if test_id.rsplit(".", 1)[-1] in ISOLATED_TIMING_METHODS:
-                isolated_test_ids.append(test_id)
-            else:
-                test_ids.append(test_id)
+            target_ids = isolated_test_ids if test_id.endswith(ISOLATED_TIMING_SUFFIXES) else test_ids
+            target_ids.append(test_id)
 
     if discovery_failures:
         res = _BatchResult()
