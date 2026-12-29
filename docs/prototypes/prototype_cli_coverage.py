@@ -28,58 +28,60 @@ except ModuleNotFoundError:
         load_ord_cli_schema,
     )
 
+# Static walkthrough/docs and fixture files that must not satisfy interactive CLI coverage alone.
+STATIC_DOC_FILENAMES: frozenset[str] = frozenset({"TryIt.html", "HowItWorks.html", "Home.html", "README.md"})
+
+
+def is_static_or_fixture_file(rel_path: str) -> bool:
+    """Return True if a prototype file is static documentation prose or a fixture data module."""
+    name = Path(rel_path).name
+    lower = name.lower()
+    if name in STATIC_DOC_FILENAMES or lower.endswith(".md"):
+        return True
+    return lower.endswith(".js") and "fixtures" in lower
+
+
+is_static_prototype_doc = is_static_or_fixture_file
+
+
 # Explicit, documented exclusion list for multi-subcommand CLI families that are
 # non-UI, terminal-first, or low-level utilities not modeled as dedicated panels.
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
-    "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
     "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
-    "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
 }
 
 # Explicit, documented exclusion list for single-verb top-level CLI commands and
 # visible aliases that are terminal-only, low-level maintenance utilities, or
 # deferred workflows not modeled as dedicated prototype controls.
 CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
-    "abandon": "History pruning command to drop revisions and reparent children; terminal-first mutation.",
     "apply": "Raw unified diff patch application to the working copy; terminal-first patch utility.",
-    "backout": "Visible compatibility alias for `ord revert`; deferred alongside revert.",
+    "backout": "Visible compatibility alias for `ord revert`; covered via ord revert.",
     "bugreport": "Read-only diagnostic bundle generator for bug reports; terminal-first support utility.",
-    "checkout": "Visible compatibility alias for `ord switch`; terminal-first working-copy switching.",
-    "cherry-pick": "Linear revision replay onto the active branch; deferred until multi-revision replay UX is modeled.",
+    "checkout": "Visible compatibility alias for `ord switch`; covered via ord switch.",
     "clean": "Untracked working-copy file removal utility; terminal-first cleanup command.",
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
-    "describe": "Revision description editor; terminal-first commit message update command.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
     "fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
-    "init": "Initial repository bootstrap command; documented in static onboarding walkthroughs rather than the live workbench.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
-    "pick": "Visible compatibility alias for `ord cherry-pick`; deferred alongside cherry-pick.",
+    "pick": "Visible compatibility alias for `ord cherry-pick`; covered via ord cherry-pick.",
     "push": "Remote Git push transport; covered via ord git push in Git Bridge prototype controls.",
-    "restore": "File-level restoration from another revision; terminal-first counterpart to per-hunk revert.",
-    "revert": "Inverse revision replay onto the active branch; deferred until multi-revision replay UX is modeled.",
     "show": "Single-revision metadata and diff printer; represented inline by Working Copy and Action Log views.",
-    "switch": "Working-copy branch/revision switching; reflected via the repository selector and timeline scrubber.",
-    "verify": "Full repository integrity verification command; terminal-first audit utility (proof verification is modeled via `ord proof verify`).",
-    "version": "CLI binary version and build metadata printer; terminal-only utility.",
-    "who": "Active local signing identity and key summary printer; reflected via Key Trust & Blame view.",
 }
 
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
-# covered CLI families. Covered families with full UI parity (`key`, `hosted`)
-# intentionally have zero subcommand exclusions.
+# covered CLI families. Covered families with full UI parity (`key`, `hosted`,
+# `tag`) intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
-    "agent checkpoint": "Run-scoped agent checkpoint creation; deferred from Agent Guardrails preview.",
-    "agent review": "Interactive agent hunk triage and save promotion; deferred from Agent Guardrails preview.",
-    "agent rollback": "Run-scoped agent checkpoint rollback; deferred from Agent Guardrails preview.",
-    "agent watch": "Live read-only agent run streaming watcher; terminal-first supervision utility.",
+    "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
+    "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
+    "branch untrack": "Clear upstream tracking in colocated `.git/config`; terminal-first Git config utility.",
     "git clone": "Initial repository clone setup; terminal-first bootstrap command.",
-    "git colocate": "One-time colocated `.git` + `.ord` repository setup; terminal-first bootstrap command.",
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
@@ -89,33 +91,16 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
-    "pr comments": "Inline PR review comment inspection and posting; deferred from PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "proof create": "Offline proof bundle creation command; terminal-first export utility (verification and inspection are modeled in Offline Proofs).",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
-    "rehearse plan": "Integration plan synthesis; deferred from Rehearsal Matrix preview.",
     "shelve apply": "Named shelf apply alias; superseded by ord stash apply in Working Copy workbench preview.",
     "shelve drop": "Named shelf deletion; handled dynamically via prefix in Working Copy workbench preview.",
     "shelve list": "Named shelf listing; reflected inline via Working Copy stash/shelf drawer.",
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
 }
-
-
-_STATIC_DOC_FILENAMES = frozenset({"README.md", "TryIt.html", "HowItWorks.html", "Home.html"})
-
-
-def is_static_prototype_doc(rel_path: str) -> bool:
-    """Return True for static docs and fixture files that must not count as interactive CLI coverage."""
-    name = Path(rel_path).name
-    lower_name = name.lower()
-    if name in _STATIC_DOC_FILENAMES or lower_name.endswith(".md"):
-        return True
-    if lower_name.endswith(".js") and "fixtures" in lower_name:
-        return True
-    return False
 
 
 def audit_cli_family_prototype_coverage(
@@ -148,17 +133,18 @@ def audit_cli_family_prototype_coverage(
     single_set = set(live_single_verbs)
 
     interactive_texts: list[tuple[str, str]] = []
-    static_doc_texts: list[tuple[str, str]] = []
+    static_texts: list[tuple[str, str]] = []
     for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
         rel = path.relative_to(prototype_dir).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if is_static_prototype_doc(rel):
-            static_doc_texts.append((rel, text))
+        if is_static_or_fixture_file(rel):
+            static_texts.append((rel, text))
         else:
             interactive_texts.append((rel, text))
 
     covered: list[str] = []
     covered_sources: dict[str, list[str]] = {}
+    static_only_commands: dict[str, list[str]] = {}
     doc_only_commands: list[str] = []
     doc_only_sources: dict[str, list[str]] = {}
     excluded: dict[str, str] = {}
@@ -174,6 +160,7 @@ def audit_cli_family_prototype_coverage(
         exclusion_map = family_exclusion_map if is_family else single_exclusion_map
         pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
         hits = [rel for rel, text in interactive_texts if pattern.search(text)]
+        static_hits = [rel for rel, text in static_texts if pattern.search(text)]
         if hits:
             covered.append(cmd)
             covered_sources[cmd] = hits
@@ -182,7 +169,6 @@ def audit_cli_family_prototype_coverage(
             else:
                 single_verb_covered.append(cmd)
         else:
-            static_hits = [rel for rel, text in static_doc_texts if pattern.search(text)]
             if static_hits:
                 doc_only_commands.append(cmd)
                 doc_only_sources[cmd] = static_hits
@@ -191,6 +177,8 @@ def audit_cli_family_prototype_coverage(
                 if not is_family:
                     single_verb_excluded[cmd] = exclusion_map[cmd]
             else:
+                if static_hits:
+                    static_only_commands[cmd] = static_hits
                 uncategorized.append(cmd)
                 if not is_family:
                     single_verb_uncategorized.append(cmd)
@@ -207,6 +195,7 @@ def audit_cli_family_prototype_coverage(
     subcommand_covered: dict[str, list[str]] = {}
     subcommand_excluded: dict[str, str] = {}
     subcommand_uncategorized: list[str] = []
+    static_only_subcommands: dict[str, list[str]] = {}
     doc_only_subcommands: list[str] = []
     doc_only_subcommand_sources: dict[str, list[str]] = {}
     live_covered_subcommands: set[str] = set()
@@ -222,13 +211,15 @@ def audit_cli_family_prototype_coverage(
             if any(sub_pattern.search(text) for _, text in interactive_texts):
                 covered_subs.append(sub)
             else:
-                static_sub_hits = [rel for rel, text in static_doc_texts if sub_pattern.search(text)]
+                static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
                 if static_sub_hits:
                     doc_only_subcommands.append(key)
                     doc_only_subcommand_sources[key] = static_sub_hits
                 if key in sub_exclusion_map:
                     subcommand_excluded[key] = sub_exclusion_map[key]
                 else:
+                    if static_sub_hits:
+                        static_only_subcommands[key] = static_sub_hits
                     subcommand_uncategorized.append(key)
         subcommand_covered[family] = covered_subs
 
@@ -291,6 +282,10 @@ def audit_cli_family_prototype_coverage(
         "categorized_percent": categorized_percent,
         "covered": covered,
         "covered_sources": covered_sources,
+        "static_only_commands": static_only_commands,
+        "static_only_subcommands": static_only_subcommands,
+        "interactive_file_count": len(interactive_texts),
+        "static_file_count": len(static_texts),
         "excluded": excluded,
         "uncategorized": uncategorized,
         "stale_exclusions": stale_exclusions,

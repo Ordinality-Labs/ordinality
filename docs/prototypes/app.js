@@ -4536,13 +4536,13 @@
       } else {
         st.sync_enabled = nextEnabled;
       }
-      var syncCmd = st.sync_enabled ? 'ord hosted enable-sync' : 'ord hosted disable-sync';
+      var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync && ord hosted status --json' : '$ ord hosted disable-sync && ord hosted status --json';
       var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
       document.getElementById('hosted-sync-feedback').textContent = syncMsg;
       announceStatus(syncMsg);
-      appendCliLog('$ ' + syncCmd + ' && ord hosted status --json', cliEnvelope('hosted status', st));
+      appendCliLog(syncCmd, cliEnvelope('hosted status', st));
       renderHostedPolicy();
     });
 
@@ -4837,7 +4837,7 @@
     renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
   }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge };
   wireEvents();
   renderAll();
   if (window.location.hash) {
