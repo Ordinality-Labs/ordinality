@@ -785,15 +785,24 @@ cat "{caches_file.as_posix()}"
 
     def test_buildkit_gha_caches_are_age_bounded_not_keep_truncated(self) -> None:
         mod = _load_prune_gha_module()
+        self.assertEqual(mod.DEFAULT_BUILDKIT_MAX_MIB, 1024)
         self.assertIn("buildkit-gha", mod.FAMILY_ORDER)
         self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
+        digest = "a" * 64
         for key in (
             "buildkit-blob-sha256:abcdef0123456789",
             "buildkit-index-appliance-container-main",
             "buildkit-v1-appliance-container",
+            f"sha256:{digest}",
+            f"blob-1-sha256:{digest}",
+            f"appliance-container-sha256:{digest}",
         ):
             self.assertEqual(mod.classify_cache_key(key), ("buildkit-gha", "buildkit-"))
         self.assertIsNone(mod.classify_cache_key("buildkit-"))
+        self.assertEqual(
+            mod.classify_cache_key("index-appliance-container-f921bd05#4"),
+            ("buildkit-index", "index-appliance-container"),
+        )
 
         caches = [
             {
@@ -807,9 +816,9 @@ cat "{caches_file.as_posix()}"
             {
                 "id": 7002,
                 "ref": "refs/heads/main",
-                "key": "buildkit-blob-sha256:fresh2",
+                "key": f"sha256:{digest}",
                 "created_at": "2026-12-25T01:00:00Z",
-                "last_accessed_at": "2026-12-26T01:00:00Z",
+                "last_accessed_at": "2026-12-26T00:00:00Z",
                 "size_in_bytes": 60_000_000,
             },
             {
@@ -834,7 +843,6 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
-            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )
@@ -848,6 +856,27 @@ cat "{caches_file.as_posix()}"
             {action.entry["id"] for action in plan.to_delete if action.family == "stale-pr"},
             {7004},
         )
+
+        # All pruner workflow callers enforce the same non-zero BuildKit budget on main.
+        for workflow_path, expected_cmd in (
+            (
+                CHECK_WORKFLOW,
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            ),
+            (
+                CHECK_WORKFLOW,
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "codeql.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "bencher.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+        ):
+            self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))
 
     def test_binary_closure_hash_is_scoped_to_non_dev_closure_and_fails_closed(self) -> None:
         graph_mod = _load_ci_scope_graph_module()
