@@ -1,3 +1,4 @@
+use pqvcs_cli_engine::commands::file_blame::BlameOptions;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -6,9 +7,9 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::*;
 use crate::commands::file::annotate_with_listing_options;
 use crate::commands::log::Listing;
+use crate::display::{display_width, escape};
 use crate::keys::Signer;
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init};
