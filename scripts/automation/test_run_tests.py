@@ -907,7 +907,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
         )
         self.assertEqual(
             selected_site_plus_agents,
-            ["test_agent_navigation_hygiene", "test_stitch_snapshot"],
+            ["test_agent_navigation_hygiene", "test_site_audit", "test_stitch_snapshot"],
         )
 
         # Crate paths alongside mapped paths must not spuriously add workflow contracts.
