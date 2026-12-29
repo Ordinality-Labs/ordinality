@@ -181,22 +181,21 @@ pub fn try_status_with_git_shim_in_process(
     pqvcs_cli::commands::status::status_to_writer(args, &ctx, &mut sink)
 }
 
-/// Runs `ord git sync` in-process with isolated Git environment overrides,
-/// returning any [`pqvcs_cli::CliError`] to the caller.
-pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
-    let _env = isolate_git_env(ord);
-    let ctx = super::run_context(ord);
+/// Runs `ord git sync` in-process with an explicit Git shim executable and
+/// custom thread-local environment overrides, returning any
+/// [`pqvcs_cli::CliError`] to the caller.
+pub fn try_git_sync_with_git_shim_in_process(
+    ord: &OrdHarness,
+    git_exe: &Path,
+    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
+) -> Result<(), pqvcs_cli::CliError> {
+    let mut env = isolate_git_env(ord);
+    configure_env(&mut env);
+    let ctx = super::run_context(ord).with_git_executable(git_exe);
     pqvcs_cli::commands::git::git(
         &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
         &ctx,
     )
-}
-
-/// Runs `ord git sync` in-process with isolated Git environment overrides and
-/// panics on failure.
-pub fn git_sync_in_process(ord: &OrdHarness) {
-    try_git_sync_in_process(ord)
-        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
 }
 
 /// Runs `ord agent` in-process while spawning the real target child process.

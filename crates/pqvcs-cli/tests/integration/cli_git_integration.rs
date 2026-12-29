@@ -6,6 +6,7 @@ mod cli_git_export;
 mod cli_git_import;
 mod cli_git_message_composer;
 mod cli_git_push;
+mod cli_git_remote_and_top_level;
 mod cli_git_reshape;
 mod cli_git_stale_gating;
 mod cli_git_status_log;

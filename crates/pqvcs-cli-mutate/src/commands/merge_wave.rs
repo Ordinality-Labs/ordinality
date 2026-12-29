@@ -259,6 +259,7 @@ fn prepare_wave_merge_prompt(
     let parents = dedup_preserving_order(raw_parents);
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
@@ -331,6 +332,7 @@ fn compute_wave_merge(
     let parents = dedup_preserving_order(raw_parents);
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
@@ -438,6 +440,10 @@ fn compute_wave_merge(
         summary.push_str(&escape(&description));
     }
     summary.push('\n');
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,
