@@ -334,3 +334,4 @@ mod part_1;
 mod part_2;
 mod part_3;
 mod reuse_tests;
+mod unchanged_ref_probe_tests;
