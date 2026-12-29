@@ -11,11 +11,13 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod observability;
 mod oidc;
 mod oidc_server;
 mod ops;
 mod scim_api;
 mod siem_forwarder;
+mod siem_transport;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
@@ -35,7 +37,7 @@ pub use oidc::{
 };
 pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
-pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
+pub use siem_forwarder::{SiemPayloadFormat, SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
 use std::net::SocketAddr;

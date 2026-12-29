@@ -75,10 +75,18 @@ remote management routes alongside `/v1/oidc/exchange`:
   bearer token (`PQVCS_SCIM_TOKEN`) or operator mTLS certificate for automated
   IdP offboarding (`PATCH` with `active: false` or `DELETE` immediately revokes
   active mTLS leaf digests and appends a chained `grant-revoke` event).
-- **SIEM Push Forwarder**: Configure `audit.siemPush.webhookUrl` (and optional
-  `audit.siemPush.authHeaderSecret`) so newly appended SHA-384 chained audit
-  records are pushed automatically to Splunk HEC, Datadog, or a syslog/webhook
-  collector with durable offset tracking and exponential backoff retry.
+- **SIEM Push Forwarder**: Configure `audit.siemPush.webhookUrl`, optional
+  `audit.siemPush.format` (`raw`, `splunk_hec`, or `datadog`; auto-selects
+  `splunk_hec` when the webhook path ends with `/services/collector/event`), and
+  optional `audit.siemPush.existingAuthSecret` so newly appended SHA-384 chained
+  audit records are pushed automatically over persistent TLS 1.3 keep-alive
+  connections with durable offset tracking, exponential backoff retry, and local
+  dead-letter isolation for non-retryable 4xx rejections.
+- **Metrics & Deep Readiness (`/metrics`, `/readyz`, `/healthz`)**: Exposes
+  Prometheus text metrics (`text/plain; version=0.0.4`) on `GET /metrics`
+  (annotated for scraping via `metrics.prometheusScrape`), fast liveness on
+  `GET /healthz`, and cached dependency readiness checks (offline license,
+  PostgreSQL reachability, and SIEM forwarder health/lag) on `GET /readyz`.
 
 ```sh
 # 1. Register an additional repository remotely (no kubectl exec required)
@@ -117,6 +125,7 @@ helm upgrade --install ordinality deploy/helm/ordinality-appliance \
   --namespace ordinality-system \
   --set admin.existingTokenSecret="ordinality-admin-tokens" \
   --set audit.siemPush.webhookUrl="https://siem.example.com/services/collector/event" \
+  --set audit.siemPush.format="splunk_hec" \
   --set audit.siemPush.existingAuthSecret="ordinality-siem-auth"
 ```
 
