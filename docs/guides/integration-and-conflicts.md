@@ -54,7 +54,7 @@ If nothing needs rebasing, `ord rebase` prints `nothing to rebase`. Otherwise it
 
 ---
 
-### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [-m <message>] [--no-ff] [-f | --force] [-n | --dry-run]`
+### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [-m <message>] [--no-ff] [--no-reuse-resolutions] [-f | --force] [-n | --dry-run]`
 
 Merges two or more revisions into a multi-parent change (or fast-forwards when merging a single descendant revision without `--no-ff`), or lands a drift-verified wave from a saved `ord rehearse plan --json` file, preserving any conflicts as first-class tree entries.
 
@@ -66,6 +66,7 @@ Arguments and flags:
 - `--strict-all-candidates`: verify every candidate in the rehearsal plan for drift, not only the pinned base and target wave members (requires `--from-rehearsal`; conflicts with `<rev>...`).
 - `-m <message>` / `--message <message>`: description for the merge revision.
 - `--no-ff`: create a merge revision even when a fast-forward is possible.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`; `--from-rehearsal` never consults the cache).
 - `-f` / `--force`: allow merging while a colocated Git operation is in progress.
 - `-n` / `--dry-run`: show what `ord merge` would change under a shared read lock without modifying the repository or working copy.
 
@@ -105,7 +106,7 @@ ord duplicate topic -d main
 
 ---
 
-### `ord cherry-pick <rev>... [--no-commit] [--dry-run] [--force] [--json]` (alias `ord pick`)
+### `ord cherry-pick <rev>... [--no-commit] [--no-reuse-resolutions] [--dry-run] [--force] [--json]` (alias `ord pick`)
 
 Replays one or more revisions (or revset expressions) linearly in argument order onto the active branch or working copy, generating fresh `Change_ID` values while leaving the original source revisions untouched.
 
@@ -115,6 +116,7 @@ Arguments and flags:
 
 - `<rev>...`: one or more revisions (or revset expressions) to cherry-pick linearly in argument order.
 - `--no-commit`: fold the sequential 3-way diffs directly into `@` in place (preserving `@`'s `Change_ID`, parents, and description) without creating new commits or advancing any named branch.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-n` / `--dry-run`: preview what `ord cherry-pick` would change under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, or the working copy.
 - `-f` / `--force`: allow cherry-picking while a colocated Git operation is in progress.
 - `--json`: emit a versioned `pqvcs/cherry-pick/v1` JSON envelope.
@@ -139,7 +141,7 @@ If any replayed revision produces a conflict, `ord cherry-pick` records the conf
 
 ---
 
-### `ord revert <rev>... [-m|--parent <N>] [--no-commit] [--dry-run] [--force] [--json]` (alias `ord backout`)
+### `ord revert <rev>... [-m|--parent <N>] [--no-commit] [--no-reuse-resolutions] [--dry-run] [--force] [--json]` (alias `ord backout`)
 
 Creates attributed inverse commits that undo the changes of one or more revisions (or revset expressions) linearly in argument order without rewriting DAG history, leaving the original target revisions untouched.
 
@@ -150,6 +152,7 @@ Arguments and flags:
 - `<rev>...`: one or more revisions (or revset expressions) to revert linearly in argument order.
 - `-m` / `--parent <N>`: 1-based parent number to reverse against when reverting a multi-parent merge revision (required when any target is a merge revision; rejected for root revisions or out-of-range indices).
 - `--no-commit`: apply the sequential inverse 3-way merges directly into `@` in place (preserving `@`'s `Change_ID`, parents, and description) without creating new commits or advancing any named branch.
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-n` / `--dry-run`: preview what `ord revert` would change under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, or the working copy.
 - `-f` / `--force`: allow reverting while a colocated Git operation is in progress.
 - `--json`: emit a versioned `pqvcs/revert/v1` JSON envelope.
