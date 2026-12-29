@@ -101,7 +101,6 @@ type GetSecurityDescriptorControlFn = unsafe extern "system" fn(
     *mut SECURITY_DESCRIPTOR_CONTROL,
     *mut u32,
 ) -> BOOL;
-#[cfg(test)]
 type SetSecurityInfoFn = unsafe extern "system" fn(
     HANDLE,
     SE_OBJECT_TYPE,
@@ -135,7 +134,6 @@ struct Advapi32Api {
     get_ace: GetAceFn,
     #[cfg(test)]
     get_security_descriptor_control: GetSecurityDescriptorControlFn,
-    #[cfg(test)]
     set_security_info: SetSecurityInfoFn,
     #[cfg(test)]
     convert_string_sid_to_sid_w: ConvertStringSidToSidWFn,
@@ -242,7 +240,6 @@ fn load_advapi32_api() -> io::Result<Advapi32Api> {
                 c"GetSecurityDescriptorControl",
                 GetSecurityDescriptorControlFn
             ),
-            #[cfg(test)]
             set_security_info: resolve!(c"SetSecurityInfo", SetSecurityInfoFn),
             #[cfg(test)]
             convert_string_sid_to_sid_w: resolve!(
