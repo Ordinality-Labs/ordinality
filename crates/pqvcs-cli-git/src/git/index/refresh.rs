@@ -21,7 +21,12 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::export::VerifiedExportStat;
 #[cfg(unix)]
 use crate::git::worktree_resolver::SafeSymlink;
-use crate::git::worktree_resolver::{SafeOpen, SafeRead, WorktreeResolver};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use crate::git::worktree_resolver::{
+    take_regular_file_open_count, take_regular_file_stat_count,
+};
+use crate::git::worktree_resolver::{SafeOpen, SafeRead, SafeStat, WorktreeResolver};
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -266,6 +271,39 @@ fn compute_zeroed_stat_updates(
                 let Some(path_attrs) = path_attrs.as_ref() else {
                     continue;
                 };
+                let matching_hint = export_hints
+                    .and_then(|hints| hints.get(entry.path))
+                    .filter(|hint| hint.mode == entry.mode && hint.oid.bytes() == entry.oid);
+                let asks_git = convert::asks_git(path_attrs);
+                if matching_hint.is_some() || asks_git {
+                    let SafeStat::Regular {
+                        mut stat,
+                        len,
+                        #[cfg(unix)]
+                        is_executable,
+                    } = resolver.stat_regular_file(entry.path)
+                    else {
+                        continue;
+                    };
+                    if len > MAX_IN_PROCESS_REFRESH_BYTES {
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    if is_executable != (entry.mode == 0o100755) {
+                        continue;
+                    }
+                    if let Some(hint) = matching_hint
+                        && stat == hint.stat
+                    {
+                        stat.smudge_if_racy(index_write_sec);
+                        updates.push((entry.slot, stat));
+                        continue;
+                    }
+                    if asks_git {
+                        delegated_candidates.push((entry, stat));
+                        continue;
+                    }
+                }
                 let SafeOpen::File(opened) = resolver.open_regular_file(entry.path) else {
                     continue;
                 };
@@ -284,20 +322,6 @@ fn compute_zeroed_stat_updates(
                 let Some(mut stat) = StatFields::from_metadata(meta) else {
                     continue;
                 };
-                if let Some(hint) = export_hints.and_then(|hints| hints.get(entry.path))
-                    && hint.mode == entry.mode
-                    && hint.oid.bytes() == entry.oid
-                    && stat == hint.stat
-                {
-                    stat.smudge_if_racy(index_write_sec);
-                    updates.push((entry.slot, stat));
-                    continue;
-                }
-                if convert::asks_git(path_attrs) {
-                    drop(opened);
-                    delegated_candidates.push((entry, stat));
-                    continue;
-                }
                 let SafeRead::Bytes(contents) = opened.read_bounded(MAX_IN_PROCESS_REFRESH_BYTES)
                 else {
                     continue;
