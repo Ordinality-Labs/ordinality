@@ -206,7 +206,7 @@ pub(crate) fn shell_quote(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::shell_quote;
 
     #[test]
     fn shell_quoting() {
