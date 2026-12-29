@@ -26,7 +26,6 @@ use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 use serde_json::Value;
 
-#[path = "license_reload.rs"]
 mod license_reload;
 pub(crate) use self::license_reload::{ConfigWatcherHandle, LicenseReloadConfig};
 

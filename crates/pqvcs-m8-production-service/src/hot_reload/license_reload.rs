@@ -104,5 +104,4 @@ impl Drop for ConfigWatcherHandle {
 }
 
 #[cfg(test)]
-#[path = "license_reload_tests.rs"]
 mod tests;
