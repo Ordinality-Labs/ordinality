@@ -169,6 +169,20 @@ impl OrdHarness {
         self.dir().join("work")
     }
 
+    /// [`Self::work`]'s canonical path: symlinks resolved (on macOS `/var` is
+    /// a symlink to `/private/var`, so the temp root has two spellings) and any
+    /// Windows verbatim prefix stripped.
+    ///
+    /// The `ord` binary resolves its working directory with `getcwd`, which
+    /// reports the physical path, while [`Self::run_in_process_in`] uses the
+    /// caller's path verbatim. A test that compares absolute paths the binary
+    /// prints against the same paths printed in-process must run both from
+    /// this path, so both sides report one form and the comparison can stay an
+    /// exact one.
+    pub fn canonical_work(&self) -> PathBuf {
+        canonical_path(&self.work())
+    }
+
     /// `PQVCS_KEY_DIR` for `ord`.
     pub fn key_dir(&self) -> PathBuf {
         match &self.keys {
@@ -284,6 +298,16 @@ impl OrdHarness {
         drop(guard);
         in_process_to_output(result)
     }
+}
+
+/// `path` with symlinks resolved and any Windows verbatim prefix stripped,
+/// falling back to `path` when it cannot be canonicalized.
+fn canonical_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .map(|canonical| {
+            pqvcs_cli_core::helpers::strip_windows_verbatim_prefix(&canonical).into_owned()
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn in_process_to_output(result: pqvcs_cli::InProcessOutput) -> Output {

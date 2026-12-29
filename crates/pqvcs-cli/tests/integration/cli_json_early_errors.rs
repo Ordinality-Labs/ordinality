@@ -7,6 +7,13 @@ use super::cli_json::assert_valid_envelope;
 #[test]
 fn early_json_errors_match_between_binary_and_in_process() {
     let ord = OrdHarness::shared("json-early-errors-parity");
+    // Both sides must resolve the same absolute paths for files under the
+    // workspace. The binary resolves its working directory with `getcwd`, which
+    // reports the physical path (`/private/var/...` on macOS, where `/var` is a
+    // symlink), while `run_in_process` uses the caller's path verbatim. Running
+    // both from the canonical workspace root makes the paths they report
+    // identical, so the parity assertion below stays an exact comparison.
+    let work = ord.canonical_work();
     let cases: &[(&[&str], i32, &str, &str)] = &[
         (&["--json"], 2, "ord", "invalid_usage"),
         (&["--json", "--no-such-flag"], 2, "ord", "invalid_usage"),
@@ -32,8 +39,11 @@ fn early_json_errors_match_between_binary_and_in_process() {
         ),
     ];
     for &(args, expected_code, expected_cmd, expected_kind) in cases {
-        let bin = ord.run(args.iter().copied());
-        let in_proc = ord.run_in_process(args.iter().copied());
+        let bin = ord
+            .command_in(&work, args.iter().copied())
+            .output()
+            .unwrap();
+        let in_proc = ord.run_in_process_in(&work, args.iter().copied());
         assert_eq!(bin.status.code(), Some(expected_code), "bin {args:?}");
         assert_eq!(in_proc.status.code(), Some(expected_code), "in {args:?}");
         assert!(bin.stdout.is_empty(), "bin stdout {args:?}");
@@ -54,10 +64,10 @@ fn early_json_errors_match_between_binary_and_in_process() {
     }
 
     // Invalid global preferences file during alias expansion with --json -> exit 1, invalid_config.
-    let cfg_dir = ord.work().join("bad-cfg-home");
+    let cfg_dir = work.join("bad-cfg-home");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(cfg_dir.join("preferences"), "not.a.valid.key = 1\n").unwrap();
-    let mut cmd = ord.command(["--json", "my-custom-alias"]);
+    let mut cmd = ord.command_in(&work, ["--json", "my-custom-alias"]);
     cmd.env("ORD_CONFIG_HOME", &cfg_dir);
     let alias_err = cmd.output().unwrap();
     assert_eq!(alias_err.status.code(), Some(1), "{}", stderr(&alias_err));
