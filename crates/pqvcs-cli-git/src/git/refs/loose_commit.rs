@@ -1,11 +1,40 @@
 use std::io::Read;
 use std::path::Path;
 
+use pqvcs_kernel::git::GitObjectType;
+
 use super::{open_read_only, parse_git_id, GitId, ObjectFormat};
+use crate::git::objects::pack::PackStore;
 
 const MAX_LOOSE_OBJECT_HEADER_READ: u64 = 1024;
 const LOOSE_OBJECT_HEADER_OUT_CAP: usize = 160;
 const MAX_TAG_PEEL_DEPTH: usize = 8;
+
+pub(super) struct LazyPackStore<'a> {
+    git_dir: &'a Path,
+    format: ObjectFormat,
+    store: Option<PackStore>,
+    loaded: bool,
+}
+
+impl<'a> LazyPackStore<'a> {
+    pub(super) fn new(git_dir: &'a Path, format: ObjectFormat) -> Self {
+        Self {
+            git_dir,
+            format,
+            store: None,
+            loaded: false,
+        }
+    }
+
+    fn get_or_open(&mut self) -> Option<&mut PackStore> {
+        if !self.loaded {
+            self.loaded = true;
+            self.store = PackStore::open(&self.git_dir.join("objects"), self.format);
+        }
+        self.store.as_mut()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum TagTargetType {
@@ -45,11 +74,7 @@ fn is_commit_object_header(header: &[u8]) -> bool {
     parse_object_header(header, b"commit").is_some()
 }
 
-fn parse_loose_object_header(header: &[u8], format: ObjectFormat) -> Option<LooseObjectHeader> {
-    if is_commit_object_header(header) {
-        return Some(LooseObjectHeader::Commit);
-    }
-    let body = parse_object_header(header, b"tag")?;
+fn parse_tag_body_target(body: &[u8], format: ObjectFormat) -> Option<LooseObjectHeader> {
     let after_object = body.strip_prefix(b"object ")?;
     let obj_nl = after_object.iter().position(|&b| b == b'\n')?;
     let target = parse_git_id(format, after_object.get(..obj_nl)?)?;
@@ -67,6 +92,14 @@ fn parse_loose_object_header(header: &[u8], format: ObjectFormat) -> Option<Loos
     })
 }
 
+fn parse_loose_object_header(header: &[u8], format: ObjectFormat) -> Option<LooseObjectHeader> {
+    if is_commit_object_header(header) {
+        return Some(LooseObjectHeader::Commit);
+    }
+    let body = parse_object_header(header, b"tag")?;
+    parse_tag_body_target(body, format)
+}
+
 fn read_loose_object_prefix(git_dir: &Path, id: &GitId) -> Option<Vec<u8>> {
     let hex = hex::encode(id.bytes());
     let (shard, rest) = hex.split_at_checked(2)?;
@@ -79,20 +112,46 @@ fn read_loose_object_prefix(git_dir: &Path, id: &GitId) -> Option<Vec<u8>> {
     crate::git::objects::inflate_zlib_prefix(&prefix, LOOSE_OBJECT_HEADER_OUT_CAP)
 }
 
-pub(super) fn loose_object_is_commit(git_dir: &Path, id: &GitId) -> bool {
-    read_loose_object_prefix(git_dir, id).is_some_and(|header| is_commit_object_header(&header))
-}
-
-pub(super) fn inspect_loose_tag_object(
+fn read_object_tag_header(
     git_dir: &Path,
     format: ObjectFormat,
     id: &GitId,
+    packs: &mut LazyPackStore<'_>,
+) -> Option<LooseObjectHeader> {
+    if let Some(header) = read_loose_object_prefix(git_dir, id) {
+        return parse_loose_object_header(&header, format);
+    }
+    let store = packs.get_or_open()?;
+    match store.object_type(id)? {
+        GitObjectType::Commit => Some(LooseObjectHeader::Commit),
+        GitObjectType::Tag => {
+            let (kind, body) = store.read_object(id)?;
+            if kind != GitObjectType::Tag {
+                return None;
+            }
+            parse_tag_body_target(&body, format)
+        }
+        GitObjectType::Blob | GitObjectType::Tree => None,
+    }
+}
+
+pub(super) fn object_is_commit(git_dir: &Path, id: &GitId, packs: &mut LazyPackStore<'_>) -> bool {
+    if let Some(header) = read_loose_object_prefix(git_dir, id) {
+        return is_commit_object_header(&header);
+    }
+    packs.get_or_open().and_then(|store| store.object_type(id)) == Some(GitObjectType::Commit)
+}
+
+pub(super) fn inspect_tag_object(
+    git_dir: &Path,
+    format: ObjectFormat,
+    id: &GitId,
+    packs: &mut LazyPackStore<'_>,
 ) -> Option<LooseTagTarget> {
     let mut current = id.clone();
     let mut seen: Vec<GitId> = Vec::new();
     for depth in 0..MAX_TAG_PEEL_DEPTH {
-        let header = read_loose_object_prefix(git_dir, &current)?;
-        match parse_loose_object_header(&header, format)? {
+        match read_object_tag_header(git_dir, format, &current, packs)? {
             LooseObjectHeader::Commit => {
                 return (depth == 0).then_some(LooseTagTarget::Commit);
             }
