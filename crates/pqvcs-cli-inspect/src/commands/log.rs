@@ -63,8 +63,8 @@ mod stream;
 mod template;
 
 use follow::{
-    follow_revision_file_details, follow_revision_patch_lines, matches_paths,
-    revision_file_details, FollowRevInfo,
+    follow_rename_details_map, follow_revision_file_details, follow_revision_patch_lines,
+    matches_paths, revision_file_details, FollowRevInfo,
 };
 use template::LOG_AFTER_HELP;
 
@@ -735,8 +735,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
-        let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
+        let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
         let folding = self.repo.config().name_folding();
         if want_details {
             let patch_filters: Vec<Vec<u8>> =
