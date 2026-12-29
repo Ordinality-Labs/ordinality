@@ -205,7 +205,8 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     env.set("ORD_GIT", &wrapper);
     let git = Git::find(&scratch.work).unwrap();
 
-    // Case 1: DIRC v4 index must fall back to git update-index -q --refresh.
+    // Case 1: DIRC v4 index resets and refreshes in process without spawning
+    // `git update-index -q --refresh` and preserves DIRC v4.
     let v4 = run_git(&scratch, &["update-index", "--index-version", "4"]);
     assert!(v4.status.success(), "{v4:?}");
     let reset = run_git(
@@ -227,11 +228,47 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
     assert_eq!(outcome, ResetOutcome::Updated);
     let spawns = fs::read_to_string(&log_path).unwrap();
     assert!(
-        spawns.contains("update-index -q --refresh"),
-        "DIRC v4 index must fall back to git update-index -q --refresh: {spawns}"
+        !spawns.contains("read-tree") && !spawns.contains("update-index"),
+        "DIRC v4 index must reset and refresh in process without git read-tree/update-index: {spawns}"
+    );
+    let v4_after = fs::read(scratch.git_dir().join("index")).unwrap();
+    assert_eq!(
+        &v4_after[4..8],
+        &4u32.to_be_bytes(),
+        "DIRC v4 version must be preserved after in-process reset"
     );
     let status = run_git(&scratch, &["status", "--porcelain"]);
     assert!(status.stdout.is_empty(), "{status:?}");
+
+    // Case 1b: split-index falls back to git update-index -q --refresh.
+    let split = run_git(&scratch, &["update-index", "--split-index"]);
+    assert!(split.status.success(), "{split:?}");
+    let reset = run_git(
+        &scratch,
+        &["read-tree", "--reset", &hex::encode(first_head.bytes())],
+    );
+    assert!(reset.status.success(), "{reset:?}");
+    fs::write(&log_path, b"").unwrap();
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(second_head.clone()),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert_eq!(outcome, ResetOutcome::Updated);
+    let spawns = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        spawns.contains("update-index -q --refresh"),
+        "split-index must fall back to git update-index -q --refresh: {spawns}"
+    );
+    let status = run_git(&scratch, &["status", "--porcelain"]);
+    assert!(status.stdout.is_empty(), "{status:?}");
+    let no_split = run_git(&scratch, &["update-index", "--no-split-index"]);
+    assert!(no_split.status.success(), "{no_split:?}");
 
     // Case 2: DIRC v2 index with `*.txt text` in `.gitattributes` refreshes in
     // process without spawning `git update-index -q --refresh`.
@@ -325,11 +362,11 @@ fn unmark_retains_tracking_on_lock_contention_and_clears_on_retry() {
         [b"a.txt".to_vec()].into_iter().collect()
     );
 
-    // Use DIRC v4 so `mark_with` exercises the Git fallback path where
+    // Use split-index so `mark_with` exercises the Git fallback path where
     // `update-index --no-skip-worktree` fails with an index.lock contention
     // error after `mark_with` has already entered the retry closure and written
     // its pre-update tracking file.
-    git_ok(&scratch, &["update-index", "--index-version", "4"]);
+    git_ok(&scratch, &["update-index", "--split-index"]);
     #[cfg(not(windows))]
     let unix = format!(
         "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-skip-worktree\" ]; then\n    echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2\n    exit 128\n  fi\ndone\nexec {} \"$@\"\n",

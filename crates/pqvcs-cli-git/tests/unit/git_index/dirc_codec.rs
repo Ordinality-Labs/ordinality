@@ -635,12 +635,17 @@ fn non_standard_indexes_and_replacement_refs_fall_back_to_git() {
         return;
     };
 
-    // 1. DIRC v4 falls back to git write-tree and git read-tree --reset.
+    // 1. DIRC v4 runs in process without spawning git write-tree or read-tree
+    // and preserves index version 4 on rewrite.
     git_ok(&scratch, &["update-index", "--index-version", "4"]);
     let _ = fs::remove_file(&log);
     let cap_v4 = capture_staged_with(&git, Some(&second_tree), None, &FAST).unwrap();
     assert!(matches!(cap_v4, CaptureOutcome::Clean(_)));
-    assert!(fs::read_to_string(&log).unwrap().contains("write-tree"));
+    let v4_cap_spawns = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !v4_cap_spawns.contains("write-tree"),
+        "DIRC v4 capture must run in process without git write-tree: {v4_cap_spawns}"
+    );
 
     let _ = fs::remove_file(&log);
     let expected = snapshot_index(&scratch.git_dir()).unwrap();
@@ -656,7 +661,17 @@ fn non_standard_indexes_and_replacement_refs_fall_back_to_git() {
         .unwrap(),
         ResetOutcome::Updated
     );
-    assert!(fs::read_to_string(&log).unwrap().contains("read-tree"));
+    let v4_reset_spawns = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !v4_reset_spawns.contains("read-tree") && !v4_reset_spawns.contains("update-index"),
+        "DIRC v4 reset must run in process without git read-tree/update-index: {v4_reset_spawns}"
+    );
+    let rewritten_v4 = fs::read(scratch.git_dir().join("index")).unwrap();
+    assert_eq!(
+        &rewritten_v4[4..8],
+        &4u32.to_be_bytes(),
+        "in-process reset must preserve DIRC v4 header version"
+    );
 
     // Reset back to DIRC v2 for subsequent cases.
     git_ok(&scratch, &["update-index", "--index-version", "2"]);

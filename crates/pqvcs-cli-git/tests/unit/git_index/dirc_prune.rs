@@ -215,7 +215,7 @@ fn pruned_dual_tree_rebuild_matches_full_rebuild_byte_for_byte() {
     let flagged_entry = parsed_flagged
         .entries
         .iter()
-        .find(|e| e.path == b"dir-dash/a.txt")
+        .find(|e| e.path.as_ref() == b"dir-dash/a.txt")
         .expect("dir-dash/a.txt entry present");
     assert_eq!(
         flagged_entry.stat,
@@ -265,7 +265,7 @@ fn pruned_dual_tree_rebuild_matches_full_rebuild_byte_for_byte() {
     let skip_entry = parsed_skip
         .entries
         .iter()
-        .find(|e| e.path == b"dir-dash/a.txt")
+        .find(|e| e.path.as_ref() == b"dir-dash/a.txt")
         .expect("dir-dash/a.txt entry present");
     assert_eq!(
         skip_entry.stat,
@@ -286,7 +286,7 @@ fn pruned_dual_tree_rebuild_matches_full_rebuild_byte_for_byte() {
     let racy_sec = parsed_before
         .entries
         .iter()
-        .find(|e| e.path == b"dir-dash/a.txt")
+        .find(|e| e.path.as_ref() == b"dir-dash/a.txt")
         .expect("dir-dash/a.txt present")
         .stat
         .mtime_sec;
@@ -327,7 +327,7 @@ fn pruned_dual_tree_rebuild_matches_full_rebuild_byte_for_byte() {
     let racy_entry = parsed_racy
         .entries
         .iter()
-        .find(|e| e.path == b"dir-dash/a.txt")
+        .find(|e| e.path.as_ref() == b"dir-dash/a.txt")
         .expect("dir-dash/a.txt entry present");
     assert_eq!(
         racy_entry.stat.file_size, 0,
