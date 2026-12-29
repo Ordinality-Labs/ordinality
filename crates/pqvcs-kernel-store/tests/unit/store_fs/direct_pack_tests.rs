@@ -351,3 +351,97 @@ fn direct_pack_works_with_same_mount_publish_and_phase1_publish() {
         assert_no_temp_files(dir.path());
     }
 }
+
+#[test]
+fn direct_pack_default_writes_zero_loose_temp_files_before_promotion() {
+    let dir = TestDir::new("direct-pack-zero-loose-temps");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = store.batch();
+
+    let mut all = Vec::with_capacity(300);
+    // Stage 255 objects (just below DEFAULT_DIRECT_PACK_OBJECT_THRESHOLD = 256).
+    for i in 0..255usize {
+        let bytes = encoded_blob(format!("mem-buffered-{i:04}-{}", "p".repeat(128)).as_bytes());
+        let id = batch.put(&bytes).unwrap();
+        all.push((id, bytes));
+    }
+
+    // Zero loose temp files or shard directories should exist on disk before promotion.
+    assert!(store.list_temp_files().unwrap().is_empty());
+    assert!(store.list_loose_objects().unwrap().is_empty());
+    assert_eq!(batch.staged_counts(), (0, 0));
+
+    // Read-your-writes must serve all 255 buffered objects directly from memory.
+    for (id, bytes) in &all {
+        assert!(batch.contains(id).unwrap());
+        assert_eq!(&batch.get(id).unwrap(), bytes);
+    }
+
+    // Object 256 triggers parallel promotion directly to packfile; objects 257..300
+    // exercise post-promotion incremental buffering.
+    for i in 255..300usize {
+        let bytes = encoded_blob(format!("post-promote-{i:04}-{}", "q".repeat(128)).as_bytes());
+        let id = batch.put(&bytes).unwrap();
+        all.push((id, bytes));
+    }
+
+    // Read-your-writes across promoted packed entries AND post-promotion buffered entries.
+    let id_refs: Vec<&ObjectId> = all.iter().map(|(id, _)| id).collect();
+    let got = batch.get_batch(&id_refs).unwrap();
+    for ((_, expected), actual) in all.iter().zip(got.iter()) {
+        assert_eq!(actual, expected);
+    }
+    // Still zero loose temp files on disk (only the temporary pack file in objects/packs/).
+    assert_eq!(batch.staged_counts(), (0, 0));
+
+    batch.finish().unwrap();
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
+    assert_eq!(count_pack_files_with_ext(&store, "pack"), 1);
+    assert!(store.list_loose_objects().unwrap().is_empty());
+    assert_no_temp_files(dir.path());
+    for (id, bytes) in &all {
+        assert_eq!(&store.get(id).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn direct_pack_custom_config_caps_in_memory_buffer_at_32_mib_and_spills_safely() {
+    let dir = TestDir::new("direct-pack-mem-cap-spill");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    // Custom config with byte_threshold disabled and high object_threshold:
+    // the 32 MiB hard in-memory cap must spill excess objects to loose temp files
+    // instead of growing memory unboundedly.
+    let batch = store.batch_with_pack_config(BatchPackConfig {
+        object_threshold: 100,
+        byte_threshold: 0,
+    });
+
+    let mut all = Vec::new();
+    // 9 x 4 MiB = 36 MiB > 32 MiB cap -> first 7-8 buffered in memory, remainder spilled.
+    for i in 0..9u8 {
+        let mut payload = vec![i; 4 * 1024 * 1024];
+        payload[0] = i;
+        let bytes = encoded_blob(&payload);
+        let id = batch.put(&bytes).unwrap();
+        all.push((id, bytes));
+    }
+    let (staged_disk, _) = batch.staged_counts();
+    assert!(
+        staged_disk >= 1,
+        "expected excess payloads above 32 MiB cap to spill to loose temp files"
+    );
+
+    // Read-your-writes works seamlessly across both in-memory and spilled entries.
+    for (id, bytes) in &all {
+        assert!(batch.contains(id).unwrap());
+        assert_eq!(&batch.get(id).unwrap(), bytes);
+    }
+
+    batch.finish().unwrap();
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 0);
+    assert_eq!(store.list_loose_objects().unwrap().len(), all.len());
+    assert_no_temp_files(dir.path());
+    for (id, bytes) in &all {
+        assert_eq!(&store.get(id).unwrap(), bytes);
+    }
+}

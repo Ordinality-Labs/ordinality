@@ -4,8 +4,11 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
+use std::sync::PoisonError;
 
-use super::batch::StagedWrite;
+use super::super::pack::StreamingPackWriter;
+use super::batch::{FsStoreBatch, StagedWrite, LINUX_SYNCFS_THRESHOLD};
+use super::batch_pack::publish_pack_writer;
 use super::{publish_immutable_object, run_fs_sync_tasks, sync_dir, sync_dirs, FsSyncTask};
 #[cfg(debug_assertions)]
 use super::{sync_data_hook, syncfs_hook};
@@ -151,4 +154,279 @@ pub(super) fn syncfs_dir(dir: &File) -> io::Result<()> {
     #[cfg(debug_assertions)]
     syncfs_hook::before_call()?;
     rustix::fs::syncfs(dir).map_err(io::Error::from)
+}
+
+impl FsStoreBatch<'_> {
+    fn take_staged_linux(
+        &self,
+    ) -> (
+        Option<StreamingPackWriter>,
+        Vec<StagedWrite>,
+        HashSet<PathBuf>,
+        Vec<PathBuf>,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let pack_writer = state.pack_writer.take();
+        if pack_writer.is_none() && state.staged.is_empty() {
+            return (None, Vec::new(), HashSet::new(), Vec::new());
+        }
+        state.staged_paths.clear();
+        state.non_preserved_loose_count = 0;
+        (
+            pack_writer,
+            std::mem::take(&mut state.staged),
+            std::mem::take(&mut state.touched_dirs),
+            state.created_parents.drain().collect::<Vec<_>>(),
+        )
+    }
+
+    /// Flushes any remaining staged objects and makes all renamed entries and
+    /// lazily created parent directories durable.
+    ///
+    /// Call this before appending the commit-point operation that references
+    /// the stored objects.
+    pub fn finish(self) -> Result<(), KernelError> {
+        self.prepare_for_publish()?;
+        let (pack_writer, staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() {
+            return Ok(());
+        }
+
+        if let Err(err) = publish_pack_writer(self.store, pack_writer) {
+            cleanup_staged(staged);
+            return Err(err);
+        }
+        if staged.is_empty() {
+            return Ok(());
+        }
+
+        if staged.len() < LINUX_SYNCFS_THRESHOLD {
+            let (published_count, published_bytes) =
+                finish_targeted_linux(staged, touched_dirs, parents)?;
+            self.store
+                .record_loose_objects_added(published_count, published_bytes);
+            return Ok(());
+        }
+
+        let objects_dir = match File::open(self.store.root.join("objects")) {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(e.into());
+            }
+        };
+
+        // Publish all staged files and flush their payloads, directory entries,
+        // and lazily created parent directories in a single syncfs barrier.
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
+
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(())
+            }
+            Err(e) if is_syncfs_unsupported(&e) => {
+                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Renames all staged loose objects into `.ord/objects` on Linux without
+    /// issuing any `syncfs(2)`, `sync_data`, or `sync_dir` barrier, deferring
+    /// durability to the caller's immediately following same-filesystem
+    /// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
+    ///
+    /// Call [`PublishedLooseBatch::mark_synced`] if that `syncfs(2)` succeeds,
+    /// or [`PublishedLooseBatch::sync_targeted`] if it returns `ENOSYS`/`EPERM`.
+    pub fn publish_without_sync(self) -> Result<PublishedLooseBatch, KernelError> {
+        self.prepare_for_publish()?;
+        let (pack_writer, staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if let Err(err) = publish_pack_writer(self.store, pack_writer) {
+            cleanup_staged(staged);
+            return Err(err);
+        }
+        if staged.is_empty() {
+            return Ok(PublishedLooseBatch {
+                published_targets: Vec::new(),
+                touched_dirs,
+                parents,
+            });
+        }
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
+        self.store
+            .record_loose_objects_added(published_count, published_bytes);
+        Ok(PublishedLooseBatch {
+            published_targets,
+            touched_dirs,
+            parents,
+        })
+    }
+
+    /// Flushes this batch together with an external same-filesystem staging
+    /// publisher (such as Git loose objects on the same mount) using a single
+    /// `syncfs(2)` barrier on Linux.
+    ///
+    /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
+    /// via `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
+    /// (`ENOSYS`/`EPERM`), in which case `publish_extra` has already run and
+    /// this batch's published objects and directories have been flushed via
+    /// targeted `sync_data` + `sync_dir` (the caller must flush its own
+    /// published items independently).
+    pub fn finish_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        self.prepare_for_publish().map_err(E::from)?;
+        let (pack_writer, staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        if let Err(err) = publish_pack_writer(self.store, pack_writer) {
+            cleanup_staged(staged);
+            return Err(err.into());
+        }
+        if staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        let objects_path = self.store.root.join("objects");
+        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
+        let objects_dir = match sync_dir_handle {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        };
+
+        // Publish all staged native objects and external same-mount items,
+        // then issue one syncfs barrier to make all payloads, directory
+        // entries, and created parent directories durable together.
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
+
+        if has_extra {
+            publish_extra()?;
+        }
+
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(true)
+            }
+            Err(e) if is_syncfs_unsupported(&e) => {
+                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(false)
+            }
+            Err(e) => Err(KernelError::from(e).into()),
+        }
+    }
+
+    /// Runs Phase 1 `syncfs(2)` on Linux, publishes all staged objects and
+    /// calls `publish_extra` (such as renaming a same-mount marker), and
+    /// defers the Phase 2 directory-entry barrier to the caller's immediately
+    /// following coalesced `syncfs(2)` (e.g. `record_batch_coalesced`).
+    ///
+    /// Returns `Ok(true)` if Phase 1 `syncfs(2)` succeeded and both staged
+    /// objects and `publish_extra` were published, or `Ok(false)` if
+    /// `syncfs(2)` returned `ENOSYS`/`EPERM` (in which case staged objects
+    /// were flushed via targeted `sync_data` + `sync_dir` and `publish_extra`
+    /// was not called).
+    pub fn finish_phase1_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        self.prepare_for_publish().map_err(E::from)?;
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        if let Err(err) = publish_pack_writer(self.store, pack_writer) {
+            cleanup_staged(staged);
+            return Err(err.into());
+        }
+        if staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        let objects_path = self.store.root.join("objects");
+        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
+        let objects_dir = match sync_dir_handle {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        };
+
+        // Phase 1: make all staged object payloads and any same-mount staged
+        // temp files durable before renaming any entry into place.
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {}
+            Err(e) if is_syncfs_unsupported(&e) => {
+                if !staged.is_empty() {
+                    let (published_count, published_bytes) =
+                        finish_targeted_linux(staged, touched_dirs, parents)?;
+                    self.store
+                        .record_loose_objects_added(published_count, published_bytes);
+                }
+                return Ok(false);
+            }
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        }
+
+        let mut published_count: u64 = 0;
+        let mut published_bytes: u64 = 0;
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite {
+                id: _,
+                temp,
+                target,
+                dir: _,
+                len,
+                file,
+                preserve_loose: _,
+            } = item;
+            drop(file);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
+                cleanup_staged(iter);
+                return Err(KernelError::from(e).into());
+            }
+            published_count = published_count.saturating_add(1);
+            published_bytes = published_bytes.saturating_add(len);
+        }
+
+        if has_extra {
+            publish_extra()?;
+        }
+        self.store
+            .record_loose_objects_added(published_count, published_bytes);
+        Ok(true)
+    }
 }
