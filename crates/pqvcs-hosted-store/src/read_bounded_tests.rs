@@ -92,6 +92,46 @@ fn single_query_for_objects_within_max_read_bytes() {
 }
 
 #[test]
+fn single_query_for_512_byte_links_and_64_kib_ledger_events() {
+    const MAX_READ: usize = 16 * 1024 * 1024;
+    // 512-byte link (previously up to 5 queries at 128-byte chunks) and
+    // 64 KiB ledger event (previously up to 129 queries at 512-byte chunks).
+    for (size, limit) in [(512usize, 512usize), (65_536, 65_536)] {
+        let payload = vec![0x5Au8; size];
+        let mut mock = MockPgObject::new(Some(&payload));
+        let out = read_object_bounded_with(
+            MAX_READ,
+            0,
+            limit,
+            false,
+            |s, l, rej, start_i64, max_i64| mock.query(s, l, rej, start_i64, max_i64),
+        )
+        .expect("bounded read within limit should succeed");
+        assert_eq!(out, payload);
+        assert_eq!(
+            mock.queries, 1,
+            "size={size} must execute in 1 SQL query, not chunked read_at loops"
+        );
+        assert_eq!(mock.transferred_bytes, size);
+
+        // One byte over limit fails closed in 1 query with 0 payload bytes transferred.
+        let oversized = vec![0x5Au8; limit + 1];
+        let mut over_mock = MockPgObject::new(Some(&oversized));
+        let err = read_object_bounded_with(
+            MAX_READ,
+            0,
+            limit,
+            false,
+            |s, l, rej, start_i64, max_i64| over_mock.query(s, l, rej, start_i64, max_i64),
+        )
+        .expect_err("oversized object must fail closed");
+        assert_eq!(err, BoundedReadError::SizeLimitExceeded { bytes_read: 0 });
+        assert_eq!(over_mock.queries, 1);
+        assert_eq!(over_mock.transferred_bytes, 0);
+    }
+}
+
+#[test]
 fn multi_slice_64mib_tail_uses_four_queries_at_16mib_bound() {
     const MAX_READ: usize = 16 * 1024 * 1024;
     const SIXTY_FOUR_MIB: usize = 64 * 1024 * 1024;

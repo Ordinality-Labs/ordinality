@@ -10,9 +10,9 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 use super::frames::{
-    all_zero_from_file, frame_index, frame_size, read_report, save_tail, scan_checked_from,
-    strict_tail_ok, Frame, OpenReport, Opened, OpenedFrames, ReadOnly, Scan, TailRule, PREFIX_LEN,
-    SCAN_READ_BUF_CAPACITY,
+    all_zero_from_file, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
+    scan_checked_from_parallel, scan_checked_from_raw, strict_tail_ok, Frame, Opened, OpenedFrames,
+    ReadOnly, Scan, TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
 };
 
 /// Minimum read size in bytes before fanning out Unix `pread` calls across
@@ -22,16 +22,16 @@ const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
 
 /// Minimum frames in one batch before running CRC32C and `process_body` across
 /// scoped worker threads.
-const PARALLEL_PROCESS_THRESHOLD: usize = 64;
+pub(super) const PARALLEL_PROCESS_THRESHOLD: usize = 64;
 
 #[derive(Clone, Copy)]
-struct RawFrameSpan {
-    offset: u64,
-    len: u32,
-    body_start: usize,
-    body_end: usize,
-    expected_crc: u32,
-    frame_end: u64,
+pub(super) struct RawFrameSpan {
+    pub(super) offset: u64,
+    pub(super) len: u32,
+    pub(super) body_start: usize,
+    pub(super) body_end: usize,
+    pub(super) expected_crc: u32,
+    pub(super) frame_end: u64,
 }
 
 enum BatchOutcome<T> {
@@ -43,7 +43,10 @@ enum BatchOutcome<T> {
 
 enum FoldControl {
     Continue,
-    StopTail,
+    StopTail {
+        known_all_zero: bool,
+        tail_limit: u64,
+    },
 }
 
 #[cfg(unix)]
@@ -131,7 +134,7 @@ fn read_chunk_into(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn refill_chunk_buf(
+pub(super) fn refill_chunk_buf(
     file: &File,
     seq_reader: &mut Option<BufReader<&File>>,
     file_len: u64,
@@ -156,7 +159,9 @@ fn refill_chunk_buf(
         return Ok(());
     }
     let read_offset = pos.saturating_add(u64::try_from(leftover).unwrap_or(u64::MAX));
-    buf.resize(desired_total, 0);
+    if buf.len() < desired_total {
+        buf.resize(desired_total, 0);
+    }
     if let Some(dest) = buf.get_mut(leftover..desired_total) {
         read_chunk_into(file, seq_reader, read_offset, dest, workers)?;
     }
@@ -230,6 +235,7 @@ fn eval_batch_parallel<T: Send + Sync>(
 fn fold_outcome<T>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     buf: &[u8],
     span: RawFrameSpan,
     index: u64,
@@ -252,15 +258,31 @@ fn fold_outcome<T>(
             Ok(FoldControl::Continue)
         }
         BatchOutcome::BadCrc => {
-            if span.frame_end == file_len || all_zero_from_file(file, span.offset)? {
-                Ok(FoldControl::StopTail)
+            if span.frame_end == file_len {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: false,
+                    tail_limit: file_len,
+                })
+            } else if rule.is_preallocated() && all_zero_from_file(file, span.frame_end)? {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: false,
+                    tail_limit: span.frame_end,
+                })
+            } else if all_zero_from_file(file, span.offset)? {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: true,
+                    tail_limit: file_len,
+                })
             } else {
                 Err(KernelError::Corrupt { index })
             }
         }
         BatchOutcome::BadDecode => {
             if all_zero_from_file(file, span.offset)? {
-                Ok(FoldControl::StopTail)
+                Ok(FoldControl::StopTail {
+                    known_all_zero: true,
+                    tail_limit: file_len,
+                })
             } else {
                 Err(KernelError::Corrupt { index })
             }
@@ -316,6 +338,8 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
     let mut buf_len: usize = 0;
     let mut scan_pos: u64 = 0;
     let mut good_end: u64 = 0;
+    let mut tail_known_all_zero = false;
+    let mut tail_limit = file_len;
     let mut raw_batch: Vec<RawFrameSpan> = Vec::with_capacity(max_entries.min(1024));
 
     'outer: loop {
@@ -326,6 +350,9 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
         while raw_batch.len() < max_entries {
             let remaining_file = file_len.saturating_sub(scan_pos);
             if remaining_file < PREFIX_LEN {
+                if remaining_file == 0 && raw_batch.is_empty() {
+                    tail_known_all_zero = true;
+                }
                 break;
             }
             if buf_len.saturating_sub(buf_cursor) < 4 {
@@ -352,6 +379,9 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                 .and_then(|s| <[u8; 4]>::try_from(s).ok())
                 .ok_or(KernelError::Corrupt { index: cur_index })?;
             let len = u32::from_be_bytes(prefix_bytes);
+            if len == 0 && !raw_batch.is_empty() {
+                break;
+            }
             let size = frame_size(len);
             if size > remaining_file {
                 break;
@@ -405,7 +435,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             buf_cursor = crc_end;
             scan_pos = frame_end;
 
-            if batch_bytes >= max_bytes {
+            if len == 0 || batch_bytes >= max_bytes {
                 break;
             }
         }
@@ -424,20 +454,23 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             for (i, &span) in raw_batch.iter().enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = eval_frame(&buf, span, index, &process_body);
-                if matches!(
-                    fold_outcome(
-                        &file,
-                        file_len,
-                        &buf,
-                        span,
-                        index,
-                        outcome,
-                        &mut frames,
-                        &mut good_end,
-                        &mut fold_frame,
-                    )?,
-                    FoldControl::StopTail
-                ) {
+                if let FoldControl::StopTail {
+                    known_all_zero,
+                    tail_limit: limit,
+                } = fold_outcome(
+                    &file,
+                    file_len,
+                    rule,
+                    &buf,
+                    span,
+                    index,
+                    outcome,
+                    &mut frames,
+                    &mut good_end,
+                    &mut fold_frame,
+                )? {
+                    tail_known_all_zero = known_all_zero;
+                    tail_limit = limit;
                     break 'outer;
                 }
             }
@@ -447,20 +480,23 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             for (i, (&span, slot)) in raw_batch.iter().zip(slots).enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = slot.into_inner().ok_or(KernelError::Corrupt { index })?;
-                if matches!(
-                    fold_outcome(
-                        &file,
-                        file_len,
-                        &buf,
-                        span,
-                        index,
-                        outcome,
-                        &mut frames,
-                        &mut good_end,
-                        &mut fold_frame,
-                    )?,
-                    FoldControl::StopTail
-                ) {
+                if let FoldControl::StopTail {
+                    known_all_zero,
+                    tail_limit: limit,
+                } = fold_outcome(
+                    &file,
+                    file_len,
+                    rule,
+                    &buf,
+                    span,
+                    index,
+                    outcome,
+                    &mut frames,
+                    &mut good_end,
+                    &mut fold_frame,
+                )? {
+                    tail_known_all_zero = known_all_zero;
+                    tail_limit = limit;
                     break 'outer;
                 }
             }
@@ -487,25 +523,22 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
         });
     }
 
-    let discarded_tail_bytes = file_len.saturating_sub(good_end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, good_end, discarded_tail_bytes)?;
-        file.set_len(good_end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        good_end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
 
     Ok(OpenedFrames {
         file,
         frames,
         end: good_end,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: good_end,
-            sidecar,
-        },
+        allocated_len,
+        report,
     })
 }
 
@@ -517,37 +550,72 @@ pub(crate) fn open_verified<T>(
     verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Opened<T>, KernelError> {
+    open_verified_raw(path, rule, verify_file, |_raw, body| decode(body))
+}
+
+/// Like [`open_verified`], exposing each frame's raw on-disk bytes alongside
+/// its body slice to `decode`.
+pub(crate) fn open_verified_raw<T>(
+    path: &Path,
+    rule: TailRule,
+    verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+    mut decode: impl FnMut(&[u8], &[u8]) -> Option<T>,
+) -> Result<Opened<T>, KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(path, true)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
+    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    finish_open(file, path, rule, file_len, scanned)
+}
+
+/// Opens the frame file at `path` and scans every frame from byte 0 using
+/// zero-copy chunked reads and parallel CRC32C + `decode` verification when
+/// the batch exceeds the parallel threshold.
+pub(crate) fn open_parallel<T: Send>(
+    path: &Path,
+    rule: TailRule,
+    decode: impl Fn(&[u8]) -> Option<T> + Sync,
+) -> Result<Opened<T>, KernelError> {
+    let (file, metadata) = regular_file::open_with_metadata(path, true)?;
+    let file_len = metadata.len();
+    let scanned = scan_checked_from_parallel(&file, file_len, rule, 0, Vec::new(), &decode)?;
+    finish_open(file, path, rule, file_len, scanned)
+}
+
+fn finish_open<T>(
+    file: File,
+    path: &Path,
+    rule: TailRule,
+    file_len: u64,
+    scanned: Scan<T>,
+) -> Result<Opened<T>, KernelError> {
     let Scan {
         frames,
         end,
         bodies,
         corruption,
-    } = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+        tail_known_all_zero,
+        tail_limit,
+    } = scanned;
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
     Ok(Opened {
         file,
         frames,
         end,
+        allocated_len,
         bodies,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
+        report,
     })
 }
 
@@ -602,6 +670,8 @@ pub(crate) fn open_from<T>(
         end,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     } = scan_checked_from(
         &file,
         file_len,
@@ -613,25 +683,22 @@ pub(crate) fn open_from<T>(
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
     Ok(Some(Opened {
         file,
         frames,
         end,
+        allocated_len,
         bodies,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
+        report,
     }))
 }
 
@@ -645,13 +712,15 @@ pub(crate) fn refresh_from<T>(
     start_offset: u64,
     prefix_frames: Vec<Frame>,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
-) -> Result<(Vec<Frame>, u64, OpenReport), KernelError> {
+) -> Result<(Vec<Frame>, u64, super::frames::OpenReport), KernelError> {
     let file_len = file.metadata()?.len();
     let Scan {
         frames,
         end,
         bodies: _,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     } = scan_checked_from(
         file,
         file_len,
@@ -663,24 +732,16 @@ pub(crate) fn refresh_from<T>(
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
-    Ok((
-        frames,
+    let (report, _allocated_len) = recover_tail(
+        file,
+        path,
+        rule,
         end,
-        OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
-    ))
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
+    Ok((frames, end, report))
 }
 
 /// Opens the existing frame file at `path` for reading only, calls

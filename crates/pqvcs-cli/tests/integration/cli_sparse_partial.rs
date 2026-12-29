@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use pqvcs_cli_test_support::git::{
-    disable_git_maintenance_at, git_executable, ok_ord_in_process, ord_command, run_ord_in_process,
+    disable_git_maintenance_at, git_executable, ok_ord_in_process, run_ord_in_process,
 };
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
@@ -254,7 +254,7 @@ fn clone_rejects_invalid_filter_spec() {
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let unused_remote = scratch.join("unused.git");
     let dest = scratch.join("bad-cloned");
-    let out = ord_command(
+    let out = run_ord_in_process(
         &ord,
         &[
             "clone",
@@ -262,9 +262,7 @@ fn clone_rejects_invalid_filter_spec() {
             unused_remote.to_str().unwrap(),
             dest.to_str().unwrap(),
         ],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(!out.status.success(), "invalid filter spec must fail");
     let err = stderr(&out);
     assert!(

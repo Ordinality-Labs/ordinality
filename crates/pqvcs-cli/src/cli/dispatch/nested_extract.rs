@@ -9,7 +9,8 @@ use crate::commands::bisect::{
     BisectStatusArgs,
 };
 use crate::commands::branch::{
-    BranchArgs, BranchCommand, BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs,
+    BranchArgs, BranchCommand, BranchCreateArgs, BranchDeleteArgs, BranchListArgs,
+    BranchRenameArgs, BranchSetArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::commands::bundle::{
     BundleCommand, BundleCreateArgs, BundleImportArgs, BundleVerifyArgs,
@@ -23,7 +24,7 @@ use crate::commands::file::{
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
-    SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
+    RemoteArgs, SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -67,7 +68,7 @@ use pqvcs_cli_mutate::commands::stash::{
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCommentsArgs,
     PrCreateArgs, PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs,
-    PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrReplyArgs, PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 impl NestedChild {
@@ -166,6 +167,9 @@ impl NestedChild {
             }
             Self::GitPull => Command::Git(GitCommand::Pull(PullArgs::from_arg_matches(matches)?)),
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitRemote => {
+                Command::Git(GitCommand::Remote(RemoteArgs::from_arg_matches(matches)?))
+            }
             Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
             Self::GitSubmodule => Command::Git(GitCommand::Submodule(
                 SubmoduleArgs::from_arg_matches(matches)?,
@@ -208,6 +212,10 @@ impl NestedChild {
             Self::PrReview => {
                 Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))
             }
+            Self::PrReply => Command::Pr(PrCommand::Reply(PrReplyArgs::from_arg_matches(matches)?)),
+            Self::PrResolveThread => Command::Pr(PrCommand::ResolveThread(
+                PrResolveThreadArgs::from_arg_matches(matches)?,
+            )),
             Self::PrMerge => Command::Pr(PrCommand::Merge(PrMergeArgs::from_arg_matches(matches)?)),
             Self::FileAnnotate => Command::File(FileCommand::Annotate(
                 FileAnnotateArgs::from_arg_matches(matches)?,
@@ -381,6 +389,21 @@ impl NestedChild {
             }),
             Self::BranchSet => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::Set(BranchSetArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchRename => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Rename(BranchRenameArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchTrack => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Track(BranchTrackArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchUntrack => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Untrack(BranchUntrackArgs::from_arg_matches(
                     matches,
                 )?)),
             }),

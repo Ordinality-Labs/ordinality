@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ordinality.local/docs/m9/schemas/resolve-v1.schema.json",
   "title": "Ordinality resolve output (v1)",
-  "description": "Output of `ord resolve --json` for `--list`, `--show`, `--extract`, `--take`, and `--mark-resolved` in the `ordinality.cli.v1` envelope.",
+  "description": "Output of `ord resolve --json` for `--list`, `--show`, `--extract`, `--take`, `--mark-resolved`, `--cache-list`, and `--cache-clear` in the `ordinality.cli.v1` envelope.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "command", "ok", "data"],
@@ -16,7 +16,9 @@
         { "$ref": "#/$defs/show_data" },
         { "$ref": "#/$defs/extract_data" },
         { "$ref": "#/$defs/mutate_data" },
-        { "$ref": "#/$defs/mutate_dry_run_data" }
+        { "$ref": "#/$defs/mutate_dry_run_data" },
+        { "$ref": "#/$defs/cache_list_data" },
+        { "$ref": "#/$defs/cache_clear_data" }
       ]
     }
   },
@@ -285,6 +287,45 @@
           "items": { "$ref": "#/$defs/wc_change_item" }
         },
         "working_copy_summary": { "$ref": "#/$defs/wc_summary" }
+      }
+    },
+    "cache_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "created_at", "kind", "target", "path"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[0-9a-f]{96}$" },
+        "created_at": { "type": "integer", "minimum": 0 },
+        "kind": {
+          "type": "string",
+          "enum": ["absent", "file", "executable", "symlink", "directory", "submodule"]
+        },
+        "target": { "type": ["string", "null"] },
+        "path": { "type": ["string", "null"] }
+      }
+    },
+    "cache_list_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "count", "entries"],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "cache_list" },
+        "count": { "type": "integer", "minimum": 0 },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/cache_entry" }
+        }
+      }
+    },
+    "cache_clear_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "mode", "removed"],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "const": "cache_clear" },
+        "removed": { "type": "integer", "minimum": 0 }
       }
     }
   }

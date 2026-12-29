@@ -1,4 +1,5 @@
 use super::*;
+use crate::term::strip_ansi;
 
 fn oid(n: u32) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &n.to_le_bytes())
@@ -432,24 +433,6 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
         "benchmark H={H} branched: baseline=({branched_baseline_gets} gets, {branched_baseline_time:?}), \
          single-pass=({branched_cached_gets} gets, {branched_cached_time:?})"
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ch == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[test]

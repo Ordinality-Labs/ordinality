@@ -157,83 +157,15 @@ pub(crate) fn detect_installed_preset() -> Option<&'static str> {
         .find(|&preset| crate::executable::find_on_path(OsStr::new(preset)).is_some())
 }
 
-/// Splits a command template into tokens without invoking a shell.
-/// Supports single quotes, double quotes, and backslash escapes before quotes,
-/// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
+/// Splits a command template into tokens without invoking a shell, delegating
+/// to the platform-aware shared tokenizer in `pqvcs-cli-core`.
 pub(crate) fn tokenize_template(input: &str, env_var: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
+    pqvcs_cli_core::command_tokens::tokenize_command(input).map_err(|err| match err {
+        pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedSingleQuote
+        | pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedDoubleQuote => {
+            CliError::Resolve(format!("unterminated quote in ${env_var}"))
         }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(CliError::Resolve(format!(
-            "unterminated quote in ${env_var}"
-        )));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    Ok(tokens)
+    })
 }
 
 /// Replaces all matching placeholders in `token` using `replacements`.
