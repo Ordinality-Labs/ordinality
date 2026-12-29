@@ -416,10 +416,10 @@ class CheckShCiStaticBehaviorTest(
                 text=True,
             )
 
-        for label, extra_args, expect_fault, expect_no_default in (
-            ("omitted_runs_both", [], True, True),
-            ("both_false_skips_both", ["-ScopeFault", "false", "-ScopeNoDefault", "false"], False, False),
-            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", ""], True, True),
+        for label, extra_args, expect_fault, expect_no_default, expect_sign_https in (
+            ("omitted_runs_all", [], True, True, True),
+            ("all_false_skips_all", ["-ScopeFault", "false", "-ScopeNoDefault", "false", "-ScopeSignHttps", "false", "-ScopeClippyPackages", "pqvcs-cli,pqvcs-cli-test-support"], False, False, False),
+            ("invalid_and_empty_fail_closed", ["-ScopeFault", "bogus", "-ScopeNoDefault", "", "-ScopeSignHttps", "bogus", "-ScopeClippyPackages", "bad,pkg,"], True, True, True),
         ):
             with self.subTest(case=label):
                 proc = run_ps1(extra_args)
@@ -434,6 +434,10 @@ class CheckShCiStaticBehaviorTest(
                     self.assertIn("==> cargo clippy (no default features)\n", proc.stdout)
                 else:
                     self.assertIn("==> cargo clippy (no default features) (skipped; outside no_default closure)", proc.stdout)
+                if expect_sign_https:
+                    self.assertIn("==> cargo clippy (pqvcs-sign https-transport)\n", proc.stdout)
+                else:
+                    self.assertIn("==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)", proc.stdout)
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
     def test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only(self) -> None:

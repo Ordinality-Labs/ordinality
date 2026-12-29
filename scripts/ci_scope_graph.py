@@ -66,81 +66,35 @@ _is_compile_embedded_fixture = _fixture_patterns._is_compile_embedded_fixture
 _match_fixture_crates = _fixture_patterns._match_fixture_crates
 _match_single_crate_fixture = _fixture_patterns._match_single_crate_fixture
 
-FAULT_ROOTS = frozenset(
-    {
-        "pqvcs-cli",
-        "pqvcs-cli-wc",
-        "pqvcs-cli-git",
-        "pqvcs-cli-engine",
-        "pqvcs-cli-proof",
-        "pqvcs-cli-rehearse",
-        "pqvcs-cli-agent",
-        "pqvcs-cli-inspect",
-        "pqvcs-cli-mutate",
-    }
-)
-NO_DEFAULT_ROOTS = frozenset(
-    {
-        "pqvcs-kernel",
-        "pqvcs-sign",
-        "pqvcs-cli-core",
-        "pqvcs-cli-bridge-api",
-        "pqvcs-cli-runtime",
-        "pqvcs-cli-hosted",
-        "pqvcs-cli-wc",
-        "pqvcs-cli-git",
-        "pqvcs-cli-engine",
-        "pqvcs-cli-proof",
-        "pqvcs-cli-rehearse",
-        "pqvcs-cli-agent",
-        "pqvcs-cli-inspect",
-        "pqvcs-cli-mutate",
-        "pqvcs-cli",
-        "pqvcs-keystore",
-    }
-)
+FAULT_ROOTS = frozenset({
+    "pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-engine",
+    "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent",
+    "pqvcs-cli-inspect", "pqvcs-cli-mutate",
+})
+NO_DEFAULT_ROOTS = frozenset({
+    "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-bridge-api",
+    "pqvcs-cli-runtime", "pqvcs-cli-hosted", "pqvcs-cli-wc", "pqvcs-cli-git",
+    "pqvcs-cli-engine", "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent",
+    "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
+})
 # Crates that actually gate on `mldsa-context` and are linted by Pass 3 Clippy.
-NO_DEFAULT_CLIPPY_ROOTS = frozenset(
-    {
-        "pqvcs-kernel",
-        "pqvcs-sign",
-        "pqvcs-keystore",
-    }
-)
-E5_STATIC_ROOTS = frozenset(
-    {
-        "pqvcs-e5-test-adapter",
-        "pqvcs-server-admission",
-        "pqvcs-server-concealment",
-        "pqvcs-server-foundation",
-        "pqvcs-server-governance",
-        "pqvcs-server-hosted",
-        "pqvcs-server-hosted-lifecycle",
-        "pqvcs-server-hosted-ops",
-        "pqvcs-server-hosted-runtime",
-        "pqvcs-server-identity",
-        "pqvcs-server-ops",
-        "pqvcs-server-ops-core",
-        "pqvcs-server-ops-workflows",
-        "pqvcs-server-proofs",
-        "pqvcs-server-proofs-aux",
-        "pqvcs-server-proofs-change",
-        "pqvcs-server-proofs-core",
-        "pqvcs-server-proofs-custody",
-        "pqvcs-server-proofs-witness",
-        "pqvcs-server-qualification",
-    }
-)
+NO_DEFAULT_CLIPPY_ROOTS = frozenset({"pqvcs-kernel", "pqvcs-sign", "pqvcs-keystore"})
+SIGN_HTTPS_CLIPPY_ROOTS = frozenset({"pqvcs-sign"})
+FIREWALL_PROVENANCE_CLIPPY_ROOTS = frozenset({"pqvcs-build-firewall"})
+E5_STATIC_ROOTS = frozenset({
+    "pqvcs-e5-test-adapter", "pqvcs-server-admission", "pqvcs-server-concealment",
+    "pqvcs-server-foundation", "pqvcs-server-governance", "pqvcs-server-hosted",
+    "pqvcs-server-hosted-lifecycle", "pqvcs-server-hosted-ops", "pqvcs-server-hosted-runtime",
+    "pqvcs-server-identity", "pqvcs-server-ops", "pqvcs-server-ops-core",
+    "pqvcs-server-ops-workflows", "pqvcs-server-proofs", "pqvcs-server-proofs-aux",
+    "pqvcs-server-proofs-change", "pqvcs-server-proofs-core", "pqvcs-server-proofs-custody",
+    "pqvcs-server-proofs-witness", "pqvcs-server-qualification",
+})
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
 ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
 VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
-APPLIANCE_CONTAINER_ROOTS = frozenset(
-    {
-        "pqvcs-m8-production-service",
-        "pqvcs-hosted-service",
-    }
-)
+APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
 VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
 NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
@@ -472,12 +426,9 @@ def _extract_workspace_deps(
     return resolved
 
 
-def load_workspace_closures(
-    repo_root: Path,
-    *,
-    roots: Iterable[str] | None = None,
-    include_root_dev: bool = True,
-) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
+def _load_workspace_graph_data(
+    repo_root: Path, *, roots: Iterable[str] | None = None, include_root_dev: bool = True
+) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]], dict[str, frozenset[str]]]:
     root_manifest = _load_toml(repo_root / "Cargo.toml")
     workspace = root_manifest.get("workspace")
     if not isinstance(workspace, dict):
@@ -525,6 +476,7 @@ def load_workspace_closures(
             | ORD_TUI_ROOTS
             | VSCODE_EXTENSION_ROOTS
             | APPLIANCE_CONTAINER_ROOTS
+            | SIGN_HTTPS_CLIPPY_ROOTS
         )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
@@ -574,30 +526,37 @@ def load_workspace_closures(
                     stack.append(dep)
         return closure_roots, frozenset(seen - closure_roots)
 
+    rev_sets: dict[str, set[str]] = {pkg: set() for pkg in manifests}
+    for pkg, deps in direct_deps_with_dev.items():
+        for dep in deps:
+            rev_sets.setdefault(dep, set()).add(pkg)
+    reverse_deps_with_dev = {pkg: frozenset(rdeps) for pkg, rdeps in rev_sets.items()}
+
     if custom_roots is not None:
-        return member_dir_to_pkg, {
-            "custom": compute_closure(custom_roots, with_root_dev=include_root_dev),
-        }
+        return member_dir_to_pkg, {"custom": compute_closure(custom_roots, with_root_dev=include_root_dev)}, reverse_deps_with_dev
 
     doctest_roots = frozenset(doctest_crates)
     closures = {
         "fault": compute_closure(FAULT_ROOTS),
         "no_default": compute_closure(NO_DEFAULT_ROOTS),
         "no_default_clippy": compute_closure(NO_DEFAULT_CLIPPY_ROOTS),
+        "sign_https_clippy": compute_closure(SIGN_HTTPS_CLIPPY_ROOTS),
+        "firewall_provenance_clippy": compute_closure(FIREWALL_PROVENANCE_CLIPPY_ROOTS & set(pkg_to_member_dir)),
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
-        "verify_proof_action": compute_closure(
-            VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
-        ),
+        "verify_proof_action": compute_closure(VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False),
         "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
-        "vscode_extension": compute_closure(
-            VSCODE_EXTENSION_ROOTS, with_root_dev=False
-        ),
-        "appliance_container": compute_closure(
-            APPLIANCE_CONTAINER_ROOTS, with_root_dev=False
-        ),
+        "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
+        "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
     }
+    return member_dir_to_pkg, closures, reverse_deps_with_dev
+
+
+def load_workspace_closures(
+    repo_root: Path, *, roots: Iterable[str] | None = None, include_root_dev: bool = True
+) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
+    member_dir_to_pkg, closures, _ = _load_workspace_graph_data(repo_root, roots=roots, include_root_dev=include_root_dev)
     return member_dir_to_pkg, closures
 
 
@@ -607,8 +566,8 @@ def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
         cached = load_workspace_graph_from_cache(repo_root, Path(cache_env))
         if cached is not None:
             return cached
-    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
-    return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
+    member_dir_to_pkg, closures, reverse_deps_with_dev = _load_workspace_graph_data(repo_root)
+    return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures, reverse_deps_with_dev=reverse_deps_with_dev)
 
 
 def _classify_lanes_for_graph(
@@ -803,6 +762,74 @@ def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
     return digest.hexdigest()
 
 
+class StaticClippyPlan(NamedTuple):
+    fail_closed: bool
+    packages: tuple[str, ...]
+    no_default_clippy: bool
+    sign_https_clippy: bool
+    firewall_provenance_clippy: bool
+
+
+def compute_static_clippy_plan_for_graph(
+    graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False
+) -> StaticClippyPlan:
+    cleaned = _normalize_unique_paths(paths)
+    if not cleaned:
+        return StaticClippyPlan(True, (), True, True, True)
+    seed_crates: set[str] = set()
+    compile_paths: list[str] = []
+    for path in cleaned:
+        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
+            continue
+        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS):
+            return StaticClippyPlan(True, (), True, True, True)
+        if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
+            continue
+        fixture_crates = _match_fixture_crates(path)
+        if fixture_crates:
+            is_embedded = _is_compile_embedded_fixture(path)
+            for fc in fixture_crates:
+                pkg = graph.member_dir_to_pkg.get(f"crates/{fc}")
+                if pkg is None:
+                    return StaticClippyPlan(True, (), True, True, True)
+                if is_embedded:
+                    seed_crates.add(pkg)
+            if is_embedded:
+                compile_paths.append(path)
+            continue
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS) or _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
+            continue
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "crates":
+            pkg = graph.member_dir_to_pkg.get(f"crates/{parts[1]}")
+            if pkg is None:
+                return StaticClippyPlan(True, (), True, True, True)
+            seed_crates.add(pkg)
+            compile_paths.append(path)
+            continue
+        return StaticClippyPlan(True, (), True, True, True)
+    if not seed_crates:
+        return StaticClippyPlan(True, (), True, True, True)
+    closure: set[str] = set(seed_crates)
+    stack = list(seed_crates)
+    while stack:
+        cur = stack.pop()
+        for rdep in graph.reverse_deps_with_dev.get(cur, ()):
+            if rdep not in closure:
+                closure.add(rdep)
+                stack.append(rdep)
+    flags = _classify_lanes_for_graph(
+        graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped
+    )
+    return StaticClippyPlan(False, tuple(sorted(closure)), flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
+
+
+def compute_static_clippy_plan(
+    repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
+) -> StaticClippyPlan:
+    return compute_static_clippy_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped)
+
+
 class WorkerPlan(NamedTuple):
     fail_closed: bool
     crates: tuple[str, ...]
@@ -928,6 +955,12 @@ def main(argv: list[str] | None = None) -> int:
     for key in ("ord_tui", "vscode_extension"):
         print(f"{key}={'true' if visual_tool_lanes[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
+    static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
+    static_pkgs = "workspace" if (static_clippy.fail_closed or not static_clippy.packages) else ",".join(static_clippy.packages)
+    print(f"static_clippy_packages={static_pkgs}")
+    print(f"no_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}")
+    print(f"sign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}")
+    print(f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")

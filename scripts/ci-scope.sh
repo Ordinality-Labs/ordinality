@@ -841,8 +841,12 @@ if [[ "$mode" == "check" ]]; then
         fi
     fi
 
+    static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
+        if [[ "$linux_rust_static" != "true" ]]; then
+            no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false
+        fi
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
@@ -853,64 +857,56 @@ if [[ "$mode" == "check" ]]; then
                 [[ "$check_workflow_scoped" == true ]] && graph_args+=(--check-workflow-scoped)
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" "${graph_args[@]}" 2>/dev/null)"; then
                     parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
-                    parsed_sign_action=""; parsed_verify_proof_action=""
-                    parsed_ord_tui=""; parsed_vscode_extension=""
-                    parsed_appliance_container=""
+                    parsed_sign_action=""; parsed_verify_proof_action=""; parsed_ord_tui=""; parsed_vscode_extension=""; parsed_appliance_container=""
+                    parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
-                            fault) parsed_fault="$v" ;;
-                            no_default) parsed_no_default="$v" ;;
-                            e5) parsed_e5="$v" ;;
-                            doctest) parsed_doctest="$v" ;;
-                            sign_action) parsed_sign_action="$v" ;;
-                            verify_proof_action) parsed_verify_proof_action="$v" ;;
-                            ord_tui) parsed_ord_tui="$v" ;;
-                            vscode_extension) parsed_vscode_extension="$v" ;;
-                            appliance_container) parsed_appliance_container="$v" ;;
+                            fault) parsed_fault="$v" ;; no_default) parsed_no_default="$v" ;; e5) parsed_e5="$v" ;; doctest) parsed_doctest="$v" ;;
+                            sign_action) parsed_sign_action="$v" ;; verify_proof_action) parsed_verify_proof_action="$v" ;;
+                            ord_tui) parsed_ord_tui="$v" ;; vscode_extension) parsed_vscode_extension="$v" ;; appliance_container) parsed_appliance_container="$v" ;;
+                            static_clippy_packages) parsed_static_clippy_packages="$v" ;; no_default_clippy) parsed_no_default_clippy="$v" ;;
+                            sign_https_clippy) parsed_sign_https_clippy="$v" ;; firewall_provenance_clippy) parsed_firewall_provenance_clippy="$v" ;;
                         esac
                     done <<< "$graph_out"
-                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
-                          ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
-                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
-                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
-                          ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
-                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
-                          ( "$parsed_ord_tui" == "true" || "$parsed_ord_tui" == "false" ) &&
-                          ( "$parsed_vscode_extension" == "true" || "$parsed_vscode_extension" == "false" ) &&
+                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) && ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
+                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) && ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
+                          ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) && ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
+                          ( "$parsed_ord_tui" == "true" || "$parsed_ord_tui" == "false" ) && ( "$parsed_vscode_extension" == "true" || "$parsed_vscode_extension" == "false" ) &&
                           ( "$parsed_appliance_container" == "true" || "$parsed_appliance_container" == "false" ) ]]; then
-                        fault="$parsed_fault"; no_default="$parsed_no_default"
-                        e5="$parsed_e5"; doctest="$parsed_doctest"
-                        [[ "$parsed_sign_action" == "true" ]] && sign_action=true
-                        [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
-                        [[ "$parsed_ord_tui" == "true" ]] && ord_tui=true
-                        [[ "$parsed_vscode_extension" == "true" ]] && vscode_extension=true
+                        fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
+                        [[ "$parsed_sign_action" == "true" ]] && sign_action=true; [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
+                        [[ "$parsed_ord_tui" == "true" ]] && ord_tui=true; [[ "$parsed_vscode_extension" == "true" ]] && vscode_extension=true
                         [[ "$parsed_appliance_container" == "true" ]] && appliance_container=true
+                        if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) &&
+                              ( "$parsed_no_default_clippy" == "true" || "$parsed_no_default_clippy" == "false" ) &&
+                              ( "$parsed_sign_https_clippy" == "true" || "$parsed_sign_https_clippy" == "false" ) &&
+                              ( "$parsed_firewall_provenance_clippy" == "true" || "$parsed_firewall_provenance_clippy" == "false" ) ]]; then
+                            static_clippy_packages="$parsed_static_clippy_packages"
+                            no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
+                        fi
                         graph_scoped=true
                     fi
                 fi
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true
-            ord_tui=true; vscode_extension=true; appliance_container=true
+            sign_action=true; verify_proof_action=true; action_cold=true; ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
-    [[ "$force_e5" == true ]] && e5=true
-    [[ "$force_doctest" == true ]] && doctest=true
+    [[ "$force_e5" == true ]] && e5=true; [[ "$force_doctest" == true ]] && doctest=true
+    [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true ]] && no_default_clippy=true
+    if [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]]; then
+        static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
+    fi
 
-    linux_fault=false; linux_no_default=false
-    windows_fault=false; windows_no_default=false
-    macos_fault=false; macos_no_default=false
+    linux_fault=false; linux_no_default=false; windows_fault=false; windows_no_default=false; macos_fault=false; macos_no_default=false
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    [[ "$force_linux_fault" == true ]] && linux_fault=true
-    [[ "$force_linux_no_default" == true ]] && linux_no_default=true
-    [[ "$force_windows_fault" == true ]] && windows_fault=true
-    [[ "$force_windows_no_default" == true ]] && windows_no_default=true
-    [[ "$force_macos_fault" == true ]] && macos_fault=true
-    [[ "$force_macos_no_default" == true ]] && macos_no_default=true
+    [[ "$force_linux_fault" == true ]] && linux_fault=true; [[ "$force_linux_no_default" == true ]] && linux_no_default=true
+    [[ "$force_windows_fault" == true ]] && windows_fault=true; [[ "$force_windows_no_default" == true ]] && windows_no_default=true
+    [[ "$force_macos_fault" == true ]] && macos_fault=true; [[ "$force_macos_no_default" == true ]] && macos_no_default=true
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
@@ -943,7 +939,7 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
@@ -989,6 +985,10 @@ macos_fault=$macos_fault
 macos_no_default=$macos_no_default
 e5=$e5
 doctest=$doctest
+static_clippy_packages=$static_clippy_packages
+no_default_clippy=$no_default_clippy
+sign_https_clippy=$sign_https_clippy
+firewall_provenance_clippy=$firewall_provenance_clippy
 linux_secondary_lanes=$linux_secondary_lanes
 macos_secondary_lanes=$macos_secondary_lanes
 windows_secondary_lanes=$windows_secondary_lanes

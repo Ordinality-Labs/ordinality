@@ -198,14 +198,23 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     expected_if,
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
+        for key in ("static_clippy_packages", "no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"):
+            self.assertIn(f"{key}: ${{{{ steps.scope.outputs.{key} }}}}", scope_block)
         linux_static_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", linux_static_body)
         self.assertIn(
             "SCOPE_LINUX_RUST: ${{ (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && 'true' || 'false' }}",
             linux_static_body,
         )
+        for env_line in (
+            "SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}",
+            "SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}",
+            "SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}",
+            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
+        ):
+            self.assertIn(env_line, linux_static_body)
         self.assertIn(
-            'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"',
+            'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}"',
             linux_static_body,
         )
         rust_guarded_steps = (
@@ -252,7 +261,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
-        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        self.assertIn("SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}", windows_static_body)
+        self.assertIn("SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}", windows_static_body)
+        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
         for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
