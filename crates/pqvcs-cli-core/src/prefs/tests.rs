@@ -691,6 +691,8 @@ fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
         ("ui.pager", Some("auto")),
         ("ui.time", Some("auto")),
         ("diff.context", Some("3")),
+        ("diff.layout", Some("unified")),
+        ("diff.side_by_side_overflow", Some("wrap")),
         ("diff.syntax", Some("auto")),
         ("diff.tool", None),
         ("diff.tool_cmd", None),

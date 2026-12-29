@@ -274,14 +274,50 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             [],
         )
 
-        # Storage property tests in both pqvcs-kernel and pqvcs-kernel-store receive priority 80.
+        # Stale pqvcs-kernel::prop_store priority is removed; pqvcs-kernel::prop_history_targets
+        # and pqvcs-kernel-store::prop_store retain priority 80.
         self.assertEqual(
             matching_overrides("pqvcs-kernel", "prop_store::case", "priority"),
+            [],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel", "prop_history_targets::case", "priority"),
             [80],
         )
         self.assertEqual(
             matching_overrides("pqvcs-kernel-store", "prop_store::case", "priority"),
             [80],
+        )
+
+        # Slow non-CLI property suites receive priority >= 80 so they start early.
+        for pkg, test_name in (
+            ("pqvcs-sign", "backend_prop_keystore::case"),
+            ("pqvcs-keystore", "backend_prop_keystore::case"),
+            ("pqvcs-kernel", "backend_prop_no_panic::case"),
+            ("pqvcs-kernel", "backend_prop_onramp_verify::case"),
+            ("pqvcs-kernel", "prop_chunking::case"),
+            ("pqvcs-kernel", "backend_prop_signing::case"),
+        ):
+            priorities = matching_overrides(pkg, test_name, "priority")
+            self.assertTrue(
+                priorities and all(isinstance(p, int) and p >= 80 for p in priorities),
+                f"expected priority >= 80 override for {pkg}::{test_name}, got {priorities}",
+            )
+
+        # The 60s slow-timeout override in [profile.ci] covers both pqvcs-cli prop_ tests
+        # and pqvcs-kernel-store::prop_store tests.
+        ci_slow_timeouts = [
+            ov for ov in parsed["profile"]["ci"]["overrides"] if "slow-timeout" in ov
+        ]
+        self.assertTrue(
+            any(
+                "package(=pqvcs-cli)" in ov["filter"]
+                and "package(=pqvcs-kernel-store)" in ov["filter"]
+                and "prop_store::" in ov["filter"]
+                and ov["slow-timeout"]["period"] == "60s"
+                for ov in ci_slow_timeouts
+            ),
+            f"expected 60s slow-timeout override covering pqvcs-cli and pqvcs-kernel-store::prop_store, got {ci_slow_timeouts}",
         )
 
         # Heavy non-property PR-core suites receive positive priority so they start first.
@@ -302,9 +338,13 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "cli_tag::case"),
             ("pqvcs-cli", "cli_git_stale_gating::case"),
             ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
+            ("pqvcs-cli", "m8_protected::case"),
             ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
             ("pqvcs-cli-git", "git_objects_pack::case"),
             ("pqvcs-hosted-service", "m7_protected_journey::case"),
+            ("pqvcs-kernel", "log_file_backend_tests::case"),
+            ("pqvcs-cli-proof", "commands::proof_protect::case"),
+            ("pqvcs-cli-proof", "commands::proof_verify::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
             self.assertTrue(
