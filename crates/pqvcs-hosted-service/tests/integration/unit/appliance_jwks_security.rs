@@ -280,7 +280,9 @@ fn remote_admin_oidc_rejects_ca_cert_file_and_loopback_ssrf_targets() {
     assert_eq!(status3, 400, "loopback jwks_uri must return 400: {body3}");
 
     // 4. POST /v1/oidc/exchange must not trigger any outbound request to the canary listener.
-    let ex_body = json!({"id_token": "eyJhbGciOiJFUzI1NiJ9.e30.AA"}).to_string();
+    let probe_key = generate_es256_signing_key().expect("probe key");
+    let (probe_jwt, _probe_jwk) = sign_es256_jwt(&probe_key, "probe-kid", &json!({})).expect("jwt");
+    let ex_body = json!({"id_token": probe_jwt}).to_string();
     let ex_req = format!(
         "POST /v1/oidc/exchange HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         ex_body.len(),
@@ -319,7 +321,7 @@ fn remote_admin_oidc_rejects_ca_cert_file_and_loopback_ssrf_targets() {
         )),
         Some(out.ca_cert_der.to_string_lossy().into_owned()),
     );
-    assert!(verify_oidc_jwt("eyJhbGciOiJFUzI1NiJ9.e30.AA", &direct_cfg, 2_000_000_000).is_err());
+    assert!(verify_oidc_jwt(&probe_jwt, &direct_cfg, 2_000_000_000).is_err());
     assert_eq!(canary.hit_count(), 0);
 
     server.shutdown();
