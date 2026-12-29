@@ -639,6 +639,8 @@ def build_snapshot(
 
 
 _SUPPORT_MODULE: Any = None
+_WORKSPACE_MAP_MODULE: Any = None
+_CLI_MODULE: Any = None
 
 
 def _import_support() -> Any:
@@ -647,21 +649,20 @@ def _import_support() -> Any:
         return _SUPPORT_MODULE
     if not __package__:
         try:
-            import stitch_snapshot_support
+            import stitch_snapshot_support as mod
+            _SUPPORT_MODULE = mod
+            return mod
         except ModuleNotFoundError:
             pass
-        else:
-            _SUPPORT_MODULE = stitch_snapshot_support
-            return _SUPPORT_MODULE
     try:
-        from scripts.automation import stitch_snapshot_support
+        from scripts.automation import stitch_snapshot_support as mod
     except ModuleNotFoundError:
         try:
-            from automation import stitch_snapshot_support
+            from automation import stitch_snapshot_support as mod
         except ModuleNotFoundError:
-            import stitch_snapshot_support
-    _SUPPORT_MODULE = stitch_snapshot_support
-    return _SUPPORT_MODULE
+            import stitch_snapshot_support as mod
+    _SUPPORT_MODULE = mod
+    return mod
 
 
 def _parse_yaml_scalar(raw: str) -> str:
@@ -686,30 +687,26 @@ def run_offline_check(repo_root: str | os.PathLike[str]) -> list[str]:
     )
 
 
-_WORKSPACE_MAP_MODULE: Any = None
-
-
 def _import_workspace_map() -> Any:
     global _WORKSPACE_MAP_MODULE
     if _WORKSPACE_MAP_MODULE is not None:
         return _WORKSPACE_MAP_MODULE
     if not __package__:
         try:
-            import stitch_workspace_map
+            import stitch_workspace_map as mod
+            _WORKSPACE_MAP_MODULE = mod
+            return mod
         except ModuleNotFoundError:
             pass
-        else:
-            _WORKSPACE_MAP_MODULE = stitch_workspace_map
-            return _WORKSPACE_MAP_MODULE
     try:
-        from scripts.automation import stitch_workspace_map
+        from scripts.automation import stitch_workspace_map as mod
     except ModuleNotFoundError:
         try:
-            from automation import stitch_workspace_map
+            from automation import stitch_workspace_map as mod
         except ModuleNotFoundError:
-            import stitch_workspace_map
-    _WORKSPACE_MAP_MODULE = stitch_workspace_map
-    return _WORKSPACE_MAP_MODULE
+            import stitch_workspace_map as mod
+    _WORKSPACE_MAP_MODULE = mod
+    return mod
 
 
 def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
@@ -719,63 +716,34 @@ def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
     return _import_workspace_map().build_workspace_map(Path(repo_root), parse_crates_fn=parse_workspace_crates)
 
 
-class _ParsedArgs:
-    def __init__(self, **kwargs: Any) -> None:
-        self.__dict__.update(kwargs)
+def _import_cli() -> Any:
+    global _CLI_MODULE
+    if _CLI_MODULE is not None:
+        return _CLI_MODULE
+    if not __package__:
+        try:
+            import stitch_snapshot_cli as mod
+            _CLI_MODULE = mod
+            return mod
+        except ModuleNotFoundError:
+            pass
+    try:
+        from scripts.automation import stitch_snapshot_cli as mod
+    except ModuleNotFoundError:
+        try:
+            from automation import stitch_snapshot_cli as mod
+        except ModuleNotFoundError:
+            import stitch_snapshot_cli as mod
+    _CLI_MODULE = mod
+    return mod
 
 
-def _fast_parse_args(argv: list[str]) -> _ParsedArgs | None:
-    if not argv or any(tok in ("-h", "--help", "--") for tok in argv):
-        return None
-    cmd, rest = argv[0], argv[1:]
-    specs: dict[str, tuple[dict[str, Any], dict[str, tuple[str, Any]], dict[str, str], str | None]] = {
-        "check": ({"command": "check", "repo_root": default_repo_root()}, {"--repo-root": ("repo_root", str)}, {}, None),
-        "workspace-map": ({"command": "workspace-map", "repo_root": default_repo_root(), "compact": False}, {"--repo-root": ("repo_root", str)}, {"--compact": "compact"}, None),
-        "build": (
-            {"command": "build", "repo_root": default_repo_root(), "spannercg_json": None, "ord_bin": None,
-             "allow_dirty": False, "allow_missing_spannercg": False, "compact": False, "recent_commits": None, "output": None},
-            {"--repo-root": ("repo_root", str), "--spannercg-json": ("spannercg_json", str),
-             "--ord-bin": ("ord_bin", str), "--recent-commits": ("recent_commits", int), "--output": ("output", str)},
-            {"--allow-dirty": "allow_dirty", "--allow-missing-spannercg": "allow_missing_spannercg", "--compact": "compact"},
-            None,
-        ),
-        "validate": (
-            {"command": "validate", "snapshot": None, "repo_root": None, "allow_dirty": False, "allow_missing_spannercg": False},
-            {"--repo-root": ("repo_root", str)}, {"--allow-dirty": "allow_dirty", "--allow-missing-spannercg": "allow_missing_spannercg"}, "snapshot",
-        ),
-    }
-    if cmd not in specs:
-        return None
-    ns, val_flags, bool_flags, pos_key = specs[cmd]
-    idx = 0
-    while idx < len(rest):
-        tok = rest[idx]
-        if tok in bool_flags:
-            ns[bool_flags[tok]], idx = True, idx + 1
-        elif ("=" in tok and tok.startswith("--")) or tok in val_flags:
-            if "=" in tok and tok.startswith("--"):
-                flag, raw_val, step = *tok.split("=", 1), 1
-            else:
-                if idx + 1 >= len(rest):
-                    return None
-                flag, raw_val, step = tok, rest[idx + 1], 2
-            if flag not in val_flags:
-                return None
-            dest, conv = val_flags[flag]
-            try:
-                ns[dest] = conv(raw_val)
-            except ValueError:
-                return None
-            idx += step
-        elif not tok.startswith("-") and pos_key is not None and ns[pos_key] is None:
-            ns[pos_key], idx = tok, idx + 1
-        else:
-            return None
-    return None if pos_key is not None and ns[pos_key] is None else _ParsedArgs(**ns)
+def _fast_parse_args(argv: list[str]) -> Any:
+    return _import_cli().fast_parse_args(argv, default_repo_root=default_repo_root)
 
 
 def _parse_args_argparse(argv: list[str] | None) -> Any:
-    return _import_support().parse_args_argparse(argv, default_repo_root=default_repo_root)
+    return _import_cli().parse_args_argparse(argv, default_repo_root=default_repo_root)
 
 
 def _report_errors(errors: list[str], ok_message: str) -> int:
