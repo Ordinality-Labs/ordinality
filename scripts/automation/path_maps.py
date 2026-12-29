@@ -124,6 +124,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/bencher.yml": (
         "test_aws_lc_prefix",
@@ -147,6 +148,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_release_distribution",
         "test_workflow_cache_keys",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/release.yml": (
         "test_check_pe_imports",
@@ -184,6 +186,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".githooks/pre-commit": (
         "test_githooks_guards",
@@ -343,6 +346,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
+    ".cargo/linux-x86_64-linker.sh": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_bencher_paths",
         "test_ci_scope_visual_tools",
@@ -475,7 +479,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
+    (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
+    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),

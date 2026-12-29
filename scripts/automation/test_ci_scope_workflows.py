@@ -212,7 +212,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Setup pinned Rust toolchain",
             "Setup CI tools",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore AWS-LC static prefix",
             "Restore target cache",
             "Restore source mtimes from target cache",
@@ -223,6 +222,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Save target cache",
             "Save cargo-deny advisory-db cache",
         )
+        self.assertNotRegex(workflow_text, r"- name: Configure mold|CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold")
         for step_name in rust_guarded_steps:
             with self.subTest(linux_static_step=step_name):
                 step_match = re.search(
