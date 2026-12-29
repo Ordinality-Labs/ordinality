@@ -6,11 +6,10 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
-use super::jwks_cache::{load_root_store, parse_host_port};
+use super::jwks_cache::{load_cached_tls13_client_config, parse_host_port};
 
 const MAX_COLLECTOR_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_HEADER_LINES: usize = 128;
@@ -120,15 +119,10 @@ impl SiemTransport {
     ) -> Result<Self, String> {
         let (tls_config, server_name) = match &target {
             SinkTarget::Https { host, .. } | SinkTarget::SyslogTls { host, .. } => {
-                let roots = load_root_store(ca_cert_file)?;
-                let cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-                    .with_protocol_versions(&[&rustls::version::TLS13])
-                    .map_err(|err| format!("configure TLS 1.3 for SIEM sink: {err}"))?
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
+                let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
                 let name = ServerName::try_from(host.clone())
                     .map_err(|_| format!("invalid SIEM TLS server name `{host}`"))?;
-                (Some(Arc::new(cfg)), Some(name))
+                (Some(tls_cfg), Some(name))
             }
             SinkTarget::SyslogTcp { .. } => (None, None),
         };
