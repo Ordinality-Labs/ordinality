@@ -411,6 +411,14 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Strictly read-only variant of [`Self::git_wc_rules`].
     fn git_wc_rules_read_only(&self, repo: &Repo) -> Result<GitWcRules, CliError>;
 
+    /// Strictly read-only variant of [`Self::git_wc_rules`] that reuses and
+    /// populates `ctx` without writing `.ord/git/config-cache`.
+    fn git_wc_rules_read_only_with_context(
+        &self,
+        repo: &Repo,
+        ctx: Option<&mut BridgeContext>,
+    ) -> Result<GitWcRules, CliError>;
+
     /// Reads all paths currently tracked in a colocated Git index without
     /// mutating `.ord` or `.git` state.
     fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError>;
@@ -550,8 +558,17 @@ pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitW
 
 /// Strictly read-only variant of [`git_wc_rules`].
 pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
+    git_wc_rules_read_only_with_context(repo, None)
+}
+
+/// Strictly read-only variant of [`git_wc_rules`] that reuses and populates
+/// `ctx` without writing `.ord/git/config-cache`.
+pub fn git_wc_rules_read_only_with_context(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<GitWcRules, CliError> {
     if let Some(p) = provider() {
-        return p.git_wc_rules_read_only(repo);
+        return p.git_wc_rules_read_only_with_context(repo, ctx);
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {

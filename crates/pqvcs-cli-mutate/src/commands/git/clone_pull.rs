@@ -223,6 +223,16 @@ pub(super) fn clone_repo(
     // No `.ord` repository exists yet, so no `.ord` write lock is held during network I/O.
     if ctx.is_json() {
         let _ = git.run_clone(ctx.external_dir(), &git_args)?;
+    } else if ctx.has_output_buffers() {
+        let mut stdout = ctx.stdout_writer();
+        let mut stderr = ctx.stderr_writer();
+        git.run_clone_interactive_to(
+            ctx.external_dir(),
+            &git_args,
+            ctx.stdin_is_interactive(),
+            &mut stdout,
+            &mut stderr,
+        )?;
     } else {
         git.run_clone_interactive(ctx.external_dir(), &git_args, ctx.stdin_is_interactive())?;
     }
@@ -360,7 +370,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if ctx.is_json() {
         let _ = git.run(&fetch_args, b"")?;
     } else {
-        git.run_interactive(&fetch_args, ctx.stdin_is_interactive())?;
+        super::run_git_interactive(ctx, &git, &fetch_args, false)?;
     }
 
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);

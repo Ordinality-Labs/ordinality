@@ -6,7 +6,7 @@ use crate::error::CliError;
 
 /// Returns whether `line` (without trailing newline) has the syntax of a Git
 /// trailer (`Token: value`, where `Token` is ASCII alphanumeric or `-`).
-pub fn is_git_trailer_line(line: &[u8]) -> bool {
+pub(crate) fn is_git_trailer_line(line: &[u8]) -> bool {
     let Some(colon) = line.iter().position(|&b| b == b':') else {
         return false;
     };
