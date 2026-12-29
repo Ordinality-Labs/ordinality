@@ -10,11 +10,12 @@ use pqvcs_server_proofs_change::change_proof::sha384;
 use serde_json::{json, Value};
 
 use super::iam::{
-    configure_oidc_with_actor, export_audit_jsonl, load_iam_state, load_service_config_json,
-    primary_scope_digest, register_repository_with_actor, revoke_user_credential_with_actor,
-    shared_audit_exporter, RegisterRepoOptions,
+    configure_oidc_with_actor, configure_saml_with_actor, export_audit_jsonl, load_iam_state,
+    load_service_config_json, primary_scope_digest, register_repository_with_actor,
+    revoke_user_credential_with_actor, shared_audit_exporter, RegisterRepoOptions,
 };
 use super::oidc::OidcConfig;
+use super::saml::SamlConfig;
 
 /// Required authorization scope for an appliance HTTPS management route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,11 +226,12 @@ fn verify_operator_mtls(appliance_dir: &Path, leaf_der: &[u8]) -> Result<Option<
     Ok(None)
 }
 
-/// HTTP response tuple `(status_code, reason_phrase, content_type, body_bytes)`.
+/// HTTP response tuple `(status_code, reason_phrase, content_type, extra_headers, body_bytes)`.
 pub(super) struct HttpResponse {
     pub(super) status: u16,
     pub(super) reason: &'static str,
     pub(super) content_type: &'static str,
+    pub(super) extra_headers: Vec<(String, String)>,
     pub(super) body: Vec<u8>,
 }
 
@@ -240,6 +242,7 @@ impl HttpResponse {
             status,
             reason,
             content_type: "application/json",
+            extra_headers: Vec::new(),
             body,
         }
     }
@@ -250,7 +253,30 @@ impl HttpResponse {
             status,
             reason,
             content_type: "application/scim+json",
+            extra_headers: Vec::new(),
             body,
+        }
+    }
+
+    pub(super) fn xml(content_type: &'static str, xml: String) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type,
+            extra_headers: Vec::new(),
+            body: xml.into_bytes(),
+        }
+    }
+
+    pub(super) fn redirect(location: String, extra_headers: Vec<(String, String)>) -> Self {
+        let mut headers = vec![("Location".to_owned(), location)];
+        headers.extend(extra_headers);
+        Self {
+            status: 302,
+            reason: "Found",
+            content_type: "text/plain; charset=utf-8",
+            extra_headers: headers,
+            body: Vec::new(),
         }
     }
 
@@ -259,6 +285,7 @@ impl HttpResponse {
             status: 204,
             reason: "No Content",
             content_type: "application/scim+json",
+            extra_headers: Vec::new(),
             body: Vec::new(),
         }
     }
@@ -319,6 +346,7 @@ pub(super) fn handle_admin_request(req: &HttpRequestContext<'_>) -> HttpResponse
         ("GET", "/v1/admin/repos") => handle_list_repos(req.appliance_dir, &caller),
         ("POST", "/v1/admin/repos") => handle_register_repo(req.appliance_dir, &caller, req.body),
         ("PUT", "/v1/admin/oidc") => handle_configure_oidc(req.appliance_dir, &caller, req.body),
+        ("PUT", "/v1/admin/saml") => handle_configure_saml(req.appliance_dir, &caller, req.body),
         ("POST", "/v1/admin/users/revoke") => {
             handle_revoke_user(req.appliance_dir, &caller, req.body)
         }
@@ -525,6 +553,42 @@ fn handle_configure_oidc(
                 "status": "configured",
                 "issuer": issuer,
                 "audience": audience,
+            }),
+        ),
+        Err(err) => HttpResponse::json(400, "Bad Request", &json!({"error": err})),
+    }
+}
+
+fn handle_configure_saml(
+    appliance_dir: &Path,
+    caller: &AuthenticatedCaller,
+    body: &[u8],
+) -> HttpResponse {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(err) => {
+            return HttpResponse::json(
+                400,
+                "Bad Request",
+                &json!({"error": format!("invalid JSON body: {err}")}),
+            );
+        }
+    };
+    let config = match SamlConfig::from_json(&parsed) {
+        Ok(cfg) => cfg,
+        Err(err) => return HttpResponse::json(400, "Bad Request", &json!({"error": err})),
+    };
+    let sp_entity_id = config.sp_entity_id.clone();
+    let idp_entity_id = config.idp_entity_id.clone();
+    match configure_saml_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
+        Ok(()) => HttpResponse::json(
+            200,
+            "OK",
+            &json!({
+                "schema": "pqvcs/admin-saml-configured/v1",
+                "status": "configured",
+                "sp_entity_id": sp_entity_id,
+                "idp_entity_id": idp_entity_id,
             }),
         ),
         Err(err) => HttpResponse::json(400, "Bad Request", &json!({"error": err})),

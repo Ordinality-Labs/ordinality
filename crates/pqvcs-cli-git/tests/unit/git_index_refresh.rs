@@ -851,7 +851,7 @@ fn symlink_ancestor_leaves_entry_zeroed_and_blocks_external_gitattributes() {
     let entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"sub/a.txt")
+        .find(|e| e.path.as_ref() == b"sub/a.txt")
         .unwrap();
     assert_eq!(
         entry.stat,
@@ -933,7 +933,7 @@ fn ignorecase_rejects_case_mismatched_sibling_and_falls_back_on_case_collision()
     let entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"Sub/Item.txt")
+        .find(|e| e.path.as_ref() == b"Sub/Item.txt")
         .unwrap();
     assert_eq!(entry.stat, StatFields::default());
     let status_in_process = write_index_and_status(&scratch, &buf);

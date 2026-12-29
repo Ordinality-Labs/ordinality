@@ -411,12 +411,16 @@ pub(crate) fn check_object_type(
         Some(reader) => reader,
         slot => slot.insert(CatFile::start_with_config(git, cfg)?),
     };
+    let allow_in_process = reader.allow_in_process();
     if let Some(kind) = reader.check_in_process(id) {
         return Ok(Some(kind));
     }
     let checker = match checker {
         Some(checker) => checker,
-        slot => slot.insert(CatFileCheck::start(git)?),
+        slot => slot.insert(CatFileCheck::start_with_allow_in_process(
+            git,
+            allow_in_process,
+        )),
     };
     checker.check(id)
 }
