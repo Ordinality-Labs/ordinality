@@ -188,7 +188,11 @@ pub(super) fn render_sync_output(
                 crate::display::escape(trunk.as_bytes())
             ))
         );
-        if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() && refreshed.is_empty()
+        if pruned.is_empty()
+            && rebased.is_empty()
+            && pushed.is_empty()
+            && retargeted.is_empty()
+            && refreshed.is_empty()
         {
             let _ = writeln!(out, "{}", style.ok("  Stack is already up to date."));
         }

@@ -88,7 +88,7 @@
     "crates/pqvcs-cli-proof/src/commands/save.rs": 990,
     "crates/pqvcs-cli-proof/src/proof.rs": 1726,
     "crates/pqvcs-cli-rehearse/src/commands/pr/mod.rs": 978,
-    "crates/pqvcs-cli-rehearse/src/commands/pr/sync.rs": 927,
+    "crates/pqvcs-cli-rehearse/src/commands/pr/sync.rs": 893,
     "crates/pqvcs-cli-rehearse/src/forge/github/mod.rs": 991,
     "crates/pqvcs-cli-rehearse/src/forge/gitlab.rs": 866,
     "crates/pqvcs-cli-rehearse/src/forge/mod.rs": 972,
