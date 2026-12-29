@@ -1,5 +1,8 @@
-//! Diagnostic formatting helpers for agent delegation scope violations.
+//! Formatting helpers shared by CLI diagnostic renderers.
 
+use std::io::ErrorKind;
+
+use crate::display::escape_controls;
 use crate::error::ScopeViolationDisposition;
 
 pub(super) fn format_agent_scope_summary(
@@ -45,5 +48,26 @@ pub(super) fn format_agent_scope_hint(
             ),
             None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
         },
+    }
+}
+
+pub(super) fn format_io_summary(source: &std::io::Error) -> String {
+    escape_controls(&source.to_string())
+}
+
+pub(super) fn io_recovery_hint(source: &std::io::Error) -> &'static str {
+    match source.kind() {
+        ErrorKind::NotFound => "check that the file or directory exists and retry",
+        ErrorKind::PermissionDenied => "check file and directory permissions and retry",
+        ErrorKind::AlreadyExists => "remove or rename the existing path and retry",
+        ErrorKind::IsADirectory => "pass a file path instead of a directory and retry",
+        ErrorKind::NotADirectory => "check the parent directory path and retry",
+        ErrorKind::ReadOnlyFilesystem => {
+            "run on a writable filesystem or adjust mount permissions and retry"
+        }
+        ErrorKind::InvalidInput | ErrorKind::InvalidData => {
+            "check the path or file contents and retry"
+        }
+        _ => "check filesystem permissions, available disk space, and path validity, then retry",
     }
 }

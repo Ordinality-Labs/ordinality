@@ -7,7 +7,6 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use std::io::ErrorKind;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::Profile;
@@ -159,6 +158,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::AgentGcForce => CliDiagnostic::with_hint(
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
             "run 'ord doctor' or re-run 'ord gc --force' outside the agent run",
+        ),
+        CliError::AgentCleanForce => CliDiagnostic::with_hint(
+            "refusing 'ord clean --force' inside an agent run; kept all working-copy files untouched",
+            "use 'ord clean --dry-run' to preview or re-run 'ord clean --force' outside the agent run",
         ),
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
@@ -927,33 +930,15 @@ fn untrusted_signer_hint(key_ids: &[String]) -> String {
     }
 }
 
-fn format_io_summary(source: &std::io::Error) -> String {
-    escape_controls(&source.to_string())
-}
+use helpers::{
+    format_agent_scope_hint, format_agent_scope_summary, format_io_summary, io_recovery_hint,
+};
 
-fn io_recovery_hint(source: &std::io::Error) -> &'static str {
-    match source.kind() {
-        ErrorKind::NotFound => "check that the file or directory exists and retry",
-        ErrorKind::PermissionDenied => "check file and directory permissions and retry",
-        ErrorKind::AlreadyExists => "remove or rename the existing path and retry",
-        ErrorKind::IsADirectory => "pass a file path instead of a directory and retry",
-        ErrorKind::NotADirectory => "check the parent directory path and retry",
-        ErrorKind::ReadOnlyFilesystem => {
-            "run on a writable filesystem or adjust mount permissions and retry"
-        }
-        ErrorKind::InvalidInput | ErrorKind::InvalidData => {
-            "check the path or file contents and retry"
-        }
-        _ => "check filesystem permissions, available disk space, and path validity, then retry",
-    }
-}
-
-mod agent_scope;
-use agent_scope::{format_agent_scope_hint, format_agent_scope_summary};
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
+mod helpers;
 mod metadata_hint;
 #[cfg(test)]
 mod tests;
