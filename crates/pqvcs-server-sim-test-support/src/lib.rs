@@ -5,7 +5,6 @@
 
 #![forbid(unsafe_code)]
 #![allow(
-    unused_macros,
     missing_docs,
     missing_debug_implementations,
     clippy::new_without_default,
