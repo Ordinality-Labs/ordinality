@@ -331,6 +331,7 @@ fn with_tree_builder<R>(
     f(&mut builder, &empty)
 }
 
+mod case_fold_parity_tests;
 mod case_fold_tests;
 mod part_1;
 mod part_2;

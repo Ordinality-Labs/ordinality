@@ -195,7 +195,7 @@ impl FileLogStorage {
             return Err(KernelError::InvalidParams("extent size must be non-zero"));
         }
         let path = path.as_ref().to_path_buf();
-        let opened = frames::open(&path, TailRule::M1Preallocated, |body| {
+        let opened = frames::open_parallel(&path, TailRule::M1Preallocated, |body| {
             StoredEntry::decode_ref(body).ok().map(|_| ())
         })?;
         Ok((
@@ -280,7 +280,7 @@ impl FileLogStorage {
             allocated_len,
             bodies,
             report,
-        } = frames::open(&path, TailRule::M1Preallocated, |body| {
+        } = frames::open_parallel(&path, TailRule::M1Preallocated, |body| {
             StoredEntry::decode(body).ok()
         })?;
         Ok((

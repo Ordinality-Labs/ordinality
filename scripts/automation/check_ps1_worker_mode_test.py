@@ -166,6 +166,7 @@ class CheckPs1WorkerModeMixin:
             "archive_bin_allowlist",
             "no_path_attrs",
             "firewall",
+            "feature_parity",
         }
         self.assertEqual(set(weights), expected_keys, weights)
         self.assertGreater(weights["deny"], weights["fmt"])
