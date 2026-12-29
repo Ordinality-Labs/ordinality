@@ -363,7 +363,7 @@ fn production_mutation_gate_releases_coordinates_and_operations_during_io() {
     assert_eq!(gate.coordinates.lock().unwrap().revision, 1);
 }
 
-fn percentile_us(sorted: &[u64], pct: usize) -> u64 {
+pub(super) fn percentile_us(sorted: &[u64], pct: usize) -> u64 {
     if sorted.is_empty() {
         return 0;
     }
@@ -625,7 +625,7 @@ fn benchmark_mixed_read_write_concurrency() {
     );
 }
 
-fn encode_export_ids(ids: &[[u8; 48]]) -> Vec<u8> {
+pub(super) fn encode_export_ids(ids: &[[u8; 48]]) -> Vec<u8> {
     let mut out = Vec::new();
     put_n(&mut out, ids.len()).expect("encode export count");
     for id in ids {
@@ -634,7 +634,9 @@ fn encode_export_ids(ids: &[[u8; 48]]) -> Vec<u8> {
     out
 }
 
-fn synthetic_archive_payload(scope: &pqvcs_wire::hosted_enrollment::HostedScope) -> Vec<u8> {
+pub(super) fn synthetic_archive_payload(
+    scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+) -> Vec<u8> {
     let input = ProofSetInput {
         scope: scope.clone(),
         target: scope.target.clone(),
@@ -651,7 +653,12 @@ fn synthetic_archive_payload(scope: &pqvcs_wire::hosted_enrollment::HostedScope)
     encode_archive_payload(&input, &expected).expect("encode archive payload")
 }
 
-fn lifecycle_req(scope: &WireScope, op: &str, id: &[u8], payload: Vec<u8>) -> HostedRequest {
+pub(super) fn lifecycle_req(
+    scope: &WireScope,
+    op: &str,
+    id: &[u8],
+    payload: Vec<u8>,
+) -> HostedRequest {
     HostedRequest {
         scope: scope.clone(),
         operation: op.to_owned(),
@@ -859,131 +866,114 @@ fn lifecycle_mutations_outcomes_and_audit_chains_regression() {
     assert_eq!(override_resp.outcome, "host-deny-scope");
 }
 
-fn run_multi_tenant_scaling_case(
-    tenant_count: u32,
-    policies_per_tenant: u64,
-    iterations: u64,
-) -> (u64, u64, u64, u64, u64) {
-    let (primary_core, primary_wire, primary_digest, key, primary_preview) = fixture_scope();
-    let cp_store = ConcurrencyStore::default();
-    let control_plane = Arc::new(ControlPlaneService::open(cp_store.clone()).unwrap());
-    control_plane
-        .install_transaction_coordinator(
-            cp_store,
-            HookedCoverage::new(),
-            ControlPlaneOperationsAudit::new(primary_digest, 1_500).unwrap(),
-        )
-        .unwrap();
-    control_plane
-        .enroll_bootstrap(
-            "alice",
-            b"mt-enroll-0".to_vec(),
-            &primary_preview,
-            &["alice"],
-        )
-        .unwrap();
-
-    let mut configured = BTreeMap::from([(primary_wire.clone(), primary_core.clone())]);
-    for idx in 1..tenant_count {
-        let (core, wire, _, preview) = fixture_scope_n(idx, &key);
-        control_plane
-            .enroll_bootstrap(
-                "alice",
-                format!("mt-enroll-{idx}").into_bytes(),
-                &preview,
-                &["alice"],
-            )
-            .unwrap();
-        let mut prev_digest: Option<[u8; 48]> = None;
-        for ver in 0..policies_per_tenant {
-            let req_id = format!("mt-pol-{idx}-{ver}");
-            let (req, digest) =
-                signed_policy_request(&core, &wire, &key, req_id.as_bytes(), ver, prev_digest);
-            assert_eq!(
-                control_plane
-                    .handle_authenticated(PeerRole::Client, "alice", req)
-                    .unwrap()
-                    .outcome,
-                "host-accepted"
-            );
-            prev_digest = Some(digest);
-        }
-        configured.insert(wire, core);
-    }
-
-    let handler = LifecycleExitHandler::with_store(
-        Arc::clone(&control_plane),
-        ConcurrencyStore::default(),
-        configured,
-        TimeIntervalMs::new(1_000, 1_010).unwrap(),
-    );
-    let arch_payload = synthetic_archive_payload(&primary_core);
-    let exp_payload = encode_export_ids(&[[7u8; 48]]);
-
-    let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for _ in 0..iterations {
-        let t0 = Instant::now();
-        let _ = control_plane.admission_state().unwrap();
-        samples[0].push(t0.elapsed().as_nanos() as u64);
-    }
-    for i in 0..iterations {
-        for (slot, (role, actor, op, payload)) in [
-            (PeerRole::Client, "alice", "archive", arch_payload.clone()),
-            (PeerRole::Client, "alice", "export", exp_payload.clone()),
-            (PeerRole::Client, "alice", "cancel", Vec::new()),
-            (PeerRole::Operator, "ops-admin", "purge", Vec::new()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let id = format!("mt-{op}-{i}");
-            let t0 = Instant::now();
-            let res = handler.handle_authenticated(
-                role,
-                actor,
-                lifecycle_req(&primary_wire, op, id.as_bytes(), payload),
-            );
-            if op != "archive" {
-                res.unwrap();
-            }
-            samples[slot + 1].push(t0.elapsed().as_nanos() as u64);
-        }
-    }
-    for s in &mut samples {
-        s.sort_unstable();
-    }
-    (
-        percentile_us(&samples[0], 50),
-        percentile_us(&samples[1], 50),
-        percentile_us(&samples[2], 50),
-        percentile_us(&samples[3], 50),
-        percentile_us(&samples[4], 50),
-    )
-}
-
-/// Multi-tenant scaling benchmark comparing `admission_state()` deep-clone
-/// baseline against `LifecycleExitHandler` mutations (`archive`, `export`,
-/// `cancel`, `purge`) as enrolled scopes and audit history grow from N=1 to N=64.
+/// Regression test proving two concurrent mutations for distinct scopes reach
+/// `TransactionCoverage::covers_commit` simultaneously without blocking on a
+/// global coordinator mutex. Restoring a process-wide coordinator lock causes
+/// the second thread to block until the rendezvous times out and fails.
 #[test]
-#[ignore]
-fn benchmark_lifecycle_mutation_multi_tenant_scaling() {
-    let (adm_1, arch_1, exp_1, cancel_1, purge_1) = run_multi_tenant_scaling_case(1, 0, 50);
-    let (adm_64, arch_64, exp_64, cancel_64, purge_64) = run_multi_tenant_scaling_case(64, 4, 50);
+fn cross_scope_mutations_enter_transaction_coverage_concurrently() {
+    use pqvcs_hosted_store::transaction::{FencedCommitReceipt, TransactionCoverage};
+    use pqvcs_server_error::StorageFailure;
+    use std::sync::{Condvar, Mutex};
 
-    println!(
-        "MULTI_TENANT_BENCHMARK tenants=1  p50_ns: admission_state={} archive={} export={} cancel={} purge={}",
-        adm_1, arch_1, exp_1, cancel_1, purge_1
+    struct DualEntryCoverage {
+        state: Arc<(Mutex<usize>, Condvar)>,
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+    }
+
+    impl TransactionCoverage for DualEntryCoverage {
+        fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+            let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+
+            let (lock, cvar) = &*self.state;
+            let mut entered = lock.lock().unwrap();
+            *entered += 1;
+            cvar.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while *entered < 2 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    return Ok(false);
+                }
+                let (guard, timeout) = cvar.wait_timeout(entered, remaining).unwrap();
+                entered = guard;
+                if timeout.timed_out() && *entered < 2 {
+                    self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    return Ok(false);
+                }
+            }
+            drop(entered);
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    let (core_a, wire_a, digest_a, key, _preview_a) = fixture_scope();
+    let (core_b, wire_b, _digest_b, _preview_b) = fixture_scope_n(1, &key);
+    let configured = BTreeMap::from([(wire_a.clone(), core_a), (wire_b.clone(), core_b)]);
+
+    let state = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let coverage = DualEntryCoverage {
+        state: Arc::clone(&state),
+        in_flight: Arc::clone(&in_flight),
+        max_in_flight: Arc::clone(&max_in_flight),
+    };
+    let coordinator = TransactionCoordinator::new(ConcurrencyStore::default(), coverage);
+    let recovery = RecoveryCoordinator::new(digest_a, [2; 48], [3; 48]).expect("recovery");
+    let gate = Arc::new(
+        ProductionMutationGate::new(
+            NoopHandler,
+            digest_a,
+            1_500,
+            test_ops_adapter(),
+            test_operator_bindings(),
+            recovery,
+            Some(coordinator),
+        )
+        .with_configured_scopes(&configured)
+        .expect("configured scopes"),
     );
-    println!(
-        "MULTI_TENANT_BENCHMARK tenants=64 p50_ns: admission_state={} archive={} export={} cancel={} purge={}",
-        adm_64, arch_64, exp_64, cancel_64, purge_64
-    );
-    println!(
-        "MULTI_TENANT_BENCHMARK scale_64x_ratio: admission_state={:.2}x archive={:.2}x export={:.2}x cancel={:.2}x purge={:.2}x",
-        adm_64 as f64 / adm_1.max(1) as f64,
-        arch_64 as f64 / arch_1.max(1) as f64,
-        exp_64 as f64 / exp_1.max(1) as f64,
-        cancel_64 as f64 / cancel_1.max(1) as f64,
-        purge_64 as f64 / purge_1.max(1) as f64,
+
+    let req_a = HostedRequest {
+        scope: wire_a,
+        operation: "archive".to_owned(),
+        request_id: b"req-cross-scope-a".to_vec(),
+        expected_revision: 0,
+        payload: b"payload-a".to_vec(),
+    };
+    let req_b = HostedRequest {
+        scope: wire_b,
+        operation: "archive".to_owned(),
+        request_id: b"req-cross-scope-b".to_vec(),
+        expected_revision: 0,
+        payload: b"payload-b".to_vec(),
+    };
+
+    let gate_a = Arc::clone(&gate);
+    let t_a = thread::spawn(move || {
+        gate_a
+            .handle_authenticated(PeerRole::Client, "alice", req_a)
+            .expect("scope A mutation must reach coverage concurrently without global lock")
+    });
+    let gate_b = Arc::clone(&gate);
+    let t_b = thread::spawn(move || {
+        gate_b
+            .handle_authenticated(PeerRole::Client, "alice", req_b)
+            .expect("scope B mutation must reach coverage concurrently without global lock")
+    });
+
+    let resp_a = t_a.join().expect("thread A join");
+    let resp_b = t_b.join().expect("thread B join");
+    assert_eq!(resp_a.outcome, "host-accepted");
+    assert_eq!(resp_b.outcome, "host-accepted");
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        2,
+        "both scopes must execute TransactionCoverage::covers_commit concurrently"
     );
 }

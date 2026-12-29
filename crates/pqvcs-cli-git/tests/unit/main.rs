@@ -16,6 +16,7 @@ mod git_index_refresh_hints;
 mod git_index_refresh_safety;
 mod git_lfs;
 mod git_mapping;
+mod git_mapping_v3;
 mod git_objects;
 mod git_objects_pack;
 mod git_objects_pack_lazy;

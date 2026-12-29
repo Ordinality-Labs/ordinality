@@ -2,6 +2,7 @@ mod plane;
 mod plane_ops;
 mod service;
 mod snapshot;
+mod transactional;
 
 #[doc(hidden)]
 pub use plane::Plane;
@@ -281,22 +282,19 @@ pub(crate) struct IndexedEvent {
 
 pub(crate) trait FencedOperationExecutor {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, TransactionFailure>;
-    fn execute(
-        &mut self,
-        request: OperationRequest,
-    ) -> Result<TransactionSuccess, TransactionFailure>;
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+    fn execute(&self, request: OperationRequest) -> Result<TransactionSuccess, TransactionFailure>;
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
     fn read_audit_payloads_after(
-        &mut self,
+        &self,
         subject: &[u8],
         after_audit_id: i64,
     ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure>;
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
@@ -309,25 +307,22 @@ where
     C: TransactionCoverage,
 {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, TransactionFailure> {
         TransactionCoordinator::resolve_operation(self, operation, request_id)
     }
 
-    fn execute(
-        &mut self,
-        request: OperationRequest,
-    ) -> Result<TransactionSuccess, TransactionFailure> {
+    fn execute(&self, request: OperationRequest) -> Result<TransactionSuccess, TransactionFailure> {
         TransactionCoordinator::execute(self, request)
     }
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         TransactionCoordinator::read_audit_payloads(self, subject)
     }
 
     fn read_audit_payloads_after(
-        &mut self,
+        &self,
         subject: &[u8],
         after_audit_id: i64,
     ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
@@ -335,7 +330,7 @@ where
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
