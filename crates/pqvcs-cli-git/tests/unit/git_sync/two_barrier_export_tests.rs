@@ -1,12 +1,25 @@
 use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::*;
+use super::Scratch;
+use pqvcs_cli_core::ops::test_support::view;
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::bridge_context::BridgeContext;
 use pqvcs_cli_git::git::atomic_write::{file_sync_log, TestRenameHookGuard};
+use pqvcs_cli_git::git::mapping;
 use pqvcs_cli_git::git::objects::loose::sync_data_hook as git_sync_data_hook;
-use pqvcs_cli_git::git::sync::{try_stage_save_export, StagedSaveExportOutcome};
+use pqvcs_cli_git::git::sync::{
+    export, load, marker_path, parse_marker, try_stage_save_export, StagedSaveExportOutcome,
+};
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::ObjectFormat;
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::store::ObjectStore;
 
 fn run_export(scratch: &mut Scratch) -> Result<(), CliError> {
     let m = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx)?;
