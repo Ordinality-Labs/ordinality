@@ -125,6 +125,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     // 1. Restore dry-run preview + Esc cancel leaves file modified
     app.active_tab = Tab::Status;
     send_key(&mut app, KeyCode::Char('x'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let restore_modal = render_to_string(&app);
     assert!(restore_modal.contains("Dry-Run Preview: ord restore"));
@@ -137,6 +138,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
 
     // 2. Restore dry-run preview + 'y' confirmation reverts file and refreshes status
     send_key(&mut app, KeyCode::Char('x'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
@@ -209,6 +211,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "@-..@");
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.log_revset.as_deref(), Some("@-..@"));
     assert_eq!(app.log.revisions.len(), 1);
     let filtered_screen = render_to_string(&app);
@@ -218,6 +221,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "((invalid");
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     let banner = app.banner.as_ref().expect("error banner expected");
     assert!(banner.is_error);
     assert_eq!(app.log_revset.as_deref(), Some("@-..@"));
@@ -228,6 +232,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         send_key(&mut app, KeyCode::Backspace); // clears '@-..@'
     }
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.log_revset.is_none());
     assert!(app.log.revisions.len() >= 2);
 
@@ -235,6 +240,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     app.select_tab(Tab::Status);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('u'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let undo_screen = render_to_string(&app);
     assert!(undo_screen.contains("Dry-Run Preview: ord undo"));
@@ -254,6 +260,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     app.select_tab(Tab::Status);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('U'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let redo_screen = render_to_string(&app);
     assert!(redo_screen.contains("Dry-Run Preview: ord redo"));
@@ -293,6 +300,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
 
     // 2. Switch to 'feature' via 'c' picker -> dry-run confirm -> 'y'
     send_key(&mut app, KeyCode::Char('c'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     let picker_screen = render_to_string(&app);
     assert!(picker_screen.contains("Switch Branch"));
@@ -311,6 +319,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
         }
     }
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let sw_screen = render_to_string(&app);
     assert!(sw_screen.contains("Dry-Run Preview: ord switch"));
@@ -349,6 +358,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
     type_text(&mut app, &part1_rev);
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let squash_screen = render_to_string(&app);
     assert!(squash_screen.contains("Dry-Run Preview: ord squash"));
@@ -380,6 +390,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Char('R'));
     type_text(&mut app, &init_rev);
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let rebase_screen = render_to_string(&app);
     assert!(rebase_screen.contains("Dry-Run Preview: ord rebase"));
@@ -394,6 +405,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
 
     // 5. Attempting to delete the currently active branch 'feature' surfaces a structured error banner
     send_key(&mut app, KeyCode::Char('D'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     if let Some(ActiveModal::Picker(ref picker)) = app.modal
         && let Some(target_idx) = picker.items.iter().position(|i| i.value == "feature")
@@ -411,6 +423,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         app.banner.as_ref().is_some_and(|b| b.is_error),
@@ -424,6 +437,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(!app.status.changes.is_empty());
     send_key(&mut app, KeyCode::Char('c'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     if let Some(ActiveModal::Picker(ref picker)) = app.modal
         && let Some(target_idx) = picker.items.iter().position(|i| i.value == "main")
@@ -446,6 +460,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     // Choose Discard (second item)
     send_key(&mut app, KeyCode::Char('j'));
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let discard_screen = render_to_string(&app);
     assert!(discard_screen.contains("--discard"));
@@ -460,6 +475,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
 
     // 7. Now delete non-active branch 'feature' via 'D' picker -> confirm -> 'y'
     send_key(&mut app, KeyCode::Char('D'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     if let Some(ActiveModal::Picker(ref picker)) = app.modal
         && let Some(target_idx) = picker.items.iter().position(|i| i.value == "feature")
@@ -547,6 +563,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     let take_screen = render_to_string(&app);
     assert!(take_screen.contains("Resolve Conflict (--take)"));
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let take_confirm_screen = render_to_string(&app);
     assert!(take_confirm_screen.contains("Dry-Run Preview: ord resolve --take current"));
@@ -561,6 +578,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     // Confirming with 'y' executes the resolution
     send_key(&mut app, KeyCode::Char('t'));
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -579,6 +597,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     fs::write(repo.join("file.txt"), "manually merged version\n").expect("write manual merge");
 
     send_key(&mut app, KeyCode::Char('m'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let mark_screen = render_to_string(&app);
     assert!(mark_screen.contains("Dry-Run Preview: ord resolve --mark-resolved"));
@@ -608,10 +627,14 @@ fn modals_sanitize_control_and_bidi_sequences() {
     );
     let mut app = App::new(client, None);
 
+    let input = format!("val_{payload}");
+    let cursor = input.chars().count();
     app.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
         title: format!(" Prompt {payload} "),
         prompt: format!("Enter {payload}"),
-        input: format!("val_{payload}"),
+        input,
+        cursor,
+        multiline: false,
         hint: format!("hint_{payload}"),
         action: PromptAction::Save,
     }));

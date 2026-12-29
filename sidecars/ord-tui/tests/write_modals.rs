@@ -165,8 +165,10 @@ fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
         .expect("to abandon in log");
     app.log_selected = abandon_idx;
 
-    // Press 'A' to open dry-run preview modal.
+    // Press 'A' to open dry-run preview modal (runs asynchronously via worker pool).
     app.handle_key(key(KeyCode::Char('A')));
+    assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let preview = render_safe(&app);
     assert!(preview.contains("Dry-Run Preview: ord abandon"));
@@ -190,9 +192,11 @@ fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
         .position(|r| r.description.contains("to abandon"))
         .unwrap();
     app.handle_key(key(KeyCode::Char('A')));
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.modal.is_none());
     assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
+    assert!(app.modal.is_none());
     assert!(app
         .banner
         .as_ref()

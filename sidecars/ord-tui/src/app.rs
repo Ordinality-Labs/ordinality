@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::{ClientError, OrdClient};
-use crate::modal::ActiveModal;
+use crate::modal::{ActiveModal, LoadingModal};
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
 };
-use crate::worker::{RequestId, RequestKind, WorkerHandle};
+use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame` and `Tab::Agents`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -215,6 +215,8 @@ pub struct App {
     pub(crate) latest_rehearse_req: Option<RequestId>,
     pub(crate) latest_undo_dry_run_req: Option<RequestId>,
     pub(crate) latest_undo_confirm_req: Option<RequestId>,
+    pub(crate) active_modal_read_req: Option<RequestId>,
+    pub(crate) active_write_mutation_req: Option<RequestId>,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
@@ -301,6 +303,8 @@ impl App {
             latest_rehearse_req: None,
             latest_undo_dry_run_req: None,
             latest_undo_confirm_req: None,
+            active_modal_read_req: None,
+            active_write_mutation_req: None,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_blame_debounce: None,
             pending_agent_debounce: None,
@@ -461,25 +465,61 @@ impl App {
         self.refresh_tab(self.active_tab);
     }
 
-    /// Ensures `Tab::Status` holds up-to-date data synchronously before checking dirty-state guards.
-    pub(crate) fn ensure_status_loaded_sync(&mut self) -> bool {
-        if self.tab_states[Tab::Status.index()] == TabLoadState::Loaded {
-            return true;
+    /// Returns `true` while a write mutation subprocess is currently running on the worker pool.
+    pub fn is_write_mutation_in_flight(&self) -> bool {
+        self.active_write_mutation_req
+            .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Rejects overlapping write mutations with an informational banner while one is in flight.
+    pub(crate) fn guard_write_mutation(&mut self) -> bool {
+        if self.is_write_mutation_in_flight() {
+            self.set_info("a write mutation is already in progress; please wait");
+            return false;
         }
-        match self.client.status() {
-            Ok(data) => {
-                self.pane_error_counts[Tab::Status.index()] = 0;
-                self.status = data;
-                self.clamp_selection(Tab::Status);
-                self.tab_states[Tab::Status.index()] = TabLoadState::Loaded;
-                self.loaded_tabs[Tab::Status.index()] = true;
-                true
-            }
-            Err(err) => {
-                self.set_active_error(&err);
-                false
-            }
+        true
+    }
+
+    /// Dispatches a cancellable modal read or dry-run preview request and shows a loading overlay.
+    pub(crate) fn dispatch_modal_read(
+        &mut self,
+        kind: RequestKind,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        let cancel_slot = kind.cancel_slot();
+        let id = self.dispatch(kind);
+        self.active_modal_read_req = Some(id);
+        self.modal = Some(ActiveModal::Loading(LoadingModal {
+            title: title.into(),
+            message: message.into(),
+            cancel_slot: Some(cancel_slot),
+            started_at: Instant::now(),
+        }));
+    }
+
+    /// Dispatches a write mutation guarded by the single in-flight write lock and shows a
+    /// non-Esc-cancellable loading overlay.
+    pub(crate) fn dispatch_write_mutation(
+        &mut self,
+        kind: RequestKind,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) -> bool {
+        if !self.guard_write_mutation() {
+            return false;
         }
+        let id = self.dispatch(kind);
+        if self.in_flight.contains(&id) {
+            self.active_write_mutation_req = Some(id);
+        }
+        self.modal = Some(ActiveModal::Loading(LoadingModal {
+            title: title.into(),
+            message: message.into(),
+            cancel_slot: None,
+            started_at: Instant::now(),
+        }));
+        true
     }
 
     /// Marks all tabs dirty and refreshes the currently active tab in the background.
@@ -493,13 +533,33 @@ impl App {
             return;
         };
         let run_id = run.run_id.clone();
+        let msg = format!("Running dry-run preview: ord undo --run {run_id}...");
         let id = self.dispatch(RequestKind::UndoDryRun { run_id });
         self.latest_undo_dry_run_req = Some(id);
+        self.modal = Some(ActiveModal::Loading(LoadingModal {
+            title: " Loading Preview ".to_owned(),
+            message: msg,
+            cancel_slot: Some(CancelSlot::UndoDryRun),
+            started_at: Instant::now(),
+        }));
     }
 
     pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
+        if !self.guard_write_mutation() {
+            return;
+        }
+        let msg = format!("Running ord undo --run {run_id} --yes...");
         let id = self.dispatch(RequestKind::UndoConfirm { run_id });
         self.latest_undo_confirm_req = Some(id);
+        if self.in_flight.contains(&id) {
+            self.active_write_mutation_req = Some(id);
+        }
+        self.modal = Some(ActiveModal::Loading(LoadingModal {
+            title: " Applying Mutation ".to_owned(),
+            message: msg,
+            cancel_slot: None,
+            started_at: Instant::now(),
+        }));
     }
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {

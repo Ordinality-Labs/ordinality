@@ -3,12 +3,12 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, Tab, TabLoadState};
-use crate::client::SwitchOptions;
 use crate::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, PickerAction, PickerItem, PickerModal, PromptAction,
     TextPromptModal,
 };
-use crate::model::{short_id, UndoFilePlan};
+use crate::model::short_id;
+use crate::worker::{BranchPickerPurpose, CancelSlot, RequestKind};
 
 impl App {
     /// Routes a keyboard event to the active modal overlay.
@@ -17,23 +17,91 @@ impl App {
             return;
         };
         match modal {
-            ActiveModal::TextPrompt(mut prompt) => match key.code {
+            ActiveModal::Loading(loading) => match key.code {
                 KeyCode::Esc => {
-                    self.set_info("canceled (no repository changes made)");
-                }
-                KeyCode::Enter => self.submit_text_prompt(prompt),
-                KeyCode::Backspace => {
-                    prompt.input.pop();
-                    self.modal = Some(ActiveModal::TextPrompt(prompt));
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    prompt.input.push(c);
-                    self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    if let Some(slot) = loading.cancel_slot {
+                        self.worker.cancel_slot(slot);
+                        self.active_modal_read_req = None;
+                        if slot == CancelSlot::UndoDryRun {
+                            self.latest_undo_dry_run_req = None;
+                        }
+                        self.set_info("canceled (no repository changes made)");
+                    } else {
+                        self.modal = Some(ActiveModal::Loading(loading));
+                        self.set_info("write mutation in progress (Esc disabled; Ctrl+C to quit)");
+                    }
                 }
                 _ => {
-                    self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    self.modal = Some(ActiveModal::Loading(loading));
                 }
             },
+            ActiveModal::TextPrompt(mut prompt) => {
+                if key.modifiers.contains(KeyModifiers::CONTROL) {
+                    match key.code {
+                        KeyCode::Char('a') | KeyCode::Char('A') => prompt.move_home(),
+                        KeyCode::Char('e') | KeyCode::Char('E') => prompt.move_end(),
+                        KeyCode::Char('w') | KeyCode::Char('W') => prompt.delete_word_backward(),
+                        KeyCode::Char('u') | KeyCode::Char('U') => prompt.delete_to_line_start(),
+                        KeyCode::Char('j') | KeyCode::Char('J') if prompt.multiline => {
+                            prompt.insert_char('\n');
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc => {
+                        self.set_info("canceled (no repository changes made)");
+                    }
+                    KeyCode::Enter
+                        if prompt.multiline && key.modifiers.contains(KeyModifiers::SHIFT) =>
+                    {
+                        prompt.insert_char('\n');
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Enter => self.submit_text_prompt(prompt),
+                    KeyCode::Left => {
+                        prompt.move_left();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Right => {
+                        prompt.move_right();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Up if prompt.multiline => {
+                        prompt.move_up();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Down if prompt.multiline => {
+                        prompt.move_down();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Home => {
+                        prompt.move_home();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::End => {
+                        prompt.move_end();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Backspace => {
+                        prompt.backspace();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Delete => {
+                        prompt.delete();
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    KeyCode::Char(c) => {
+                        prompt.insert_char(c);
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::TextPrompt(prompt));
+                    }
+                }
+            }
             ActiveModal::Picker(mut picker) => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.set_info("canceled (no repository changes made)");
@@ -80,69 +148,82 @@ impl App {
     }
 
     pub(crate) fn open_save_prompt(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
             title: " Save Working Copy ".to_owned(),
             prompt: "Commit message for `ord save -m <msg> --non-interactive`:".to_owned(),
             input: String::new(),
+            cursor: 0,
+            multiline: false,
             hint: "Enter: Save | Esc: Cancel".to_owned(),
             action: PromptAction::Save,
         }));
     }
 
     pub(crate) fn open_describe_prompt(&mut self) {
-        let (revision, prompt, existing_description) = match self.active_tab {
+        if !self.guard_write_mutation() {
+            return;
+        }
+        match self.active_tab {
             Tab::Log => {
                 let Some(rev) = self.selected_log_revision() else {
                     self.set_info("no revision selected");
                     return;
                 };
                 let short = short_id(&rev.revision, 12);
-                (
-                    Some(rev.revision.clone()),
-                    format!("New description for revision {short}:"),
-                    rev.description.trim_end_matches(['\r', '\n']).to_owned(),
-                )
+                let revision = Some(rev.revision.clone());
+                let prompt = format!("New description for revision {short}:");
+                let existing = rev.description.trim_end_matches(['\r', '\n']).to_owned();
+                let cursor = existing.chars().count();
+                self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
+                    title: " Describe Revision ".to_owned(),
+                    prompt,
+                    input: existing,
+                    cursor,
+                    multiline: true,
+                    hint: "Enter: Apply `ord describe` | Shift+Enter/Ctrl+J: Newline | Esc: Cancel"
+                        .to_owned(),
+                    action: PromptAction::Describe { revision },
+                }));
             }
             _ => {
-                let cached = || {
-                    self.log
+                if self.tab_states[Tab::Log.index()] == TabLoadState::Loaded {
+                    let existing = self
+                        .log
                         .revisions
                         .iter()
                         .find(|r| r.working_copy)
                         .map(|r| r.description.trim_end_matches(['\r', '\n']).to_owned())
-                };
-                let description = if self.tab_states[Tab::Log.index()] == TabLoadState::Loaded {
-                    cached().unwrap_or_default()
+                        .unwrap_or_default();
+                    let cursor = existing.chars().count();
+                    self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
+                        title: " Describe Revision ".to_owned(),
+                        prompt: "New description for working copy (@):".to_owned(),
+                        input: existing,
+                        cursor,
+                        multiline: true,
+                        hint:
+                            "Enter: Apply `ord describe` | Shift+Enter/Ctrl+J: Newline | Esc: Cancel"
+                                .to_owned(),
+                        action: PromptAction::Describe { revision: None },
+                    }));
                 } else {
-                    self.client
-                        .log_revset(Some("@"), 1)
-                        .ok()
-                        .and_then(|data| {
-                            data.revisions
-                                .into_iter()
-                                .next()
-                                .map(|r| r.description.trim_end_matches(['\r', '\n']).to_owned())
-                        })
-                        .or_else(cached)
-                        .unwrap_or_default()
-                };
-                (
-                    None,
-                    "New description for working copy (@):".to_owned(),
-                    description,
-                )
+                    self.dispatch_modal_read(
+                        RequestKind::DescribePrefill,
+                        " Loading Description ",
+                        "Fetching current working copy (@) description...",
+                    );
+                }
             }
-        };
-        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
-            title: " Describe Revision ".to_owned(),
-            prompt,
-            input: existing_description,
-            hint: "Enter: Apply `ord describe` | Esc: Cancel".to_owned(),
-            action: PromptAction::Describe { revision },
-        }));
+        }
     }
 
     pub(crate) fn open_branch_create_prompt(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let (revision, prompt) = if self.active_tab == Tab::Log {
             if let Some(rev) = self.selected_log_revision() {
                 let short = short_id(&rev.revision, 12);
@@ -160,92 +241,58 @@ impl App {
             title: " Create Branch ".to_owned(),
             prompt,
             input: String::new(),
+            cursor: 0,
+            multiline: false,
             hint: "Enter: Create branch | Esc: Cancel".to_owned(),
             action: PromptAction::BranchCreate { revision },
         }));
     }
 
     pub(crate) fn open_branch_switch_picker(&mut self) {
-        match self.client.branch_list() {
-            Ok(data) => {
-                if data.branches.is_empty() {
-                    self.set_info("no local branches found (press `n` to create one)");
-                    return;
-                }
-                let items: Vec<PickerItem> = data
-                    .branches
-                    .iter()
-                    .map(|b| {
-                        let marker = if b.active { "* " } else { "  " };
-                        PickerItem {
-                            label: format!("{marker}{}", b.name),
-                            detail: format!(
-                                "{} ({})",
-                                short_id(&b.change_id, 8),
-                                short_id(&b.revision, 8)
-                            ),
-                            value: b.name.clone(),
-                        }
-                    })
-                    .collect();
-                let selected = data.branches.iter().position(|b| b.active).unwrap_or(0);
-                self.modal = Some(ActiveModal::Picker(PickerModal {
-                    title: " Switch Branch ".to_owned(),
-                    subtitle:
-                        "Select a branch to preview `ord switch --non-interactive --dry-run`:"
-                            .to_owned(),
-                    items,
-                    selected,
-                    action: PickerAction::SwitchBranch,
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
+        if !self.guard_write_mutation() {
+            return;
         }
+        self.dispatch_modal_read(
+            RequestKind::BranchList {
+                purpose: BranchPickerPurpose::Switch,
+            },
+            " Loading Branches ",
+            "Running `ord branch list`...",
+        );
     }
 
     pub(crate) fn open_branch_delete_picker(&mut self) {
-        match self.client.branch_list() {
-            Ok(data) => {
-                if data.branches.is_empty() {
-                    self.set_info("no local branches to delete");
-                    return;
-                }
-                let items: Vec<PickerItem> = data
-                    .branches
-                    .iter()
-                    .map(|b| {
-                        let active_note = if b.active { " [active]" } else { "" };
-                        PickerItem {
-                            label: format!("{}{active_note}", b.name),
-                            detail: short_id(&b.revision, 8).to_owned(),
-                            value: b.name.clone(),
-                        }
-                    })
-                    .collect();
-                self.modal = Some(ActiveModal::Picker(PickerModal {
-                    title: " Delete Branch ".to_owned(),
-                    subtitle: "Select a local branch to delete:".to_owned(),
-                    items,
-                    selected: 0,
-                    action: PickerAction::DeleteBranch,
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
+        if !self.guard_write_mutation() {
+            return;
         }
+        self.dispatch_modal_read(
+            RequestKind::BranchList {
+                purpose: BranchPickerPurpose::Delete,
+            },
+            " Loading Branches ",
+            "Running `ord branch list`...",
+        );
     }
 
     pub(crate) fn open_log_revset_prompt(&mut self) {
+        let input = self.log_revset.clone().unwrap_or_default();
+        let cursor = input.chars().count();
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
             title: " Filter Log by Revset ".to_owned(),
             prompt: "Revset expression for `ord log -r <revset>` (leave empty for `--all`):"
                 .to_owned(),
-            input: self.log_revset.clone().unwrap_or_default(),
+            input,
+            cursor,
+            multiline: false,
             hint: "Enter: Apply filter | Esc: Cancel".to_owned(),
             action: PromptAction::LogRevset,
         }));
     }
 
     pub(crate) fn open_squash_prompt(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to squash");
             return;
@@ -255,6 +302,8 @@ impl App {
             title: " Squash Revision ".to_owned(),
             prompt: format!("Destination revset to squash {short} into (empty = `@-`):"),
             input: String::new(),
+            cursor: 0,
+            multiline: false,
             hint: "Enter: Dry-run preview | Esc: Cancel".to_owned(),
             action: PromptAction::SquashDest {
                 source: rev.revision.clone(),
@@ -263,6 +312,9 @@ impl App {
     }
 
     pub(crate) fn open_rebase_prompt(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to rebase");
             return;
@@ -272,6 +324,8 @@ impl App {
             title: " Rebase Revision ".to_owned(),
             prompt: format!("Destination revset (`-d`) to rebase {short} onto:"),
             input: String::new(),
+            cursor: 0,
+            multiline: false,
             hint: "Enter: Dry-run preview | Esc: Cancel".to_owned(),
             action: PromptAction::RebaseDest {
                 revision: rev.revision.clone(),
@@ -280,36 +334,26 @@ impl App {
     }
 
     pub(crate) fn preview_restore_selected_status(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(change) = self.selected_status_change() else {
             self.set_info("no modified file selected to restore");
             return;
         };
         let path = change.path.clone();
-        match self.client.restore(Some(&path), None, true) {
-            Ok(plan) => {
-                let mut lines = vec![format!("Source revision: {}", plan.from)];
-                if plan.working_copy_changes.is_empty() {
-                    lines.push("No working-copy file changes would be applied.".to_owned());
-                } else {
-                    lines.push("Planned file actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Restore ".to_owned(),
-                    header: format!("Dry-Run Preview: ord restore -- {path}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord restore --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Restore { path },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let msg = format!("Running dry-run preview: ord restore -- {path}...");
+        self.dispatch_modal_read(
+            RequestKind::RestoreDryRun { path },
+            " Loading Preview ",
+            msg,
+        );
     }
 
     pub(crate) fn open_resolve_take_picker(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
@@ -342,233 +386,85 @@ impl App {
     }
 
     pub(crate) fn preview_resolve_mark_resolved(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
         };
         let path = conflict.path.clone();
-        match self.client.resolve_mark_resolved(&path, true) {
-            Ok(plan) => {
-                let mut lines = Vec::new();
-                for item in &plan.resolved {
-                    lines.push(format!("  - [{}] {}", item.action, item.path));
-                }
-                if plan.replayed_descendants > 0 {
-                    lines.push(format!(
-                        "Replayed descendants: {}",
-                        plan.replayed_descendants
-                    ));
-                }
-                if !plan.working_copy_changes.is_empty() {
-                    lines.push("Working-copy actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                }
-                if lines.is_empty() {
-                    lines.push(format!("Mark `{path}` resolved using its on-disk content."));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Mark Resolved ".to_owned(),
-                    header: format!("Dry-Run Preview: ord resolve --mark-resolved -- {path}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord resolve --mark-resolved --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::ResolveMarkResolved { path },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let msg = format!("Running dry-run preview: ord resolve --mark-resolved -- {path}...");
+        self.dispatch_modal_read(
+            RequestKind::ResolveMarkResolvedDryRun { path },
+            " Loading Preview ",
+            msg,
+        );
     }
 
     pub(crate) fn preview_undo(&mut self) {
-        match self.client.undo(true) {
-            Ok(plan) => {
-                let target_id = plan
-                    .target_op_id
-                    .as_deref()
-                    .map(|id| short_id(id, 12))
-                    .unwrap_or("-");
-                let mut lines = vec![format!(
-                    "Target operation: {target_id} ({})",
-                    plan.target_op_type
-                )];
-                if plan.working_copy_changes.is_empty() {
-                    lines.push("No working-copy file changes.".to_owned());
-                } else {
-                    lines.push("Planned working-copy actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Undo ".to_owned(),
-                    header: "Dry-Run Preview: ord undo".to_owned(),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord undo --json`, or [n]/[Esc] to cancel.".to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Undo,
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
+        if !self.guard_write_mutation() {
+            return;
         }
+        self.dispatch_modal_read(
+            RequestKind::UndoOpDryRun,
+            " Loading Preview ",
+            "Running dry-run preview: ord undo...",
+        );
     }
 
     pub(crate) fn preview_redo(&mut self) {
-        match self.client.redo(true) {
-            Ok(plan) => {
-                let target_id = plan
-                    .target_op_id
-                    .as_deref()
-                    .map(|id| short_id(id, 12))
-                    .unwrap_or("-");
-                let mut lines = vec![format!(
-                    "Target operation: {target_id} ({})",
-                    plan.target_op_type
-                )];
-                if plan.working_copy_changes.is_empty() {
-                    lines.push("No working-copy file changes.".to_owned());
-                } else {
-                    lines.push("Planned working-copy actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Redo ".to_owned(),
-                    header: "Dry-Run Preview: ord redo".to_owned(),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord redo --json`, or [n]/[Esc] to cancel.".to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Redo,
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
+        if !self.guard_write_mutation() {
+            return;
         }
+        self.dispatch_modal_read(
+            RequestKind::RedoOpDryRun,
+            " Loading Preview ",
+            "Running dry-run preview: ord redo...",
+        );
     }
 
-    fn preview_switch(&mut self, target: String, carry: bool, discard: bool) {
-        let options = SwitchOptions {
-            create: false,
-            detach: false,
-            carry,
-            discard,
-            dry_run: true,
+    pub(crate) fn preview_switch(&mut self, target: String, carry: bool, discard: bool) {
+        let mode = if carry {
+            " --carry"
+        } else if discard {
+            " --discard"
+        } else {
+            ""
         };
-        match self.client.switch(&target, options) {
-            Ok(plan) => {
-                let mode = if carry {
-                    " --carry"
-                } else if discard {
-                    " --discard"
-                } else {
-                    ""
-                };
-                let mut lines = vec![
-                    format!(
-                        "Target revision: {} ({})",
-                        short_id(&plan.change_id, 8),
-                        short_id(&plan.revision, 12)
-                    ),
-                    format!("Carried edits: {}", plan.carried_edits),
-                ];
-                if !plan.conflicts.is_empty() {
-                    lines.push(format!("Potential conflicts: {}", plan.conflicts.len()));
-                }
-                if !plan.paths.is_empty() {
-                    lines.push("Planned file actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.paths);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Switch ".to_owned(),
-                    header: format!("Dry-Run Preview: ord switch --non-interactive{mode} -- {target}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord switch --non-interactive --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Switch {
-                        target,
-                        carry,
-                        discard,
-                    },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let msg = format!("Running dry-run preview: ord switch{mode} -- {target}...");
+        self.dispatch_modal_read(
+            RequestKind::SwitchDryRun {
+                target,
+                carry,
+                discard,
+            },
+            " Loading Preview ",
+            msg,
+        );
     }
 
     fn preview_squash(&mut self, source: String, into: String) {
-        match self
-            .client
-            .squash(Some(&source), Some(&into), None, None, true)
-        {
-            Ok(plan) => {
-                let mut lines = vec![format!(
-                    "Would squash {} into {} (new rev {})",
-                    plan.source_change_prefix, plan.dest_change_prefix, plan.dest_revision_prefix
-                )];
-                if !plan.conflicts.is_empty() {
-                    lines.push(format!(
-                        "Revisions with conflicts: {}",
-                        plan.conflicts.len()
-                    ));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Squash ".to_owned(),
-                    header: format!(
-                        "Dry-Run Preview: ord squash --from {} --into {into}",
-                        short_id(&source, 12)
-                    ),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord squash --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Squash { source, into },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let short = short_id(&source, 12);
+        let msg = format!("Running dry-run preview: ord squash --from {short} --into {into}...");
+        self.dispatch_modal_read(
+            RequestKind::SquashDryRun { source, into },
+            " Loading Preview ",
+            msg,
+        );
     }
 
     fn preview_rebase(&mut self, revision: String, destination: String) {
-        match self.client.rebase(&destination, Some(&revision), true) {
-            Ok(plan) => {
-                let mut lines = Vec::new();
-                if plan.noop {
-                    lines
-                        .push("Nothing to rebase (revision is already at destination).".to_owned());
-                } else {
-                    lines.push(format!("Would rebase {} revision(s).", plan.rebased_count));
-                }
-                if !plan.conflicts.is_empty() {
-                    lines.push(format!(
-                        "Revisions with conflicts: {}",
-                        plan.conflicts.len()
-                    ));
-                }
-                if !plan.working_copy_changes.is_empty() {
-                    lines.push("Planned working-copy actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Rebase ".to_owned(),
-                    header: format!(
-                        "Dry-Run Preview: ord rebase -r {} -d {destination}",
-                        short_id(&revision, 12)
-                    ),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord rebase --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Rebase {
-                        revision,
-                        destination,
-                    },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let short = short_id(&revision, 12);
+        let msg = format!("Running dry-run preview: ord rebase -r {short} -d {destination}...");
+        self.dispatch_modal_read(
+            RequestKind::RebaseDryRun {
+                revision,
+                destination,
+            },
+            " Loading Preview ",
+            msg,
+        );
     }
 
     fn submit_text_prompt(&mut self, prompt: TextPromptModal) {
@@ -579,52 +475,40 @@ impl App {
                     self.set_info("save canceled: message cannot be empty");
                     return;
                 }
-                match self.client.save(&trimmed, false) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "saved change {} (+{}/~{}/-{})",
-                            short_id(&res.change_id, 8),
-                            res.summary.added,
-                            res.summary.modified,
-                            res.summary.deleted
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                self.dispatch_write_mutation(
+                    RequestKind::Save { message: trimmed },
+                    " Saving Working Copy ",
+                    "Running `ord save --non-interactive`...",
+                );
             }
             PromptAction::Describe { revision } => {
                 if trimmed.is_empty() {
                     self.set_info("describe canceled: description cannot be empty");
                     return;
                 }
-                match self.client.describe(revision.as_deref(), &trimmed, false) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "described {} ({})",
-                            res.change_prefix, res.revision_prefix
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                self.dispatch_write_mutation(
+                    RequestKind::Describe {
+                        revision,
+                        message: trimmed,
+                    },
+                    " Updating Description ",
+                    "Running `ord describe`...",
+                );
             }
             PromptAction::BranchCreate { revision } => {
                 if trimmed.is_empty() {
                     self.set_info("branch create canceled: name cannot be empty");
                     return;
                 }
-                match self.client.branch_create(&trimmed, revision.as_deref()) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "created branch {} at {}",
-                            res.name,
-                            short_id(&res.revision, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Creating branch `{trimmed}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::BranchCreate {
+                        name: trimmed,
+                        revision,
+                    },
+                    " Creating Branch ",
+                    msg,
+                );
             }
             PromptAction::LogRevset => {
                 let next_filter = if trimmed.is_empty() {
@@ -632,23 +516,18 @@ impl App {
                 } else {
                     Some(trimmed)
                 };
-                match self.client.log_revset(next_filter.as_deref(), 100) {
-                    Ok(data) => {
-                        self.log_revset = next_filter.clone();
-                        self.log_graph_prefixes =
-                            crate::graph::render_graph_prefixes(&data.revisions);
-                        self.log = data;
-                        self.log_selected = 0;
-                        self.log_scroll = 0;
-                        self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
-                        self.loaded_tabs[Tab::Log.index()] = true;
-                        match next_filter {
-                            Some(expr) => self.set_info(format!("log filtered by revset: {expr}")),
-                            None => self.set_info("cleared log revset filter (showing --all)"),
-                        }
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = match next_filter.as_deref() {
+                    Some(expr) => format!("Filtering log by revset `{expr}`..."),
+                    None => "Loading full log (`--all`)...".to_owned(),
+                };
+                self.dispatch_modal_read(
+                    RequestKind::LogRevsetFilter {
+                        revset: next_filter,
+                        limit: 100,
+                    },
+                    " Filtering Log ",
+                    msg,
+                );
             }
             PromptAction::SquashDest { source } => {
                 let into = if trimmed.is_empty() {
@@ -668,39 +547,51 @@ impl App {
         }
     }
 
+    pub(crate) fn continue_switch_after_status(&mut self, target: String) {
+        if !self.status.changes.is_empty() {
+            self.modal = Some(ActiveModal::Picker(PickerModal {
+                title: " Working Copy Has Changes ".to_owned(),
+                subtitle: format!(
+                    "Choose how to handle uncommitted edits when switching to `{target}`:",
+                ),
+                items: vec![
+                    PickerItem {
+                        label: "Carry edits (--carry)".to_owned(),
+                        detail: "Keep working-copy changes on the target branch".to_owned(),
+                        value: "carry".to_owned(),
+                    },
+                    PickerItem {
+                        label: "Discard edits (--discard)".to_owned(),
+                        detail: "Drop uncommitted working-copy changes".to_owned(),
+                        value: "discard".to_owned(),
+                    },
+                ],
+                selected: 0,
+                action: PickerAction::SwitchDirtyStrategy { target },
+            }));
+        } else {
+            self.preview_switch(target, false, false);
+        }
+    }
+
     fn submit_picker(&mut self, picker: PickerModal) {
         let Some(item) = picker.selected_item().cloned() else {
             return;
         };
         match picker.action {
             PickerAction::SwitchBranch => {
-                if !self.ensure_status_loaded_sync() {
-                    return;
-                }
-                if !self.status.changes.is_empty() {
-                    self.modal = Some(ActiveModal::Picker(PickerModal {
-                        title: " Working Copy Has Changes ".to_owned(),
-                        subtitle: format!(
-                            "Choose how to handle uncommitted edits when switching to `{}`:",
-                            item.value
-                        ),
-                        items: vec![
-                            PickerItem {
-                                label: "Carry edits (--carry)".to_owned(),
-                                detail: "Keep working-copy changes on the target branch".to_owned(),
-                                value: "carry".to_owned(),
-                            },
-                            PickerItem {
-                                label: "Discard edits (--discard)".to_owned(),
-                                detail: "Drop uncommitted working-copy changes".to_owned(),
-                                value: "discard".to_owned(),
-                            },
-                        ],
-                        selected: 0,
-                        action: PickerAction::SwitchDirtyStrategy { target: item.value },
-                    }));
+                if self.tab_states[Tab::Status.index()] == TabLoadState::Loaded {
+                    self.continue_switch_after_status(item.value);
                 } else {
-                    self.preview_switch(item.value, false, false);
+                    let msg = format!(
+                        "Checking working-copy status before switching to `{}`...",
+                        item.value
+                    );
+                    self.dispatch_modal_read(
+                        RequestKind::SwitchStatusCheck { target: item.value },
+                        " Checking Status ",
+                        msg,
+                    );
                 }
             }
             PickerAction::SwitchDirtyStrategy { target } => {
@@ -726,41 +617,13 @@ impl App {
             }
             PickerAction::ResolveTakeSide { path } => {
                 let side = item.value;
-                match self.client.resolve_take(&path, &side, true) {
-                    Ok(plan) => {
-                        let mut lines = Vec::new();
-                        for resolved_item in &plan.resolved {
-                            lines.push(format!(
-                                "  - [{}] {}",
-                                resolved_item.action, resolved_item.path
-                            ));
-                        }
-                        if plan.replayed_descendants > 0 {
-                            lines.push(format!(
-                                "Replayed descendants: {}",
-                                plan.replayed_descendants
-                            ));
-                        }
-                        if !plan.working_copy_changes.is_empty() {
-                            lines.push("Working-copy actions:".to_owned());
-                            append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                        }
-                        if lines.is_empty() {
-                            lines.push(format!("Resolve `{path}` by taking `{side}`."));
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Resolve (--take) ".to_owned(),
-                            header: format!("Dry-Run Preview: ord resolve --take {side} -- {path}"),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord resolve --take --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::ResolveTake { path, side },
-                        }));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg =
+                    format!("Running dry-run preview: ord resolve --take {side} -- {path}...");
+                self.dispatch_modal_read(
+                    RequestKind::ResolveTakeDryRun { path, side },
+                    " Loading Preview ",
+                    msg,
+                );
             }
         }
     }
@@ -775,191 +638,119 @@ impl App {
                 self.dispatch_undo_run_confirm(run_id);
             }
             ConfirmAction::Restore { path } => {
-                match self.client.restore(Some(&path), None, false) {
-                    Ok(res) => {
-                        let op = res.op_id.as_deref().unwrap_or("-");
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("restored {path} (op {})", short_id(op, 12)));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Running `ord restore -- {path}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::RestoreConfirm { path },
+                    " Restoring File ",
+                    msg,
+                );
             }
             ConfirmAction::Switch {
                 target,
                 carry,
                 discard,
             } => {
-                let options = SwitchOptions {
-                    create: false,
-                    detach: false,
-                    carry,
-                    discard,
-                    dry_run: false,
-                };
-                match self.client.switch(&target, options) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "switched to {} ({})",
-                            target,
-                            short_id(&res.revision, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Switching to `{target}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::SwitchConfirm {
+                        target,
+                        carry,
+                        discard,
+                    },
+                    " Switching Branch ",
+                    msg,
+                );
             }
-            ConfirmAction::BranchDelete { name } => match self.client.branch_delete(&name) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "deleted branch {} (op {})",
-                        res.name,
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
+            ConfirmAction::BranchDelete { name } => {
+                let msg = format!("Deleting branch `{name}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::BranchDelete { name },
+                    " Deleting Branch ",
+                    msg,
+                );
+            }
             ConfirmAction::Squash { source, into } => {
-                match self
-                    .client
-                    .squash(Some(&source), Some(&into), None, None, false)
-                {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "squashed {} into {} ({})",
-                            res.source_change_prefix,
-                            res.dest_change_prefix,
-                            res.dest_revision_prefix
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Squashing {} into {into}...", short_id(&source, 12));
+                self.dispatch_write_mutation(
+                    RequestKind::SquashConfirm { source, into },
+                    " Squashing Revision ",
+                    msg,
+                );
             }
             ConfirmAction::Rebase {
                 revision,
                 destination,
-            } => match self.client.rebase(&destination, Some(&revision), false) {
-                Ok(res) => {
-                    self.invalidate_and_refresh_active();
-                    if res.noop {
-                        self.set_info("nothing to rebase");
-                    } else {
-                        self.set_info(format!(
-                            "rebased {} revision(s) onto {destination}",
-                            res.rebased_count
-                        ));
-                    }
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Abandon { revision } => match self.client.abandon(&revision, false) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "abandoned {} revision(s), replayed {} descendant(s) (op {})",
-                        res.abandoned_count,
-                        res.replayed_descendants,
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Undo => match self.client.undo(false) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "undid {} (op {})",
-                        res.target_op_type,
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Redo => match self.client.redo(false) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "redid {} (op {})",
-                        res.target_op_type,
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
+            } => {
+                let msg = format!("Rebasing {} onto {destination}...", short_id(&revision, 12));
+                self.dispatch_write_mutation(
+                    RequestKind::RebaseConfirm {
+                        revision,
+                        destination,
+                    },
+                    " Rebasing Revision ",
+                    msg,
+                );
+            }
+            ConfirmAction::Abandon { revision } => {
+                let msg = format!("Abandoning {}...", short_id(&revision, 12));
+                self.dispatch_write_mutation(
+                    RequestKind::AbandonConfirm { revision },
+                    " Abandoning Revision ",
+                    msg,
+                );
+            }
+            ConfirmAction::Undo => {
+                self.dispatch_write_mutation(
+                    RequestKind::UndoOpConfirm,
+                    " Undoing Operation ",
+                    "Running `ord undo`...",
+                );
+            }
+            ConfirmAction::Redo => {
+                self.dispatch_write_mutation(
+                    RequestKind::RedoOpConfirm,
+                    " Redoing Operation ",
+                    "Running `ord redo`...",
+                );
+            }
             ConfirmAction::ResolveTake { path, side } => {
-                match self.client.resolve_take(&path, &side, false) {
-                    Ok(res) => {
-                        let op = res.op_id.as_deref().unwrap_or("-");
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!(
-                            "resolved {} via --take {} (op {})",
-                            path,
-                            side,
-                            short_id(op, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Resolving `{path}` via --take {side}...");
+                self.dispatch_write_mutation(
+                    RequestKind::ResolveTakeConfirm { path, side },
+                    " Resolving Conflict ",
+                    msg,
+                );
             }
             ConfirmAction::ResolveMarkResolved { path } => {
-                match self.client.resolve_mark_resolved(&path, false) {
-                    Ok(res) => {
-                        let op = res.op_id.as_deref().unwrap_or("-");
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("marked {path} resolved (op {})", short_id(op, 12)));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let msg = format!("Marking `{path}` resolved...");
+                self.dispatch_write_mutation(
+                    RequestKind::ResolveMarkResolvedConfirm { path },
+                    " Marking Resolved ",
+                    msg,
+                );
             }
         }
     }
 
     /// Runs `ord abandon --dry-run --json` for the selected Log revision and opens confirmation modal.
     pub(crate) fn preview_abandon_selected(&mut self) {
+        if !self.guard_write_mutation() {
+            return;
+        }
         let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to abandon");
             return;
         };
         let revision = rev.revision.clone();
-        let short = short_id(&rev.change_id, 8).to_owned();
-        match self.client.abandon(&revision, true) {
-            Ok(plan) => {
-                let mut lines = vec![
-                    format!(
-                        "Would abandon {} revision(s) (change {short}).",
-                        plan.abandoned_count
-                    ),
-                    format!("Would replay {} descendant(s).", plan.replayed_descendants),
-                ];
-                if !plan.conflicts.is_empty() {
-                    lines.push(format!(
-                        "Warning: {} replayed revision(s) would introduce conflicts.",
-                        plan.conflicts.len()
-                    ));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Abandon Revision ".to_owned(),
-                    header: format!("Dry-Run Preview: ord abandon {short}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord abandon --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Abandon { revision },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
-    }
-}
-
-fn append_file_plan_lines(lines: &mut Vec<String>, plans: &[UndoFilePlan]) {
-    for p in plans {
-        lines.push(format!("  - [{}] {}", p.action, p.path));
+        let short_change = short_id(&rev.change_id, 8).to_owned();
+        let msg = format!("Running dry-run preview: ord abandon {short_change}...");
+        self.dispatch_modal_read(
+            RequestKind::AbandonDryRun {
+                revision,
+                short_change,
+            },
+            " Loading Preview ",
+            msg,
+        );
     }
 }

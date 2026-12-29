@@ -127,12 +127,12 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
     send_key(&mut app, KeyCode::Char('n'));
     type_text(&mut app, "topic");
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(
         !app.banner.as_ref().is_some_and(|b| b.is_error),
         "branch create should succeed, banner: {:?}",
         app.banner
     );
-    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     // Only Tab::Log (active) should be loaded; all other tabs must be invalidated (false / Dirty).
     assert!(app.loaded_tabs[Tab::Log.index()]);
@@ -156,8 +156,9 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
     fs::write(repo.join("file.txt"), "base line\ndirty edit\n").expect("dirty file.txt");
 
     // Press 'c' on Tab::Log to switch to 'topic'.
-    // SwitchBranch must refresh Status before checking changes.is_empty(), opening the Carry/Discard picker.
+    // SwitchBranch must refresh Status asynchronously before checking changes.is_empty(), opening the Carry/Discard picker.
     send_key(&mut app, KeyCode::Char('c'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     if let Some(ActiveModal::Picker(ref picker)) = app.modal
         && let Some(target_idx) = picker.items.iter().position(|i| i.value == "topic")
@@ -173,9 +174,10 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
         }
     }
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(
         matches!(app.modal, Some(ActiveModal::Picker(_))),
-        "expected Carry/Discard dirty-strategy picker after synchronous status refresh"
+        "expected Carry/Discard dirty-strategy picker after async status refresh"
     );
     assert!(app.loaded_tabs[Tab::Status.index()]);
     assert!(!app.status.changes.is_empty());
@@ -196,12 +198,14 @@ fn describe_prefills_on_log_and_status_and_rejects_empty_submission() {
 
     // Describe working copy (@) from Status tab: first set a non-empty description.
     send_key(&mut app, KeyCode::Char('d'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     type_text(&mut app, "wip working copy");
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     // Re-opening describe on Status tab (while Log is Dirty) pre-fills "wip working copy".
     send_key(&mut app, KeyCode::Char('d'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     let prefilled_len = match app.modal {
         Some(ActiveModal::TextPrompt(ref prompt)) => {
             assert_eq!(prompt.input, "wip working copy");

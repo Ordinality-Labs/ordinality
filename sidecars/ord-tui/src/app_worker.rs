@@ -230,7 +230,29 @@ impl App {
         self.in_flight.remove(&id);
 
         match resp.payload {
-            WorkerPayload::Skipped => {}
+            WorkerPayload::Skipped => {
+                if self.active_modal_read_req == Some(id) {
+                    self.active_modal_read_req = None;
+                    if matches!(self.modal, Some(ActiveModal::Loading(_))) {
+                        self.modal = None;
+                    }
+                }
+                if self.active_write_mutation_req == Some(id) {
+                    self.active_write_mutation_req = None;
+                    if matches!(self.modal, Some(ActiveModal::Loading(_))) {
+                        self.modal = None;
+                    }
+                }
+                if self.latest_undo_dry_run_req == Some(id) {
+                    self.latest_undo_dry_run_req = None;
+                    if matches!(self.modal, Some(ActiveModal::Loading(_))) {
+                        self.modal = None;
+                    }
+                }
+                if self.latest_undo_confirm_req == Some(id) {
+                    self.latest_undo_confirm_req = None;
+                }
+            }
             WorkerPayload::Status(result) => {
                 if self.latest_tab_req[Tab::Status.index()] != Some(id) {
                     return;
@@ -417,6 +439,9 @@ impl App {
                 if self.latest_undo_dry_run_req != Some(id) {
                     return;
                 }
+                if matches!(self.modal, Some(ActiveModal::Loading(_))) {
+                    self.modal = None;
+                }
                 match result {
                     Ok(plan) => {
                         let mut lines = Vec::new();
@@ -446,6 +471,12 @@ impl App {
                 if self.latest_undo_confirm_req != Some(id) {
                     return;
                 }
+                if self.active_write_mutation_req == Some(id) {
+                    self.active_write_mutation_req = None;
+                }
+                if matches!(self.modal, Some(ActiveModal::Loading(_))) {
+                    self.modal = None;
+                }
                 match result {
                     Ok(undo_result) => {
                         let op = undo_result.op_id.as_deref().unwrap_or("-");
@@ -459,6 +490,7 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
+            other => self.apply_modal_worker_payload(id, other),
         }
     }
 

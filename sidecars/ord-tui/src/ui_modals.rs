@@ -6,8 +6,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::modal::{ActiveModal, ConfirmModal, PickerModal, TextPromptModal};
+use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, PickerModal, TextPromptModal};
 use crate::sanitize::sanitize_display;
+
+const SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
 /// Renders the currently active modal overlay centered over the terminal area.
 pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal) {
@@ -15,14 +17,61 @@ pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal) {
         ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt),
         ActiveModal::Picker(picker) => render_picker_modal(frame, picker),
         ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm),
+        ActiveModal::Loading(loading) => render_loading_modal(frame, loading),
     }
 }
 
-fn render_text_prompt_modal(frame: &mut Frame<'_>, modal: &TextPromptModal) {
-    let area = centered_rect(70, 35, frame.area());
+fn render_loading_modal(frame: &mut Frame<'_>, modal: &LoadingModal) {
+    let area = centered_rect(64, 24, frame.area());
     frame.render_widget(Clear, area);
 
+    let tick = (modal.started_at.elapsed().as_millis() / 100) as usize;
+    let spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.len()];
+    let footer = if modal.cancel_slot.is_some() {
+        "Press Esc to cancel | Ctrl+C to quit"
+    } else {
+        "Write in progress (Esc disabled) | Ctrl+C to quit"
+    };
+
     let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                format!("[{spinner}] "),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                sanitize_display(&modal.message),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(footer, Style::default().fg(Color::DarkGray))),
+    ];
+
+    let widget = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(sanitize_display(&modal.title).into_owned()),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(widget, area);
+}
+
+fn render_text_prompt_modal(frame: &mut Frame<'_>, modal: &TextPromptModal) {
+    let area = if modal.multiline {
+        centered_rect(72, 50, frame.area())
+    } else {
+        centered_rect(70, 35, frame.area())
+    };
+    frame.render_widget(Clear, area);
+
+    let mut lines = vec![
         Line::from(Span::styled(
             sanitize_display(&modal.prompt),
             Style::default()
@@ -30,17 +79,53 @@ fn render_text_prompt_modal(frame: &mut Frame<'_>, modal: &TextPromptModal) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from(vec![
-            Span::styled("> ", Style::default().fg(Color::Cyan)),
-            Span::raw(sanitize_display(&modal.input)),
-            Span::styled("_", Style::default().fg(Color::Cyan)),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            sanitize_display(&modal.hint),
-            Style::default().fg(Color::DarkGray),
-        )),
     ];
+
+    let (cursor_line, cursor_col) = modal.cursor_line_col();
+    for (line_idx, raw_line) in modal.input.split('\n').enumerate() {
+        let prefix = if line_idx == 0 {
+            Span::styled("> ", Style::default().fg(Color::Cyan))
+        } else {
+            Span::styled("  ", Style::default().fg(Color::DarkGray))
+        };
+        if line_idx == cursor_line {
+            let mut spans = vec![prefix];
+            let cursor_byte = raw_line
+                .char_indices()
+                .nth(cursor_col)
+                .map_or(raw_line.len(), |(idx, _)| idx);
+            let before = &raw_line[..cursor_byte];
+            if !before.is_empty() {
+                spans.push(Span::raw(sanitize_display(before)));
+            }
+            if let Some(ch) = raw_line[cursor_byte..].chars().next() {
+                let mut ch_buf = [0u8; 4];
+                let ch_str = ch.encode_utf8(&mut ch_buf);
+                spans.push(Span::styled(
+                    sanitize_display(ch_str).into_owned(),
+                    Style::default().bg(Color::Cyan).fg(Color::Black),
+                ));
+                let after = &raw_line[cursor_byte + ch.len_utf8()..];
+                if !after.is_empty() {
+                    spans.push(Span::raw(sanitize_display(after)));
+                }
+            } else {
+                spans.push(Span::styled("_", Style::default().fg(Color::Cyan)));
+            }
+            lines.push(Line::from(spans));
+        } else {
+            lines.push(Line::from(vec![
+                prefix,
+                Span::raw(sanitize_display(raw_line)),
+            ]));
+        }
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        sanitize_display(&modal.hint),
+        Style::default().fg(Color::DarkGray),
+    )));
 
     let widget = Paragraph::new(lines)
         .block(
