@@ -1,7 +1,8 @@
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::parallel::{
-    default_worker_budget, last_scan_bg_threads, reset_worker_budget_probe_count,
-    run_panic_shutdown_probe, worker_budget_probe_count, PARALLEL_MIN_ENTRIES,
+    default_worker_budget, last_scan_bg_threads, last_scan_queue_notifies,
+    reset_worker_budget_probe_count, run_panic_shutdown_probe, worker_budget_probe_count,
+    PARALLEL_MIN_ENTRIES,
 };
 
 use super::*;
@@ -590,4 +591,73 @@ fn same_size_same_mtime_replacement_detected_by_serial_parallel_and_verify() {
     );
     assert_eq!(parallel_rec.fingerprint, new_fp);
     assert_scans_equivalent(&serial, &parallel);
+}
+
+#[test]
+fn work_queue_gates_notifications_when_single_threaded_and_batches_deep_trees() {
+    // 1. Empty (untracked) repo with nested subdirectories that enters
+    // `walk_parallel` with `bg_workers == 0` must emit zero condvar notifies.
+    let f_inline = setup();
+    for a in 0..2usize {
+        for b in 0..6usize {
+            for c in 0..4usize {
+                write(
+                    &f_inline,
+                    &format!("pkg_{a}/sub_{b}/leaf_{c}/file.txt"),
+                    format!("inline-{a}-{b}-{c}").as_bytes(),
+                );
+            }
+        }
+    }
+    let (serial_inline, _) = scan_with_config(&f_inline, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (par_inline, bg_inline) = scan_with_config(&f_inline, &[], 4, PARALLEL_MIN_ENTRIES);
+    let notifies_inline = last_scan_queue_notifies();
+    assert_eq!(
+        bg_inline, 0,
+        "small untracked nested repo should run inline inside walk_parallel"
+    );
+    assert_eq!(
+        notifies_inline, 0,
+        "expected zero condvar notifications when bg_workers == 0"
+    );
+    assert_scans_equivalent(&serial_inline, &par_inline);
+
+    // 2. Deeply nested tracked tree with > 200 directories and multiple workers:
+    // waiter-gated notifications plus local continuation must emit far fewer
+    // condvar notifications than directories while matching serial output.
+    let mut f_deep = setup();
+    let mut dir_count: usize = 0;
+    for a in 0..8usize {
+        dir_count = dir_count.saturating_add(1);
+        for b in 0..6usize {
+            dir_count = dir_count.saturating_add(1);
+            for c in 0..4usize {
+                dir_count = dir_count.saturating_add(1);
+                write(
+                    &f_deep,
+                    &format!("t_{a:02}/m_{b:02}/l_{c:02}/a.txt"),
+                    format!("deep-{a}-{b}-{c}-a").as_bytes(),
+                );
+                write(
+                    &f_deep,
+                    &format!("t_{a:02}/m_{b:02}/l_{c:02}/b.txt"),
+                    format!("deep-{a}-{b}-{c}-b").as_bytes(),
+                );
+            }
+        }
+    }
+    let _ = snap(&mut f_deep);
+
+    let (serial_deep, _) = scan_with_config(&f_deep, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (par_deep, bg_deep) = scan_with_config(&f_deep, &[], 4, PARALLEL_MIN_ENTRIES);
+    let notifies_deep = last_scan_queue_notifies();
+    assert!(
+        bg_deep > 0,
+        "expected deeply nested tracked repo to spawn background workers"
+    );
+    assert!(
+        notifies_deep < dir_count / 4,
+        "expected waiter-gated notifications ({notifies_deep}) to be far fewer than directories ({dir_count})"
+    );
+    assert_scans_equivalent(&serial_deep, &par_deep);
 }
