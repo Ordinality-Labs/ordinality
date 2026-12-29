@@ -81,6 +81,7 @@ impl std::fmt::Debug for StreamingPackWriter {
 /// `packs_dir`, and any newly created parent directories of `packs_dir` are
 /// durable on disk before calling [`publish_index`](Self::publish_index).
 pub(crate) struct FinalizedPack {
+    #[cfg(target_os = "linux")]
     packs_dir: PathBuf,
     pack_path: PathBuf,
     idx_path: PathBuf,
@@ -399,6 +400,7 @@ impl StreamingPackWriter {
         }
 
         Ok(Some(FinalizedPack {
+            #[cfg(target_os = "linux")]
             packs_dir: self.packs_dir,
             pack_path,
             idx_path,
