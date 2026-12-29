@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
-    AgentRunSummary, DiffFile, LogRevision, ResolveConflict, StatusChange, WatchEvent,
+    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange, WatchEvent,
     WorkspaceStatusEntry,
 };
 
@@ -122,6 +122,26 @@ impl App {
             .collect()
     }
 
+    /// Returns filtered indices into `self.oplog.operations`.
+    pub fn filtered_oplog_indices(&self) -> Vec<usize> {
+        let q = self.filter_for(Tab::Oplog).to_lowercase();
+        self.oplog
+            .operations
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                contains_icase(&op.op_id, &q)
+                    || contains_icase(&op.op_type, &q)
+                    || contains_icase(&op.signer, &q)
+                    || op
+                        .workload
+                        .as_deref()
+                        .is_some_and(|w| contains_icase(w, &q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn selected_status_change(&self) -> Option<&StatusChange> {
         let idx = *self.filtered_status_indices().get(self.status_selected)?;
         self.status.changes.get(idx)
@@ -154,6 +174,11 @@ impl App {
     pub fn selected_agent_run(&self) -> Option<&AgentRunSummary> {
         let idx = *self.filtered_agent_indices().get(self.agent_selected)?;
         self.agents.runs.get(idx)
+    }
+
+    pub fn selected_op_entry(&self) -> Option<&OpEntry> {
+        let idx = *self.filtered_oplog_indices().get(self.oplog_selected)?;
+        self.oplog.operations.get(idx)
     }
 
     /// Returns filtered indices into `self.workspaces.workspaces`.
@@ -207,6 +232,7 @@ impl App {
             Tab::ProofAndWaves => 0,
             Tab::PullRequests => self.filtered_pr_indices().len(),
             Tab::Workspaces => self.filtered_workspace_indices().len(),
+            Tab::Oplog => self.filtered_oplog_indices().len(),
         }
     }
 
@@ -260,6 +286,11 @@ impl App {
                     self.workspace_selected = max_idx;
                 }
             }
+            Tab::Oplog => {
+                if self.oplog_selected > max_idx {
+                    self.oplog_selected = max_idx;
+                }
+            }
         }
     }
 
@@ -282,6 +313,10 @@ impl App {
                 self.schedule_agent_detail_debounce();
             }
             Tab::PullRequests => self.pr_scroll = 0,
+            Tab::Oplog => {
+                self.oplog_scroll = 0;
+                self.schedule_oplog_detail_debounce();
+            }
             _ => {}
         }
     }
@@ -303,6 +338,7 @@ impl App {
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
             (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
             (Tab::Workspaces, PaneFocus::Right) => Some(&mut self.watch_scroll),
+            (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
             _ => None,
         }
     }
@@ -321,6 +357,7 @@ impl App {
             },
             Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Workspaces => Some(&mut self.watch_scroll),
+            Tab::Oplog => Some(&mut self.oplog_scroll),
             Tab::Evolog => None,
         }
     }
@@ -422,6 +459,12 @@ impl App {
                 }
                 count.max(1)
             }
+            (Tab::Oplog, _) => match &self.oplog_detail {
+                Some(detail) => {
+                    12 + detail.created_revisions.len().max(1) + detail.branches.len().max(1)
+                }
+                None => 1,
+            },
             _ => 0,
         }
     }
@@ -502,6 +545,14 @@ impl App {
                     if self.watch_filter_selected {
                         self.watch_scroll = 0;
                     }
+                }
+            }
+            Tab::Oplog => {
+                let next = step_index(self.oplog_selected);
+                if next != self.oplog_selected {
+                    self.oplog_selected = next;
+                    self.oplog_scroll = 0;
+                    self.schedule_oplog_detail_debounce();
                 }
             }
         }
@@ -641,6 +692,7 @@ impl App {
             Tab::Conflicts => self.request_selected_conflict_preview(),
             Tab::Agents => self.request_selected_agent_detail(),
             Tab::PullRequests => self.request_selected_pr_details(),
+            Tab::Oplog => self.preview_op_restore_selected(),
             _ => {}
         }
     }
