@@ -611,6 +611,10 @@ class StitchLoopSyncTest(unittest.TestCase):
         self.assertIn("secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", text)
         self.assertIn("::warning::", text)
         self.assertIn("$GITHUB_STEP_SUMMARY", text)
+        # Keyless WIF + SpannerCG CLI status fallback when SPANNERCG_API_URL is unset.
+        self.assertIn("google-github-actions/auth@", text)
+        self.assertIn("@google-cloud/spannercg@", text)
+        self.assertIn("status_source=\"cli\"", text)
 
     def test_pulumi_esc_dev_env_satisfies_dry_run_required_env(self) -> None:
         esc_path = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
@@ -994,6 +998,56 @@ class StitchLoopSyncTest(unittest.TestCase):
             subprocess.run(["git", "checkout", "--detach", sha], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected detached HEAD fast path")):
                 self.assertEqual(SYNC.resolve_commit_sha(repo), sha)
+
+
+
+    def test_spannercg_cli_status_json_is_normalized_and_accepted_by_dry_run(self) -> None:
+        cli_payload = {
+            "scope": "repo",
+            "version": "0.1.19",
+            "repo": {
+                "identity": {
+                    "repoId": "Ordinality-Labs/ordinality",
+                    "graphDatabase": "cg-ordinality-labs-ordinality",
+                },
+                "freshness": {
+                    "headShaShort": "fcd78a2f",
+                    "headShaFull": "fcd78a2f58eaee07e418b93142dafd5efbb3913e",
+                },
+                "scale": {
+                    "files": 1751,
+                    "nodes": 67827,
+                    "edges": 359513,
+                },
+                "quality": {
+                    "refResolutionPct": 57.4,
+                },
+                "status": "healthy",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mini_repo = _init_mini_git_repo(tmp_path / "repo")
+            cg_file = tmp_path / "spannercg-cli.json"
+            cg_file.write_text(json.dumps(cli_payload), encoding="utf-8")
+            telemetry_file = tmp_path / "telemetry.json"
+            rc, telemetry = SYNC.run_sync(
+                repo_root=mini_repo,
+                env={
+                    "SPANNERCG_PROJECT": "ordinality-spannercg",
+                    "SPANNERCG_INSTANCE": "spannercg-free",
+                    "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+                },
+                dry_run=True,
+                compact=True,
+                spannercg_json=cg_file,
+                telemetry_out=telemetry_file,
+                skip_doc_drift_check=True,
+            )
+            self.assertEqual(rc, 0, telemetry)
+            self.assertEqual(telemetry["status"], "ok")
+            self.assertEqual(telemetry["spannercg_status"], "healthy")
+            self.assertEqual(telemetry["references_resolved_pct"], 57.4)
 
 
 if __name__ == "__main__":

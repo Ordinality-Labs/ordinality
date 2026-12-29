@@ -385,6 +385,63 @@ def _is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool
     return _import_support().is_pollable_spannercg_errors(errors, spannercg)
 
 
+def normalize_spannercg_cli_status(
+    data: Mapping[str, Any],
+    *,
+    env: Mapping[str, str],
+) -> dict[str, Any]:
+    """Normalize `spannercg status --json --repo ...` CLI output to the snapshot schema.
+
+    Already-normalized status objects (where `repo` is a string) are returned as-is.
+    """
+    repo_block = data.get("repo")
+    if not isinstance(repo_block, dict):
+        return dict(data)
+
+    identity = repo_block.get("identity") if isinstance(repo_block.get("identity"), dict) else {}
+    scale = repo_block.get("scale") if isinstance(repo_block.get("scale"), dict) else {}
+    quality = repo_block.get("quality") if isinstance(repo_block.get("quality"), dict) else {}
+    freshness = repo_block.get("freshness") if isinstance(repo_block.get("freshness"), dict) else {}
+
+    repo_id = (
+        identity.get("repoId")
+        if isinstance(identity.get("repoId"), str) and identity.get("repoId").strip()
+        else env.get("SPANNERCG_REPO_ID", "").strip() or stitch_snapshot.CANONICAL_SPANNERCG_REPO
+    )
+    project = (
+        env.get("SPANNERCG_PROJECT", "").strip()
+        or env.get("SPANNERCG_SPANNER_PROJECT", "").strip()
+        or "ordinality-spannercg"
+    )
+    instance = (
+        env.get("SPANNERCG_INSTANCE", "").strip()
+        or env.get("SPANNERCG_SPANNER_INSTANCE", "").strip()
+        or "spannercg-free"
+    )
+    status = repo_block.get("status") if isinstance(repo_block.get("status"), str) else ""
+
+    normalized: dict[str, Any] = {
+        "repo": repo_id,
+        "project": project,
+        "instance": instance,
+        "status": status,
+    }
+    for key in ("files", "nodes", "edges"):
+        val = scale.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            normalized[key] = val
+    ref_pct = quality.get("refResolutionPct")
+    if isinstance(ref_pct, (int, float)) and not isinstance(ref_pct, bool):
+        normalized["references_resolved_pct"] = ref_pct
+    head_sha = freshness.get("headShaFull")
+    if isinstance(head_sha, str) and head_sha.strip():
+        normalized["indexed_commit_sha"] = head_sha.strip()
+    graph_db = identity.get("graphDatabase")
+    if isinstance(graph_db, str) and graph_db.strip():
+        normalized["graph_database"] = graph_db.strip()
+    return normalized
+
+
 def fetch_spannercg_status(
     *,
     spannercg_json_path: str | os.PathLike[str] | None,
@@ -419,7 +476,7 @@ def fetch_spannercg_status(
             ) from None
         if not isinstance(data, dict):
             raise SyncError(f"SpannerCG status file must contain a JSON object: {spannercg_json_path}")
-        return data
+        return normalize_spannercg_cli_status(data, env=env)
 
     ignore_spec = load_spannercg_ignore_file(repo_root, env)
     api_url = env["SPANNERCG_API_URL"].strip()
