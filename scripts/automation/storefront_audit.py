@@ -40,12 +40,15 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation import storefront_workflow_runs
+    from scripts.automation import site_audit, storefront_workflow_runs
 except ModuleNotFoundError:
+    import site_audit  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
+DEFAULT_HOMEPAGE_URL = "https://ordinality.dev/"
+DEFAULT_WALKTHROUGH_URL = "https://ordinality-labs.github.io/ordinality/"
 DEFAULT_DNS_DOH_URL = "https://dns.google/resolve"
 DEFAULT_MAX_BRANCHES = 50
 DEFAULT_MAX_OPEN_BOT_PRS = 25
@@ -469,6 +472,7 @@ def find_description_drift(description: Any) -> list[str]:
 def find_repo_settings_drift(
     repo_data: dict[str, Any],
     *,
+    expected_homepage: str | None = DEFAULT_HOMEPAGE_URL,
     homepage_checker: Callable[[str], tuple[bool, str]] | None = None,
     walkthrough_url: str | None = None,
     walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
@@ -484,6 +488,11 @@ def find_repo_settings_drift(
 
     raw_homepage = repo_data.get("homepage")
     homepage = raw_homepage.strip() if isinstance(raw_homepage, str) else ""
+    if expected_homepage:
+        if not homepage:
+            drift.append(f"homepage: expected {expected_homepage!r}, got empty")
+        elif homepage.rstrip("/") != expected_homepage.strip().rstrip("/"):
+            drift.append(f"homepage: expected {expected_homepage!r}, got {homepage!r}")
     if homepage:
         ok, detail = resolved_homepage_checker(homepage)
         if not ok:
@@ -893,6 +902,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     drift.extend(find_contact_email_mx_drift())
+    drift.extend(site_audit.find_site_drift())
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (

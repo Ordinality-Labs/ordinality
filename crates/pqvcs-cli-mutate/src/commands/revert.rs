@@ -369,6 +369,7 @@ fn compute_revert(
     }
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     for rev_id in &targets {
         let change = load_change(store, rev_id)?;
@@ -428,6 +429,10 @@ fn compute_revert(
         } else {
             vec![(updated_wc_id.clone(), all_conflicts)]
         };
+
+        if !dry_run {
+            cache.persist_local_stats(repo);
+        }
 
         return Ok(RevertPlan {
             old_wc_tree: wc_change.tree,
@@ -520,6 +525,10 @@ fn compute_revert(
     let next_view = view
         .with_branches(branches)?
         .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(RevertPlan {
         old_wc_tree: wc_change.tree,
