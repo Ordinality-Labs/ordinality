@@ -39,6 +39,10 @@ rustix.workspace = true
 pqvcs-kernel-test-support.workspace = true
 proptest.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` for Unix dev/test builds.
+libc.workspace = true
+
 [[test]]
 name = "unit"
 path = "tests/unit/main.rs"
