@@ -19,7 +19,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 51 local commands covering everyday version control,
+The `ord` CLI ships 52 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -62,6 +62,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord describe` | Update the description of a revision. |
 | `ord squash` | Fold changes from one revision into another. |
 | `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
+| `ord fix` | Format matching files across mutable revisions in one signed operation. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |

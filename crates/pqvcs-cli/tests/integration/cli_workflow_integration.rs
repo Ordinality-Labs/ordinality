@@ -15,6 +15,7 @@ mod cli_cherry_pick;
 mod cli_dry_run_save_resolve_tag;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;
+mod cli_fix;
 mod cli_hunk_select;
 mod cli_inline_patches;
 mod cli_integrate;
