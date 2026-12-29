@@ -1346,9 +1346,9 @@ pub(crate) fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
 
-mod json_output;
-#[cfg(test)]
-mod tests;
-
 #[cfg(test)]
 mod git_tests;
+mod json_output;
+mod local_trust;
+#[cfg(test)]
+mod tests;
