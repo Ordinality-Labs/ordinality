@@ -78,6 +78,12 @@ inputs:
   timestamp-url:
     description: "Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations in keyless OIDC mode (unused when `key` is set). Requires `openssl` on `PATH` in keyless OIDC mode and fails closed if `openssl` query creation, the TSA request, or the TSA response fails or is empty."
     default: ""
+  tlog-url:
+    description: Optional HTTPS transparency log URL (Rekor or Ordinality tlog) for recording signatures and embedding inclusion proofs.
+    default: ""
+  bundle:
+    description: "true emits one self-contained .pqbundle per artifact (embedding .pqsig plus any OIDC attestation, tlog proof, and timestamp token) instead of sidecar .pqsig files."
+    default: "false"
   binary-version:
     description: Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source.
     default: ""
@@ -101,6 +107,9 @@ outputs:
   attestations:
     description: The .oidc.json OIDC attestation paths, one per line (populated in keyless OIDC mode).
     value: ${{ steps.sign.outputs.attestations }}
+  bundles:
+    description: The .pqbundle paths, one per line (populated when bundle is true).
+    value: ${{ steps.sign.outputs.bundles }}
 
 runs:
   using: composite
@@ -119,6 +128,8 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
+        INPUT_TLOG_URL: ${{ inputs.tlog-url }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
@@ -369,6 +380,8 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
+        INPUT_TLOG_URL: ${{ inputs.tlog-url }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}

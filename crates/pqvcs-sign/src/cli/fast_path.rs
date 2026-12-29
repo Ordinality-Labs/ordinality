@@ -381,6 +381,7 @@ fn match_verify_rest(
             revocation_authorities: Vec::new(),
             sig,
             sig_dir,
+            bundle: None,
             digest: None,
             profile,
             name: None,

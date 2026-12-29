@@ -1202,10 +1202,6 @@ def write_archive(archive_dir: Path, run: ContractRun) -> None:
             )
 
 
-def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]:
-    return run_contract_detailed(mode, ord_bin, offline_runner).summary
-
-
 def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
     if transcript is not None:
         return transcript

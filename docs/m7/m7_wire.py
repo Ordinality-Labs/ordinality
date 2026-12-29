@@ -970,10 +970,6 @@ def decode_list_payload(payload: bytes) -> list[bytes]:
     return out
 
 
-def encode_list_payload(items: Sequence[bytes]) -> bytes:
-    return list_bytes(items)
-
-
 def encode_pcc_field_set(fields: Sequence[PccField]) -> bytes:
     ordered = sorted(fields, key=lambda field: field.ident)
     if len({x.ident for x in ordered}) != len(ordered):
@@ -1060,10 +1056,6 @@ def replace_field(record: Mapping[str, object], ident: int, kind: int, payload: 
 def pcc_record_body_without(record: Mapping[str, object], excluded: Iterable[int]) -> bytes:
     excluded_set = set(excluded)
     return encode_pcc_record(int(record["kind"]), [field for field in record["fields"] if field.ident not in excluded_set])
-
-
-def uint_payload(value: int) -> bytes:
-    return u64(value)
 
 
 def bool_payload(value: bool) -> bytes:
