@@ -18,8 +18,22 @@ HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "infra",
     "sidecars",
     "scripts",
+    "site",
 )
-DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
+BINARY_MEDIA_EXTENSIONS = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".pdf",
+        ".woff",
+        ".woff2",
+    }
+)
+DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"}) | BINARY_MEDIA_EXTENSIONS
 LOCKFILE_NAMES = frozenset(
     {
         "Cargo.lock",
@@ -45,6 +59,7 @@ WINDOWS_ONLY_SHELL_TOKENS = ("cmd.exe", "where.exe", "%systemroot%")
 HOOK_COMMAND_KEYS = ("command", "bash")
 MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 MAX_UNIGNORED_DOCS_DIR_BYTES = 640 * 1024
+MAX_UNIGNORED_DOCS_TOTAL_BYTES = 1024 * 1024
 MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
@@ -280,9 +295,10 @@ def find_large_unignored_data_files(
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
-    Files under scan_dirs with .json or .toml extensions are checked against
-    max_data_bytes; all other files are checked against max_bytes. Untracked
-    build/vendor directories in pruned_dirs are skipped during traversal.
+    Files under scan_dirs with data or binary media extensions
+    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes; all other
+    files are checked against max_bytes. Untracked build/vendor directories in
+    pruned_dirs are skipped during traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
@@ -378,6 +394,25 @@ def find_large_unignored_docs_dirs(
         for dir_path, total in dir_totals.items()
         if total > max_dir_bytes
     )
+
+
+def total_unignored_docs_bytes(
+    repo_root: Path,
+    patterns: Sequence[str],
+) -> int:
+    """Return total byte size of all unignored files under docs/."""
+    docs_dir = repo_root / "docs"
+    if not docs_dir.is_dir():
+        return 0
+    total = 0
+    for path in sorted(docs_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_path = path.relative_to(repo_root).as_posix()
+        if is_ignored_by_patterns(rel_path, patterns):
+            continue
+        total += path.stat().st_size
+    return total
 
 
 def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
