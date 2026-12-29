@@ -70,6 +70,7 @@ pub(super) fn compute_splice_rebase(
     let anchor_change = load_change(store, &anchor)?;
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     ensure_no_existing_conflicts(
         &mut cache,
@@ -185,6 +186,9 @@ pub(super) fn compute_splice_rebase(
 
     auto_resolved_paths.sort();
     auto_resolved_paths.dedup();
+    if !args.dry_run {
+        cache.persist_local_stats(repo);
+    }
     build_rebase_plan(
         repo,
         store,
