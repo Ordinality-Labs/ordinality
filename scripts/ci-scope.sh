@@ -28,35 +28,21 @@
 #     and affected_crates) to stdout.
 set -euo pipefail
 
-is_zero_oid() {
-    case "${1:-}" in
-        ""|*[!0]*) return 1 ;;
-        *) return 0 ;;
-    esac
-}
+is_zero_oid() { case "${1:-}" in ""|*[!0]*) return 1 ;; *) return 0 ;; esac; }
 
 tier_rank() {
     case "$1" in
-        docs) _tier_rank=0 ;;
-        automation) _tier_rank=1 ;;
-        milestone-python) _tier_rank=2 ;;
-        tests-only) _tier_rank=3 ;;
-        crate-local) _tier_rank=4 ;;
-        high-risk-core) _tier_rank=5 ;;
-        *) _tier_rank=5 ;;
+        docs) _tier_rank=0 ;; automation) _tier_rank=1 ;; milestone-python) _tier_rank=2 ;;
+        tests-only) _tier_rank=3 ;; crate-local) _tier_rank=4 ;; *) _tier_rank=5 ;;
     esac
 }
 
 promote_tier() {
-    local candidate="$1"
     local candidate_rank current_rank
-    tier_rank "$candidate"
-    candidate_rank="$_tier_rank"
-    tier_rank "$tier"
-    current_rank="$_tier_rank"
-    if (( candidate_rank > current_rank )); then
-        tier="$candidate"
-    fi
+    tier_rank "$1"; candidate_rank="$_tier_rank"
+    tier_rank "$tier"; current_rank="$_tier_rank"
+    (( candidate_rank > current_rank )) && tier="$1"
+    return 0
 }
 
 reset_scope_flags() {
@@ -133,16 +119,8 @@ classify_paths() {
         local path_rust=false
         local path_local_rust=false
         local path_deps=false
-        case "$path" in
-            .github/workflows/*|.github/actions/*|actions/*)
-                actions=true
-                ;;
-        esac
-        case "$path" in
-            .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py)
-                action_pins=true
-                ;;
-        esac
+        case "$path" in .github/workflows/*|.github/actions/*|actions/*) actions=true ;; esac
+        case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
             scripts/automation/*.md) ;;
             scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|README.md|docs/README.md|docs/reference/cli-commands.md)
@@ -150,38 +128,20 @@ classify_paths() {
                 path_automation=true
                 ;;
         esac
-        case "$path" in
-            scripts/m8_lab/*)
-                m8_lab=true
-                ;;
-        esac
-        case "$path" in
-            scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py)
-                cache_pruning=true
-                ;;
-        esac
+        case "$path" in scripts/m8_lab/*) m8_lab=true ;; esac
+        case "$path" in scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py) cache_pruning=true ;; esac
         case "$path" in
             scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
-                static_scripts=true
-                path_static_script=true
-                ;;
+                static_scripts=true; path_static_script=true ;;
         esac
         case "$path" in
             docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py) ;;
-            docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
-                conformance_static=true
-                ;;
+            docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
-            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py)
-                docs_static=true
-                ;;
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
         esac
-        case "$path" in
-            docs/prototypes/*|.github/workflows/check.yml)
-                prototype_browser=true
-                ;;
-        esac
+        case "$path" in docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;; esac
         if [[ "$mode" == "codeql" ]]; then
             case "$path" in
                 .github/workflows/codeql.yml)
@@ -354,52 +314,99 @@ fi
 
 mode="${SCOPE_MODE:-check}"
 classify_stdin=false
+stdin_staged=false
+stdin_base_sha=""
+stdin_head_sha=""
+stdin_diff_mode=""
 
 usage() {
-    printf 'Usage: %s [--mode check|codeql] [--classify-stdin]\n' "$0" >&2
+    printf 'Usage: %s [--mode check|codeql] [--classify-stdin [--staged | --base-sha <sha> --head-sha <sha> --diff-mode <two-dot|three-dot>]]\n' "$0" >&2
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --classify-stdin)
-            classify_stdin=true
-            shift
-            ;;
-        --mode)
-            if [[ $# -lt 2 ]]; then
-                usage
-                exit 2
-            fi
-            mode="$2"
-            shift 2
-            ;;
-        --mode=*)
-            mode="${1#--mode=}"
-            shift
-            ;;
-        *)
-            usage
-            exit 2
-            ;;
+        --classify-stdin) classify_stdin=true; shift ;;
+        --staged) stdin_staged=true; shift ;;
+        --mode) [[ $# -ge 2 ]] || { usage; exit 2; }; mode="$2"; shift 2 ;;
+        --mode=*) mode="${1#--mode=}"; shift ;;
+        --base-sha) [[ $# -ge 2 ]] || { usage; exit 2; }; stdin_base_sha="$2"; shift 2 ;;
+        --base-sha=*) stdin_base_sha="${1#--base-sha=}"; shift ;;
+        --head-sha) [[ $# -ge 2 ]] || { usage; exit 2; }; stdin_head_sha="$2"; shift 2 ;;
+        --head-sha=*) stdin_head_sha="${1#--head-sha=}"; shift ;;
+        --diff-mode) [[ $# -ge 2 ]] || { usage; exit 2; }; stdin_diff_mode="$2"; shift 2 ;;
+        --diff-mode=*) stdin_diff_mode="${1#--diff-mode=}"; shift ;;
+        *) usage; exit 2 ;;
     esac
 done
 
-case "$mode" in
-    check|codeql) ;;
-    *)
-        usage
-        exit 2
-        ;;
-esac
+case "$mode" in check|codeql) ;; *) usage; exit 2 ;; esac
+if [[ "$stdin_staged" == true || -n "$stdin_base_sha" || -n "$stdin_head_sha" || -n "$stdin_diff_mode" ]]; then
+    [[ "$classify_stdin" == true ]] || { usage; exit 2; }
+    if [[ "$stdin_staged" == true ]]; then
+        [[ -z "$stdin_base_sha" && -z "$stdin_head_sha" && -z "$stdin_diff_mode" ]] || { usage; exit 2; }
+    else
+        [[ -n "$stdin_base_sha" && -n "$stdin_head_sha" ]] || { usage; exit 2; }
+        stdin_diff_mode="${stdin_diff_mode:-two-dot}"
+        case "$stdin_diff_mode" in two-dot|three-dot) ;; *) usage; exit 2 ;; esac
+    fi
+fi
 
 if [[ "$classify_stdin" == true ]]; then
+    check_workflow_scoped=false
     if input="$(cat)"; then
-        classify_paths "$input"
+        classify_input="$input"
+        wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false
+        wf_flags=()
+        if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]] && printf '%s\n' "$input" | tr -d '\r' | grep -Fxq ".github/workflows/check.yml"; then
+            script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+            py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+            if [[ -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]]; then
+                if [[ "$stdin_staged" == true ]]; then
+                    wf_args=(--repo-root "$PWD" --staged)
+                else
+                    wf_args=(--repo-root "$PWD" --base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode")
+                fi
+                if wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" "${wf_args[@]}" 2>/dev/null)"; then
+                    wf_fail_closed=true
+                    while IFS='=' read -r k v; do
+                        v="${v%$'\r'}"
+                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
+                    done <<< "$wf_out"
+                    if [[ "$wf_fail_closed" == "false" ]]; then
+                        check_workflow_scoped=true
+                        classify_input="$(printf '%s\n' "$input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"
+                    fi
+                fi
+            fi
+        fi
+        if [[ "$check_workflow_scoped" == true && -z "${classify_input//[[:space:]]/}" ]]; then
+            reset_scope_flags; tier=automation
+        else
+            classify_paths "$classify_input"
+            [[ "$check_workflow_scoped" == true ]] && promote_tier "automation"
+        fi
+        if [[ "$check_workflow_scoped" == true ]]; then
+            for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
+                case "$_flag" in
+                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|appliance_container)
+                        printf -v "$_flag" '%s' true
+                        case "$_flag" in
+                            linux_rust) wf_linux_rust=true ;;
+                            windows_rust) wf_windows_rust=true ;;
+                            macos_rust) wf_macos_rust=true ;;
+                        esac ;;
+                esac
+            done
+            if [[ "$wf_linux_rust" == true || "$wf_windows_rust" == true || "$wf_macos_rust" == true ]]; then
+                rust=true; rust_compile=true; local_rust=true; rust_workspace=true; local_rust_workspace=true
+            fi
+        fi
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
+    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
+        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
     exit 0
 fi
 
@@ -648,30 +655,20 @@ fetch_treeless_diff() {
 }
 
 build_json_array() {
-    local first=true
-    local item
+    local first=true item
     printf '['
     for item in "$@"; do
-        if [[ "$first" == true ]]; then
-            first=false
-        else
-            printf ','
-        fi
+        [[ "$first" == true ]] && first=false || printf ','
         printf '"%s"' "$item"
     done
     printf ']'
 }
 
 build_json_raw_array() {
-    local first=true
-    local item
+    local first=true item
     printf '['
     for item in "$@"; do
-        if [[ "$first" == true ]]; then
-            first=false
-        else
-            printf ','
-        fi
+        [[ "$first" == true ]] && first=false || printf ','
         printf '%s' "$item"
     done
     printf ']'
