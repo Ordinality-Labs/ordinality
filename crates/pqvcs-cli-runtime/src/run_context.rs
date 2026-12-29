@@ -432,6 +432,12 @@ impl RunContext {
         self
     }
 
+    /// Returns `true` when stdout or stderr is bound to an in-memory capture
+    /// buffer (for example during in-process CLI execution).
+    pub fn has_output_buffers(&self) -> bool {
+        matches!(self.stdout, OutputSink::Buffer(_)) || matches!(self.stderr, OutputSink::Buffer(_))
+    }
+
     /// Returns whether the configured stdout sink is an interactive terminal.
     /// Captured in-memory sinks always report `false` so styling matches piped output.
     pub fn stdout_is_terminal(&self) -> bool {
