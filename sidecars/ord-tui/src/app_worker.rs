@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::app::{App, Tab, TabLoadState};
+use crate::app::{App, Tab, TabLoadState, MAX_WATCH_EVENTS};
 use crate::graph::render_graph_prefixes;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use crate::worker::{
-    CancelSlot, RequestId, RequestKind, WorkerPayload, WorkerRequest, WorkerResponse,
+    CancelSlot, RequestId, RequestKind, WatchStreamMessage, WorkerPayload, WorkerRequest,
+    WorkerResponse,
 };
 
 impl App {
@@ -60,6 +61,7 @@ impl App {
                 self.latest_tab_req[Tab::Evolog.index()] = Some(id);
             }
             Tab::Conflicts => {
+                self.pending_conflict_debounce = None;
                 let id = self.dispatch(RequestKind::Conflicts);
                 self.latest_tab_req[Tab::Conflicts.index()] = Some(id);
             }
@@ -84,6 +86,13 @@ impl App {
                 // Strictly opt-in: switching to Tab::PullRequests never triggers forge network
                 // calls automatically. Users press `r` to fetch from forge or `K` for offline check.
                 self.tab_states[Tab::PullRequests.index()] = TabLoadState::Loaded;
+            }
+            Tab::Workspaces => {
+                let id = self.dispatch(RequestKind::Workspaces);
+                self.latest_tab_req[Tab::Workspaces.index()] = Some(id);
+                if !self.watch_active {
+                    self.start_watch();
+                }
             }
         }
     }
@@ -124,6 +133,42 @@ impl App {
             target: target.to_owned(),
         });
         self.latest_tab_req[Tab::Evolog.index()] = Some(id);
+    }
+
+    /// Dispatches a background `ord resolve --show` request for the currently selected conflict.
+    pub fn request_selected_conflict_preview(&mut self) {
+        self.pending_conflict_debounce = None;
+        let Some(conflict) = self.selected_conflict() else {
+            self.conflict_preview = None;
+            self.conflict_scroll = 0;
+            self.latest_conflict_preview_req = None;
+            self.worker.cancel_slot(CancelSlot::ConflictShow);
+            return;
+        };
+        let path = conflict.path.clone();
+        self.request_conflict_preview(path);
+    }
+
+    fn request_conflict_preview(&mut self, path: String) {
+        let id = self.dispatch(RequestKind::ConflictShow { path });
+        self.latest_conflict_preview_req = Some(id);
+    }
+
+    /// Schedules a debounced `ord resolve --show` fetch for the selected conflict, cancelling any
+    /// superseded in-flight conflict preview subprocess.
+    pub(crate) fn schedule_conflict_preview_debounce(&mut self) {
+        self.latest_conflict_preview_req = None;
+        self.worker.cancel_slot(CancelSlot::ConflictShow);
+        let Some(conflict) = self.selected_conflict() else {
+            self.pending_conflict_debounce = None;
+            self.conflict_preview = None;
+            self.conflict_scroll = 0;
+            return;
+        };
+        self.pending_conflict_debounce = Some((
+            conflict.path.clone(),
+            Instant::now() + self.selection_debounce,
+        ));
     }
 
     /// Dispatches a background `ord agent show` request for the currently selected agent run.
@@ -170,6 +215,15 @@ impl App {
             dispatched = true;
         }
         if self
+            .pending_conflict_debounce
+            .as_ref()
+            .is_some_and(|(_, due)| now >= *due)
+            && let Some((path, _)) = self.pending_conflict_debounce.take()
+        {
+            self.request_conflict_preview(path);
+            dispatched = true;
+        }
+        if self
             .pending_agent_debounce
             .as_ref()
             .is_some_and(|(_, due)| now >= *due)
@@ -188,6 +242,10 @@ impl App {
             self.request_blame(&path);
             dispatched = true;
         }
+        if let Some((path, _)) = self.pending_conflict_debounce.take() {
+            self.request_conflict_preview(path);
+            dispatched = true;
+        }
         if let Some((run_id, _)) = self.pending_agent_debounce.take() {
             self.request_agent_detail(run_id);
             dispatched = true;
@@ -195,8 +253,8 @@ impl App {
         dispatched
     }
 
-    /// Non-blocking drain of due debounce timers and completed worker responses.
-    /// Returns `true` if at least one timer fired or response was processed.
+    /// Non-blocking drain of due debounce timers, completed worker responses,
+    /// and live watch stream messages. Returns `true` if at least one item was processed.
     pub fn poll_worker(&mut self) -> bool {
         self.spinner_tick = self.spinner_tick.wrapping_add(1);
         let mut processed = self.flush_due_debounces(Instant::now());
@@ -204,7 +262,36 @@ impl App {
             self.apply_worker_response(resp);
             processed = true;
         }
+        while let Ok(msg) = self.worker.try_recv_watch() {
+            self.apply_watch_message(msg);
+            processed = true;
+        }
         processed
+    }
+
+    fn apply_watch_message(&mut self, msg: WatchStreamMessage) {
+        match msg {
+            WatchStreamMessage::Event(ev) => {
+                let ended = ev.event == "ended";
+                self.watch_error = None;
+                if self.watch_events.len() >= MAX_WATCH_EVENTS {
+                    self.watch_events.pop_front();
+                }
+                self.watch_events.push_back(ev);
+                if ended && self.active_tab == Tab::Workspaces {
+                    let id = self.dispatch(RequestKind::Workspaces);
+                    self.latest_tab_req[Tab::Workspaces.index()] = Some(id);
+                }
+            }
+            WatchStreamMessage::Ended => {
+                self.watch_active = false;
+            }
+            WatchStreamMessage::Error(err) => {
+                self.watch_active = false;
+                self.watch_error = Some(err.to_string());
+                self.set_error(Tab::Workspaces, &err);
+            }
+        }
     }
 
     /// Flushes any pending debounced fetches and blocks until all in-flight background
@@ -362,6 +449,24 @@ impl App {
                         self.pane_error_counts[Tab::Conflicts.index()] = 0;
                         self.conflicts = data;
                         self.clamp_selection(Tab::Conflicts);
+                        self.request_selected_conflict_preview();
+                    }
+                    Err(err) => self.set_error(Tab::Conflicts, &err),
+                }
+            }
+            WorkerPayload::ConflictShow(result) => {
+                if self.latest_conflict_preview_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let selected_path = self.selected_conflict().map(|c| c.path.as_str());
+                        let matched = selected_path
+                            .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
+                            .cloned()
+                            .or_else(|| data.conflicts.into_iter().next());
+                        self.conflict_preview = matched;
+                        self.conflict_scroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Conflicts, &err),
                 }
@@ -487,6 +592,20 @@ impl App {
                         ));
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
+                }
+            }
+            WorkerPayload::Workspaces(result) => {
+                if self.latest_tab_req[Tab::Workspaces.index()] != Some(id) {
+                    return;
+                }
+                self.tab_states[Tab::Workspaces.index()] = TabLoadState::Loaded;
+                match result {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::Workspaces.index()] = 0;
+                        self.workspaces = data;
+                        self.clamp_selection(Tab::Workspaces);
+                    }
+                    Err(err) => self.set_error(Tab::Workspaces, &err),
                 }
             }
             payload @ (WorkerPayload::GitFetch(_)

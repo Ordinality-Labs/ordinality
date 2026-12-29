@@ -7,6 +7,7 @@ Validates `crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs` and
   - WCAG 2.2 AA contrast (`>= 4.5:1` text, `>= 3.0:1` interactive borders) in light & dark themes.
   - Explicit `:focus-visible` focus rings and zero `outline: none` suppression.
   - Ready-to-copy `ord` CLI action previews in the detail sidebar.
+  - WCAG 2.2 structural ARIA, heading hierarchy, zoom labels, shortcut toggle, and 320px reflow rules.
 """
 
 from __future__ import annotations
@@ -31,6 +32,12 @@ _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _RGBA_RE = re.compile(r"\brgba\s*\(", re.IGNORECASE)
 _OUTLINE_NONE_RE = re.compile(r"\boutline\s*:\s*(?:none|0)\b", re.IGNORECASE)
 _OFFBRAND_INDIGO_RE = re.compile(r"#4f46e5\b", re.IGNORECASE)
+_RUST_HEX_LITERAL_RE = re.compile(r'"(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)"')
+_SVG_ROLE_IMG_RE = re.compile(r'<svg\b[^>]*\brole\s*=\s*\\?["\']img\\?["\']', re.IGNORECASE)
+_SVG_INTERACTIVE_CHILD_RE = re.compile(
+    r'<g\b[^>]*\b(?:role\s*=\s*\\?["\']button\\?["\']|tabindex\s*=\s*\\?["\']0\\?["\'])',
+    re.IGNORECASE,
+)
 
 _REQUIRED_FOCUS_MARKERS = (
     ".dag-node:focus-visible",
@@ -98,6 +105,20 @@ def _extract_rust_const(source: str, name: str) -> str:
     return match.group(1) if match else ""
 
 
+def _extract_rust_hex_array(source: str, name: str) -> list[str]:
+    pattern = re.compile(rf"const\s+{name}\s*:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];", re.DOTALL)
+    match = pattern.search(source)
+    if not match:
+        return []
+    colors: list[str] = []
+    for raw in _RUST_HEX_LITERAL_RE.findall(match.group(1)):
+        digits = raw.lstrip("#")
+        if len(digits) == 3:
+            digits = "".join(ch * 2 for ch in digits)
+        colors.append(f"#{digits.upper()}")
+    return colors
+
+
 def _parse_tokens(css_text: str, block_re: re.Pattern[str]) -> dict[str, str]:
     cleaned = _CSS_COMMENT_RE.sub("", css_text)
     tokens: dict[str, str] = {}
@@ -152,6 +173,8 @@ def audit_html_dag_viewer(
     focus_errors: list[str] = []
     contrast_errors: list[str] = []
     token_errors: list[str] = []
+    aria_errors: list[str] = []
+    a11y_errors: list[str] = []
 
     if not assets_rs.exists():
         token_errors.append(f"missing HTML DAG viewer assets file: {assets_rs}")
@@ -170,6 +193,10 @@ def audit_html_dag_viewer(
             "contrast_errors": contrast_errors,
             "token_error_count": len(token_errors),
             "token_errors": token_errors,
+            "aria_error_count": 0,
+            "aria_errors": aria_errors,
+            "a11y_error_count": 0,
+            "a11y_errors": a11y_errors,
         }
 
     assets_text = assets_rs.read_text(encoding="utf-8")
@@ -208,6 +235,37 @@ def audit_html_dag_viewer(
         if marker not in js_text:
             token_errors.append(f"log_export_html/assets.rs: missing CLI action preview {marker}")
 
+    # WCAG 2.2 structural ARIA, heading, zoom labels, shortcut toggle, and 320px reflow checks.
+    if 'role=\\"group\\" aria-label=\\"Ordinality revision DAG\\"' not in html_text:
+        a11y_errors.append('log_export_html.rs: #dag-svg must use role="group" around focusable .dag-node buttons')
+    if 'role=\\"img\\" aria-label=\\"Ordinality revision DAG\\"' in html_text:
+        a11y_errors.append('log_export_html.rs: #dag-svg must not use role="img" around interactive buttons')
+    if '<h1 class=\\"brand-title\\">Ordinality DAG Viewer</h1>' not in html_text:
+        a11y_errors.append('log_export_html.rs: viewer header must render <h1 class="brand-title">')
+    if 'role=\\"button\\" aria-pressed=\\"false\\"' not in html_text:
+        a11y_errors.append('log_export_html.rs: .dag-node buttons must initialize aria-pressed="false"')
+    if "setAttribute('aria-pressed'" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: selectNode() must update aria-pressed on .dag-node elements")
+    if 'aria-hidden=\\"true\\"' not in html_text:
+        a11y_errors.append('log_export_html.rs: decorative @/! glyph <text> elements must set aria-hidden="true"')
+    for zoom_marker in (
+        'id=\\"zoom-out\\" type=\\"button\\" title=\\"Zoom out (-)\\" aria-label=\\"Zoom out\\"',
+        'id=\\"zoom-in\\" type=\\"button\\" title=\\"Zoom in (+)\\" aria-label=\\"Zoom in\\"',
+        'id=\\"zoom-reset\\" type=\\"button\\" title=\\"Reset zoom (0)\\" aria-label=\\"Reset zoom, 100%\\"',
+    ):
+        if zoom_marker not in html_text:
+            a11y_errors.append(f"log_export_html.rs: missing descriptive zoom button aria-label ({zoom_marker})")
+    if "'Reset zoom, '" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: applyTransform() must sync #zoom-reset aria-label")
+    if 'id=\\"shortcuts-toggle\\"' not in html_text or 'aria-pressed=\\"true\\">Keys: On</button>' not in html_text:
+        a11y_errors.append('log_export_html.rs: missing #shortcuts-toggle button with aria-pressed="true"')
+    if "if (!shortcutsEnabled) return;" not in js_text:
+        a11y_errors.append("log_export_html/assets.rs: single-key shortcuts must be gated by shortcutsEnabled")
+    if not re.search(r"\.brand\s*\{[^}]*flex-wrap\s*:\s*wrap", css_text, re.DOTALL):
+        a11y_errors.append("log_export_html/assets.rs: .brand must set flex-wrap: wrap for 320px reflow")
+    if "min(230px, 100%)" not in css_text:
+        a11y_errors.append("log_export_html/assets.rs: .controls input must use width: min(230px, 100%) for 320px reflow")
+
     light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
     dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
 
@@ -233,12 +291,57 @@ def audit_html_dag_viewer(
                     f"for {fg_tok} ({fg_hex}) on {bg_tok} ({bg_hex})"
                 )
 
+    dark_bg_hex = _resolve_hex("--bg", dark_tokens) or "#0F172A"
+    light_bg_hex = _resolve_hex("--bg", light_tokens) or "#F8FAFC"
+    lane_colors = _extract_rust_hex_array(html_text, "LANE_COLORS")
+    run_accents = _extract_rust_hex_array(html_text, "RUN_ACCENTS")
+    if not lane_colors:
+        token_errors.append("log_export_html.rs: missing or empty LANE_COLORS array")
+    if not run_accents:
+        token_errors.append("log_export_html.rs: missing or empty RUN_ACCENTS array")
+
+    for idx, color_hex in enumerate(lane_colors):
+        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
+        if dark_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (dark): LANE_COLORS[{idx}] ({color_hex}) contrast "
+                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
+            )
+        light_ratio = _contrast_ratio(color_hex, light_bg_hex)
+        if light_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (light): LANE_COLORS[{idx}] ({color_hex}) contrast "
+                f"{light_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({light_bg_hex})"
+            )
+
+    for idx, color_hex in enumerate(run_accents):
+        dark_ratio = _contrast_ratio(color_hex, dark_bg_hex)
+        if dark_ratio < _WCAG_NON_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (dark): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
+                f"{dark_ratio:.2f}:1 < {_WCAG_NON_TEXT:.1f}:1 against --bg ({dark_bg_hex})"
+            )
+        white_ratio = _contrast_ratio("#FFFFFF", color_hex)
+        if white_ratio < _WCAG_TEXT:
+            contrast_errors.append(
+                f"log_export_html.rs (pill): RUN_ACCENTS[{idx}] ({color_hex}) contrast "
+                f"{white_ratio:.2f}:1 < {_WCAG_TEXT:.1f}:1 against white pill text (#FFFFFF)"
+            )
+
+    if _SVG_ROLE_IMG_RE.search(html_text) and _SVG_INTERACTIVE_CHILD_RE.search(html_text):
+        aria_errors.append(
+            'log_export_html.rs: <svg role="img"> hides interactive descendants (<g role="button">); '
+            'use role="group" on the interactive SVG container'
+        )
+
     passed = (
         len(clutter_hits) == 0
         and len(rgba_hits) == 0
         and len(focus_errors) == 0
         and len(contrast_errors) == 0
         and len(token_errors) == 0
+        and len(aria_errors) == 0
+        and len(a11y_errors) == 0
     )
     return {
         "passed": passed,
@@ -252,4 +355,8 @@ def audit_html_dag_viewer(
         "contrast_errors": contrast_errors,
         "token_error_count": len(token_errors),
         "token_errors": token_errors,
+        "aria_error_count": len(aria_errors),
+        "aria_errors": aria_errors,
+        "a11y_error_count": len(a11y_errors),
+        "a11y_errors": a11y_errors,
     }

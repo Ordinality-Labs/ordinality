@@ -1,7 +1,9 @@
 //! Snapshot facade wiring [`pqvcs_cli_wc::wc::scan`] with colocated
 //! [`pqvcs_cli_bridge_api::git_wc_rules`].
 
-use pqvcs_cli_bridge_api::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
+use pqvcs_cli_bridge_api::{
+    git_wc_rules, git_wc_rules_read_only, git_wc_rules_read_only_with_context, BridgeContext,
+};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
@@ -194,7 +196,19 @@ pub fn scan_revision_with_store_against_tree(
     base_tree: &ObjectId,
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
-    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_against_tree_with_context(repo, idx, base_tree, scan_store, None)
+}
+
+/// Like [`scan_revision_with_store_against_tree`], reusing and populating
+/// [`BridgeContext`] strictly read-only.
+pub fn scan_revision_with_store_against_tree_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    base_tree: &ObjectId,
+    scan_store: &dyn ObjectStore,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only_with_context(repo, ctx)?;
     pqvcs_cli_wc::wc::scan::scan_revision_with_store_against_tree(
         repo, idx, base_tree, scan_store, rules,
     )
@@ -208,7 +222,18 @@ pub fn scan_revision_with_store_for_status(
     idx: &OpIndex,
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
-    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_for_status_with_context(repo, idx, scan_store, None)
+}
+
+/// Like [`scan_revision_with_store_for_status`], reusing and populating
+/// [`BridgeContext`] strictly read-only.
+pub fn scan_revision_with_store_for_status_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan_store: &dyn ObjectStore,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only_with_context(repo, ctx)?;
     pqvcs_cli_wc::wc::scan::scan_revision_with_store_for_status(repo, idx, scan_store, rules)
 }
 
@@ -238,7 +263,20 @@ pub fn scan_revision_with_store_at(
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
-    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_at_with_context(repo, idx, include, scan_store, change_time, None)
+}
+
+/// Like [`scan_revision_with_store_at`], reusing and populating
+/// [`BridgeContext`] strictly read-only.
+pub fn scan_revision_with_store_at_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only_with_context(repo, ctx)?;
     pqvcs_cli_wc::wc::scan::scan_revision_with_store_at(
         repo,
         idx,
