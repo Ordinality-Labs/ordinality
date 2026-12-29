@@ -115,6 +115,74 @@ _STRUCTURAL_TOKEN_RE = re.compile(
     )
 )
 
+# Lightweight inline-test module scanner regexes for `check_file_size_ratchet.py`.
+# Byte/C literal prefixes (`b`/`c`) are skipped as non-matching characters before `"`, `r`, or `'`.
+_INLINE_TEST_RAWSTR_PAT = r'r(?P<hashes>#*)"[\s\S]*?"(?P=hashes)'
+_INLINE_TEST_STR_PAT = r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"'
+_INLINE_TEST_CHAR_PAT = r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\\n'])'"
+
+_INLINE_TEST_SCAN_RE = re.compile(
+    "|".join(
+        (
+            r"//[^\n]*",
+            _BCOMMENT_PAT,
+            _INLINE_TEST_RAWSTR_PAT,
+            _INLINE_TEST_STR_PAT,
+            _INLINE_TEST_CHAR_PAT,
+            r"#!\[[^\[\]]*\]",
+            _ATTR_PAT,
+            _ATTR_FALLBACK_PAT,
+        )
+    )
+)
+
+_INLINE_TEST_HEADER_RE = re.compile(
+    "|".join(
+        (
+            r"[ \t\r\n]+",
+            r"//[^\n]*",
+            _BCOMMENT_PAT,
+            r"#!\[[^\[\]]*\]",
+            _ATTR_PAT,
+            _IDENT_PAT,
+            r"(?P<punct>[(){};])",
+            _ATTR_FALLBACK_PAT,
+        )
+    )
+)
+
+_PAREN_SCAN_RE = re.compile(
+    "|".join(
+        (
+            r"//[^\n]*",
+            _BCOMMENT_PAT,
+            _INLINE_TEST_RAWSTR_PAT,
+            _INLINE_TEST_STR_PAT,
+            _INLINE_TEST_CHAR_PAT,
+            r"#!\[[^\[\]]*\]",
+            r"#\[[^\[\]]*\]",
+            _ATTR_FALLBACK_PAT,
+            r"(?P<delim>[()])",
+        )
+    )
+)
+
+_BRACE_SCAN_RE = re.compile(
+    "|".join(
+        (
+            r"//[^\n]*",
+            _BCOMMENT_PAT,
+            _INLINE_TEST_RAWSTR_PAT,
+            _INLINE_TEST_STR_PAT,
+            _INLINE_TEST_CHAR_PAT,
+            r"#!\[[^\[\]]*\]",
+            r"#\[[^\[\]]*\]",
+            _ATTR_FALLBACK_PAT,
+            r"(?P<delim>[{}])",
+        )
+    )
+)
+
 
 def _tokenize_rust_fallback(
     source: str,
@@ -495,6 +563,212 @@ def tokenize_rust_structural(source: str) -> list[tuple[str, str, int]]:
                 coalesce_double_colon=True,
             )
     return tokens
+
+
+def _find_inline_test_module_spans_from_tokens(
+    tokens: list[tuple[str, str, int]],
+    test_cfg_re: re.Pattern[str],
+) -> list[tuple[int, int]]:
+    """Locate inclusive `(start_line, end_line)` spans for inline test modules from tokens."""
+    spans: list[tuple[int, int]] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if tokens[i][0] == "ATTR":
+            test_attr_line: int | None = None
+            while i < n and tokens[i][0] == "ATTR":
+                if test_attr_line is None and test_cfg_re.match(tokens[i][1]):
+                    test_attr_line = tokens[i][2]
+                i += 1
+            if test_attr_line is not None and i < n:
+                j = i
+                if tokens[j][0] == "IDENT" and tokens[j][1] == "pub":
+                    j += 1
+                    if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "(":
+                        j = skip_balanced(tokens, j, "(", ")")
+                if (
+                    j + 2 < n
+                    and tokens[j][0] == "IDENT"
+                    and tokens[j][1] == "mod"
+                    and tokens[j + 1][0] == "IDENT"
+                    and tokens[j + 2][0] == "PUNCT"
+                    and tokens[j + 2][1] == "{"
+                ):
+                    end_idx = skip_balanced(tokens, j + 2, "{", "}")
+                    end_line = tokens[end_idx - 1][2]
+                    spans.append((test_attr_line, end_line))
+                    i = end_idx
+                    continue
+            continue
+        i += 1
+    return spans
+
+
+def _next_inline_test_header_token(
+    source: str,
+    pos: int,
+) -> tuple[str, str, int, int] | None:
+    """Return the next header token `(kind, text, start, end)` at `pos`, or None."""
+    n = len(source)
+    while pos < n:
+        match = _INLINE_TEST_HEADER_RE.match(source, pos)
+        if match is None:
+            return None
+        end = match.end()
+        kind = match.lastgroup
+        if kind is None:
+            pos = end
+            continue
+        if kind == "bcomment":
+            if "/*" in match.group(0)[2:]:
+                return ("fallback", "", match.start(), end)
+            pos = end
+            continue
+        return (kind, match.group(0), match.start(), end)
+    return None
+
+
+def _scan_balanced_delim(
+    source: str,
+    pos: int,
+    pattern: re.Pattern[str],
+    open_ch: str,
+) -> tuple[int, int] | None:
+    """Scan past a balanced delimiter pair starting after `open_ch`.
+
+    Returns `(close_start, close_end)` or `None` if fallback is required
+    (nested block comment, bracketed attribute fallback, or unclosed delimiter).
+    """
+    depth = 1
+    while True:
+        match = pattern.search(source, pos)
+        if match is None:
+            return None
+        pos = match.end()
+        kind = match.lastgroup
+        if kind == "delim":
+            if source[match.start()] == open_ch:
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    return (match.start(), pos)
+        elif kind == "bcomment":
+            if "/*" in match.group(0)[2:]:
+                return None
+        elif kind == "fallback":
+            return None
+
+
+def find_inline_test_module_spans(
+    source: str,
+    test_cfg_re: re.Pattern[str],
+) -> list[tuple[int, int]]:
+    """Locate inclusive `(start_line, end_line)` spans for inline `#[cfg(test)] mod <name> { ... }` blocks.
+
+    Uses a lightweight regex scan that skips comments, strings, raw strings, char literals,
+    and inner attributes in C without building a full token list, falling back to
+    `_tokenize_rust_fallback` on nested block comments, bracketed attributes, or unclosed delimiters.
+    """
+    def _fallback() -> list[tuple[int, int]]:
+        tokens = _tokenize_rust_fallback(
+            source,
+            skip_inner_attrs=True,
+            emit_attrs=True,
+            emit_strings=False,
+            coalesce_double_colon=True,
+        )
+        return _find_inline_test_module_spans_from_tokens(tokens, test_cfg_re)
+
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    n = len(source)
+    while pos < n:
+        match = _INLINE_TEST_SCAN_RE.search(source, pos)
+        if match is None:
+            break
+        pos = match.end()
+        kind = match.lastgroup
+        if kind == "bcomment":
+            if "/*" in match.group(0)[2:]:
+                return _fallback()
+            continue
+        if kind == "fallback":
+            return _fallback()
+        if kind != "attr":
+            continue
+
+        attr_body = match.group(0)[2:-1].strip()
+        if not test_cfg_re.match(attr_body):
+            continue
+
+        test_attr_start = match.start()
+        after_attrs_pos = pos
+
+        # Consume any immediately following outer attributes.
+        tok = _next_inline_test_header_token(source, pos)
+        while tok is not None and tok[0] == "attr":
+            after_attrs_pos = tok[3]
+            tok = _next_inline_test_header_token(source, after_attrs_pos)
+
+        if tok is None:
+            pos = after_attrs_pos
+            continue
+        if tok[0] == "fallback":
+            return _fallback()
+
+        # Optional `pub` or `pub(...)`.
+        if tok[0] == "ident" and tok[1] == "pub":
+            tok = _next_inline_test_header_token(source, tok[3])
+            if tok is None:
+                pos = after_attrs_pos
+                continue
+            if tok[0] == "fallback":
+                return _fallback()
+            if tok[0] == "punct" and tok[1] == "(":
+                paren_span = _scan_balanced_delim(source, tok[3], _PAREN_SCAN_RE, "(")
+                if paren_span is None:
+                    return _fallback()
+                tok = _next_inline_test_header_token(source, paren_span[1])
+                if tok is None:
+                    pos = after_attrs_pos
+                    continue
+                if tok[0] == "fallback":
+                    return _fallback()
+
+        # Expect `mod <ident> {`.
+        if tok[0] != "ident" or tok[1] != "mod":
+            pos = after_attrs_pos
+            continue
+        tok = _next_inline_test_header_token(source, tok[3])
+        if tok is None:
+            pos = after_attrs_pos
+            continue
+        if tok[0] == "fallback":
+            return _fallback()
+        if tok[0] != "ident":
+            pos = after_attrs_pos
+            continue
+        tok = _next_inline_test_header_token(source, tok[3])
+        if tok is None:
+            pos = after_attrs_pos
+            continue
+        if tok[0] == "fallback":
+            return _fallback()
+        if tok[0] != "punct" or tok[1] != "{":
+            pos = after_attrs_pos
+            continue
+
+        brace_span = _scan_balanced_delim(source, tok[3], _BRACE_SCAN_RE, "{")
+        if brace_span is None:
+            return _fallback()
+
+        start_line = source.count("\n", 0, test_attr_start) + 1
+        end_line = start_line + source.count("\n", test_attr_start, brace_span[0])
+        spans.append((start_line, end_line))
+        pos = brace_span[1]
+
+    return spans
 
 
 def skip_balanced(
