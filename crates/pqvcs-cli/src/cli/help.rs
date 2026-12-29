@@ -12,8 +12,13 @@ use clap::Command as ClapCommand;
 use super::dispatch::TopCommand;
 use crate::term::{ColorChoice, Style, Verbosity};
 
+#[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
+#[cfg(feature = "hosted-client")]
+pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
+Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -23,8 +28,15 @@ pub(super) struct HelpCategory {
 
 /// Core everyday commands shown in compact short help (`ord -h` and bare `ord`).
 pub(super) const CORE_COMMANDS: &[&str] = &[
-    "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "log", "undo", "redo",
-    "agent", "git", "pr",
+    "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "resolve", "log",
+    "undo", "redo", "verify", "proof", "doctor", "agent", "git", "pr",
+];
+
+/// Hidden and compatibility commands shown in `ord help --all`.
+pub(super) const HIDDEN_COMMANDS: &[&str] = &[
+    #[cfg(not(feature = "hosted-client"))]
+    "hosted",
+    "sparse",
 ];
 
 /// Top-level command categories matching `README.md`'s command reference.
@@ -87,6 +99,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "provenance",
             "who",
             "key",
+            #[cfg(feature = "hosted-client")]
             "hosted",
         ],
     },
@@ -102,7 +115,6 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "blame",
             "bisect",
             "git",
-            "sparse",
             "pr",
             "rehearse",
         ],
@@ -167,21 +179,27 @@ fn write_styled_command_row(
     }
 }
 
-fn format_static_command_list(out: &mut String, commands: &[&str], name_width: usize) {
+fn format_static_command_list(
+    out: &mut String,
+    commands: &[&str],
+    name_width: usize,
+    include_hidden: bool,
+) {
     for &name in commands {
         let Some(top) = TopCommand::from_name(name) else {
             continue;
         };
-        if top.is_hidden() {
+        if !include_hidden && top.is_hidden() {
             continue;
         }
         write_styled_command_row(out, name, top.about(), top.visible_aliases(), name_width);
     }
 }
 
-pub(super) fn cached_categorized_help_sections() -> (&'static StyledStr, &'static StyledStr) {
-    static SECTIONS: OnceLock<(StyledStr, StyledStr)> = OnceLock::new();
-    let (compact, full) = SECTIONS.get_or_init(|| {
+pub(super) fn cached_categorized_help_sections(
+) -> (&'static StyledStr, &'static StyledStr, &'static StyledStr) {
+    static SECTIONS: OnceLock<(StyledStr, StyledStr, StyledStr)> = OnceLock::new();
+    let (compact, full, all) = SECTIONS.get_or_init(|| {
         let header = clap_header_style();
         let core_name_width = CORE_COMMANDS
             .iter()
@@ -191,7 +209,7 @@ pub(super) fn cached_categorized_help_sections() -> (&'static StyledStr, &'stati
             .unwrap_or(0);
         let mut compact_sections = String::with_capacity(1536);
         let _ = writeln!(compact_sections, "{header}Core commands:{header:#}");
-        format_static_command_list(&mut compact_sections, CORE_COMMANDS, core_name_width);
+        format_static_command_list(&mut compact_sections, CORE_COMMANDS, core_name_width, false);
         let compact_len = compact_sections.trim_end_matches('\n').len();
         compact_sections.truncate(compact_len);
         let compact_sections = StyledStr::from(compact_sections);
@@ -209,25 +227,68 @@ pub(super) fn cached_categorized_help_sections() -> (&'static StyledStr, &'stati
                 full_sections.push('\n');
             }
             let _ = writeln!(full_sections, "{header}{}:{header:#}", category.heading);
-            format_static_command_list(&mut full_sections, category.commands, full_name_width);
+            format_static_command_list(
+                &mut full_sections,
+                category.commands,
+                full_name_width,
+                false,
+            );
         }
         let full_len = full_sections.trim_end_matches('\n').len();
         full_sections.truncate(full_len);
         let full_sections = StyledStr::from(full_sections);
 
-        (compact_sections, full_sections)
+        let all_name_width = full_name_width.max(
+            HIDDEN_COMMANDS
+                .iter()
+                .map(|name| name.len())
+                .max()
+                .unwrap_or(0),
+        );
+        let mut all_sections = String::with_capacity(full_len.saturating_add(512));
+        for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
+            if idx > 0 {
+                all_sections.push('\n');
+            }
+            let _ = writeln!(all_sections, "{header}{}:{header:#}", category.heading);
+            format_static_command_list(&mut all_sections, category.commands, all_name_width, false);
+        }
+        if !HIDDEN_COMMANDS.is_empty() {
+            all_sections.push('\n');
+            let _ = writeln!(
+                all_sections,
+                "{header}Hidden and compatibility commands:{header:#}"
+            );
+            format_static_command_list(&mut all_sections, HIDDEN_COMMANDS, all_name_width, true);
+        }
+        let all_len = all_sections.trim_end_matches('\n').len();
+        all_sections.truncate(all_len);
+        let all_sections = StyledStr::from(all_sections);
+
+        (compact_sections, full_sections, all_sections)
     });
-    (compact, full)
+    (compact, full, all)
 }
 
 /// Applies the cached compact core-command short help (`-h` / bare `ord`) and
-/// five-category full top-level command listing (`--help` / `help` /
-/// `help --all`) to a minimal root command without constructing 48 subcommands
-/// or a runtime `BTreeMap`.
+/// five-category full top-level command listing (`--help` / `help`) to a
+/// minimal root command without constructing all subcommands or a runtime
+/// `BTreeMap`.
 pub(super) fn with_cached_categorized_help(cmd: ClapCommand) -> ClapCommand {
-    let (compact_sections, full_sections) = cached_categorized_help_sections();
+    let (compact_sections, full_sections, _) = cached_categorized_help_sections();
     cmd.before_help(compact_sections.clone())
         .before_long_help(full_sections.clone())
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(styled_cli_after_help())
+        .help_template(styled_categorized_help_template())
+}
+
+/// Applies the cached `--all` top-level help listing (visible categories plus
+/// hidden/compatibility commands) for `ord help --all`.
+pub(super) fn with_cached_all_categorized_help(cmd: ClapCommand) -> ClapCommand {
+    let (compact_sections, _, all_sections) = cached_categorized_help_sections();
+    cmd.before_help(compact_sections.clone())
+        .before_long_help(all_sections.clone())
         .after_help(CLI_SHORT_AFTER_HELP)
         .after_long_help(styled_cli_after_help())
         .help_template(styled_categorized_help_template())
@@ -309,6 +370,97 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
 
     cmd.before_help(compact_sections)
         .before_long_help(full_sections)
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(styled_cli_after_help())
+        .help_template(styled_categorized_help_template())
+}
+
+/// Applies the `--all` categorized top-level listing (including hidden and
+/// compatibility commands) to `ord`'s full `clap::Command`.
+#[cfg(test)]
+pub(super) fn with_all_categorized_help(cmd: ClapCommand) -> ClapCommand {
+    let header = clap_header_style();
+    let all_subcommands: BTreeMap<String, (String, Vec<String>)> = cmd
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .map(|sub| {
+            let about = sub.get_about().map(|s| s.to_string()).unwrap_or_default();
+            let aliases = sub.get_visible_aliases().map(str::to_owned).collect();
+            (sub.get_name().to_owned(), (about, aliases))
+        })
+        .collect();
+    let visible_subcommands: BTreeMap<String, (String, Vec<String>)> = cmd
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+        .map(|sub| {
+            let about = sub.get_about().map(|s| s.to_string()).unwrap_or_default();
+            let aliases = sub.get_visible_aliases().map(str::to_owned).collect();
+            (sub.get_name().to_owned(), (about, aliases))
+        })
+        .collect();
+
+    let core_name_width = CORE_COMMANDS
+        .iter()
+        .filter(|&&name| visible_subcommands.contains_key(name))
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    let mut compact_sections = String::with_capacity(1536);
+    let _ = writeln!(compact_sections, "{header}Core commands:{header:#}");
+    format_command_list(
+        &mut compact_sections,
+        CORE_COMMANDS,
+        &visible_subcommands,
+        core_name_width,
+    );
+    let compact_len = compact_sections.trim_end_matches('\n').len();
+    compact_sections.truncate(compact_len);
+    let compact_sections = StyledStr::from(compact_sections);
+
+    let all_name_width = COMMAND_CATEGORIES
+        .iter()
+        .flat_map(|cat| cat.commands.iter())
+        .filter(|&&name| visible_subcommands.contains_key(name))
+        .chain(
+            HIDDEN_COMMANDS
+                .iter()
+                .filter(|&&name| all_subcommands.contains_key(name)),
+        )
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    let mut all_sections = String::with_capacity(5120);
+    for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
+        if idx > 0 {
+            all_sections.push('\n');
+        }
+        let _ = writeln!(all_sections, "{header}{}:{header:#}", category.heading);
+        format_command_list(
+            &mut all_sections,
+            category.commands,
+            &visible_subcommands,
+            all_name_width,
+        );
+    }
+    if !HIDDEN_COMMANDS.is_empty() {
+        all_sections.push('\n');
+        let _ = writeln!(
+            all_sections,
+            "{header}Hidden and compatibility commands:{header:#}"
+        );
+        format_command_list(
+            &mut all_sections,
+            HIDDEN_COMMANDS,
+            &all_subcommands,
+            all_name_width,
+        );
+    }
+    let all_len = all_sections.trim_end_matches('\n').len();
+    all_sections.truncate(all_len);
+    let all_sections = StyledStr::from(all_sections);
+
+    cmd.before_help(compact_sections)
+        .before_long_help(all_sections)
         .after_help(CLI_SHORT_AFTER_HELP)
         .after_long_help(styled_cli_after_help())
         .help_template(styled_categorized_help_template())
@@ -434,8 +586,20 @@ pub(super) const TEMPLATES_HELP: &str = "\
 Ordinality Log Template Syntax Guide
 
 USAGE
-  ord log -T '<TEMPLATE>'
-  ord config set log.template '<TEMPLATE>'
+  ord log -T '<TEMPLATE|PRESET|ALIAS>'
+  ord config set log.template '<TEMPLATE|PRESET|ALIAS>'
+  ord config set template-alias.<name> '<TEMPLATE>'
+
+BUILT-IN PRESETS
+  oneline                  Single-line change ID, branches/tags, and first-line description
+  compact                  Short change ID, revision, timestamp, branches/tags, status, first line
+  detailed                 Change ID, revision, timestamp, signer, metadata, and full description
+  full                     Full change and revision IDs, parents, metadata, and full description
+
+TEMPLATE ALIASES
+  Define reusable named templates with 'ord config set [--global|--local] template-alias.<name> <value>'.
+  Local aliases override global aliases. Aliases may reference built-in presets or chain to other
+  aliases (up to 16 hops; cycles are rejected). Built-in preset names cannot be shadowed.
 
 PLACEHOLDERS (20 canonical + 4 shorthands)
   {change_id}              Full 32-character Change_ID (shortest-unique prefix highlighted)
@@ -483,6 +647,10 @@ STYLING & COLOR
   - All untrusted repository bytes are escaped before rendering
 
 EXAMPLES
+  ord log -T oneline
+  ord log -T compact
+  ord config set --global template-alias.short '{change_id_short} {branches} {description_first_line}'
+  ord log -T short
   ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
   ord log -T 'if(empty, \"(empty)\", description_first_line)'
   ord log -T 'separate(\" \", change_id_short, label(\"warning\", conflict), truncate_end(50, description_first_line))'
@@ -640,8 +808,9 @@ mod top_level;
 
 #[cfg(test)]
 pub(super) use top_level::{
-    match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI,
-    TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+    match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_ALL_HELP_ANSI, TOP_LEVEL_ALL_HELP_PLAIN,
+    TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI,
+    TOP_LEVEL_SHORT_HELP_PLAIN,
 };
 pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
 

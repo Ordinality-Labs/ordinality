@@ -262,14 +262,77 @@ The filesystem store initially writes one loose file per object:
 <root>/objects/<algorithm name>/<first 2 hex digits>/<remaining hex digits>
 ```
 
-The file holds the object's canonical encoding exactly. A store accepts an
-object only if `check_object` decodes it as one of the 11 accepted `ObjectKind`
-values listed in section 2.3 (`Blob`, `Chunk`, `File_Manifest`, `Tree`,
-`Change`, `View`, `Conflict`, `GitCommit`, `GitSync`, `GitLink`, or
-`AgentChangeWarrant`); bytes with any other tag fail as `UnknownRecord`. A
-write goes to a temporary file in the same directory (named `.tmp-<pid>-<n>`,
-never valid hex), is flushed to disk, then renamed into place; an existing
-loose object is never overwritten. Every read re-hashes the bytes.
+A store accepts an object only if `check_object` decodes it as one of the 11
+accepted `ObjectKind` values listed in section 2.3 (`Blob`, `Chunk`,
+`File_Manifest`, `Tree`, `Change`, `View`, `Conflict`, `GitCommit`, `GitSync`,
+`GitLink`, or `AgentChangeWarrant`); bytes with any other tag fail as
+`UnknownRecord`. A write goes to a temporary file in the same directory (named
+`.tmp-<pid>-<n>`, never valid hex), is flushed to disk, then renamed into
+place; an existing loose object is never overwritten.
+
+### Self-describing loose-object framing (`\0ORDLO\x01`)
+
+Every canonical object encoding begins with an ASCII domain tag (`pqvcs/...`,
+first byte `0x70`). A loose object file on disk therefore uses its first byte
+as an unambiguous discriminator between raw canonical bytes and a compressed
+envelope:
+
+- **Raw canonical loose file** (first byte is **not** `0x00`, or the file is
+  empty): the file holds the object's canonical encoding verbatim.
+- **Compressed loose file** (first byte **is** `0x00`): the file begins with a
+  fixed **12-byte header** (`LOOSE_HEADER_LEN = 12`) followed immediately by
+  the compressed payload:
+
+```text
+Offset  Size  Field             Value / encoding
+------  ----  ----------------  -----------------------------------------------
+0       7     magic             `\0ORDLO\x01` (hex `00 4f 52 44 4c 4f 01`, `LOOSE_MAGIC`)
+7       1     codec             u8 codec identifier (see table below)
+8       4     uncompressed_len  u32 big-endian canonical byte length
+12      var   payload           compressed canonical bytes
+```
+
+| `codec` | Constant | Algorithm | Writer / Reader status |
+| --- | --- | --- | --- |
+| `1` | `LOOSE_COMP_LZ4` | Raw LZ4 block | Decode-only legacy codec (never emitted by current writers) |
+| `2` | `LOOSE_COMP_ZSTD` | Zstandard frame (RFC 8878) | Default write and read codec (writers use level 1) |
+
+**Writer rules:** by default, a writer attempts Zstandard compression (codec
+`2`, level 1) and writes the 12-byte `\0ORDLO\x01` header plus compressed
+payload only when compression strictly reduces the on-disk file size
+(`12 + compressed.len() < canonical.len()`). A writer MUST store the raw
+canonical bytes verbatim when:
+
+1. `ORD_LOOSE_COMPRESSION=0` is set in the environment;
+2. `canonical.len() <= 12` (the header alone cannot beat the raw size) or
+   `canonical.len() > u32::MAX`; or
+3. the payload is incompressible (`12 + compressed.len() >= canonical.len()`).
+
+**Reader rules and decompression bounds:**
+
+1. If the first byte is not `0x00`, treat the file bytes as the decoded
+   canonical object bytes directly.
+2. If the first byte is `0x00`, the reader MUST validate all of the following
+   and fail with an `Integrity` error on any violation:
+   - the file is at least 12 bytes long (`LOOSE_HEADER_LEN = 12`);
+   - bytes `0..7` equal `\0ORDLO\x01` (`00 4f 52 44 4c 4f 01`, `LOOSE_MAGIC`);
+   - byte `7` is a known codec (`1` for `LOOSE_COMP_LZ4`, `2` for
+     `LOOSE_COMP_ZSTD`);
+   - `uncompressed_len <= MAX_OBJECT_LEN`, where
+     `MAX_OBJECT_LEN = 268_435_456` bytes (`256 << 20`, 256 MiB);
+   - for `LOOSE_COMP_ZSTD` (`2`), the compressed payload is non-empty,
+     decompresses cleanly as a single Zstandard frame with no trailing garbage,
+     and produces exactly `uncompressed_len` bytes;
+   - for `LOOSE_COMP_LZ4` (`1`), the compressed payload decompresses cleanly
+     as an LZ4 block and produces exactly `uncompressed_len` bytes.
+3. **Post-decode hash verification:** every read MUST hash the **decoded
+   canonical bytes** (never the compressed `\0ORDLO\x01` on-disk envelope) with
+   the repository's algorithm `H` and verify that the digest equals the
+   expected `Object_ID`, failing with `Integrity` on mismatch.
+
+Golden vectors for raw pass-through, Zstandard-framed, legacy LZ4-framed, and
+malformed loose files live in
+`crates/pqvcs-kernel/vectors/objects/loose-framing.txt`.
 
 When `ord gc` runs, it compacts reachable loose objects into draft compressed
 packfiles and sorted indexes under `<root>/objects/packs/` (using two-phase

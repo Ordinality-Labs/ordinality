@@ -32,6 +32,7 @@ mod cli_key;
 mod cli_local_metadata_unification;
 mod cli_lock_timeout;
 mod cli_log_export;
+mod cli_log_template_presets;
 mod cli_log_who;
 mod cli_output_styling;
 mod cli_path_resolution;

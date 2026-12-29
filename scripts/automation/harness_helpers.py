@@ -1,13 +1,22 @@
-"""Shared filesystem, git, stub-binary, and YAML helpers for automation tests."""
+"""Shared filesystem, git, stub-binary, HTTP, and YAML helpers for automation tests."""
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import http.server
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TypeVar
+
+_ServerT = TypeVar("_ServerT", bound=socketserver.BaseServer)
 
 
 def write_text(path: Path, content: str) -> None:
@@ -78,6 +87,41 @@ def write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
         wrapper.chmod(0o755)
 
 
+def nextest_archive_stub_scripts(
+    *,
+    message_format: str = "json-render-diagnostics",
+    expected_stdout_token: str = "compiler-artifact",
+) -> tuple[str, str]:
+    py_body = (
+        "import os, subprocess, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        'if args[:2] == ["nextest", "archive"]:\n'
+        '    cargo_bin = os.environ.get("CARGO", "cargo")\n'
+        '    meta = subprocess.run([cargo_bin, "metadata", "--format-version", "1"], capture_output=True, text=True)\n'
+        "    if meta.returncode != 0: raise SystemExit(meta.returncode)\n"
+        f'    res = subprocess.run([cargo_bin, "test", "--no-run", "--message-format={message_format}", *args[2:]], stdout=subprocess.PIPE, text=True)\n'
+        "    if res.returncode != 0: raise SystemExit(res.returncode)\n"
+        f'    if {expected_stdout_token!r} not in res.stdout: raise SystemExit(3)\n'
+        '    if "--archive-file" in args:\n'
+        '        p = Path(args[args.index("--archive-file") + 1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"stub-nextest-archive")\n'
+        "raise SystemExit(0)\n"
+    )
+    sh_body = (
+        'if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "archive" ]; then\n'
+        '  _cargo="${CARGO:-cargo}"\n'
+        '  "$_cargo" metadata --format-version 1 >/dev/null || exit $?\n'
+        "  shift 2\n"
+        f'  _out="$("$_cargo" test --no-run --message-format={message_format} "$@")" || exit $?\n'
+        f'  case "$_out" in *{expected_stdout_token}*) ;; *) exit 3 ;; esac\n'
+        '  _prev=""\n'
+        '  for _a in "$@"; do\n'
+        '    if [ "$_prev" = "--archive-file" ]; then mkdir -p "$(dirname "$_a")"; printf \'archive\' > "$_a"; break; fi\n'
+        '    _prev="$_a"\n'
+        "  done\n"
+        "fi\nexit 0\n"
+    )
+    return py_body, sh_body
+
+
 def strip_yaml_scalar(raw: str) -> str:
     value = raw.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
@@ -129,3 +173,41 @@ def extract_workflow_job_body(
     if match is None:
         raise AssertionError(f"missing job {job_name} in {workflow_label}")
     return match.group(1)
+
+
+class _QuietHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+@contextlib.contextmanager
+def serve_http_server(
+    server: _ServerT,
+    *,
+    poll_interval: float = 0.01,
+) -> Iterator[_ServerT]:
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": poll_interval},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def serve_directory(
+    directory: Path,
+    *,
+    poll_interval: float = 0.01,
+) -> Iterator[str]:
+    handler = functools.partial(_QuietHTTPRequestHandler, directory=str(directory))
+    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    with serve_http_server(server, poll_interval=poll_interval) as running_server:
+        port = running_server.server_address[1]
+        yield f"http://127.0.0.1:{port}"

@@ -7,6 +7,8 @@ and `scripts/check.ps1` run identically without `rg` or third-party dependencies
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,6 +112,7 @@ SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
 PULUMI_ESC_DEV_PATH = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
 DOCS_DIR = ROOT / "docs"
 AGENTS_MD_PATH = ROOT / "AGENTS.md"
+CONVENTIONS_MD_PATH = ROOT / "docs" / "agent-context" / "conventions.md"
 CLAUDE_MD_PATH = ROOT / "CLAUDE.md"
 ENTIRE_STREAM_GUIDE_PATH = ROOT / ".entire" / "stream-guide.md"
 ENTIRE_AGENT_GUIDE_PATH = ROOT / ".entire" / "agent-guide.md"
@@ -154,6 +157,11 @@ REQUIRED_IGNORE_ENTRIES = (
     "docs/m8/audit-wire-evidence/*.log",
     "docs/m8/audit-wire-evidence/*.exit",
     ".github/badges/**",
+    "docs/m4/approved-wire-table.md",
+    "docs/m7/candidate-wire-table.md",
+    "docs/m7/m8-wire-dossier.md",
+    "scripts/file-size-ratchet-baseline.json",
+    "scripts/wildcard-ratchet-baseline.json",
 )
 
 
@@ -386,6 +394,11 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "docs/m8/audit-wire-evidence/matrix.log",
             "docs/m8/audit-wire-evidence/matrix.exit",
             ".github/badges/coverage.svg",
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
@@ -396,7 +409,8 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
         expected_searchable_paths = (
             "docs/m9/corpus_tool.py",
-            "docs/m4/approved-wire-table.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m8/independent_reader.py",
             "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
@@ -413,6 +427,110 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     is_ignored_by_patterns(rel_path, patterns),
                     f"expected {rel_path!r} to remain searchable by default",
                 )
+
+    def test_ripgrep_scoped_subdir_searches_match_root_ignore_rules(self) -> None:
+        rg_bin = shutil.which("rg")
+        if rg_bin is None:
+            self.skipTest("ripgrep (rg) is not installed on PATH")
+
+        def run_rg_files(*args: str) -> set[str]:
+            proc = subprocess.run(
+                [rg_bin, "--files", *args],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return {
+                line.replace("\\", "/")
+                for line in proc.stdout.splitlines()
+                if line.strip()
+            }
+
+        root_files = run_rg_files()
+        for subdir in ("docs", "crates", "crates/pqvcs-kernel", "scripts"):
+            with self.subTest(subdir=subdir):
+                prefix = f"{subdir}/"
+                expected_subset = {path for path in root_files if path.startswith(prefix)}
+                actual_subset = run_rg_files(subdir)
+                leaked = sorted(actual_subset - expected_subset)
+                missing = sorted(expected_subset - actual_subset)
+                self.assertEqual(
+                    leaked,
+                    [],
+                    f"`rg --files {subdir}` leaked {len(leaked)} root-ignored file(s): {leaked[:10]}",
+                )
+                self.assertEqual(
+                    missing,
+                    [],
+                    f"`rg --files {subdir}` missed {len(missing)} root-searchable file(s): {missing[:10]}",
+                )
+
+        # `.github` is a hidden directory so default root `rg --files` skips it; compare against
+        # `rg --files --hidden` (excluding nested dotfiles like `.ignore`) and verify badges stay hidden.
+        root_hidden_files = run_rg_files("--hidden")
+        expected_github = {
+            path
+            for path in root_hidden_files
+            if path.startswith(".github/")
+            and not any(part.startswith(".") for part in path.split("/")[1:])
+        }
+        actual_github = run_rg_files(".github")
+        self.assertEqual(
+            sorted(actual_github - expected_github),
+            [],
+            f"`rg --files .github` leaked root-ignored file(s): {sorted(actual_github - expected_github)[:10]}",
+        )
+        self.assertEqual(
+            sorted(expected_github - actual_github),
+            [],
+            f"`rg --files .github` missed expected file(s): {sorted(expected_github - actual_github)[:10]}",
+        )
+        self.assertEqual(
+            [path for path in sorted(actual_github) if path.startswith(".github/badges/")],
+            [],
+            "`rg --files .github` must not return files under .github/badges/",
+        )
+
+        # Verify excluded generated docs and ratchet baseline are absent from root and scoped runs.
+        docs_files = run_rg_files("docs")
+        scripts_files = run_rg_files("scripts")
+        crates_files = run_rg_files("crates")
+        kernel_files = run_rg_files("crates/pqvcs-kernel")
+
+        for excluded in (
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, docs_files)
+
+        for excluded in (
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, scripts_files)
+
+        # Verify hand-authored generator scripts remain searchable.
+        for searchable in (
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
+            "docs/m9/corpus_tool.py",
+        ):
+            self.assertIn(searchable, root_files)
+            self.assertIn(searchable, docs_files)
+
+        # Verify zero vector files leak from crates/ or crates/pqvcs-kernel/.
+        self.assertEqual(
+            [p for p in sorted(crates_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
+        self.assertEqual(
+            [p for p in sorted(kernel_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
 
     def test_ignore_and_spannercgignore_exclude_prototypes_and_vendored_plugins(self) -> None:
         excluded_non_product_js_ts = (
@@ -835,6 +953,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
     def test_agents_md_ci_parity_rules_stay_in_sync(self) -> None:
         agents_text = AGENTS_MD_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            "docs/agent-context/conventions.md",
+            agents_text,
+            "AGENTS.md must link to docs/agent-context/conventions.md for CI parity rules",
+        )
+
+        conventions_text = CONVENTIONS_MD_PATH.read_text(encoding="utf-8")
         for token in (
             "action_cold",
             "scripts/fetch-release-binary.sh",
@@ -844,11 +969,11 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         ):
             self.assertIn(
                 token,
-                agents_text,
-                f"AGENTS.md must reference {token!r} to stay in sync with CI",
+                conventions_text,
+                f"docs/agent-context/conventions.md must reference {token!r} to stay in sync with CI",
             )
 
-        for line in agents_text.splitlines():
+        for line in conventions_text.splitlines():
             if "cache_pruning" in line:
                 for job in (
                     "windows_secondary_fault_build",
@@ -858,13 +983,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     self.assertNotIn(
                         job,
                         line,
-                        f"AGENTS.md must not claim cache_pruning bypasses full-ci on {job}",
+                        f"docs/agent-context/conventions.md must not claim cache_pruning bypasses full-ci on {job}",
                     )
             if "linux_appliance_container" in line:
                 self.assertNotIn(
                     "test_ci_runner.py",
                     line,
-                    "AGENTS.md linux_appliance_container bullet must not list test_ci_runner.py",
+                    "docs/agent-context/conventions.md linux_appliance_container bullet must not list test_ci_runner.py",
                 )
 
 

@@ -1,4 +1,5 @@
 import ast
+import atexit
 import json
 import os
 import re
@@ -66,8 +67,8 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; _line="${_line%$\'\\r\'}"; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nmacos_specific=%s\\nrust_workspace=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\naction_cold=%s\\nsentry_sidecar=%s\\npulumi=%s\\nappliance_container=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"\n'
+    '  printf "rust=%s\\nrust_compile=%s\\nlinux_rust=%s\\nlinux_rust_static=%s\\ncli_smoke=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nmacos_specific=%s\\nrust_workspace=%s\\nlocal_rust=%s\\nlocal_rust_workspace=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\naction_cold=%s\\nsentry_sidecar=%s\\npulumi=%s\\nappliance_container=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"\n'
     "done\n"
 )
 
@@ -145,96 +146,162 @@ def expected_check_outputs(
 
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("bash"),
-    "ci-scope.sh tests need git and bash",
+_WORKSPACE_PR_FIXTURES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
+    ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
+    ("root_cargo_toml", {}),  # populated dynamically with root_cargo + "\n# touch\n"
+    ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
+    ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
+    ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
+    ("kernel_src", {"crates/pqvcs-kernel/src/lib.rs": "// kernel\n"}),
+    ("proof_verifier_src", {"crates/pqvcs-proof-verifier/src/lib.rs": "// verifier\n"}),
+    ("kernel_tests_only", {"crates/pqvcs-kernel/tests/example.rs": "// kernel test\n"}),
+    ("cli_tests_only", {"crates/pqvcs-cli/tests/smoke.rs": "// cli test\n"}),
+    ("bench_plus_fetch_release", {"crates/pqvcs-bench/src/lib.rs": "// bench\n", "scripts/fetch-release-binary.sh": "#!/bin/sh\n"}),
 )
-class CiScopeTestBase(unittest.TestCase):
-    _template_tmp: tempfile.TemporaryDirectory[str]
-    _template_repo: Path
-    _template_head_sha: str
-    _workspace_template_repo: Path
-    _workspace_base_sha: str
-    _workspace_pr_shas: dict[str, str]
-    _ci_scope_graph: Any
-    _workspace_graph: Any
-    _classify_worker: subprocess.Popen[bytes]
 
-    def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
-        return extract_workflow_job_body(workflow_text, job_name)
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._ci_scope_graph = _load_ci_scope_graph_module()
-        cls._workspace_graph = cls._ci_scope_graph.load_workspace_graph(ROOT)
-        cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
-        cls._classify_worker = subprocess.Popen(
-            [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        cls._template_tmp = tempfile.TemporaryDirectory()
-        cls._template_repo = Path(cls._template_tmp.name) / "repo"
-        cls._template_repo.mkdir()
-        git(cls._template_repo, "init")
-        (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
-            cfg.write(
-                "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
-                "[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
+class _SharedCiScopeFixtures:
+    """Lazy, process-wide, fork-safe shared fixtures for CiScopeTestBase subclasses."""
+
+    def __init__(self) -> None:
+        self._owner_pid: int = os.getpid()
+        self._tmp: tempfile.TemporaryDirectory[str] | None = None
+        self._workspace_graph: Any = None
+        self._root_cargo_bytes: bytes | None = None
+        self._graph_cache_path: Path | None = None
+        self._classify_worker: subprocess.Popen[bytes] | None = None
+        self._template_repo: Path | None = None
+        self._template_head_sha: str | None = None
+        self._workspace_template_repo: Path | None = None
+        self._workspace_base_sha: str | None = None
+        self._workspace_pr_shas: dict[str, str] | None = None
+
+    def _ensure_pid(self) -> None:
+        pid = os.getpid()
+        if pid != self._owner_pid:
+            # Forked child process: never reuse or clean up parent's temp dir or pipes.
+            self._owner_pid = pid
+            self._tmp = None
+            self._graph_cache_path = None
+            self._classify_worker = None
+            self._template_repo = None
+            self._template_head_sha = None
+            self._workspace_template_repo = None
+            self._workspace_base_sha = None
+            self._workspace_pr_shas = None
+
+    def _ensure_tmp_dir(self) -> Path:
+        self._ensure_pid()
+        if self._tmp is None:
+            self._tmp = tempfile.TemporaryDirectory(prefix="ci_scope_shared_")
+        return Path(self._tmp.name)
+
+    def get_workspace_graph(self) -> Any:
+        self._ensure_pid()
+        if self._workspace_graph is None:
+            self._workspace_graph = _load_ci_scope_graph_module().load_workspace_graph(ROOT)
+        return self._workspace_graph
+
+    def get_root_cargo_bytes(self) -> bytes:
+        self._ensure_pid()
+        if self._root_cargo_bytes is None:
+            self._root_cargo_bytes = (ROOT / "Cargo.toml").read_bytes()
+        return self._root_cargo_bytes
+
+    def get_graph_cache_path(self) -> Path:
+        self._ensure_pid()
+        if self._graph_cache_path is None:
+            graph = self.get_workspace_graph()
+            payload = _load_ci_scope_graph_module().serialize_workspace_graph(ROOT, graph)
+            cache_path = self._ensure_tmp_dir() / "workspace_graph_cache.json"
+            cache_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            self._graph_cache_path = cache_path
+        return self._graph_cache_path
+
+    def get_classify_worker(self) -> subprocess.Popen[bytes]:
+        self._ensure_pid()
+        if self._classify_worker is None or self._classify_worker.poll() is not None:
+            self._classify_worker = subprocess.Popen(
+                [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
             )
-        (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
-        git(cls._template_repo, "add", "README.md")
-        git(cls._template_repo, "commit", "-m", "initial")
-        cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
+        return self._classify_worker
 
-        # Read-only workspace git fixture with representative PR commits initialized once per class.
-        ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
-        cls._workspace_template_repo = ws_repo
-        shutil.copytree(cls._template_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
-        root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
-        (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            dest_dir = ws_repo / manifest.parent.relative_to(ROOT)
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(manifest, dest_dir / "Cargo.toml")
-            if (manifest.parent / "src" / "lib.rs").is_file():
-                (dest_dir / "src").mkdir(parents=True, exist_ok=True)
-                (dest_dir / "src" / "lib.rs").write_text("// stub\n", encoding="utf-8")
-        git(ws_repo, "add", "Cargo.toml", "crates")
-        git(ws_repo, "commit", "-m", "workspace manifests")
-        cls._workspace_base_sha = git(ws_repo, "rev-parse", "HEAD")
+    def get_template_repo(self) -> tuple[Path, str]:
+        self._ensure_pid()
+        if self._template_repo is None or self._template_head_sha is None:
+            repo = self._ensure_tmp_dir() / "repo"
+            repo.mkdir()
+            git(repo, "init")
+            (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            with (repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+                cfg.write(
+                    "\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n"
+                    "[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
+                )
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            git(repo, "add", "README.md")
+            git(repo, "commit", "-m", "initial")
+            self._template_repo = repo
+            self._template_head_sha = git(repo, "rev-parse", "HEAD")
+        return self._template_repo, self._template_head_sha
 
-        cls._workspace_pr_shas = {}
-        pr_fixtures: tuple[tuple[str, dict[str, str]], ...] = (
-            ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
-            ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
-            ("root_cargo_toml", {"Cargo.toml": root_cargo + "\n# touch\n"}),
-            ("static_only", {"scripts/file-size-ratchet-baseline.json": "{}\n"}),
-            ("static_plus_crate", {"scripts/file-size-ratchet-baseline.json": "{}\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
-            ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
-            ("kernel_src", {"crates/pqvcs-kernel/src/lib.rs": "// kernel\n"}),
-            ("proof_verifier_src", {"crates/pqvcs-proof-verifier/src/lib.rs": "// verifier\n"}),
-            ("kernel_tests_only", {"crates/pqvcs-kernel/tests/example.rs": "// kernel test\n"}),
-            ("cli_tests_only", {"crates/pqvcs-cli/tests/smoke.rs": "// cli test\n"}),
-            ("bench_plus_fetch_release", {"crates/pqvcs-bench/src/lib.rs": "// bench\n", "scripts/fetch-release-binary.sh": "#!/bin/sh\n"}),
-        )
-        for label, files in pr_fixtures:
-            git(ws_repo, "checkout", "-B", f"pr-{label}", cls._workspace_base_sha)
-            for rel_path, content in files.items():
-                target = ws_repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            git(ws_repo, "add", *files.keys())
-            git(ws_repo, "commit", "-m", label)
-            cls._workspace_pr_shas[label] = git(ws_repo, "rev-parse", "HEAD")
-        git(ws_repo, "checkout", "main")
+    def get_workspace_template_repo(self) -> tuple[Path, str]:
+        self._ensure_pid()
+        if self._workspace_template_repo is None or self._workspace_base_sha is None:
+            base_repo, _ = self.get_template_repo()
+            ws_repo = self._ensure_tmp_dir() / "workspace_repo"
+            shutil.copytree(base_repo, ws_repo, ignore=shutil.ignore_patterns("*.lock"))
+            (ws_repo / "Cargo.toml").write_bytes(self.get_root_cargo_bytes())
+            for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+                dest_dir = ws_repo / manifest.parent.relative_to(ROOT)
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(manifest, dest_dir / "Cargo.toml")
+                if (manifest.parent / "src" / "lib.rs").is_file():
+                    (dest_dir / "src").mkdir(parents=True, exist_ok=True)
+                    (dest_dir / "src" / "lib.rs").write_text("// stub\n", encoding="utf-8")
+            git(ws_repo, "add", "Cargo.toml", "crates")
+            git(ws_repo, "commit", "-m", "workspace manifests")
+            self._workspace_template_repo = ws_repo
+            self._workspace_base_sha = git(ws_repo, "rev-parse", "HEAD")
+        return self._workspace_template_repo, self._workspace_base_sha
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        worker = getattr(cls, "_classify_worker", None)
+    def get_workspace_pr_shas(self) -> dict[str, str]:
+        self._ensure_pid()
+        if self._workspace_pr_shas is None:
+            ws_repo, base_sha = self.get_workspace_template_repo()
+            root_cargo = self.get_root_cargo_bytes().decode("utf-8")
+            pr_shas: dict[str, str] = {}
+            for label, files in _WORKSPACE_PR_FIXTURES:
+                effective_files = (
+                    {"Cargo.toml": root_cargo + "\n# touch\n"} if label == "root_cargo_toml" else files
+                )
+                git(ws_repo, "checkout", "-B", f"pr-{label}", base_sha)
+                for rel_path, content in effective_files.items():
+                    target = ws_repo / rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+                git(ws_repo, "add", *effective_files.keys())
+                git(ws_repo, "commit", "-m", label)
+                pr_shas[label] = git(ws_repo, "rev-parse", "HEAD")
+            git(ws_repo, "checkout", "main")
+            self._workspace_pr_shas = pr_shas
+        return self._workspace_pr_shas
+
+    def cleanup(self) -> None:
+        if os.getpid() != self._owner_pid:
+            return
+        worker = self._classify_worker
+        self._classify_worker = None
         if worker is not None:
             if worker.stdin is not None:
-                worker.stdin.close()
+                try:
+                    worker.stdin.close()
+                except OSError:
+                    pass
             try:
                 worker.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -242,8 +309,66 @@ class CiScopeTestBase(unittest.TestCase):
                 worker.wait()
             for stream in (worker.stdout, worker.stderr):
                 if stream is not None:
-                    stream.close()
-        cls._template_tmp.cleanup()
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        tmp = self._tmp
+        self._tmp = None
+        if tmp is not None:
+            tmp.cleanup()
+
+
+_SHARED_FIXTURES = _SharedCiScopeFixtures()
+atexit.register(_SHARED_FIXTURES.cleanup)
+
+
+@unittest.skipUnless(
+    shutil.which("git") and shutil.which("bash"),
+    "ci-scope.sh tests need git and bash",
+)
+class CiScopeTestBase(unittest.TestCase):
+    _ci_scope_graph: Any
+
+    def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
+        return extract_workflow_job_body(workflow_text, job_name)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._ci_scope_graph = _load_ci_scope_graph_module()
+        cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        pass
+
+    @property
+    def _workspace_graph(self) -> Any:
+        return _SHARED_FIXTURES.get_workspace_graph()
+
+    @property
+    def _classify_worker(self) -> subprocess.Popen[bytes]:
+        return _SHARED_FIXTURES.get_classify_worker()
+
+    @property
+    def _template_repo(self) -> Path:
+        return _SHARED_FIXTURES.get_template_repo()[0]
+
+    @property
+    def _template_head_sha(self) -> str:
+        return _SHARED_FIXTURES.get_template_repo()[1]
+
+    @property
+    def _workspace_template_repo(self) -> Path:
+        return _SHARED_FIXTURES.get_workspace_template_repo()[0]
+
+    @property
+    def _workspace_base_sha(self) -> str:
+        return _SHARED_FIXTURES.get_workspace_template_repo()[1]
+
+    @property
+    def _workspace_pr_shas(self) -> dict[str, str]:
+        return _SHARED_FIXTURES.get_workspace_pr_shas()
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -339,6 +464,19 @@ class CiScopeTestBase(unittest.TestCase):
         output_file.write_text("", encoding="utf-8")
         env = os.environ.copy()
         env["GITHUB_OUTPUT"] = str(output_file)
+        cache_env_key = self._ci_scope_graph.CI_SCOPE_GRAPH_CACHE_ENV
+        if cache_env_key not in env_overrides:
+            cargo_toml = cwd / "Cargo.toml"
+            if cargo_toml.is_file():
+                try:
+                    if cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
+                        env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
+                    else:
+                        env.pop(cache_env_key, None)
+                except OSError:
+                    env.pop(cache_env_key, None)
+            else:
+                env.pop(cache_env_key, None)
         env.update(env_overrides)
         result = subprocess.run(
             [BASH, SCRIPT.as_posix(), "--mode", mode],
@@ -406,7 +544,7 @@ done
 if [ -n "${{GH_API_LOG:-}}" ]; then
     printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
 fi
-entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | .[0].value) // null' "$GH_API_CONFIG")"
+entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | sort_by(.key | length) | reverse | .[0].value) // null' "$GH_API_CONFIG")"
 if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
     exit 1
 fi
@@ -447,7 +585,7 @@ with open(os.environ["GH_API_CONFIG"], "r", encoding="utf-8") as handle:
     config = json.load(handle)
 
 entry = None
-for key, value in config.items():
+for key, value in sorted(config.items(), key=lambda kv: len(kv[0]), reverse=True):
     if endpoint.startswith(key):
         entry = value
         break
@@ -478,12 +616,10 @@ if "workflow_runs" in payload:
 elif "jobs" in payload:
     jobs = payload.get("jobs") or []
     total_count = payload.get("total_count", len(jobs))
-    if not jobs or len(jobs) < total_count:
-        sys.stdout.write("__TRUNCATED_OR_EMPTY__\\n")
-    else:
-        for job in jobs:
-            if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
-                sys.stdout.write(f"{job.get('name') or ''}\\n")
+    sys.stdout.write(f"__META__|{len(jobs)}|{total_count}\\n")
+    for job in jobs:
+        if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
+            sys.stdout.write(f"{job.get('name') or ''}\\n")
 elif "files" in payload:
     if endpoint.startswith("repos/") and "/compare/" in endpoint:
         if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
