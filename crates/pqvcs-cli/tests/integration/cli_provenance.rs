@@ -521,3 +521,305 @@ fn provenance_displays_signer_labels_trust_and_revocation_in_text_markdown_and_j
         "{json}"
     );
 }
+
+#[test]
+fn provenance_trust_gating_flags_enforce_human_and_agent_delegator_policies() {
+    use pqvcs_cli_test_support::fixture::{Hist, Item};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    let ord = OrdHarness::new("provenance-trust-gating");
+    let _ = key_store(&ord);
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Key A signs historical commit on `main` (outside `main..@`) and will be revoked.
+    let key_a_pair = KeyPair::generate(Profile::Default).unwrap();
+    pqvcs_cli::keys::ensure_signer_file(h.repo(), key_a_pair.public()).unwrap();
+    let key_a_id = hex::encode(key_a_pair.key_id().as_bytes());
+    let key_a = Signer::Device(key_a_pair);
+
+    // Key B signs human commit and delegates an agent run inside `main..@`.
+    let key_b_pair = KeyPair::generate(Profile::Default).unwrap();
+    pqvcs_cli::keys::ensure_signer_file(h.repo(), key_b_pair.public()).unwrap();
+    let key_b_id = hex::encode(key_b_pair.key_id().as_bytes());
+    let key_b_prefix = key_b_id[..12].to_owned();
+    let key_b = Signer::Device(key_b_pair);
+
+    // Helper to save a commit with an explicit signer and optional `main` branch update.
+    let save_as =
+        |h: &mut Hist, signer: &Signer, file: &[u8], body: &[u8], msg: &[u8], set_main: bool| {
+            h.snapshot_as(
+                Some(signer),
+                op_type::SNAPSHOT,
+                &[(file.to_vec(), Item::File(body.to_vec()))],
+            );
+            let view = h.view();
+            let current: Change = h.get(&view.working_copy);
+            let tree = current.tree.clone();
+            let described = h.put(&Change {
+                predecessors: vec![view.working_copy.clone()],
+                description: msg.to_vec(),
+                ..current
+            });
+            let next = h.put(&Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![described.clone()],
+                predecessors: vec![],
+                tree,
+                description: vec![],
+                time: 0,
+            });
+            let branches = if set_main {
+                vec![(b"main".to_vec(), described.clone())]
+            } else {
+                view.branches().to_vec()
+            };
+            let next_view = View::new(next.clone(), branches).unwrap();
+            h.record(
+                Some(signer),
+                op_type::SAVE,
+                &next_view,
+                &[described, next],
+                None,
+            )
+            .unwrap();
+        };
+
+    // Base commit on `main` signed by Key A.
+    save_as(&mut h, &key_a, b"base.txt", b"base\n", b"old base", true);
+    // Human commit ahead of `main` signed by Key B.
+    save_as(
+        &mut h,
+        &key_b,
+        b"feat.txt",
+        b"feat\n",
+        b"feature human",
+        false,
+    );
+    h.close();
+
+    // Agent run ahead of `main` delegated by Key B.
+    let run = [0x77; 16];
+    let run_prefix = hex::encode(&run[..4]);
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let agent = agent_signer(&repo, &key_b, run, b"local:agent-ci");
+        let view = current_view(&repo, &idx);
+        record(
+            &repo,
+            &mut idx,
+            &agent,
+            op_type::RUN_START,
+            &view,
+            &[],
+            None,
+        )
+        .unwrap();
+        fs::write(ord.work().join("agent_work.txt"), b"agent\n").unwrap();
+        scan::snapshot(&repo, &mut idx, &agent).unwrap();
+        let view = current_view(&repo, &idx);
+        let mut wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        wc.description = b"agent revision".to_vec();
+        let saved_rev = repo.store().put(&wc.encode().unwrap()).unwrap();
+        let next_wc = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![saved_rev.clone()],
+            predecessors: vec![],
+            tree: wc.tree,
+            description: vec![],
+            time: SystemClock.now(),
+        };
+        let next_rev = repo.store().put(&next_wc.encode().unwrap()).unwrap();
+        let next_view = View::new(next_rev.clone(), view.branches().to_vec()).unwrap();
+        record(
+            &repo,
+            &mut idx,
+            &agent,
+            op_type::SAVE,
+            &next_view,
+            &[saved_rev, next_rev],
+            None,
+        )
+        .unwrap();
+        let view = current_view(&repo, &idx);
+        record(&repo, &mut idx, &agent, op_type::RUN_END, &view, &[], None).unwrap();
+    }
+
+    // Revoke historical Key A (only outside `main..@`) in the local trust store.
+    assert_eq!(
+        ord.run_in_process(["key", "revoke", &key_a_id, "--local", "--reason", "retired"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let run_without_global_keys = |args: &[&str]| {
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args.iter().copied(),
+            &[
+                ("PQVCS_KEY_DIR", None),
+                ("HOME", None),
+                ("XDG_DATA_HOME", None),
+                ("LOCALAPPDATA", None),
+            ],
+        )
+    };
+
+    // 1. Default `ord provenance main..@` still exits 0 and emits delegator trust fields in JSON.
+    let default_json = ord.run_in_process(["provenance", "main..@", "--format", "json"]);
+    assert_eq!(
+        default_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&default_json)
+    );
+    let json_body = stdout(&default_json);
+    assert!(
+        json_body.contains(&format!(
+            "\"delegator\":{{\"key_id\":\"{key_b_id}\",\"key_id_prefix\":\"{key_b_prefix}\",\"label\":null,\"trusted\":false,\"revoked\":false,\"revocation_reason\":null,\"trust_status\":\"untrusted\"}}"
+        )),
+        "{json_body}"
+    );
+
+    // 2. `--require-trusted` fails closed on untrusted Key B (human + agent delegator).
+    let untrusted = ord.run_in_process([
+        "provenance",
+        "main..@",
+        "--require-trusted",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(untrusted.status.code(), Some(1));
+    assert!(
+        stderr(&untrusted).contains("\"kind\":\"untrusted_signer\""),
+        "{}",
+        stderr(&untrusted)
+    );
+    assert!(
+        stderr(&untrusted).contains(&key_b_id),
+        "{}",
+        stderr(&untrusted)
+    );
+
+    // Also fails when targeting only the agent run revision (`run:<prefix>`).
+    let agent_only_revset = format!("run:{run_prefix}");
+    let untrusted_agent = ord.run_in_process([
+        "provenance",
+        &agent_only_revset,
+        "--require-trusted",
+        "--local-trust-only",
+    ]);
+    assert_eq!(untrusted_agent.status.code(), Some(1));
+    assert!(
+        stderr(&untrusted_agent).contains(&key_b_id),
+        "{}",
+        stderr(&untrusted_agent)
+    );
+
+    // 3. `--fail-on-revoked` succeeds on `main..@` even though Key A outside `main..@` is revoked,
+    //    and Key B inside `main..@` is unrevoked untrusted.
+    let allow_untrusted = run_without_global_keys(&[
+        "provenance",
+        "main..@",
+        "--fail-on-revoked",
+        "--local-trust-only",
+    ]);
+    assert_eq!(
+        allow_untrusted.status.code(),
+        Some(0),
+        "{}",
+        stderr(&allow_untrusted)
+    );
+
+    // 4. Trust Key B locally: `--require-trusted --local-trust-only` now exits 0 even though
+    //    Key A outside `main..@` is revoked and no global key store is configured.
+    assert_eq!(
+        ord.run_in_process(["key", "trust", &key_b_id, "--local", "--label", "dev_b"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let trusted_ok = run_without_global_keys(&[
+        "provenance",
+        "main..@",
+        "--require-trusted",
+        "--local-trust-only",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(trusted_ok.status.code(), Some(0), "{}", stderr(&trusted_ok));
+    let trusted_json = stdout(&trusted_ok);
+    assert!(
+        trusted_json.contains(&format!(
+            "\"delegator\":{{\"key_id\":\"{key_b_id}\",\"key_id_prefix\":\"{key_b_prefix}\",\"label\":\"dev_b\",\"trusted\":true,\"revoked\":false,\"revocation_reason\":null,\"trust_status\":\"trusted\"}}"
+        )),
+        "{trusted_json}"
+    );
+
+    // Text and markdown also display delegator trust status.
+    let trusted_text = run_without_global_keys(&["provenance", "main..@", "--local-trust-only"]);
+    assert_eq!(
+        trusted_text.status.code(),
+        Some(0),
+        "{}",
+        stderr(&trusted_text)
+    );
+    assert!(
+        stdout(&trusted_text).contains(&format!("delegator dev_b ({key_b_prefix})")),
+        "{}",
+        stdout(&trusted_text)
+    );
+    let trusted_md = run_without_global_keys(&[
+        "provenance",
+        "main..@",
+        "--local-trust-only",
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(trusted_md.status.code(), Some(0), "{}", stderr(&trusted_md));
+    assert!(
+        stdout(&trusted_md).contains(&format!("delegator dev\\_b `{key_b_prefix}`, trusted")),
+        "{}",
+        stdout(&trusted_md)
+    );
+
+    // 5. Revoke Key B: both `--fail-on-revoked` and `--require-trusted` fail with `revoked_signer`.
+    assert_eq!(
+        ord.run_in_process(["key", "revoke", &key_b_id, "--local", "--reason", "rotated"])
+            .status
+            .code(),
+        Some(0)
+    );
+    for flag in ["--fail-on-revoked", "--require-trusted"] {
+        let rev_fail = run_without_global_keys(&[
+            "provenance",
+            "main..@",
+            flag,
+            "--local-trust-only",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(rev_fail.status.code(), Some(1));
+        let err = stderr(&rev_fail);
+        assert!(err.contains("\"kind\":\"revoked_signer\""), "{err}");
+        assert!(err.contains(&key_b_id), "{err}");
+        assert!(err.contains("rotated"), "{err}");
+    }
+
+    // Revoked agent delegator alone also fails `--fail-on-revoked`.
+    let rev_agent = run_without_global_keys(&[
+        "provenance",
+        &agent_only_revset,
+        "--fail-on-revoked",
+        "--local-trust-only",
+    ]);
+    assert_eq!(rev_agent.status.code(), Some(1));
+    assert!(
+        stderr(&rev_agent).contains(&key_b_id),
+        "{}",
+        stderr(&rev_agent)
+    );
+}

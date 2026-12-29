@@ -1,9 +1,10 @@
-//! Incremental streaming execution for forward text `ord log` queries.
+//! Incremental streaming execution for forward text and JSON `ord log` queries.
 //!
 //! Uses [`crate::revset::plan_log_stream`] and [`GraphRenderer`] to emit
 //! formatted revision rows one commit at a time without buffering all commits
 //! or full output in memory, computing `--stat`, `--name-status`, and `--patch`
-//! lazily only for emitted commits.
+//! lazily only for emitted commits. Forward `--json` queries also use
+//! [`LazyRevsetStream`] to stop decoding commits once `query.limit` is reached.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -47,25 +48,31 @@ struct StreamDecorations<'a> {
 impl<S: ObjectStore> Listing<'_, S> {
     /// Streams revisions matching `query` into `emit` chunk by chunk.
     ///
-    /// Forward text queries (`!json && format == Text && !reverse`) use the
-    /// lazy revset frontier and incremental [`GraphRenderer`] whenever the
-    /// revset is forward-walkable, stopping immediately if `emit` returns
-    /// `Ok(false)` (e.g. `BrokenPipe` when quitting a pager or piping to `head`).
-    /// Reverse, JSON, non-text export formats, and reverse-graph revsets fall
-    /// back to the batch path and emit the complete rendered string.
+    /// Forward text and JSON queries (`format == Text && !reverse`) use the
+    /// lazy revset frontier whenever the revset is forward-walkable. Text
+    /// queries stream incrementally via [`GraphRenderer`], stopping immediately
+    /// if `emit` returns `Ok(false)` (e.g. `BrokenPipe` when quitting a pager
+    /// or piping to `head`). JSON queries collect up to `query.limit` revisions
+    /// lazily before rendering the `pqvcs/log/v1` envelope. Reverse queries,
+    /// non-text export formats, and reverse-graph revsets fall back to the
+    /// batch path and emit the complete rendered string.
     pub(super) fn stream_revisions(
         &mut self,
         query: &RevisionQuery<'_>,
         emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
     ) -> Result<(), CliError> {
         let view = self.view()?;
-        let can_stream = !query.json && query.format == super::LogFormat::Text && !query.reverse;
+        let can_stream = query.format == super::LogFormat::Text && !query.reverse;
         let empty_aliases = BTreeMap::new();
         let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
 
         if can_stream {
             if query.limit == 0 && query.revision.is_none() {
+                let out = empty_revisions_output(query);
+                if !out.is_empty() {
+                    let _ = emit(&out)?;
+                }
                 return Ok(());
             }
             let (repo, store, idx) = (self.repo, self.store, self.idx);
@@ -81,10 +88,23 @@ impl<S: ObjectStore> Listing<'_, S> {
                 &mut changes,
             )?;
             if query.limit == 0 {
+                let out = empty_revisions_output(query);
+                if !out.is_empty() {
+                    let _ = emit(&out)?;
+                }
                 return Ok(());
             }
             match plan {
                 LogStreamPlan::Lazy(stream) => {
+                    if query.json {
+                        return self.run_lazy_stream_json(
+                            *stream,
+                            view.as_ref(),
+                            query,
+                            &mut changes,
+                            emit,
+                        );
+                    }
                     return self.run_lazy_stream(*stream, view.as_ref(), query, &mut changes, emit);
                 }
                 LogStreamPlan::Eager(selected) => {
@@ -98,7 +118,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             }
         }
 
-        // Batch path for --reverse, --json, and non-text --format exports.
+        // Batch path for --reverse and non-text --format exports.
         let (repo, store, idx) = (self.repo, self.store, self.idx);
         let selected = if query.all {
             let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
@@ -355,6 +375,101 @@ impl<S: ObjectStore> Listing<'_, S> {
             let _ = emit(&chunk)?;
         }
 
+        Ok(())
+    }
+
+    fn run_lazy_stream_json(
+        &mut self,
+        mut stream: LazyRevsetStream<'_>,
+        view: Option<&View>,
+        query: &RevisionQuery<'_>,
+        changes: &mut HashMap<ObjectId, Change>,
+        emit: &mut impl FnMut(&str) -> Result<bool, CliError>,
+    ) -> Result<(), CliError> {
+        let grep_needle = query.grep.map(str::to_lowercase);
+        let author_needle = query.author.map(str::to_lowercase);
+        let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
+        let mut tree_cache = TreeCache::new(self.store);
+        let mut follow_state = query
+            .follow
+            .then(|| query.paths.first())
+            .flatten()
+            .filter(|_| query.paths.len() == 1)
+            .map(|path| {
+                FollowState::new(
+                    path.clone(),
+                    query.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD),
+                    self.repo.config().name_folding(),
+                )
+            });
+        let mut ordered: Vec<ObjectId> = Vec::new();
+        let mut skipped: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+
+        while ordered.len() < query.limit {
+            let Some(step) = stream.next_step(self, changes)? else {
+                break;
+            };
+            match step {
+                StreamStep::Skipped { id, parents } => {
+                    if let Some(follow) = follow_state.as_mut() {
+                        let _ =
+                            follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
+                    }
+                    if !ordered.is_empty() {
+                        skipped.insert(id, parents);
+                    }
+                }
+                StreamStep::Matched(id) => {
+                    let keep = self.matches_cli_filters(
+                        &id,
+                        query,
+                        grep_needle.as_deref(),
+                        author_needle.as_deref(),
+                        changes,
+                        &mut path_cache,
+                        &mut tree_cache,
+                        follow_state.as_mut(),
+                    )?;
+                    if !keep {
+                        if !ordered.is_empty() {
+                            let parents: Vec<ObjectId> =
+                                changes.get(&id).map_or_else(Vec::new, |c| {
+                                    c.parents
+                                        .iter()
+                                        .filter(|p| !stream.is_excluded(p))
+                                        .cloned()
+                                        .collect()
+                                });
+                            skipped.insert(id, parents);
+                        }
+                        continue;
+                    }
+                    ordered.push(id);
+                }
+            }
+        }
+
+        if ordered.is_empty() {
+            let out = empty_revisions_output(query);
+            if !out.is_empty() {
+                let _ = emit(&out)?;
+            }
+            return Ok(());
+        }
+
+        let effective_parents = resolve_lazy_effective_parents(&ordered, changes, &skipped);
+        let follow_info = follow_state.map(FollowState::into_info_map);
+        let rendered = self.render_revisions_json(
+            &ordered,
+            &effective_parents,
+            changes,
+            view,
+            query,
+            follow_info.as_ref(),
+        )?;
+        if !rendered.is_empty() {
+            let _ = emit(&rendered)?;
+        }
         Ok(())
     }
 
@@ -756,6 +871,50 @@ impl<S: ObjectStore> Listing<'_, S> {
             follow_info.as_ref(),
         )
     }
+}
+
+/// Resolves `effective_parents` for `ordered` using only the displayed commits
+/// and skipped commits recorded between them, preserving DFS `Change.parents`
+/// order and deduplicating results without reading additional commits from
+/// `ObjectStore`.
+fn resolve_lazy_effective_parents(
+    ordered: &[ObjectId],
+    changes: &HashMap<ObjectId, Change>,
+    skipped: &HashMap<ObjectId, Vec<ObjectId>>,
+) -> HashMap<ObjectId, Vec<ObjectId>> {
+    let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
+    let mut effective_parents = HashMap::with_capacity(ordered.len());
+    let mut stack: Vec<&ObjectId> = Vec::new();
+    let mut visited: HashSet<&ObjectId> = HashSet::new();
+
+    for id in ordered {
+        let Some(change) = changes.get(id) else {
+            continue;
+        };
+        visited.clear();
+        stack.clear();
+        let mut resolved = Vec::new();
+        for parent in change.parents.iter().rev() {
+            stack.push(parent);
+        }
+        while let Some(cand) = stack.pop() {
+            if !visited.insert(cand) {
+                continue;
+            }
+            if displayed_set.contains(cand) {
+                resolved.push(cand.clone());
+            } else if let Some(next_parents) = skipped.get(cand) {
+                for parent in next_parents.iter().rev() {
+                    if !visited.contains(parent) {
+                        stack.push(parent);
+                    }
+                }
+            }
+        }
+        effective_parents.insert(id.clone(), resolved);
+    }
+
+    effective_parents
 }
 
 /// Resolves `id`'s direct parents through any intermediate revisions that were
