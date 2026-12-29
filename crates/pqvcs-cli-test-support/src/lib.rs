@@ -15,6 +15,7 @@ compile_error!(
 
 pub mod fixture;
 mod fixture_built;
+mod fixture_snapshot;
 pub mod git;
 pub mod git_in_process;
 pub mod lib_fixture;
@@ -132,6 +133,17 @@ impl OrdHarness {
             dir,
             keys: Some(keys),
         }
+    }
+
+    /// Wraps an existing directory (whose lifetime is managed externally) as an
+    /// isolated [`OrdHarness`], creating `device-keys`, `sign-keys`, and `work`.
+    pub(crate) fn in_existing_dir(path: PathBuf) -> Self {
+        Self::with_dir(TestDir::persistent(path))
+    }
+
+    /// A fresh environment that uses the given read-only key directories.
+    pub(crate) fn with_key_dirs(name: &str, key_dir: PathBuf, sign_key_dir: PathBuf) -> Self {
+        Self::with_shared_keys(TestDir::new(name), (key_dir, sign_key_dir))
     }
 
     /// A fresh environment with a Device_Key already created in it, for

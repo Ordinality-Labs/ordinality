@@ -5,11 +5,10 @@
 //! `prop_verify`, `prop_git_drift`, `prop_git_no_panic`, `prop_git_verify`)
 //! and `backend_integration` (`backend_verify`).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::keys::{delegation_path, device_signer, Signer, SignerProvider};
@@ -17,7 +16,7 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_cli::CliError;
-use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
+use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -33,7 +32,29 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-use super::{join, key_store, shared_keys, OrdHarness};
+use super::git::RepoTemplate;
+use super::{key_store, shared_keys, OrdHarness};
+
+static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+fn hist_template(hash: HashAlgorithm, profile: Profile) -> &'static RepoTemplate {
+    let slot = match (hash, profile) {
+        (HashAlgorithm::Sha384, Profile::Default) => 0,
+        (HashAlgorithm::Sha384, Profile::Strict) => 1,
+        (HashAlgorithm::Sha512, Profile::Default) => 2,
+        (HashAlgorithm::Sha512, Profile::Strict) => 3,
+    };
+    HIST_TEMPLATES[slot].get_or_init(|| {
+        RepoTemplate::new("hist-template", |ord| {
+            Repo::init(&ord.work(), hash, profile).unwrap();
+        })
+    })
+}
 
 static CACHED_DEFAULT_SIGNER: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
@@ -154,7 +175,9 @@ impl Hist {
         profile: Profile,
         device: HistSigner,
     ) -> Self {
-        let repo = Repo::init(root, hash, profile).unwrap();
+        let template = hist_template(hash, profile);
+        copy_dir_linking_objects(&template.ord().work().join(".ord"), &root.join(".ord"));
+        let repo = Repo::open(root, LockMode::Write).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         Self {
             root: root.to_path_buf(),
@@ -234,8 +257,12 @@ impl Hist {
         self.repo = None;
     }
 
+    fn put_in(store: &impl ObjectStore, obj: &impl Canonical) -> ObjectId {
+        store.put(&obj.encode().unwrap()).unwrap()
+    }
+
     pub fn put(&self, obj: &impl Canonical) -> ObjectId {
-        self.repo().store().put(&obj.encode().unwrap()).unwrap()
+        Self::put_in(self.repo().store(), obj)
     }
 
     /// Writes bytes of an unknown kind straight into the store, as a later
@@ -262,17 +289,19 @@ impl Hist {
         })
     }
 
-    /// Stores a Tree of `items` and everything it names.
-    pub fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    fn tree_in(&self, store: &impl ObjectStore, items: &[(Vec<u8>, Item)]) -> ObjectId {
         let mut entries = Vec::new();
         for (name, item) in items {
             let (kind, target) = match item {
-                Item::File(c) => (EntryKind::File, self.blob(c)),
+                Item::File(c) => (
+                    EntryKind::File,
+                    Self::put_in(store, &Blob { content: c.clone() }),
+                ),
                 Item::Large(chunks) => {
                     let ids = chunks
                         .iter()
                         .map(|c| {
-                            let id = self.put(&Chunk { content: c.clone() });
+                            let id = Self::put_in(store, &Chunk { content: c.clone() });
                             (id, c.len() as u64)
                         })
                         .collect::<Vec<_>>();
@@ -283,7 +312,7 @@ impl Hist {
                         total_length: total,
                         chunks: ids,
                     };
-                    (EntryKind::Executable, self.put(&manifest))
+                    (EntryKind::Executable, Self::put_in(store, &manifest))
                 }
                 Item::Manifest {
                     total_length,
@@ -295,23 +324,25 @@ impl Hist {
                         total_length: *total_length,
                         chunks: chunks.clone(),
                     };
-                    (EntryKind::Executable, self.put(&manifest))
+                    (EntryKind::Executable, Self::put_in(store, &manifest))
                 }
                 Item::Dir(files) => {
                     let sub = files
                         .iter()
                         .map(|(n, c)| (n.clone(), Item::File(c.clone())))
                         .collect::<Vec<_>>();
-                    (EntryKind::Directory, self.tree(&sub))
+                    (EntryKind::Directory, self.tree_in(store, &sub))
                 }
                 Item::Conflict(a, b) => {
+                    let current = Self::put_in(store, &Blob { content: a.clone() });
+                    let other = Self::put_in(store, &Blob { content: b.clone() });
                     let c = Conflict {
                         origin: ConflictOrigin::UndoRun,
                         base: ConflictSide::absent(),
-                        current: ConflictSide::entry(EntryKind::File, self.blob(a)),
-                        other: ConflictSide::entry(EntryKind::File, self.blob(b)),
+                        current: ConflictSide::entry(EntryKind::File, current),
+                        other: ConflictSide::entry(EntryKind::File, other),
                     };
-                    (EntryKind::Conflict, self.put(&c))
+                    (EntryKind::Conflict, Self::put_in(store, &c))
                 }
                 Item::Unknown(c) => (EntryKind::File, self.put_unknown(c)),
                 Item::Target(target) => (EntryKind::File, target.clone()),
@@ -322,7 +353,14 @@ impl Hist {
                 target,
             });
         }
-        self.put(&Tree::new(entries).unwrap())
+        Self::put_in(store, &Tree::new(entries).unwrap())
+    }
+
+    /// Stores a Tree of `items` and everything it names.
+    pub fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+        self.repo()
+            .with_store_batch(|batch| Ok(self.tree_in(batch, items)))
+            .unwrap()
     }
 
     pub fn get<T: Canonical>(&self, id: &ObjectId) -> T {
@@ -363,15 +401,23 @@ impl Hist {
     /// The init Operation, as `ord init` records it: a Change with no
     /// parents, the empty Tree and an empty description.
     pub fn init(&mut self) -> ObjectId {
-        let tree = self.tree(&[]);
-        let rev = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(batch, &[]);
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                ))
+            })
+            .unwrap();
         let view = View::new(rev.clone(), vec![]).unwrap();
         self.record(None, op_type::INIT, &view, &[rev], None)
             .unwrap()
@@ -399,19 +445,31 @@ impl Hist {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
         let tree = current.tree.clone();
-        let described = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            description: message.as_bytes().to_vec(),
-            ..current
-        });
-        let next = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![described.clone()],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let (described, next) = self
+            .repo()
+            .with_store_batch(|batch| {
+                let described = Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        description: message.as_bytes().to_vec(),
+                        ..current
+                    },
+                );
+                let next = Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![described.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                );
+                Ok((described, next))
+            })
+            .unwrap();
         let mut branches = view.branches().to_vec();
         branches.retain(|(name, _)| name.as_slice() != b"main");
         branches.push((b"main".to_vec(), described.clone()));
@@ -424,12 +482,21 @@ impl Hist {
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let rev = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            tree: self.tree(items),
-            time: SystemClock.now(),
-            ..current
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(batch, items);
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        tree,
+                        time: SystemClock.now(),
+                        ..current
+                    },
+                ))
+            })
+            .unwrap();
         (Self::with_wc(&view, rev.clone()), rev)
     }
 
@@ -453,19 +520,31 @@ impl Hist {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
         let tree = current.tree.clone();
-        let described = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            description: message.to_vec(),
-            ..current
-        });
-        let next = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![described.clone()],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let (described, next) = self
+            .repo()
+            .with_store_batch(|batch| {
+                let described = Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        description: message.to_vec(),
+                        ..current
+                    },
+                );
+                let next = Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![described.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                );
+                Ok((described, next))
+            })
+            .unwrap();
         let view = View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
         self.record(None, op_type::SAVE, &view, &[described, next], None)
             .unwrap()
@@ -494,15 +573,26 @@ impl Hist {
     /// A rescue: the View unchanged and a Rescue_Revision of `content`.
     pub fn rescue(&mut self, content: &[u8]) -> ObjectId {
         let view = self.view();
-        let tree = self.tree(&[(b"rescued".to_vec(), Item::File(content.to_vec()))]);
-        let rev = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
-            predecessors: vec![],
-            tree,
-            description: b"rescued".to_vec(),
-            time: 0,
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(
+                    batch,
+                    &[(b"rescued".to_vec(), Item::File(content.to_vec()))],
+                );
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![view.working_copy.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: b"rescued".to_vec(),
+                        time: 0,
+                    },
+                ))
+            })
+            .unwrap();
         self.record(None, op_type::RESCUE, &view, &[rev], None)
             .unwrap()
     }
@@ -721,203 +811,7 @@ fn make_writable(path: &Path) {
     }
 }
 
-/// Map of `/`-separated working-copy file paths to their raw bytes.
-pub type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
-
-/// Which metadata directories [`disk_files`] skips when walking a working copy.
-#[derive(Clone, Copy, Debug)]
-pub enum DiskSkip {
-    /// Skip `.ord` at the working-copy root only.
-    RootOrd,
-    /// Skip `.ord` and `.git` at the working-copy root.
-    RootOrdAndGit,
-    /// Skip `.ord` and `.git` at any depth.
-    AnyOrdAndGit,
-}
-
-impl DiskSkip {
-    fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
-        match self {
-            Self::RootOrd => prefix.is_empty() && name == b".ord",
-            Self::RootOrdAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
-            Self::AnyOrdAndGit => matches!(name, b".ord" | b".git"),
-        }
-    }
-}
-
-/// Recursively reads all files under `root` into a [`FileState`], applying
-/// `skip` to metadata directories.
-pub fn disk_files(root: &Path, skip: DiskSkip) -> FileState {
-    let mut out = FileState::new();
-    collect_disk(root, b"", skip, &mut out);
-    out
-}
-
-fn collect_disk(dir: &Path, prefix: &[u8], skip: DiskSkip, out: &mut FileState) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let os_name = entry.file_name();
-        let name = os_name.to_str().unwrap().as_bytes();
-        if skip.should_skip(prefix, name) {
-            continue;
-        }
-        let path = join(prefix, name);
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            collect_disk(&entry.path(), &path, skip, out);
-        } else if file_type.is_file() {
-            out.insert(path, fs::read(entry.path()).unwrap());
-        } else {
-            panic!("unexpected non-file entry in the generated working copy: {entry:?}");
-        }
-    }
-}
-
-/// Decodes `view_id`'s working-copy tree (including `UndoRun` conflicts) using
-/// caller-provided constructors for file/directory conflict sides, conflicts,
-/// and the resulting tree type.
-pub fn tree_in_view<S, C, T>(
-    repo: &Repo,
-    view_id: &ObjectId,
-    make_file: fn(Vec<u8>) -> S,
-    make_dir: fn(FileState) -> S,
-    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
-    make_tree: fn(FileState, BTreeMap<Vec<u8>, C>) -> T,
-) -> T {
-    let view = View::decode(&repo.store().get(view_id).unwrap()).unwrap();
-    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
-    let mut files = FileState::new();
-    let mut conflicts = BTreeMap::new();
-    flatten_view_tree(
-        repo,
-        &change.tree,
-        b"",
-        make_file,
-        make_dir,
-        make_conflict,
-        &mut files,
-        &mut conflicts,
-    );
-    make_tree(files, conflicts)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn flatten_view_tree<S, C>(
-    repo: &Repo,
-    tree_id: &ObjectId,
-    prefix: &[u8],
-    make_file: fn(Vec<u8>) -> S,
-    make_dir: fn(FileState) -> S,
-    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
-    files: &mut FileState,
-    conflicts: &mut BTreeMap<Vec<u8>, C>,
-) {
-    let tree = Tree::decode(&repo.store().get(tree_id).unwrap()).unwrap();
-    assert!(prefix.is_empty() || !tree.entries().is_empty());
-    for entry in tree.entries() {
-        let path = join(prefix, &entry.name);
-        match entry.kind {
-            EntryKind::Directory => flatten_view_tree(
-                repo,
-                &entry.target,
-                &path,
-                make_file,
-                make_dir,
-                make_conflict,
-                files,
-                conflicts,
-            ),
-            EntryKind::File => {
-                files.insert(path, read_file(repo.store(), &entry.target).unwrap());
-            }
-            EntryKind::Conflict => {
-                let conflict = Conflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
-                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
-                conflicts.insert(
-                    path,
-                    make_conflict(
-                        read_side(repo, &conflict.base, make_file, make_dir, make_conflict),
-                        read_side(repo, &conflict.current, make_file, make_dir, make_conflict),
-                        read_side(repo, &conflict.other, make_file, make_dir, make_conflict),
-                    ),
-                );
-            }
-            other => panic!("the generated trees contain no {other:?} entries"),
-        }
-    }
-}
-
-/// Decodes one [`ConflictSide`] into a file or directory side value.
-fn read_side<S, C>(
-    repo: &Repo,
-    side: &ConflictSide,
-    make_file: fn(Vec<u8>) -> S,
-    make_dir: fn(FileState) -> S,
-    make_conflict: fn(Option<S>, Option<S>, Option<S>) -> C,
-) -> Option<S> {
-    match (side.kind, &side.target) {
-        (None, None) => None,
-        (Some(EntryKind::File), Some(target)) => {
-            Some(make_file(read_file(repo.store(), target).unwrap()))
-        }
-        (Some(EntryKind::Directory), Some(target)) => {
-            let mut files = FileState::new();
-            let mut conflicts = BTreeMap::new();
-            flatten_view_tree(
-                repo,
-                target,
-                b"",
-                make_file,
-                make_dir,
-                make_conflict,
-                &mut files,
-                &mut conflicts,
-            );
-            assert!(conflicts.is_empty());
-            assert!(!files.is_empty());
-            Some(make_dir(files))
-        }
-        _ => panic!("unexpected conflict side: {side:?}"),
-    }
-}
-
-/// Snapshot of `.ord`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
-#[derive(Debug, PartialEq, Eq)]
-pub struct OrdStoreSnapshot {
-    pub oplog: Vec<u8>,
-    pub wc_state: Option<Vec<u8>>,
-    pub objects: BTreeMap<PathBuf, Vec<u8>>,
-}
-
-fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dir_bytes(root, &path, out);
-        } else {
-            let rel = path.strip_prefix(root).unwrap().to_path_buf();
-            out.insert(rel, fs::read(&path).unwrap());
-        }
-    }
-}
-
-/// Reads `.ord/oplog`, `.ord/wc-state`, and every file under `.ord/objects`.
-pub fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
-    let ord_dir = ord.work().join(".ord");
-    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
-    let mut objects = BTreeMap::new();
-    let objects_dir = ord_dir.join("objects");
-    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
-    OrdStoreSnapshot {
-        oplog,
-        wc_state,
-        objects,
-    }
-}
-
 pub use crate::fixture_built::{Built, By};
+pub use crate::fixture_snapshot::{
+    disk_files, ord_store_snapshot, tree_in_view, DiskSkip, FileState, OrdStoreSnapshot,
+};

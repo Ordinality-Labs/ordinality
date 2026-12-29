@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TRY_HTML = ROOT / "site" / "try.html"
 DEFAULT_DOCS_HTML = ROOT / "site" / "docs.html"
 UNIX_ORD_LINES = (
+    'ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] && printf \'%s\' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"',
     'ORD="${ORD:-$PWD/target/release/ord}"',
     'ORD="$PWD/target/release/ord"',
 )

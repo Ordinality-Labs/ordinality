@@ -6,13 +6,14 @@ use pqvcs_cli_engine::commands::integrate::{
     dedup_preserving_order, descendants_of_target_cached, load_change_cached, replay_revision,
     topo_sort_cached,
 };
+use pqvcs_cli_engine::commands::save_helpers::{
+    stage_saved_revision_with_next_tree, SyncPointBranch,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::branch::SyncPointBranch;
-use super::commit::stage_saved_revision_with_next_tree;
 use crate::error::CliError;
 use crate::wc::tree::TreeCache;
 

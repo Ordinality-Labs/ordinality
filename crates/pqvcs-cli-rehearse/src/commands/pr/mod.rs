@@ -654,6 +654,14 @@ pub(super) fn view_with_command_name(
     }
 }
 
+pub(super) fn run_approved_git_push(
+    git: &Git,
+    args: &[&std::ffi::OsStr],
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<Vec<u8>, CliError> {
+    git.run(args, b"")
+}
+
 fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(path) = args.path.as_deref() {
         validate_review_path(path)?;
@@ -759,7 +767,18 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request));
 
     if !args.dry_run {
-        adapter.review(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} ({}) in {} [{}]",
+            target.kind.short_label(),
+            number,
+            action.as_str(),
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr review", &summary)?;
+        adapter.review(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -878,24 +897,18 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options));
 
     if !args.dry_run {
-        if ctx.in_agent_run() {
-            let repo_dir = ctx.discover_repo_dir()?;
-            let summary = format!(
-                "{} #{} ({}) in {} [{}]",
-                target.kind.short_label(),
-                number,
-                method.as_str(),
-                target.repo_arg(),
-                planned_cmd.join(" "),
-            );
-            pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-                ctx,
-                repo_dir.as_deref(),
-                "ord pr merge",
-                &summary,
-            )?;
-        }
-        adapter.merge(&target, &options)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} ({}) in {} [{}]",
+            target.kind.short_label(),
+            number,
+            method.as_str(),
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
+        adapter.merge(&target, &options, &approval)?;
     }
 
     if ctx.is_json() {
