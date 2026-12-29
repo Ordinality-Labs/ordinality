@@ -27,7 +27,7 @@ fn count_files_recursive(dir: &Path) -> usize {
 #[test]
 fn live_working_copy_file_commands_reflect_unsaved_edits_additions_deletions_and_ignores_without_mutating_repo(
 ) {
-    let ord = OrdHarness::new("file-live-wc-overlay");
+    let ord = OrdHarness::shared("file-live-wc-overlay");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
