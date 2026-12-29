@@ -16,8 +16,12 @@ use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 use super::iam::exchange_oidc_token;
+use super::observability::{
+    render_prometheus_metrics, HttpMetrics, ReadinessChecker, SiemMetrics,
+    DEFAULT_READYZ_CACHE_TTL, DEFAULT_SIEM_MAX_LAG_BYTES,
+};
 use super::scim_api::handle_scim_request;
-use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
+use super::siem_forwarder::{SiemForwarderHandle, SiemPushConfig, SiemPushForwarder};
 
 const MAX_HTTP_REQUEST_BYTES: usize = 65_536;
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,13 +47,16 @@ fn default_oidc_queue_capacity(worker_count: usize) -> usize {
 }
 
 /// TLS 1.3 HTTPS server exposing `/v1/oidc/exchange`, `/v1/admin/*`,
-/// `/scim/v2/*`, `/healthz`, and `/readyz`.
+/// `/scim/v2/*`, `/healthz`, `/readyz`, and `/metrics`.
 pub struct OidcExchangeServer {
     appliance_dir: PathBuf,
     listener: TcpListener,
     tls_config: Arc<ServerConfig>,
     auth_config: Arc<AdminAuthConfig>,
     siem_push: Option<SiemPushConfig>,
+    postgres_url: Option<String>,
+    readyz_cache_ttl: Duration,
+    siem_max_lag_bytes: u64,
     worker_count: usize,
     queue_capacity: usize,
 }
@@ -58,6 +65,7 @@ pub struct OidcExchangeServer {
 pub struct OidcExchangeServerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    siem_stop: Option<Arc<AtomicBool>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -66,6 +74,14 @@ impl OidcExchangeServerHandle {
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Signals the background SIEM forwarder (if configured) to stop without
+    /// stopping the HTTPS server itself.
+    pub fn stop_siem_forwarder(&self) {
+        if let Some(siem_stop) = &self.siem_stop {
+            siem_stop.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Signals the background server to shut down and joins its thread.
@@ -129,6 +145,9 @@ impl OidcExchangeServer {
             tls_config: Arc::new(tls_config),
             auth_config: Arc::new(AdminAuthConfig::default()),
             siem_push: None,
+            postgres_url: None,
+            readyz_cache_ttl: DEFAULT_READYZ_CACHE_TTL,
+            siem_max_lag_bytes: DEFAULT_SIEM_MAX_LAG_BYTES,
             worker_count,
             queue_capacity,
         })
@@ -149,6 +168,27 @@ impl OidcExchangeServer {
         self
     }
 
+    /// Configures an explicit PostgreSQL URL for `/readyz` reachability checks.
+    #[must_use]
+    pub fn with_postgres_url(mut self, postgres_url: String) -> Self {
+        self.postgres_url = Some(postgres_url);
+        self
+    }
+
+    /// Configures the cache TTL for expensive `/readyz` checks (license and PostgreSQL).
+    #[must_use]
+    pub fn with_readyz_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.readyz_cache_ttl = ttl;
+        self
+    }
+
+    /// Configures the maximum unsent SIEM byte lag permitted before `/readyz` fails closed.
+    #[must_use]
+    pub fn with_siem_max_lag_bytes(mut self, max_lag_bytes: u64) -> Self {
+        self.siem_max_lag_bytes = max_lag_bytes;
+        self
+    }
+
     /// Configures a custom worker thread count and bounded pending-connection
     /// queue capacity.
     #[must_use]
@@ -164,27 +204,47 @@ impl OidcExchangeServer {
             .map_err(|err| format!("local_addr: {err}"))
     }
 
-    /// Spawns the server loop in a background thread.
-    pub fn spawn(self) -> Result<OidcExchangeServerHandle, String> {
+    /// Spawns the server loop in a background thread, failing fast if
+    /// configured SIEM push settings are invalid or cannot be initialized.
+    pub fn spawn(mut self) -> Result<OidcExchangeServerHandle, String> {
         let addr = self.local_addr()?;
+        let siem_handle = match self.siem_push.take() {
+            Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
+            None => None,
+        };
+        let siem_stop = siem_handle.as_ref().map(SiemForwarderHandle::stop_flag);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let join = thread::spawn(move || {
-            self.serve_loop(&stop_flag);
+            self.serve_loop_with_siem(siem_handle, &stop_flag);
         });
         Ok(OidcExchangeServerHandle {
             addr,
             stop,
+            siem_stop,
             join: Some(join),
         })
     }
 
     /// Runs the nonblocking accept loop backed by a bounded queue and fixed
-    /// worker thread pool until `stop` becomes `true`.
-    pub fn serve_loop(self, stop: &AtomicBool) {
+    /// worker thread pool until `stop` becomes `true`, returning a startup
+    /// error if configured SIEM push settings fail to initialize.
+    pub fn try_serve_loop(mut self, stop: &AtomicBool) -> Result<(), String> {
+        let siem_handle = match self.siem_push.take() {
+            Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
+            None => None,
+        };
+        self.serve_loop_with_siem(siem_handle, stop);
+        Ok(())
+    }
+
+    fn serve_loop_with_siem(self, siem_handle: Option<SiemForwarderHandle>, stop: &AtomicBool) {
         let worker_count = self.worker_count.max(1);
         let queue_capacity = self.queue_capacity.max(1);
         if self.listener.set_nonblocking(true).is_err() {
+            if let Some(handle) = siem_handle {
+                handle.shutdown();
+            }
             return;
         }
 
@@ -193,9 +253,15 @@ impl OidcExchangeServer {
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
         let appliance_dir = self.appliance_dir;
-        let siem_handle = self
-            .siem_push
-            .and_then(|cfg| SiemPushForwarder::spawn(cfg).ok());
+        let http_metrics = Arc::new(HttpMetrics::new());
+        let siem_metrics = siem_handle.as_ref().map(SiemForwarderHandle::metrics);
+        let readiness = Arc::new(ReadinessChecker::new(
+            appliance_dir.clone(),
+            self.postgres_url,
+            siem_metrics.clone(),
+            self.siem_max_lag_bytes,
+            self.readyz_cache_ttl,
+        ));
 
         thread::scope(|scope| {
             let mut workers = Vec::with_capacity(worker_count);
@@ -203,6 +269,9 @@ impl OidcExchangeServer {
                 let rx = Arc::clone(&rx);
                 let tls_config = Arc::clone(&tls_config);
                 let auth_config = Arc::clone(&auth_config);
+                let http_metrics = Arc::clone(&http_metrics);
+                let siem_metrics = siem_metrics.clone();
+                let readiness = Arc::clone(&readiness);
                 let appliance_dir = appliance_dir.as_path();
                 match thread::Builder::new()
                     .name(format!("oidc-exchange-worker-{index}"))
@@ -227,6 +296,9 @@ impl OidcExchangeServer {
                                 &tls_config,
                                 &auth_config,
                                 appliance_dir,
+                                &http_metrics,
+                                siem_metrics.as_deref(),
+                                &readiness,
                                 stop,
                             );
                         }));
@@ -276,11 +348,15 @@ impl OidcExchangeServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_tls_connection(
     stream: TcpStream,
     tls_config: &Arc<ServerConfig>,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
+    http_metrics: &HttpMetrics,
+    siem_metrics: Option<&SiemMetrics>,
+    readiness: &ReadinessChecker,
     stop: &AtomicBool,
 ) {
     let _ = stream.set_nonblocking(false);
@@ -291,7 +367,15 @@ fn handle_tls_connection(
         return;
     };
     let mut tls = StreamOwned::new(conn, stream);
-    let _ = handle_http_connection(&mut tls, auth_config, appliance_dir, stop);
+    let _ = handle_http_connection(
+        &mut tls,
+        auth_config,
+        appliance_dir,
+        http_metrics,
+        siem_metrics,
+        readiness,
+        stop,
+    );
 }
 
 enum ContentLengthError {
@@ -327,6 +411,9 @@ fn handle_http_connection(
     stream: &mut StreamOwned<ServerConnection, TcpStream>,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
+    http_metrics: &HttpMetrics,
+    siem_metrics: Option<&SiemMetrics>,
+    readiness: &ReadinessChecker,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let mut buf = Vec::new();
@@ -479,16 +566,41 @@ fn handle_http_connection(
         } else {
             handle_scim_request(&req)
         };
+        http_metrics.record(path, resp.status);
         return write_http_response(stream, &resp);
     }
 
     match (method, path) {
-        ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
-        ("GET", "/readyz") => write_http_json(stream, 200, "OK", &json!({"status": "ready"})),
+        ("GET", "/healthz") => {
+            http_metrics.record(path, 200);
+            write_http_json(stream, 200, "OK", &json!({"status": "ok"}))
+        }
+        ("GET", "/readyz") => {
+            let (ready, body) = readiness.check();
+            let (status, reason) = if ready {
+                (200, "OK")
+            } else {
+                (503, "Service Unavailable")
+            };
+            http_metrics.record(path, status);
+            write_http_json(stream, status, reason, &body)
+        }
+        ("GET", "/metrics") => {
+            http_metrics.record(path, 200);
+            let body = render_prometheus_metrics(http_metrics, siem_metrics);
+            write_http_text(
+                stream,
+                200,
+                "OK",
+                "text/plain; version=0.0.4; charset=utf-8",
+                &body,
+            )
+        }
         ("POST", "/v1/oidc/exchange") => {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(err) => {
+                    http_metrics.record(path, 400);
                     return write_http_json(
                         stream,
                         400,
@@ -498,6 +610,7 @@ fn handle_http_connection(
                 }
             };
             let Some(id_token) = parsed.get("id_token").and_then(Value::as_str) else {
+                http_metrics.record(path, 400);
                 return write_http_json(
                     stream,
                     400,
@@ -514,21 +627,24 @@ fn handle_http_connection(
                 .unwrap_or_default()
                 .as_millis() as u64;
             match exchange_oidc_token(appliance_dir, id_token, repo_id, now_ms) {
-                Ok(result) => write_http_json(
-                    stream,
-                    200,
-                    "OK",
-                    &json!({
-                        "schema": "pqvcs/oidc-exchange-response/v1",
-                        "identity": result.peer_identity,
-                        "subject": result.subject,
-                        "expires_at_ms": result.expires_at_ms,
-                        "leaf_digest_hex": result.leaf_digest_hex,
-                        "grants": result.grants,
-                        "repository_ids": result.repository_ids,
-                        "credentials_conf": result.credentials_conf,
-                    }),
-                ),
+                Ok(result) => {
+                    http_metrics.record(path, 200);
+                    write_http_json(
+                        stream,
+                        200,
+                        "OK",
+                        &json!({
+                            "schema": "pqvcs/oidc-exchange-response/v1",
+                            "identity": result.peer_identity,
+                            "subject": result.subject,
+                            "expires_at_ms": result.expires_at_ms,
+                            "leaf_digest_hex": result.leaf_digest_hex,
+                            "grants": result.grants,
+                            "repository_ids": result.repository_ids,
+                            "credentials_conf": result.credentials_conf,
+                        }),
+                    )
+                }
                 Err(err) => {
                     let (code, reason) =
                         if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_") {
@@ -536,11 +652,15 @@ fn handle_http_connection(
                         } else {
                             (401, "Unauthorized")
                         };
+                    http_metrics.record(path, code);
                     write_http_json(stream, code, reason, &json!({"error": err}))
                 }
             }
         }
-        _ => write_http_json(stream, 404, "Not Found", &json!({"error": "not found"})),
+        _ => {
+            http_metrics.record(path, 404);
+            write_http_json(stream, 404, "Not Found", &json!({"error": "not found"}))
+        }
     }
 }
 
@@ -581,6 +701,28 @@ fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<
         })
         .and_then(|()| stream.flush())
         .map_err(|err| format!("write HTTP response: {err}"))
+}
+
+fn write_http_text<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &str,
+) -> Result<(), String> {
+    let payload = body.as_bytes();
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        payload.len()
+    );
+    stream
+        .write_all(resp.as_bytes())
+        .and_then(|()| stream.write_all(payload))
+        .and_then(|()| stream.flush())
+        .map_err(|err| format!("write HTTP text response: {err}"))
 }
 
 fn write_http_json<S: Write>(
