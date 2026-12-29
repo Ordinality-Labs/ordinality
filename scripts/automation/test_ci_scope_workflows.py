@@ -619,7 +619,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
-        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign", sign_body)
+        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh default", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh strict", sign_body)
         self.assertNotIn("cargo run", sign_body)
