@@ -1,6 +1,12 @@
-use super::*;
+use super::{
+    encode_chunk, filler, hash_chunk, io, manifest_of, read_file, read_file_prefix,
+    read_file_to_writer, run_pipelined_chunks, slice_chunk, store_chunks_serial, store_file,
+    store_file_reader, ChunkerParams, FastCDC, FileManifest, HashAlgorithm, KernelError,
+    MemoryStore, ObjectId, ObjectStore, CHUNKER_ID, MAX_BATCH_CHUNKS, MIB,
+};
 use fastcdc::v2020;
 use pqvcs_kernel::chunk::cdc::{rounded_log2, select_masks};
+use pqvcs_kernel::encoding::Canonical;
 
 #[test]
 fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{CliError, Duration, InvalidPathReason, Path, PathBuf, ScopeViolationDisposition};
 
 #[test]
 fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {
