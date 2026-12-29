@@ -71,7 +71,6 @@ use pqvcs_hosted_store::recovery::{
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, OperationIntent,
     OperationRequest, TransactionCoordinator, TransactionCoverage, TransactionDisposition,
-    TransactionFailure,
 };
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PgHostedStore, StoreConfig};
 use pqvcs_kernel::encoding::Canonical;
@@ -819,7 +818,7 @@ fn custody_separation(operator_values: &[Value]) -> Result<CustodyOperatorSepara
 /// resulting receipt via [`PendingCustodyAcknowledgement::acknowledge`].
 struct CustodyBeforeAckCoverage<R, Cu, F, K, V> {
     scope: [u8; 48],
-    recovery_store: R,
+    recovery_store: Mutex<R>,
     custodian: Cu,
     floor_auth: F,
     keys: K,
@@ -827,8 +826,8 @@ struct CustodyBeforeAckCoverage<R, Cu, F, K, V> {
     separation: CustodyOperatorSeparation,
     key_version: u64,
     floors: SafetyFloors,
-    last_acknowledgement: Option<CustodyAcknowledgement>,
-    last_covered_receipt: Option<FencedCommitReceipt>,
+    last_acknowledgement: Mutex<Option<CustodyAcknowledgement>>,
+    last_covered_receipt: Mutex<Option<FencedCommitReceipt>>,
 }
 
 enum CoveredEntryLookup {
@@ -861,13 +860,10 @@ where
     V: CoverageReceiptVerifier,
 {
     fn read_single_entry(
-        &mut self,
+        recovery_store: &mut R,
         sequence: u64,
     ) -> Result<Option<SealedJournalEntry>, StorageFailure> {
-        let entries = match self
-            .recovery_store
-            .read_recovery_journal(sequence, sequence)
-        {
+        let entries = match recovery_store.read_recovery_journal(sequence, sequence) {
             Ok(entries) => entries,
             Err(StorageFailure::Corrupted) => return Ok(None),
             Err(err) => return Err(err),
@@ -882,7 +878,8 @@ where
     }
 
     fn lookup_covered_entry(
-        &mut self,
+        &self,
+        recovery_store: &mut R,
         local_head: pqvcs_hosted_store::recovery::RecoveryJournalHead,
         expected_digest: &[u8; 48],
     ) -> Result<CoveredEntryLookup, StorageFailure> {
@@ -890,15 +887,13 @@ where
             return Ok(CoveredEntryLookup::Absent);
         }
 
-        let lookup = self
-            .recovery_store
-            .lookup_recovery_journal_digest(expected_digest)?;
+        let lookup = recovery_store.lookup_recovery_journal_digest(expected_digest)?;
 
         if let Some(matched_seq) = lookup.matched_sequence {
             if matched_seq == 0 || matched_seq > local_head.sequence {
                 return Ok(CoveredEntryLookup::CorruptOrUnavailable);
             }
-            let Some(matched) = self.read_single_entry(matched_seq)? else {
+            let Some(matched) = Self::read_single_entry(recovery_store, matched_seq)? else {
                 return Ok(CoveredEntryLookup::CorruptOrUnavailable);
             };
             let Ok(plaintext) = matched.open(&self.scope, &self.keys) else {
@@ -913,7 +908,8 @@ where
                 }
                 matched.clone()
             } else {
-                let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                let Some(head) = Self::read_single_entry(recovery_store, local_head.sequence)?
+                else {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                 };
                 if head.sequence != local_head.sequence || head.entry_hash != local_head.hash {
@@ -942,7 +938,7 @@ where
         let mut head_entry: Option<SealedJournalEntry> = None;
         while end > 0 {
             let start = end.saturating_sub(CHUNK - 1).max(1);
-            let entries = match self.recovery_store.read_recovery_journal(start, end) {
+            let entries = match recovery_store.read_recovery_journal(start, end) {
                 Ok(entries) => entries,
                 Err(StorageFailure::Corrupted) => {
                     return Ok(CoveredEntryLookup::CorruptOrUnavailable);
@@ -971,12 +967,13 @@ where
                     backfill.push((digest, entry.sequence));
                 }
                 if plaintext.as_slice() == expected_digest.as_slice() {
-                    self.recovery_store
-                        .record_recovery_journal_digests(&backfill)?;
+                    recovery_store.record_recovery_journal_digests(&backfill)?;
                     let head = match head_entry {
                         Some(head) => head,
                         None => {
-                            let Some(head) = self.read_single_entry(local_head.sequence)? else {
+                            let Some(head) =
+                                Self::read_single_entry(recovery_store, local_head.sequence)?
+                            else {
                                 return Ok(CoveredEntryLookup::CorruptOrUnavailable);
                             };
                             if head.sequence != local_head.sequence
@@ -993,22 +990,22 @@ where
                     });
                 }
             }
-            self.recovery_store
-                .record_recovery_journal_digests(&backfill)?;
+            recovery_store.record_recovery_journal_digests(&backfill)?;
             end = start.saturating_sub(1);
         }
         Ok(CoveredEntryLookup::Absent)
     }
 
     fn verify_and_acknowledge(
-        &mut self,
+        &self,
+        recovery_store: &mut R,
         commit: &FencedCommitReceipt,
         entry: &SealedJournalEntry,
         coverage_digest: Option<&[u8; 48]>,
     ) -> Result<bool, StorageFailure> {
         let coverage = match coverage_digest {
             Some(digest) => cover_journal_entry_before_ack_with_digest(
-                &mut self.recovery_store,
+                recovery_store,
                 &self.custodian,
                 &self.floor_auth,
                 &self.keys,
@@ -1018,7 +1015,7 @@ where
                 digest,
             ),
             None => cover_journal_entry_before_ack(
-                &mut self.recovery_store,
+                recovery_store,
                 &self.custodian,
                 &self.floor_auth,
                 &self.keys,
@@ -1034,8 +1031,12 @@ where
             PendingCustodyAcknowledgement::new(entry.scope, entry.sequence, entry.entry_hash);
         match pending.acknowledge(&coverage) {
             Ok(ack) => {
-                self.last_acknowledgement = Some(ack);
-                self.last_covered_receipt = Some(commit.clone());
+                if let Ok(mut guard) = self.last_acknowledgement.lock() {
+                    *guard = Some(ack);
+                }
+                if let Ok(mut guard) = self.last_covered_receipt.lock() {
+                    *guard = Some(commit.clone());
+                }
                 Ok(true)
             }
             Err(_) => Ok(false),
@@ -1051,13 +1052,17 @@ where
     K: RecoveryKeyCustody,
     V: CoverageReceiptVerifier,
 {
-    fn covers_commit(&mut self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         let expected_digest = commit_coverage_digest(commit);
-        let local_head = self.recovery_store.recovery_journal_head()?;
+        let mut recovery_store = self
+            .recovery_store
+            .lock()
+            .map_err(|_| StorageFailure::Busy)?;
+        let local_head = recovery_store.recovery_journal_head()?;
 
         // Check durable local recovery journal first so retries after restart or
         // interleaved commits never append duplicate recovery-journal entries.
-        match self.lookup_covered_entry(local_head, &expected_digest)? {
+        match self.lookup_covered_entry(&mut recovery_store, local_head, &expected_digest)? {
             CoveredEntryLookup::Found { matched, head } => {
                 if matched.sequence < head.sequence {
                     let Ok(remote) = self.custodian.read_journal(
@@ -1071,7 +1076,7 @@ where
                         return Ok(false);
                     }
                 }
-                return self.verify_and_acknowledge(commit, &head, None);
+                return self.verify_and_acknowledge(&mut recovery_store, commit, &head, None);
             }
             CoveredEntryLookup::CorruptOrUnavailable => return Ok(false),
             CoveredEntryLookup::Absent => {}
@@ -1127,7 +1132,7 @@ where
             .map_err(|_| StorageFailure::Corrupted)?
         };
 
-        self.verify_and_acknowledge(commit, &entry, Some(&expected_digest))
+        self.verify_and_acknowledge(&mut recovery_store, commit, &entry, Some(&expected_digest))
     }
 }
 
@@ -1144,23 +1149,7 @@ type ProductionTransactionCoordinator =
 type AuditChainSource =
     Arc<dyn Fn() -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> + Send + Sync>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct DurableCoordinates {
-    revision: u64,
-    fence: u64,
-}
-
-fn map_tx_failure(error: TransactionFailure) -> TransportError {
-    let code = match error {
-        TransactionFailure::Indeterminate => "ERR_M8_CUSTODY_INDETERMINATE",
-        TransactionFailure::Conflict(_) => "ERR_M8_TX_CONFLICT",
-        TransactionFailure::QuotaExceeded => "ERR_M8_TX_QUOTA",
-        TransactionFailure::InvalidInput(_) => "ERR_M8_TX_INPUT",
-        TransactionFailure::Unavailable => "ERR_M8_TX_UNAVAILABLE",
-        TransactionFailure::Corrupted => "ERR_M8_TX_CORRUPTED",
-    };
-    TransportError::Rejected(format!("{code}: {error}"))
-}
+use m8_service_ext::scope_locks::{map_tx_failure, DurableCoordinates};
 /// Composed production mutation gate enforcing transaction coordination,
 /// custody-before-ack, mandatory audit commit and operational/recovery
 /// boundaries before returning any mutation acknowledgement.
@@ -1178,9 +1167,10 @@ struct ProductionMutationGate<H, C, S, St, Cv> {
     lifecycle_audit_source: Option<AuditChainSource>,
     operator_bindings: IndependentOperatorBindings,
     recovery: Mutex<RecoveryCoordinator>,
-    coordinator: Mutex<Option<TransactionCoordinator<St, Cv>>>,
+    coordinator: Option<TransactionCoordinator<St, Cv>>,
     coordinator_configured: bool,
     coordinates: Mutex<DurableCoordinates>,
+    scope_state: m8_service_ext::scope_locks::ScopeGateState,
     inline_lifecycle_transactions: bool,
     audit_jsonl_exporter: SiemAuditHook,
 }
@@ -1238,8 +1228,9 @@ where
             operator_bindings,
             recovery: Mutex::new(recovery),
             coordinator_configured: coordinator.is_some(),
-            coordinator: Mutex::new(coordinator),
+            coordinator,
             coordinates: Mutex::new(coordinates),
+            scope_state: m8_service_ext::scope_locks::ScopeGateState::new(scope_digest),
             inline_lifecycle_transactions: false,
             audit_jsonl_exporter: SiemAuditHook::none(),
         }
@@ -1369,21 +1360,21 @@ where
         request: &HostedRequest,
         request_scope_digest: [u8; 48],
     ) -> Result<(), TransportError> {
-        let mut coord_guard = self
-            .coordinator
-            .lock()
-            .map_err(|_| TransportError::Rejected("coordinator lock poisoned".to_owned()))?;
-        let Some(coordinator) = coord_guard.as_mut() else {
+        let Some(coordinator) = self.coordinator.as_ref() else {
             return Err(TransportError::Rejected(
                 "ERR_M8_CUSTODY_UNAVAILABLE: custody-before-ack pipeline not configured".to_owned(),
             ));
         };
-
+        let scope_lock = self.scope_state.lock_scope(request_scope_digest)?;
+        let _scope_guard = scope_lock
+            .lock()
+            .map_err(|_| TransportError::Rejected("scope lock poisoned".to_owned()))?;
+        let subject = self.scope_state.subject_for(request_scope_digest);
         let request_digest = sha384(&request.payload);
         let expected_intent = OperationIntent {
             operation: request.operation.as_bytes().to_vec(),
             request_id: request.request_id.clone(),
-            subject: MUTATION_GATE_SUBJECT.to_vec(),
+            subject,
             actor: identity.as_bytes().to_vec(),
             request_digest,
         };
@@ -1399,9 +1390,12 @@ where
                             .to_owned(),
                     ));
                 }
-                let snapshot_coords = *self.coordinates.lock().map_err(|_| {
-                    TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
-                })?;
+                let snapshot_coords = self.scope_state.read_coordinates_for_coordinator(
+                    request_scope_digest,
+                    &self.coordinates,
+                    coordinator,
+                    &expected_intent.subject,
+                )?;
                 let retry_request = OperationRequest {
                     intent: expected_intent,
                     objects: Vec::new(),
@@ -1418,15 +1412,12 @@ where
                     },
                 };
                 let transaction = coordinator.execute(retry_request).map_err(map_tx_failure)?;
-                let mut coords = self.coordinates.lock().map_err(|_| {
-                    TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
-                })?;
-                if transaction.receipt.revision > coords.revision {
-                    coords.revision = transaction.receipt.revision;
-                    coords.fence = transaction.receipt.fence.get();
-                } else if transaction.receipt.revision == coords.revision {
-                    coords.fence = coords.fence.max(transaction.receipt.fence.get());
-                }
+                self.scope_state.record_receipt(
+                    request_scope_digest,
+                    &self.coordinates,
+                    &transaction.receipt,
+                    false,
+                )?;
                 return Ok(());
             }
             FencedResolution::Pending { intent, .. } => {
@@ -1440,9 +1431,12 @@ where
             FencedResolution::Absent => {}
         }
 
-        let snapshot_coords = *self.coordinates.lock().map_err(|_| {
-            TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
-        })?;
+        let snapshot_coords = self.scope_state.read_coordinates_for_coordinator(
+            request_scope_digest,
+            &self.coordinates,
+            coordinator,
+            &expected_intent.subject,
+        )?;
         let next_revision = snapshot_coords.revision.checked_add(1).ok_or_else(|| {
             TransportError::Rejected("ERR_M8_TX_INPUT: mutation revision overflow".to_owned())
         })?;
@@ -1486,7 +1480,8 @@ where
 
         // 2. Execute fenced transaction + custody-before-ack coverage using the
         // exact durable (revision, fence) coordinates before inner mutation,
-        // without holding self.coordinates or self.operations across I/O.
+        // without holding self.coordinates, self.operations, or any global
+        // coordinator mutex across I/O.
         let tx_request = OperationRequest {
             intent: expected_intent,
             objects: Vec::new(),
@@ -1503,18 +1498,14 @@ where
             },
         };
         let transaction = coordinator.execute(tx_request).map_err(map_tx_failure)?;
-        {
-            let mut coords = self.coordinates.lock().map_err(|_| {
-                TransportError::Rejected("mutation coordinates lock poisoned".to_owned())
-            })?;
-            if transaction.disposition == TransactionDisposition::Accepted
-                || transaction.receipt.revision > coords.revision
-            {
-                coords.revision = transaction.receipt.revision;
-                coords.fence = transaction.receipt.fence.get();
-            }
-        }
-        drop(coord_guard);
+        let accepted = transaction.disposition == TransactionDisposition::Accepted;
+        self.scope_state.record_receipt(
+            request_scope_digest,
+            &self.coordinates,
+            &transaction.receipt,
+            accepted,
+        )?;
+        drop(_scope_guard);
 
         // Keep operator_bindings and recovery actively inspectable for Stage 2.
         let _ = &self.operator_bindings;
@@ -1533,8 +1524,8 @@ where
     H: ServiceHandler,
     C: AuditAtomicCommitter + Send + 'static,
     S: OperationsSink + Send + 'static,
-    St: FencedTransactionStore + Send + 'static,
-    Cv: TransactionCoverage + Send + 'static,
+    St: FencedTransactionStore + Send + Sync + 'static,
+    Cv: TransactionCoverage + Send + Sync + 'static,
 {
     fn handle(
         &self,
@@ -2135,7 +2126,7 @@ fn run(config_path: &Path) -> Result<(), String> {
                 );
                 Ok(CustodyBeforeAckCoverage {
                     scope: recovery_scope_digest,
-                    recovery_store,
+                    recovery_store: Mutex::new(recovery_store),
                     custodian,
                     floor_auth: HmacFloorAuth::new(&floor_secret)?,
                     keys: ScopedRecoveryKeyCustody::new(
@@ -2147,8 +2138,8 @@ fn run(config_path: &Path) -> Result<(), String> {
                     separation,
                     key_version,
                     floors: SafetyFloors::zero(),
-                    last_acknowledgement: None,
-                    last_covered_receipt: None,
+                    last_acknowledgement: Mutex::new(None),
+                    last_covered_receipt: Mutex::new(None),
                 })
             };
         let control_recovery_store =

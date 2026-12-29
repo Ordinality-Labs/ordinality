@@ -17,6 +17,8 @@ class CiScopeToolchainContractsMixin:
             "linux_build",
             "linux_static",
             "linux_secondary",
+            "linux_ord_tui",
+            "linux_vscode_extension",
             "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
@@ -50,7 +52,15 @@ class CiScopeToolchainContractsMixin:
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
-                if job_name in ("linux_build", "windows_build", "windows_pr_core_build", "macos_build"):
+                if job_name in (
+                    "linux_build",
+                    "linux_ord_tui",
+                    "linux_vscode_extension",
+                    "windows_build",
+                    "windows_e5",
+                    "windows_pr_core_build",
+                    "macos_build",
+                ):
                     self.assertIn("CARGO_PROFILE_DEV_STRIP: symbols", env_lines)
                     self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", env_lines)
 
@@ -83,7 +93,21 @@ class CiScopeToolchainContractsMixin:
                         job_body,
                     )
                     self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
-                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 2)
+                    self.assertNotIn("actions/cache@", job_body)
+                    self.assertIn(
+                        "      - name: Restore ord binary cache (standalone binary replay)\n"
+                        "        id: ord_cache\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'\n"
+                        "        uses: actions/cache/restore@",
+                        job_body,
+                    )
+                    self.assertIn(
+                        "      - name: Save ord binary cache (standalone binary replay)\n"
+                        "        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+                        "        uses: actions/cache/save@",
+                        job_body,
+                    )
                     self.assertIn(
                         "      - name: Restore AWS-LC static prefix cache\n"
                         "        id: aws_lc_cache\n"
