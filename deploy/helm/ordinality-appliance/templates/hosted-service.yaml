@@ -44,6 +44,13 @@ spec:
       labels:
         {{- include "ordinality-appliance.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: hosted-service
+      {{- if and .Values.oidc.enabled .Values.metrics.prometheusScrape }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.oidc.bindPort | quote }}
+        prometheus.io/path: {{ .Values.metrics.path | default "/metrics" | quote }}
+        prometheus.io/scheme: "https"
+      {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -123,9 +130,21 @@ spec:
             - name: PQVCS_SIEM_WEBHOOK_URL
               value: {{ .Values.audit.siemPush.webhookUrl | quote }}
             {{- end }}
+            {{- if .Values.audit.siemPush.format }}
+            - name: PQVCS_SIEM_FORMAT
+              value: {{ .Values.audit.siemPush.format | quote }}
+            {{- end }}
             {{- if .Values.audit.siemPush.caCertPath }}
             - name: PQVCS_SIEM_CA_CERT
               value: {{ .Values.audit.siemPush.caCertPath | quote }}
+            {{- end }}
+            {{- if .Values.audit.siemPush.deadLetterPath }}
+            - name: PQVCS_SIEM_DEAD_LETTER_FILE
+              value: {{ .Values.audit.siemPush.deadLetterPath | quote }}
+            {{- end }}
+            {{- if .Values.audit.siemPush.maxRetries }}
+            - name: PQVCS_SIEM_MAX_RETRIES
+              value: {{ .Values.audit.siemPush.maxRetries | quote }}
             {{- end }}
             {{- if .Values.audit.siemPush.existingAuthSecret }}
             - name: PQVCS_SIEM_AUTH_HEADER
@@ -133,6 +152,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.audit.siemPush.existingAuthSecret }}
                   key: auth-header
+                  optional: true
+            {{- end }}
+            {{- if .Values.postgres.enabled }}
+            - name: PQVCS_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ordinality-appliance.postgresSecretName" . }}
+                  key: PQVCS_POSTGRES_URL
                   optional: true
             {{- end }}
           ports:
