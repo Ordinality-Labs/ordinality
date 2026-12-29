@@ -564,6 +564,7 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
     let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
     let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
 
+    // First cold merge verifies untouched subtrees once and warms Clean(TreeStats).
     store.reset();
     let mut cache = TreeCache::new(&store);
     let res = merge_trees_with_cache(
@@ -575,17 +576,30 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
         ConflictOrigin::Rebase,
     )
     .unwrap();
-
     assert!(res.conflicts.is_empty());
+    assert!(cache.cached_clean_subtree_stats(&res.tree).is_some());
+
+    // Subsequent merge with warm TreeCache skips untouched subtrees with zero reads.
+    store.reset();
+    let res2 = merge_trees_with_cache(
+        &mut cache,
+        HashAlgorithm::Sha384,
+        &base,
+        &ours,
+        &theirs,
+        ConflictOrigin::Rebase,
+    )
+    .unwrap();
+    assert_eq!(res2, res);
     assert_eq!(
         store.get_count_for(&untouched_a_id),
         0,
-        "untouched_a child tree should never be read"
+        "untouched_a child tree should never be read on warm cache"
     );
     assert_eq!(
         store.get_count_for(&untouched_b_id),
         0,
-        "untouched_b child tree should never be read"
+        "untouched_b child tree should never be read on warm cache"
     );
 }
 
@@ -932,4 +946,52 @@ fn merges_non_conflicting_mode_and_text_changes_cleanly() {
     let theirs4 = store_tree(&store, &[(b"c.sh", EntryKind::File, b"theirs\n")]);
     let res4 = assert_differential_eq(&store, &base4, &ours4, &theirs4, ConflictOrigin::Merge);
     assert_eq!(res4.conflicts, vec![b"c.sh".to_vec()]);
+}
+
+#[test]
+fn nested_conflict_in_untouched_identical_directory_matches_flat_reference() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put_file =
+        |b: &[u8]| store_file(&store, HashAlgorithm::Sha384, b, &ChunkerParams::default()).unwrap();
+    let put_dir = |entries: Vec<TreeEntry>| {
+        store
+            .put(&Tree::new(entries).unwrap().encode().unwrap())
+            .unwrap()
+    };
+    let conflict = Conflict {
+        origin: ConflictOrigin::Merge,
+        base: ConflictSide::absent(),
+        current: ConflictSide::entry(EntryKind::File, put_file(b"a\n")),
+        other: ConflictSide::entry(EntryKind::File, put_file(b"b\n")),
+    };
+    let conflict_id = store.put(&conflict.encode().unwrap()).unwrap();
+    let deep_dir = put_dir(vec![TreeEntry {
+        name: b"nested.txt".to_vec(),
+        kind: EntryKind::Conflict,
+        target: conflict_id,
+    }]);
+    let untouched_dir = put_dir(vec![TreeEntry {
+        name: b"deep".to_vec(),
+        kind: EntryKind::Directory,
+        target: deep_dir,
+    }]);
+    let make_root = |other: &[u8]| {
+        put_dir(vec![
+            TreeEntry {
+                name: b"other.txt".to_vec(),
+                kind: EntryKind::File,
+                target: put_file(other),
+            },
+            TreeEntry {
+                name: b"untouched".to_vec(),
+                kind: EntryKind::Directory,
+                target: untouched_dir.clone(),
+            },
+        ])
+    };
+    let base = make_root(b"line1\nline2\n");
+    let ours = make_root(b"ours1\nline2\n");
+    let theirs = make_root(b"line1\ntheirs2\n");
+    let res = assert_differential_eq(&store, &base, &ours, &theirs, ConflictOrigin::Merge);
+    assert_eq!(res.conflicts, vec![b"untouched/deep/nested.txt".to_vec()]);
 }
