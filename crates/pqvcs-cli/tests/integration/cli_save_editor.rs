@@ -5,7 +5,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
-use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_keystore::KeyStore;
 
@@ -44,7 +43,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     // Configure a failing pre-save hook.
     ok(ord.run_in_process(["config", "set", "pre_save_hook", "exit 1"]));
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -130,7 +129,7 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
     .unwrap();
     fs::set_permissions(&prepend_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -214,7 +213,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     ok(ord.run_in_process(["save", "-m", "base commit"]));
 
     let key_store = KeyStore::file(ord.key_dir());
-    let base_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let base_ctx = ord.run_context();
     let agent_ctx =
         base_ctx
             .clone()
