@@ -9,7 +9,7 @@ use pqvcs_cli_core::prefs::{
 };
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::runner::{FormatterCache, ToolRunOutcome};
+use super::runner::{expand_tool_argv, FormatterCache, ToolRunOutcome};
 use super::{is_binary_or_non_utf8, matching_tools, select_tools};
 use crate::env::EnvGuard;
 
@@ -179,6 +179,112 @@ fn formatter_cache_deduplicates_identical_blobs() {
     }
     assert_eq!(cache.tool_invocations, 1);
     assert_eq!(cache.cache_hits, 1);
+}
+
+#[test]
+fn expand_tool_argv_normalizes_leading_hyphen_and_avoids_double_substitution() {
+    let cmd = |parts: &[&str]| parts.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    // Empty command stays empty.
+    assert!(expand_tool_argv(&[], "--inert-flag-test.txt").is_empty());
+
+    // Executable token command[0] is never expanded.
+    assert_eq!(
+        expand_tool_argv(&cmd(&["$path", "{path}", "$path"]), "--inert-flag-test.txt"),
+        vec![
+            "$path",
+            "./--inert-flag-test.txt",
+            "./--inert-flag-test.txt"
+        ]
+    );
+    assert_eq!(
+        expand_tool_argv(&cmd(&["{path}", "--flag=$path"]), "dir/file.txt"),
+        vec!["{path}", "--flag=dir/file.txt"]
+    );
+
+    // Leading-hyphen paths are normalized to ./<path> when substituting at index 0.
+    assert_eq!(
+        expand_tool_argv(
+            &cmd(&[
+                "fmt",
+                "$path",
+                "{path}",
+                "$path.bak",
+                "{path}.bak",
+                "--stdin-filepath=$path",
+                "--stdin-filepath={path}",
+            ]),
+            "--inert-flag-test.txt",
+        ),
+        vec![
+            "fmt",
+            "./--inert-flag-test.txt",
+            "./--inert-flag-test.txt",
+            "./--inert-flag-test.txt.bak",
+            "./--inert-flag-test.txt.bak",
+            "--stdin-filepath=--inert-flag-test.txt",
+            "--stdin-filepath=--inert-flag-test.txt",
+        ]
+    );
+
+    // Subdirectory paths and normal paths do not start with '-' and stay unchanged.
+    assert_eq!(
+        expand_tool_argv(&cmd(&["fmt", "$path", "{path}"]), "dir/-foo.txt"),
+        vec!["fmt", "dir/-foo.txt", "dir/-foo.txt"]
+    );
+
+    // Single-pass substitution prevents double expansion when filenames contain placeholders.
+    assert_eq!(
+        expand_tool_argv(
+            &cmd(&["fmt", "$path", "{path}", "$path/{path}"]),
+            "{path}.txt"
+        ),
+        vec!["fmt", "{path}.txt", "{path}.txt", "{path}.txt/{path}.txt"]
+    );
+    assert_eq!(
+        expand_tool_argv(
+            &cmd(&["fmt", "$path", "{path}", "{path}/$path"]),
+            "$path.txt"
+        ),
+        vec!["fmt", "$path.txt", "$path.txt", "$path.txt/$path.txt"]
+    );
+    assert_eq!(
+        expand_tool_argv(&cmd(&["fmt", "$path", "{path}"]), "-{path}$path.txt"),
+        vec!["fmt", "./-{path}$path.txt", "./-{path}$path.txt"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn formatter_runner_passes_normalized_leading_hyphen_path() {
+    let tool = FixToolConfig {
+        name: "probe".to_owned(),
+        command: vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf '%s\\n' \"$1\"".to_owned(),
+            "_".to_owned(),
+            "$path".to_owned(),
+        ],
+        patterns: vec![b"*.txt".to_vec()],
+        enabled: true,
+    };
+    let mut cache = FormatterCache::new();
+    let dir = std::env::temp_dir();
+
+    let outcome = cache.run_tool(
+        &tool,
+        "--inert-flag-test.txt",
+        b"hello\n",
+        HashAlgorithm::Sha384,
+        &dir,
+    );
+    match outcome {
+        ToolRunOutcome::Success(out) => {
+            assert_eq!(out, b"./--inert-flag-test.txt\n");
+        }
+        other => panic!("expected success, got {other:?}"),
+    }
 }
 
 #[test]

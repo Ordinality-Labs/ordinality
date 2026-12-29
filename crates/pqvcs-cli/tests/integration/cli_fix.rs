@@ -465,6 +465,40 @@ fn fix_colocated_git_syncs_refs_and_passes_verify() {
     ok(ord.run(["verify"]));
 }
 
+#[cfg(unix)]
+#[test]
+fn fix_normalizes_leading_hyphen_path_placeholder() {
+    let ord = OrdHarness::shared("fix-leading-hyphen-placeholder");
+    init_repo(&ord);
+
+    write(&ord, "--inert-flag-test.txt", b"hello\n");
+    ok(ord.run(["save", "-m", "add leading-dash file"]));
+
+    let probe_log = ord.work().parent().unwrap().join("probe-argv.txt");
+    let probe_cmd = format!(
+        "sh -c 'printf \"%s\\n\" \"$1\" > \"{}\"; cat' _ $path",
+        probe_log.display()
+    );
+    ok(ord.run([
+        "config",
+        "set",
+        "--global",
+        "fix.tool.probe.command",
+        &probe_cmd,
+    ]));
+    ok(ord.run([
+        "config",
+        "set",
+        "--global",
+        "fix.tool.probe.patterns",
+        "*.txt",
+    ]));
+
+    ok(ord.run(["fix", "--dry-run", "--include-unchanged-files"]));
+    let recorded = fs::read_to_string(&probe_log).expect("probe log should be written");
+    assert_eq!(recorded.trim(), "./--inert-flag-test.txt");
+}
+
 #[test]
 fn fix_runs_repo_relative_formatter_from_subdirectory() {
     let ord = OrdHarness::shared_executable("fix-subdir-relative");
