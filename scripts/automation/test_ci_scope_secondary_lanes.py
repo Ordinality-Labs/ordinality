@@ -82,7 +82,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertIn(expected, linux_conformance_static)
 
         self.assertIn(
-            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
             workflow_text,
         )
 
@@ -158,20 +158,35 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("-CiLane E5", windows_static)
         self.assertNotIn("cargo-nextest", windows_static)
+        windows_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_build"
+        )
+        for expected in (
+            "- name: Upload Windows E5 test adapter",
+            "name: windows-e5-test-adapter",
+            "path: target/debug/pqvcs-e5-test-adapter.exe",
+        ):
+            self.assertIn(expected, windows_build)
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope]",
-            "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
-            "python scripts/ci-scope-graph.py --repo-root . --lane-cache-hash E5",
-            "key: rust-target-E5-${{ runner.os }}-${{ runner.arch }}-",
-            "      - name: Run Windows E5 checks\n"
+            "needs: [scope, windows_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "name: windows-nextest-archive",
+            "name: windows-e5-test-adapter",
+            "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
+            'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
+            "      - name: Run Windows E5 checks (standalone)\n"
+            "        if: needs.windows_build.result != 'success'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertIn(expected, windows_e5)
+        self.assertNotIn("rust-target-E5-", windows_e5)
+        self.assertNotIn("- name: Save target cache", windows_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",

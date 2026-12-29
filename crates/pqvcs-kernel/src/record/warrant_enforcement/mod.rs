@@ -4,9 +4,13 @@
 //! the authoritative evaluation time and, when retrying, the prior durable
 //! use record.
 
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::Arc;
+
 use crate::crypto::sign::ParsedVerifyKey;
 use crate::crypto::verify_pool::{VerifyTask, VerifyWorkerPool};
-use crate::crypto::{Profile, PublicKey, Signature};
+use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::Decoder;
 use crate::error::{DelegationError, KernelError, SigError};
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -19,191 +23,12 @@ use crate::record::{
     SignedRecord,
 };
 
-/// The immutable bindings recorded by the owner after consuming a warrant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcceptedWarrantUse {
-    /// Repository that consumed the warrant.
-    pub repository: Vec<u8>,
-    /// Warrant identifier.
-    pub warrant_id: Vec<u8>,
-    /// Nonce consumed by this warrant.
-    pub nonce: Vec<u8>,
-    /// Exact proposal/result digest.
-    pub proposal: ObjectId,
-    /// Target branch or log.
-    pub branch_or_target: Vec<u8>,
-    /// Policy digest and epoch.
-    pub policy_digest: ObjectId,
-    /// Policy epoch.
-    pub policy_epoch: u64,
-    /// Previous authoritative revision.
-    pub previous_revision: ObjectId,
-    /// Previous authoritative tree.
-    pub previous_tree: ObjectId,
-    /// Exact canonical path set.
-    pub paths: Vec<Vec<u8>>,
-    /// Exact signed warrant payload bytes.
-    pub warrant_payload: Vec<u8>,
-    /// Exact signed agent action payload bytes.
-    pub action_payload: Vec<u8>,
-    /// Opaque original durable receipt returned for an exact retry.
-    pub receipt: Vec<u8>,
-}
+mod types;
 
-/// Existing durable one-use state, if this warrant has already been accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WarrantUseState {
-    /// Previously accepted use, if any.
-    pub accepted: Option<AcceptedWarrantUse>,
-}
-
-/// Bindings supplied by the caller for one prepared change.
-#[derive(Debug)]
-pub struct WarrantContext<'a> {
-    /// Configured signature profile.
-    pub profile: Profile,
-    /// Delegator device public key.
-    pub device_key: &'a PublicKey,
-    /// Agent public key from the verified run/delegation.
-    pub agent_key: &'a PublicKey,
-    /// Signed delegation named by the action.
-    pub delegation: &'a SignedRecord<DelegationRecord>,
-    /// Agent-signed action that carries the warrant object ID in intent.
-    pub action: &'a SignedRecord<ActionRecord>,
-    /// Current repository ID.
-    pub repository: &'a [u8],
-    /// Repository's configured object hash algorithm.
-    pub hash_algorithm: HashAlgorithm,
-    /// Current target branch or log.
-    pub branch_or_target: &'a [u8],
-    /// Current previous authoritative revision.
-    pub previous_revision: &'a ObjectId,
-    /// Current previous authoritative tree.
-    pub previous_tree: &'a ObjectId,
-    /// Prepared proposal/result digest.
-    pub proposal: &'a ObjectId,
-    /// Evaluated policy digest.
-    pub policy_digest: &'a ObjectId,
-    /// Policy epoch.
-    pub policy_epoch: u64,
-    /// Authoritative evaluation time in milliseconds since Unix epoch.
-    pub evaluation_time: u64,
-    /// Existing durable one-use index entry.
-    pub use_state: &'a WarrantUseState,
-}
-
-/// Bindings supplied by the caller for one prepared change using a
-/// pre-verified [`VerifiedDelegation`].
-#[derive(Debug)]
-pub struct VerifiedWarrantContext<'a> {
-    /// Configured signature profile.
-    pub profile: Profile,
-    /// Delegator device public key.
-    pub device_key: &'a PublicKey,
-    /// Agent public key from the verified run/delegation.
-    pub agent_key: &'a PublicKey,
-    /// Pre-verified delegation named by the action.
-    pub delegation: &'a VerifiedDelegation,
-    /// Agent-signed action that carries the warrant object ID in intent.
-    pub action: &'a SignedRecord<ActionRecord>,
-    /// Current repository ID.
-    pub repository: &'a [u8],
-    /// Repository's configured object hash algorithm.
-    pub hash_algorithm: HashAlgorithm,
-    /// Current target branch or log.
-    pub branch_or_target: &'a [u8],
-    /// Current previous authoritative revision.
-    pub previous_revision: &'a ObjectId,
-    /// Current previous authoritative tree.
-    pub previous_tree: &'a ObjectId,
-    /// Prepared proposal/result digest.
-    pub proposal: &'a ObjectId,
-    /// Evaluated policy digest.
-    pub policy_digest: &'a ObjectId,
-    /// Policy epoch.
-    pub policy_epoch: u64,
-    /// Authoritative evaluation time in milliseconds since Unix epoch.
-    pub evaluation_time: u64,
-    /// Existing durable one-use index entry.
-    pub use_state: &'a WarrantUseState,
-}
-
-/// Stable semantic refusals from pure warrant enforcement.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum WarrantEnforcementError {
-    /// Invalid device signature or profile.
-    #[error("warrant device signature verification failed: {0}")]
-    DeviceSignature(String),
-    /// Invalid agent action signature or profile.
-    #[error("agent action signature verification failed: {0}")]
-    ActionSignature(String),
-    /// Warrant belongs to another repository.
-    #[error("warrant repository mismatch")]
-    RepositoryMismatch,
-    /// Warrant names another target.
-    #[error("warrant branch or target mismatch")]
-    BranchMismatch,
-    /// Warrant does not name the signed action's run.
-    #[error("warrant run mismatch")]
-    RunMismatch,
-    /// Warrant and action do not name the same delegation.
-    #[error("warrant delegation mismatch")]
-    DelegationMismatch,
-    /// Warrant, delegation, action, or supplied key identities differ.
-    #[error("warrant key binding mismatch")]
-    KeyMismatch,
-    /// M5 accepts Land warrants only.
-    #[error("warrant action is not Land")]
-    ActionMismatch,
-    /// The first byte-wise proposed path missing from warrant scope.
-    #[error("proposed path is outside warrant scope: {path:?}")]
-    Scope {
-        /// First uncovered path in byte-wise order.
-        path: Vec<u8>,
-    },
-    /// Warrant contains extra paths beyond the exact proposal.
-    #[error("warrant path set differs from the proposal")]
-    PathSetMismatch,
-    /// Previous authoritative state differs.
-    #[error("warrant previous state mismatch")]
-    PreviousMismatch,
-    /// Policy digest or epoch differs.
-    #[error("warrant policy mismatch")]
-    PolicyMismatch,
-    /// Proposal/result digest differs.
-    #[error("warrant result mismatch")]
-    ResultMismatch,
-    /// The one-use key is not bound to this repository, warrant, and proposal.
-    #[error("warrant one-use key mismatch")]
-    UseKeyMismatch,
-    /// Warrant or one-use window is invalid.
-    #[error("warrant validity window is invalid")]
-    WindowInvalid,
-    /// Evaluation time precedes not-before.
-    #[error("warrant is not yet valid")]
-    NotYetValid,
-    /// Evaluation time exceeds expiry.
-    #[error("warrant has expired")]
-    Expired,
-    /// Delegation rejects the action or time.
-    #[error("delegation rejected the action: {0}")]
-    DelegationRejected(DelegationError),
-    /// Warrant was consumed by a different payload.
-    #[error("warrant was already used for a different payload")]
-    AlreadyUsed,
-}
-
-/// Successful pure decision. Exact retries carry the original durable receipt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WarrantEnforcementResult {
-    /// All bindings pass and the caller may proceed to integration/acceptance.
-    Admitted,
-    /// All bindings pass and the existing exact-retry receipt is returned.
-    ExactRetry {
-        /// Original durable receipt.
-        receipt: Vec<u8>,
-    },
-}
+pub use types::{
+    AcceptedWarrantUse, VerifiedWarrantContext, WarrantContext, WarrantEnforcementError,
+    WarrantEnforcementResult, WarrantUseState,
+};
 
 fn check<T>(result: Result<T, KernelError>, action: bool) -> Result<T, WarrantEnforcementError> {
     result.map_err(|error| {
@@ -232,6 +57,7 @@ fn first_uncovered_sorted<'a>(required: &'a [Vec<u8>], allowed: &[Vec<u8>]) -> O
     None
 }
 
+#[derive(Clone, Copy)]
 enum DelegationInput<'a> {
     Signed(&'a SignedRecord<DelegationRecord>),
     Verified(&'a VerifiedDelegation),
@@ -244,12 +70,18 @@ pub struct EnforcementTestCounters {
     /// Number of full delegation payload signature verifications performed.
     #[doc(hidden)]
     pub delegation_verifications: usize,
+    /// Number of device/delegator public-key parses performed.
+    #[doc(hidden)]
+    pub device_key_parses: usize,
     /// Number of agent public-key parses performed.
     #[doc(hidden)]
     pub agent_key_parses: usize,
     /// Number of delegation entry-ID hashes computed.
     #[doc(hidden)]
     pub delegation_entry_id_hashes: usize,
+    /// Number of `VerifyWorkerPool::global().verify_batch_into` dispatches performed.
+    #[doc(hidden)]
+    pub verify_batch_calls: usize,
 }
 
 #[cfg(debug_assertions)]
@@ -258,8 +90,10 @@ std::thread_local! {
         const {
             std::cell::Cell::new(EnforcementTestCounters {
                 delegation_verifications: 0,
+                device_key_parses: 0,
                 agent_key_parses: 0,
                 delegation_entry_id_hashes: 0,
+                verify_batch_calls: 0,
             })
         };
 }
@@ -305,13 +139,135 @@ struct CommonWarrantContext<'a> {
     use_state: &'a WarrantUseState,
 }
 
-fn prepare_decoded_signed_record_verify<'a>(
+impl<'a> CommonWarrantContext<'a> {
+    fn from_uncached(context: &'a WarrantContext<'a>) -> Self {
+        Self {
+            profile: context.profile,
+            device_key: context.device_key,
+            agent_key: context.agent_key,
+            delegation: DelegationInput::Signed(context.delegation),
+            action: context.action,
+            repository: context.repository,
+            hash_algorithm: context.hash_algorithm,
+            branch_or_target: context.branch_or_target,
+            previous_revision: context.previous_revision,
+            previous_tree: context.previous_tree,
+            proposal: context.proposal,
+            policy_digest: context.policy_digest,
+            policy_epoch: context.policy_epoch,
+            evaluation_time: context.evaluation_time,
+            use_state: context.use_state,
+        }
+    }
+
+    fn from_verified(context: &'a VerifiedWarrantContext<'a>) -> Self {
+        Self {
+            profile: context.profile,
+            device_key: context.device_key,
+            agent_key: context.agent_key,
+            delegation: DelegationInput::Verified(context.delegation),
+            action: context.action,
+            repository: context.repository,
+            hash_algorithm: context.hash_algorithm,
+            branch_or_target: context.branch_or_target,
+            previous_revision: context.previous_revision,
+            previous_tree: context.previous_tree,
+            proposal: context.proposal,
+            policy_digest: context.policy_digest,
+            policy_epoch: context.policy_epoch,
+            evaluation_time: context.evaluation_time,
+            use_state: context.use_state,
+        }
+    }
+}
+
+enum KeyHandle<'a> {
+    Borrowed(&'a ParsedVerifyKey),
+    Owned(Box<ParsedVerifyKey>),
+    Shared(Arc<ParsedVerifyKey>),
+}
+
+impl Deref for KeyHandle<'_> {
+    type Target = ParsedVerifyKey;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(key) => key,
+            Self::Owned(key) => key,
+            Self::Shared(key) => key,
+        }
+    }
+}
+
+fn parse_or_lookup_key<'a>(
+    pk: &PublicKey,
+    key_cache: &mut Option<&mut HashMap<KeyId, Arc<ParsedVerifyKey>>>,
+    _is_device_key: bool,
+) -> KeyHandle<'a> {
+    if let Some(cache) = key_cache.as_deref_mut() {
+        let key_id = pk.key_id();
+        if let Some(cached) = cache.get(&key_id)
+            && cached.alg() == pk.alg()
+        {
+            return KeyHandle::Shared(Arc::clone(cached));
+        }
+        #[cfg(debug_assertions)]
+        bump_enforcement_test_counter(|c| {
+            if _is_device_key {
+                c.device_key_parses = c.device_key_parses.saturating_add(1);
+            } else {
+                c.agent_key_parses = c.agent_key_parses.saturating_add(1);
+            }
+        });
+        let parsed = Arc::new(ParsedVerifyKey::from_public_key(pk));
+        cache.insert(key_id, Arc::clone(&parsed));
+        return KeyHandle::Shared(parsed);
+    }
+
+    #[cfg(debug_assertions)]
+    bump_enforcement_test_counter(|c| {
+        if _is_device_key {
+            c.device_key_parses = c.device_key_parses.saturating_add(1);
+        } else {
+            c.agent_key_parses = c.agent_key_parses.saturating_add(1);
+        }
+    });
+    KeyHandle::Owned(Box::new(ParsedVerifyKey::from_public_key(pk)))
+}
+
+fn resolve_device_key<'a>(
+    context: &CommonWarrantContext<'a>,
+    key_cache: &mut Option<&mut HashMap<KeyId, Arc<ParsedVerifyKey>>>,
+) -> KeyHandle<'a> {
+    if let DelegationInput::Verified(verified) = context.delegation {
+        let cached = verified.delegator_verify_key();
+        if context.device_key.key_id() == cached.key_id()
+            && context.device_key.alg() == cached.alg()
+        {
+            return KeyHandle::Borrowed(cached.as_ref());
+        }
+    }
+    parse_or_lookup_key(context.device_key, key_cache, true)
+}
+
+fn resolve_agent_key<'a>(
+    context: &CommonWarrantContext<'a>,
+    key_cache: &mut Option<&mut HashMap<KeyId, Arc<ParsedVerifyKey>>>,
+) -> KeyHandle<'a> {
+    if let DelegationInput::Verified(verified) = context.delegation
+        && context.agent_key == &verified.record().agent_public_key
+    {
+        return KeyHandle::Borrowed(verified.agent_verify_key().as_ref());
+    }
+    parse_or_lookup_key(context.agent_key, key_cache, false)
+}
+
+fn validate_decoded_signed_record_pre_sig(
     header: &SignedHeader,
     profile: Profile,
-    key: &'a ParsedVerifyKey,
-    payload: &'a [u8],
-    sig: &'a Signature,
-) -> Result<VerifyTask<'a>, KernelError> {
+    key: &ParsedVerifyKey,
+    sig: &Signature,
+) -> Result<(), KernelError> {
     if header.profile != profile {
         return Err(KernelError::ProfileMismatch {
             expected: profile,
@@ -324,14 +280,14 @@ fn prepare_decoded_signed_record_verify<'a>(
     if !key.matches_component_key_ids(&header.component_key_ids) {
         return Err(SigError::KeyIdMismatch.into());
     }
-    Ok(VerifyTask::new(key, payload, sig.alg(), sig.bytes()))
+    Ok(())
 }
 
-fn prepare_action_verify<'a>(
+fn prepare_action_header<'a>(
     signed: &'a SignedRecord<ActionRecord>,
     profile: Profile,
-    agent_key: &'a ParsedVerifyKey,
-) -> Result<(Decoder<'a>, VerifyTask<'a>), WarrantEnforcementError> {
+    agent_key: &ParsedVerifyKey,
+) -> Result<Decoder<'a>, WarrantEnforcementError> {
     let mut d = check(
         Decoder::new(&signed.payload, ActionRecord::TAG).map_err(KernelError::from),
         true,
@@ -362,13 +318,7 @@ fn prepare_action_verify<'a>(
             KernelError::from(SigError::KeyIdMismatch).to_string(),
         ));
     }
-    let task = VerifyTask::new(
-        agent_key,
-        &signed.payload,
-        signed.signature.alg(),
-        signed.signature.bytes(),
-    );
-    Ok((d, task))
+    Ok(d)
 }
 
 fn finish_decode_action(mut d: Decoder<'_>) -> Result<ActionRecord, WarrantEnforcementError> {
@@ -391,134 +341,149 @@ enum DelegationPrecheckError {
     PreSig(WarrantEnforcementError),
 }
 
-fn enforce_warrant_inner(
-    signed_warrant: &SignedRecord<AgentChangeWarrant>,
-    context: &CommonWarrantContext<'_>,
-) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
-    let device_key = ParsedVerifyKey::from_public_key(context.device_key);
+struct PreparedWarrantItem<'a> {
+    signed_warrant: &'a SignedRecord<AgentChangeWarrant>,
+    context: CommonWarrantContext<'a>,
+    device_key: KeyHandle<'a>,
+    agent_key: KeyHandle<'a>,
+    warrant: AgentChangeWarrant,
+    action_decoder: Result<Decoder<'a>, WarrantEnforcementError>,
+    prepared_delegation_record: Option<DelegationRecord>,
+    prepared_delegation_err: Option<DelegationPrecheckError>,
+}
 
+impl<'a> PreparedWarrantItem<'a> {
+    fn warrant_task(&self) -> VerifyTask<'_> {
+        VerifyTask::new(
+            &self.device_key,
+            &self.signed_warrant.payload,
+            self.signed_warrant.signature.alg(),
+            self.signed_warrant.signature.bytes(),
+        )
+    }
+
+    fn action_task(&self) -> Option<VerifyTask<'_>> {
+        self.action_decoder.as_ref().ok().map(|_| {
+            VerifyTask::new(
+                &self.agent_key,
+                &self.context.action.payload,
+                self.context.action.signature.alg(),
+                self.context.action.signature.bytes(),
+            )
+        })
+    }
+
+    fn delegation_task(&self) -> Option<VerifyTask<'_>> {
+        match (self.context.delegation, &self.prepared_delegation_record) {
+            (DelegationInput::Signed(signed_delegation), Some(_)) => Some(VerifyTask::new(
+                &self.device_key,
+                &signed_delegation.payload,
+                signed_delegation.signature.alg(),
+                signed_delegation.signature.bytes(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Stage 1: decode warrant, resolve verification keys, and validate pre-signature headers.
+fn prepare_warrant_item<'a>(
+    signed_warrant: &'a SignedRecord<AgentChangeWarrant>,
+    context: CommonWarrantContext<'a>,
+    key_cache: &mut Option<&mut HashMap<KeyId, Arc<ParsedVerifyKey>>>,
+) -> Result<PreparedWarrantItem<'a>, WarrantEnforcementError> {
     let warrant_payload = check(
         signed_warrant.decode_payload().map_err(KernelError::from),
         false,
     )?;
-    if device_key.key_id() != warrant_payload.record.delegator_key {
+    if context.device_key.key_id() != warrant_payload.record.delegator_key {
         return Err(WarrantEnforcementError::DeviceSignature(
             KernelError::from(SigError::KeyIdMismatch).to_string(),
         ));
     }
-    let warrant_task = check(
-        prepare_decoded_signed_record_verify(
+
+    let device_key = resolve_device_key(&context, key_cache);
+    check(
+        validate_decoded_signed_record_pre_sig(
             &warrant_payload.header,
             context.profile,
             &device_key,
-            &signed_warrant.payload,
             &signed_warrant.signature,
         ),
         false,
     )?;
     let warrant = warrant_payload.record;
 
-    let parsed_agent_key;
-    let agent_key: &ParsedVerifyKey = match context.delegation {
-        DelegationInput::Verified(verified)
-            if context.agent_key == &verified.record().agent_public_key =>
-        {
-            verified.agent_verify_key()
-        }
-        _ => {
-            #[cfg(debug_assertions)]
-            bump_enforcement_test_counter(|c| {
-                c.agent_key_parses = c.agent_key_parses.saturating_add(1);
-            });
-            parsed_agent_key = ParsedVerifyKey::from_public_key(context.agent_key);
-            &parsed_agent_key
-        }
-    };
-
-    let (action_decoder, action_task) =
-        match prepare_action_verify(context.action, context.profile, agent_key) {
-            Ok((decoder, task)) => (Ok(decoder), Some(task)),
-            Err(err) => (Err(err), None),
-        };
+    let agent_key = resolve_agent_key(&context, key_cache);
+    let action_decoder = prepare_action_header(context.action, context.profile, &agent_key);
 
     let skip_delegation_batch = context.use_state.accepted.as_ref().is_some_and(|previous| {
         previous.repository == warrant.repository
             && (previous.warrant_id == warrant.warrant_id || previous.nonce == warrant.nonce)
     });
 
-    let (prepared_delegation_record, prepared_delegation_err, delegation_task) =
-        match context.delegation {
-            DelegationInput::Signed(signed_delegation)
-                if action_task.is_some() && !skip_delegation_batch =>
-            {
-                match signed_delegation.decode_payload() {
-                    Ok(decoded) => match validate_decoded_delegation_pre_sig(
-                        &decoded.header,
-                        &decoded.record,
-                        &signed_delegation.signature,
-                        context.profile,
-                        &device_key,
-                    ) {
-                        Ok(()) => (
-                            Some(decoded.record),
-                            None,
-                            Some(VerifyTask::new(
-                                &device_key,
-                                &signed_delegation.payload,
-                                signed_delegation.signature.alg(),
-                                signed_delegation.signature.bytes(),
-                            )),
-                        ),
-                        Err(error) => (
-                            None,
-                            Some(DelegationPrecheckError::PreSig(
-                                map_delegation_kernel_error(error),
-                            )),
-                            None,
-                        ),
-                    },
+    let (prepared_delegation_record, prepared_delegation_err) = match context.delegation {
+        DelegationInput::Signed(signed_delegation)
+            if action_decoder.is_ok() && !skip_delegation_batch =>
+        {
+            match signed_delegation.decode_payload() {
+                Ok(decoded) => match validate_decoded_delegation_pre_sig(
+                    &decoded.header,
+                    &decoded.record,
+                    &signed_delegation.signature,
+                    context.profile,
+                    &device_key,
+                ) {
+                    Ok(()) => (Some(decoded.record), None),
                     Err(error) => (
                         None,
-                        Some(DelegationPrecheckError::Decode(
-                            WarrantEnforcementError::DeviceSignature(
-                                KernelError::from(error).to_string(),
-                            ),
+                        Some(DelegationPrecheckError::PreSig(
+                            map_delegation_kernel_error(error),
                         )),
-                        None,
                     ),
-                }
+                },
+                Err(error) => (
+                    None,
+                    Some(DelegationPrecheckError::Decode(
+                        WarrantEnforcementError::DeviceSignature(
+                            KernelError::from(error).to_string(),
+                        ),
+                    )),
+                ),
             }
-            _ => (None, None, None),
-        };
+        }
+        _ => (None, None),
+    };
 
-    let (warrant_sig_result, action_sig_result, delegation_sig_result) =
-        match (action_task, delegation_task) {
-            (Some(action_task), Some(delegation_task)) => {
-                let tasks = [warrant_task, action_task, delegation_task];
-                let mut results = [
-                    Err(SigError::Malformed),
-                    Err(SigError::Malformed),
-                    Err(SigError::Malformed),
-                ];
-                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
-                let [warrant_res, action_res, delegation_res] = results;
-                (warrant_res, Some(action_res), Some(delegation_res))
-            }
-            (Some(action_task), None) => {
-                let tasks = [warrant_task, action_task];
-                let mut results = [Err(SigError::Malformed), Err(SigError::Malformed)];
-                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
-                let [warrant_res, action_res] = results;
-                (warrant_res, Some(action_res), None)
-            }
-            (None, _) => {
-                let tasks = [warrant_task];
-                let mut results = [Err(SigError::Malformed)];
-                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
-                let [warrant_res] = results;
-                (warrant_res, None, None)
-            }
-        };
+    Ok(PreparedWarrantItem {
+        signed_warrant,
+        context,
+        device_key,
+        agent_key,
+        warrant,
+        action_decoder,
+        prepared_delegation_record,
+        prepared_delegation_err,
+    })
+}
+
+/// Stage 3: apply post-signature binding, one-use retry/conflict, and delegation checks.
+fn finalize_prepared_item(
+    prepared: PreparedWarrantItem<'_>,
+    warrant_sig_result: Result<(), SigError>,
+    action_sig_result: Option<Result<(), SigError>>,
+    delegation_sig_result: Option<Result<(), SigError>>,
+) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
+    let PreparedWarrantItem {
+        signed_warrant,
+        context,
+        device_key,
+        agent_key,
+        warrant,
+        action_decoder,
+        prepared_delegation_record,
+        prepared_delegation_err,
+    } = prepared;
 
     check(warrant_sig_result.map_err(KernelError::from), false)?;
     let action_decoder = action_decoder?;
@@ -748,65 +713,228 @@ fn enforce_warrant_inner(
     Ok(WarrantEnforcementResult::Admitted)
 }
 
+fn enforce_warrant_inner<'a>(
+    signed_warrant: &'a SignedRecord<AgentChangeWarrant>,
+    context: CommonWarrantContext<'a>,
+) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
+    let prepared = prepare_warrant_item(signed_warrant, context, &mut None)?;
+
+    let (warrant_sig_result, action_sig_result, delegation_sig_result) = {
+        let warrant_task = prepared.warrant_task();
+        let action_task = prepared.action_task();
+        let delegation_task = prepared.delegation_task();
+        #[cfg(debug_assertions)]
+        bump_enforcement_test_counter(|c| {
+            c.verify_batch_calls = c.verify_batch_calls.saturating_add(1);
+        });
+        match (action_task, delegation_task) {
+            (Some(action_task), Some(delegation_task)) => {
+                let tasks = [warrant_task, action_task, delegation_task];
+                let mut results = [
+                    Err(SigError::Malformed),
+                    Err(SigError::Malformed),
+                    Err(SigError::Malformed),
+                ];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res, action_res, delegation_res] = results;
+                (warrant_res, Some(action_res), Some(delegation_res))
+            }
+            (Some(action_task), None) => {
+                let tasks = [warrant_task, action_task];
+                let mut results = [Err(SigError::Malformed), Err(SigError::Malformed)];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res, action_res] = results;
+                (warrant_res, Some(action_res), None)
+            }
+            (None, _) => {
+                let tasks = [warrant_task];
+                let mut results = [Err(SigError::Malformed)];
+                VerifyWorkerPool::global().verify_batch_into(&tasks, &mut results);
+                let [warrant_res] = results;
+                (warrant_res, None, None)
+            }
+        }
+    };
+
+    finalize_prepared_item(
+        prepared,
+        warrant_sig_result,
+        action_sig_result,
+        delegation_sig_result,
+    )
+}
+
+type BatchTaskIndices = Option<(usize, Option<usize>, Option<usize>)>;
+
+fn enforce_warrants_inner<'a>(
+    items: impl Iterator<
+        Item = (
+            &'a SignedRecord<AgentChangeWarrant>,
+            CommonWarrantContext<'a>,
+        ),
+    >,
+    item_count: usize,
+    mut key_cache: Option<&mut HashMap<KeyId, Arc<ParsedVerifyKey>>>,
+) -> Vec<Result<WarrantEnforcementResult, WarrantEnforcementError>> {
+    // Stage 1: pre-signature decode, key resolution, and header validation.
+    let mut prepared_slots: Vec<Result<PreparedWarrantItem<'a>, WarrantEnforcementError>> =
+        Vec::with_capacity(item_count);
+    for (signed_warrant, context) in items {
+        prepared_slots.push(prepare_warrant_item(
+            signed_warrant,
+            context,
+            &mut key_cache,
+        ));
+    }
+
+    // Stage 2: collect all eligible signature tasks and dispatch in one pool call.
+    let mut task_indices: Vec<BatchTaskIndices> = Vec::with_capacity(prepared_slots.len());
+    let mut sig_results: Vec<Result<(), SigError>> = Vec::new();
+    {
+        let mut tasks: Vec<VerifyTask<'_>> =
+            Vec::with_capacity(prepared_slots.len().saturating_mul(3));
+        for slot in &prepared_slots {
+            match slot {
+                Ok(prepared) => {
+                    let warrant_idx = tasks.len();
+                    tasks.push(prepared.warrant_task());
+                    let action_idx = prepared.action_task().map(|task| {
+                        let idx = tasks.len();
+                        tasks.push(task);
+                        idx
+                    });
+                    let delegation_idx = prepared.delegation_task().map(|task| {
+                        let idx = tasks.len();
+                        tasks.push(task);
+                        idx
+                    });
+                    task_indices.push(Some((warrant_idx, action_idx, delegation_idx)));
+                }
+                Err(_) => task_indices.push(None),
+            }
+        }
+        if !tasks.is_empty() {
+            sig_results.resize(tasks.len(), Err(SigError::Malformed));
+            #[cfg(debug_assertions)]
+            bump_enforcement_test_counter(|c| {
+                c.verify_batch_calls = c.verify_batch_calls.saturating_add(1);
+            });
+            VerifyWorkerPool::global().verify_batch_into(&tasks, &mut sig_results);
+        }
+    }
+
+    // Stage 3: post-signature binding and delegation validation in exact input order.
+    let mut outputs = Vec::with_capacity(prepared_slots.len());
+    for (slot, indices) in prepared_slots.into_iter().zip(task_indices) {
+        let outcome = match (slot, indices) {
+            (Ok(prepared), Some((warrant_idx, action_idx, delegation_idx))) => {
+                let warrant_sig = sig_results
+                    .get(warrant_idx)
+                    .cloned()
+                    .unwrap_or(Err(SigError::Malformed));
+                let action_sig = action_idx.map(|idx| {
+                    sig_results
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or(Err(SigError::Malformed))
+                });
+                let delegation_sig = delegation_idx.map(|idx| {
+                    sig_results
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or(Err(SigError::Malformed))
+                });
+                finalize_prepared_item(prepared, warrant_sig, action_sig, delegation_sig)
+            }
+            (Err(err), _) => Err(err),
+            (Ok(_), None) => Err(WarrantEnforcementError::DeviceSignature(
+                KernelError::from(SigError::Malformed).to_string(),
+            )),
+        };
+        outputs.push(outcome);
+    }
+    outputs
+}
+
 /// Verify the warrant, signed action, delegation, and every prepared binding.
 /// This function is deterministic for the same inputs and performs no writes.
 pub fn enforce_warrant(
     signed_warrant: &SignedRecord<AgentChangeWarrant>,
     context: &WarrantContext<'_>,
 ) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
-    enforce_warrant_inner(
-        signed_warrant,
-        &CommonWarrantContext {
-            profile: context.profile,
-            device_key: context.device_key,
-            agent_key: context.agent_key,
-            delegation: DelegationInput::Signed(context.delegation),
-            action: context.action,
-            repository: context.repository,
-            hash_algorithm: context.hash_algorithm,
-            branch_or_target: context.branch_or_target,
-            previous_revision: context.previous_revision,
-            previous_tree: context.previous_tree,
-            proposal: context.proposal,
-            policy_digest: context.policy_digest,
-            policy_epoch: context.policy_epoch,
-            evaluation_time: context.evaluation_time,
-            use_state: context.use_state,
-        },
-    )
+    enforce_warrant_inner(signed_warrant, CommonWarrantContext::from_uncached(context))
 }
 
 /// Verify the warrant, signed action, and every prepared binding using an
 /// already-verified [`VerifiedDelegation`].
 ///
 /// Bypasses delegation decoding, `Entry_ID` hashing, and delegation signature
-/// re-verification, and reuses the cached parsed agent verification key when
-/// `context.agent_key` matches the delegation's agent key. Still enforces
-/// `Entry_ID` equality with `warrant.delegation`, delegator `KeyId` equality
-/// with `context.device_key`, profile equality, `agent_key` equality,
-/// [`delegation_covers`], and validity window bounds.
+/// re-verification, and reuses the cached parsed delegator and agent
+/// verification keys when `context.device_key` and `context.agent_key` match
+/// the delegation's keys. Still enforces `Entry_ID` equality with
+/// `warrant.delegation`, delegator `KeyId` equality with `context.device_key`,
+/// profile equality, `agent_key` equality, [`delegation_covers`], and validity
+/// window bounds.
 pub fn enforce_warrant_with_verified_delegation(
     signed_warrant: &SignedRecord<AgentChangeWarrant>,
     context: &VerifiedWarrantContext<'_>,
 ) -> Result<WarrantEnforcementResult, WarrantEnforcementError> {
-    enforce_warrant_inner(
-        signed_warrant,
-        &CommonWarrantContext {
-            profile: context.profile,
-            device_key: context.device_key,
-            agent_key: context.agent_key,
-            delegation: DelegationInput::Verified(context.delegation),
-            action: context.action,
-            repository: context.repository,
-            hash_algorithm: context.hash_algorithm,
-            branch_or_target: context.branch_or_target,
-            previous_revision: context.previous_revision,
-            previous_tree: context.previous_tree,
-            proposal: context.proposal,
-            policy_digest: context.policy_digest,
-            policy_epoch: context.policy_epoch,
-            evaluation_time: context.evaluation_time,
-            use_state: context.use_state,
-        },
-    )
+    enforce_warrant_inner(signed_warrant, CommonWarrantContext::from_verified(context))
+}
+
+/// Verify a batch of signed warrants, signed actions, uncached delegations,
+/// and prepared bindings in one [`VerifyWorkerPool`] dispatch.
+///
+/// Deduplicates repeated `device_key` and `agent_key` parses within the batch
+/// by `KeyId`, skips signature verification for items that fail pre-signature
+/// checks, and returns each item's exact [`enforce_warrant`] outcome in input
+/// order without aborting other items.
+pub fn enforce_warrants(
+    items: &[(&SignedRecord<AgentChangeWarrant>, &WarrantContext<'_>)],
+) -> Vec<Result<WarrantEnforcementResult, WarrantEnforcementError>> {
+    match items {
+        [] => Vec::new(),
+        [(signed_warrant, context)] => vec![enforce_warrant(signed_warrant, context)],
+        _ => {
+            let mut key_cache = HashMap::new();
+            enforce_warrants_inner(
+                items
+                    .iter()
+                    .map(|(warrant, ctx)| (*warrant, CommonWarrantContext::from_uncached(ctx))),
+                items.len(),
+                Some(&mut key_cache),
+            )
+        }
+    }
+}
+
+/// Verify a batch of signed warrants, signed actions, and prepared bindings
+/// using pre-verified [`VerifiedDelegation`] instances in one
+/// [`VerifyWorkerPool`] dispatch.
+///
+/// Reuses cached delegator and agent verification keys when they match each
+/// item's [`VerifiedDelegation`], skips signature verification for items that
+/// fail pre-signature checks, and returns each item's exact
+/// [`enforce_warrant_with_verified_delegation`] outcome in input order without
+/// aborting other items.
+pub fn enforce_warrants_with_verified_delegation(
+    items: &[(
+        &SignedRecord<AgentChangeWarrant>,
+        &VerifiedWarrantContext<'_>,
+    )],
+) -> Vec<Result<WarrantEnforcementResult, WarrantEnforcementError>> {
+    match items {
+        [] => Vec::new(),
+        [(signed_warrant, context)] => vec![enforce_warrant_with_verified_delegation(
+            signed_warrant,
+            context,
+        )],
+        _ => enforce_warrants_inner(
+            items
+                .iter()
+                .map(|(warrant, ctx)| (*warrant, CommonWarrantContext::from_verified(ctx))),
+            items.len(),
+            None,
+        ),
+    }
 }

@@ -799,10 +799,10 @@ pub fn filter_wc_state(
         }
     });
     if state.records.len() != before {
-        Ok(Some(state))
-    } else {
-        Ok(None)
+        state.set_base_tree(None, 0);
+        return Ok(Some(state));
     }
+    Ok(None)
 }
 
 pub use pqvcs_cli_bridge_api::ImportSummary;

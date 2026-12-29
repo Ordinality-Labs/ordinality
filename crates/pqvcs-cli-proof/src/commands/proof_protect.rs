@@ -1,11 +1,15 @@
 //! `ord proof protect`: compose an offline protected v2 proof.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_wire_proofs::change_proof::PCC_V2_MAX_BYTES;
+use pqvcs_wire_proofs::change_proof::{
+    self, missing_dependencies, MissingDependency, PCC_V2_MAX_BYTES,
+};
+use pqvcs_wire_proofs::protected_proof::WitnessEvidenceDescriptor;
 
 use super::proof_trust;
 use super::RunContext;
@@ -55,6 +59,28 @@ fn read_bounded(path: &Path, what: &str) -> Result<Vec<u8>, CliError> {
     )
 }
 
+fn required_protect_objects(v1: &[u8], descriptor: &[u8]) -> BTreeSet<[u8; 48]> {
+    let mut required = BTreeSet::new();
+    if let Ok(envelope) = change_proof::decode(v1) {
+        let missing = missing_dependencies(&envelope, &BTreeSet::new());
+        for item in missing {
+            if let MissingDependency::Object { object_id, .. } = item
+                && let Ok(id) = <[u8; 48]>::try_from(object_id.as_slice())
+            {
+                required.insert(id);
+            }
+        }
+    }
+    if let Ok(descriptor) = WitnessEvidenceDescriptor::decode(descriptor) {
+        for object_id in descriptor.required_external_objects() {
+            if let Ok(id) = <[u8; 48]>::try_from(object_id.as_slice()) {
+                required.insert(id);
+            }
+        }
+    }
+    required
+}
+
 /// Compose a protected proof without network access or repository mutation.
 pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError> {
     let trust_anchors =
@@ -68,11 +94,19 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         .iter()
         .map(|root| ctx.resolve_external(root))
         .collect();
+    for root in &object_roots {
+        super::proof_verify::validate_read_only(root)?;
+    }
 
     let v1 = read_bounded(&proof_path, "source proof")?;
     let descriptor = read_bounded(&descriptor_path, "witness evidence descriptor")?;
     let reconciliation = read_bounded(&reconciliation_path, "reconciliation state")?;
-    let objects = super::proof_verify::objects_from_roots(&object_roots)?;
+    let required = required_protect_objects(&v1, &descriptor);
+    let objects = if object_roots.is_empty() || required.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::proof_verify::resolve_objects_from_roots(&object_roots, &required)?
+    };
     let witness_anchors = match &args.witness_trust_anchors {
         Some(path) => {
             let resolved = ctx.resolve_external(path);
@@ -116,133 +150,4 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
 }
 
 #[cfg(test)]
-mod tests {
-    use super::proof_trust::read_bounded_limit;
-    use super::*;
-    use std::io;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = crate::test_tmp::temp_root().join(format!(
-                "pqvcs-proof-protect-{}-{label}-{id}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn read_bounded_rejects_oversized_and_missing_files() {
-        let dir = TempDir::new("bounded");
-        let missing = dir.0.join("missing");
-        assert!(matches!(
-            read_bounded_limit(&missing, 16, "test file"),
-            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound
-        ));
-
-        let oversized = dir.0.join("oversized");
-        fs::write(&oversized, vec![b'a'; 17]).unwrap();
-        let err = read_bounded_limit(&oversized, 16, "trust anchor file").unwrap_err();
-        assert!(
-            matches!(err, CliError::Proof(ref msg) if msg == "trust anchor file exceeds the input byte limit"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
-        use super::proof_trust::{load_required_trust_anchors, load_trust_anchor_path};
-        use std::os::unix::fs::symlink;
-
-        let dir = TempDir::new("unix-nonregular");
-        let regular = dir.0.join("regular.bin");
-        fs::write(&regular, b"regular").unwrap();
-
-        let fifo = dir.0.join("input.fifo");
-        crate::mkfifo_for_test(&fifo, "0600");
-
-        assert!(matches!(
-            read_bounded(&fifo, "source proof"),
-            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
-        ));
-        assert!(matches!(
-            read_bounded_limit(&fifo, 64, "trust anchor file"),
-            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
-        ));
-
-        let link = dir.0.join("regular.link");
-        symlink(&regular, &link).unwrap();
-        assert!(matches!(
-            read_bounded(&link, "source proof"),
-            Err(CliError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData
-        ));
-
-        // Direct symlink trust-anchor path is rejected.
-        let mut keys = Vec::new();
-        let err = load_trust_anchor_path(&link, &mut keys).unwrap_err();
-        assert!(
-            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
-            "unexpected error: {err}"
-        );
-
-        // Symlinked entry inside a trust-anchor directory is rejected.
-        let anchor_dir = dir.0.join("anchors");
-        fs::create_dir(&anchor_dir).unwrap();
-        symlink(&regular, anchor_dir.join("linked.pub")).unwrap();
-        let err = load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
-        assert!(
-            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
-            "unexpected error: {err}"
-        );
-        fs::remove_file(anchor_dir.join("linked.pub")).unwrap();
-
-        // FIFO entry inside a trust-anchor directory is rejected without blocking.
-        crate::mkfifo_for_test(&anchor_dir.join("entry.fifo"), "0600");
-        let err = load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
-        assert!(
-            matches!(err, CliError::Proof(ref msg) if msg.contains("not a regular file")),
-            "unexpected error: {err}"
-        );
-
-        // Symlinked `.ord/signers` in `--repo` is rejected.
-        let repo_dir = dir.0.join("repo");
-        fs::create_dir_all(repo_dir.join(".ord")).unwrap();
-        let external_dir = dir.0.join("external-signers");
-        fs::create_dir(&external_dir).unwrap();
-        symlink(&external_dir, repo_dir.join(".ord").join("signers")).unwrap();
-        let args = ProofProtectArgs {
-            proof: regular.clone(),
-            descriptor: regular.clone(),
-            reconciliation: regular,
-            evaluation_time: 1,
-            object_roots: Vec::new(),
-            trust_anchors: Vec::new(),
-            repo: Some(repo_dir),
-            output: dir.0.join("out.ocp"),
-            witness_trust_anchors: None,
-            non_strict_witness: false,
-        };
-        let ctx = RunContext::resolve_from(&dir.0, &[], None).unwrap();
-        let err = load_required_trust_anchors(&args.trust_anchors, args.repo.as_deref(), &ctx)
-            .unwrap_err();
-        assert!(
-            matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
-            "unexpected error: {err}"
-        );
-    }
-}
+mod tests;

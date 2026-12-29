@@ -30,6 +30,7 @@ use crate::repo::{bad, flush_dir};
 mod agent;
 mod alias;
 mod template;
+mod template_preset;
 use agent::{
     merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
     DEFAULT_AGENT_TTL_STR,
@@ -44,6 +45,7 @@ pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
 };
+pub use template_preset::{BuiltinLogTemplate, BUILTIN_LOG_TEMPLATES};
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -215,6 +217,8 @@ pub enum PrefKey {
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Default ignore-revs file path for `ord blame` (`blame.ignoreRevsFile`).
+    BlameIgnoreRevsFile,
     /// Custom revset expression for `trunk()` (`revset.trunk`).
     RevsetTrunk,
     /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
@@ -246,6 +250,8 @@ pub enum PrefKey {
     Alias(String),
     /// Revset alias (`revset-alias.<name>`).
     RevsetAlias(String),
+    /// Log template alias (`template-alias.<name>`).
+    TemplateAlias(String),
 }
 
 /// Repository storage configuration key names accepted by `ord config`.
@@ -302,6 +308,10 @@ impl PrefKey {
         (
             "log.template",
             "preference: default row template for ord log",
+        ),
+        (
+            "blame.ignoreRevsFile",
+            "preference: default ignore-revs file for ord blame",
         ),
         ("revset.trunk", "preference: revset expression for trunk()"),
         (
@@ -363,6 +373,7 @@ impl PrefKey {
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "blame.ignoreRevsFile" => Ok(Self::BlameIgnoreRevsFile),
             "revset.trunk" => Ok(Self::RevsetTrunk),
             "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
@@ -394,6 +405,10 @@ impl PrefKey {
                     validate_revset_alias_name(name)?;
                     return Ok(Self::RevsetAlias(name.to_owned()));
                 }
+                if let Some(name) = key.strip_prefix("template-alias.") {
+                    template_preset::validate_template_alias_name(name)?;
+                    return Ok(Self::TemplateAlias(name.to_owned()));
+                }
                 Err(CliError::ConfigUnknownKey(key.to_owned()))
             }
         }
@@ -416,6 +431,7 @@ impl PrefKey {
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::BlameIgnoreRevsFile => "blame.ignoreRevsFile".to_owned(),
             Self::RevsetTrunk => "revset.trunk".to_owned(),
             Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
@@ -431,6 +447,7 @@ impl PrefKey {
             }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
+            Self::TemplateAlias(name) => format!("template-alias.{name}"),
         }
     }
 
@@ -502,7 +519,7 @@ pub fn validate_revset_alias_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_valid_alias_ident(name: &str) -> bool {
+pub(super) fn is_valid_alias_ident(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_ALIAS_NAME_LEN {
         return false;
     }

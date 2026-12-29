@@ -38,9 +38,9 @@ mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
 mod stats_index;
-#[cfg(test)]
-pub(crate) use stats_index::TREE_STATS_CACHE_FILE;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
+#[cfg(test)]
+pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -286,7 +286,7 @@ pub struct TreeCache<'a> {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
-    stats_dirty: bool,
+    pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
@@ -369,7 +369,7 @@ impl<'a> TreeCache<'a> {
         id: ObjectId,
         summary: SubtreeConflictSummary,
     ) {
-        self.conflict_summaries.insert(id, summary);
+        self.record_conflict_summary(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
