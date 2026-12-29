@@ -689,6 +689,7 @@ fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
         ("ui.pager", Some("auto")),
         ("ui.time", Some("auto")),
         ("diff.context", Some("3")),
+        ("diff.syntax", Some("auto")),
         ("diff.tool", None),
         ("diff.tool_cmd", None),
     ] {
@@ -726,6 +727,64 @@ fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
             "expected error for {bad_val:?}"
         );
     }
+}
+
+#[test]
+fn diff_syntax_resolution_and_validation() {
+    assert_eq!(parse_diff_syntax("auto").unwrap(), DiffSyntaxMode::Auto);
+    assert_eq!(parse_diff_syntax("always").unwrap(), DiffSyntaxMode::Always);
+    assert_eq!(parse_diff_syntax("never").unwrap(), DiffSyntaxMode::Never);
+    for bad_val in ["", "true", "false", "on", "off", "AUTO"] {
+        assert!(
+            parse_diff_syntax(bad_val).is_err(),
+            "expected error for {bad_val:?}"
+        );
+    }
+
+    assert!(DiffSyntaxMode::Auto.is_enabled(true));
+    assert!(!DiffSyntaxMode::Auto.is_enabled(false));
+    assert!(DiffSyntaxMode::Always.is_enabled(true));
+    assert!(!DiffSyntaxMode::Always.is_enabled(false));
+    assert!(!DiffSyntaxMode::Never.is_enabled(true));
+    assert!(!DiffSyntaxMode::Never.is_enabled(false));
+
+    let empty = LayeredPreferences::default();
+    assert_eq!(
+        resolve_diff_syntax(None, &empty).unwrap(),
+        DiffSyntaxMode::Auto
+    );
+    assert_eq!(
+        resolve_diff_syntax(Some(DiffSyntaxMode::Never), &empty).unwrap(),
+        DiffSyntaxMode::Never
+    );
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::DiffSyntax, "never".to_owned())
+        .expect("global diff.syntax");
+    let global_only = LayeredPreferences::from_layers(global.clone(), Preferences::new());
+    assert_eq!(
+        resolve_diff_syntax(None, &global_only).unwrap(),
+        DiffSyntaxMode::Never
+    );
+    assert_eq!(
+        resolve_diff_syntax(Some(DiffSyntaxMode::Always), &global_only).unwrap(),
+        DiffSyntaxMode::Always
+    );
+
+    let mut local = Preferences::new();
+    local
+        .set(PrefKey::DiffSyntax, "always".to_owned())
+        .expect("local diff.syntax");
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(
+        resolve_diff_syntax(None, &layered).unwrap(),
+        DiffSyntaxMode::Always
+    );
+    assert_eq!(
+        resolve_diff_syntax(Some(DiffSyntaxMode::Never), &layered).unwrap(),
+        DiffSyntaxMode::Never
+    );
 }
 
 #[test]
