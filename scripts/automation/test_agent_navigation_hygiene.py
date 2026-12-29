@@ -22,6 +22,7 @@ try:
         MISSING_CLI_WARNING_MARKERS,
         find_hook_hygiene_violations,
     )
+    from scripts.automation.agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from scripts.automation.agent_navigation_hygiene_support import (
         CLAUDE_EDIT_MATCHER_TOKENS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -65,6 +66,7 @@ except ModuleNotFoundError:
         MISSING_CLI_WARNING_MARKERS,
         find_hook_hygiene_violations,
     )
+    from agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from agent_navigation_hygiene_support import (
         CLAUDE_EDIT_MATCHER_TOKENS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -166,7 +168,11 @@ REQUIRED_IGNORE_ENTRIES = (
 )
 
 
-class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
+class AgentNavigationHygieneTest(
+    AgentHookHygieneMixin,
+    AgentIgnoreHygieneMixin,
+    unittest.TestCase,
+):
     def test_tracked_hook_configs_have_no_unscoped_tool_hooks(self) -> None:
         for rel_path, full_path in TRACKED_HOOK_FILES:
             with self.subTest(hook_config=rel_path):
@@ -795,42 +801,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
             self.assertEqual(
                 find_large_unignored_docs(tmp_root, ["docs/m10/corpus/**"]),
-                [],
-            )
-
-    def test_large_unignored_docs_dirs_flags_aggregate_subtree_bloat(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            chunk_size = 150 * 1024
-            self.assertLess(chunk_size, MAX_UNIGNORED_DOCS_BYTES)
-            file_paths = (
-                "docs/static-site/part-1.js",
-                "docs/static-site/part-2.js",
-                "docs/static-site/part-3.html",
-                "docs/static-site/part-4.css",
-                "docs/static-site/nested/part-5.js",
-            )
-            for rel in file_paths:
-                target = tmp_root / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"x" * chunk_size)
-
-            small_doc = tmp_root / "docs" / "guides" / "intro.md"
-            small_doc.parent.mkdir(parents=True, exist_ok=True)
-            small_doc.write_bytes(b"a" * (10 * 1024))
-
-            # Per-file check alone allows every file under 200 KiB.
-            self.assertEqual(find_large_unignored_docs(tmp_root, []), [])
-
-            # Directory-level aggregate cap catches the 750 KiB subtree.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, []),
-                [("docs/static-site", len(file_paths) * chunk_size)],
-            )
-
-            # Ignoring the subtree clears the violation.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, ["docs/static-site/**"]),
                 [],
             )
 
