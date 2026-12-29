@@ -30,13 +30,7 @@ function createMockOrdBinary(scriptBody: string): {
   fs.writeFileSync(scriptPath, scriptBody, "utf8");
 
   if (process.platform === "win32") {
-    const binPath = path.join(dir, "mock-ord.cmd");
-    fs.writeFileSync(
-      binPath,
-      `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
-      "utf8"
-    );
-    return { dir, binPath, logPath };
+    return { dir, binPath: scriptPath, logPath };
   }
   const binPath = path.join(dir, "mock-ord");
   fs.writeFileSync(

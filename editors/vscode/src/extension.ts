@@ -11,6 +11,7 @@ import {
   formatSwitchDryRunMessage,
 } from "./dialogFormatting";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
+import { registerWorkflowParityCommands } from "./gitCommands";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -796,12 +797,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
 
     ...registerRecoveryCommands({
-      workspaceManager,
-      getClient,
-      getActiveRoot,
-      refreshAll: refreshRepositoryMutation,
-      showError,
+      workspaceManager, getClient, getActiveRoot, refreshAll: refreshRepositoryMutation, showError,
     }),
+    ...registerWorkflowParityCommands({ workspaceManager, getClient, refreshAll: refreshRepositoryMutation, showError }),
 
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",

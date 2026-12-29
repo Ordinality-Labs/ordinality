@@ -182,20 +182,20 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         + r"-"
     )
 
+    visual_tools_jobs = {
+        f"{os_}_{tool}" for os_ in ("linux", "windows", "macos") for tool in ("ord_tui", "vscode_extension")
+    }
     expected_restore_jobs = {
-        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
-        "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
-        "windows_secondary_fault_build", "windows_secondary_no_default_build",
-        "windows_pr_core_build", "macos_build", "macos_clippy",
-        "macos_pr_core_build", "macos_secondary",
-    }
-    expected_save_jobs = expected_restore_jobs - {
-        "windows_pr_core_build", "windows_e5", "macos_pr_core_build",
-        "linux_ord_tui", "linux_vscode_extension",
-    }
+        "linux_build", "linux_static", "linux_secondary", "windows_build",
+        "windows_static", "windows_e5", "windows_secondary_fault_build",
+        "windows_secondary_no_default_build", "windows_pr_core_build",
+        "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
+    } | visual_tools_jobs
+    expected_save_jobs = expected_restore_jobs - (
+        {"windows_pr_core_build", "windows_e5", "macos_pr_core_build"} | visual_tools_jobs
+    )
     expected_cache_key_prefix_jobs = {
-        "linux_build",
-        "windows_build",
+        "linux_build", "windows_build",
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
     }
