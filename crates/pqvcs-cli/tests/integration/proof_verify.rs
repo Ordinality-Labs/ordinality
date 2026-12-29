@@ -1,6 +1,7 @@
 //! Process-boundary coverage for the portable M5 proof verifier.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,10 @@ use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 
+#[cfg(unix)]
+use pqvcs_cli_test_support::binary;
 use pqvcs_cli_test_support::git as git_common;
-use pqvcs_cli_test_support::{binary, TestDir};
+use pqvcs_cli_test_support::{run_in_process_in, TestDir};
 
 #[cfg(unix)]
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
@@ -75,15 +78,20 @@ fn decode_publication(path: &Path) -> DecodedPublication {
 }
 
 fn create_colocated_proof(ord: &pqvcs_cli_test_support::OrdHarness) -> String {
-    let mut command = ord.command(["proof", "create", "--json"]);
-    git_common::isolate_git(&mut command, ord);
-    let create = command.output().unwrap();
+    let create = git_common::run_ord_in_process(ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create: {}",
         String::from_utf8_lossy(&create.stderr)
     );
     proof_path(&create.stdout)
+}
+
+fn verify_proof_in(cwd: &Path, proof: &Path, extra: &[&str]) -> std::process::Output {
+    let mut args = Vec::with_capacity(extra.len() + 3);
+    args.extend_from_slice(&["proof", "verify", proof.to_str().unwrap()]);
+    args.extend_from_slice(extra);
+    run_in_process_in(cwd, &args)
 }
 
 fn verify_proof_output(ord: &pqvcs_cli_test_support::OrdHarness, proof: &str) {
@@ -146,14 +154,11 @@ fn copied_verify_matches(
     fs::create_dir(&outside).unwrap();
     let copied = outside.join("copied-proof.ocp");
     fs::copy(ord.work().join(relative_proof), &copied).unwrap();
-    let copied_verify = ord
-        .command_in(&outside, ["proof", "verify"])
-        .arg(&copied)
-        .arg("--trust-anchors")
-        .arg(&signers)
-        .arg("--json")
-        .output()
-        .unwrap();
+    let copied_verify = verify_proof_in(
+        &outside,
+        &copied,
+        &["--trust-anchors", signers.to_str().unwrap(), "--json"],
+    );
     assert!(
         copied_verify.status.success(),
         "{label} copied verify: {}{}",
@@ -198,18 +203,14 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
     let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-human-colocated");
     git_common::init_git(&ord, "true");
-    let mut init_command = ord.command(["init", "--git"]);
-    git_common::isolate_git(&mut init_command, &ord);
-    let init = init_command.output().unwrap();
+    let init = git_common::run_ord_in_process(&ord, &["init", "--git"]);
     assert!(
         init.status.success(),
         "ord init --git: {}",
         String::from_utf8_lossy(&init.stderr)
     );
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
-    let mut create_command = ord.command(["proof", "create", "--json"]);
-    git_common::isolate_git(&mut create_command, &ord);
-    let create = create_command.output().unwrap();
+    let create = git_common::run_ord_in_process(&ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create: {}",
@@ -224,9 +225,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
     let ord = pqvcs_cli_test_support::OrdHarness::shared("m7-git-publication-rereads");
     git_common::init_git(&ord, "true");
-    let mut init_command = ord.command(["init", "--git"]);
-    git_common::isolate_git(&mut init_command, &ord);
-    let init = init_command.output().unwrap();
+    let init = git_common::run_ord_in_process(&ord, &["init", "--git"]);
     assert!(
         init.status.success(),
         "ord init --git: {}",
@@ -332,9 +331,7 @@ fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
     );
 
     git_common::init_git(&ord, "true");
-    let mut colocate_cmd = ord.command(["git", "colocate"]);
-    git_common::isolate_git(&mut colocate_cmd, &ord);
-    let colocate = colocate_cmd.output().unwrap();
+    let colocate = git_common::run_ord_in_process(&ord, &["git", "colocate"]);
     assert!(
         colocate.status.success(),
         "ord git colocate: {}",
@@ -364,11 +361,14 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
     fs::write(ord.dir().join("supplied.acw"), b"not a warrant").unwrap();
     let before = snapshot(&ord.work());
-    let create = ord
-        .command(["proof", "create", "--json", "--warrant"])
-        .arg(ord.dir().join("supplied.acw"))
-        .output()
-        .unwrap();
+    let supplied = ord.dir().join("supplied.acw");
+    let create = ord.run_in_process([
+        "proof",
+        "create",
+        "--json",
+        "--warrant",
+        supplied.to_str().unwrap(),
+    ]);
     assert!(!create.status.success());
     assert!(
         String::from_utf8_lossy(&create.stderr).contains("active agent run"),
@@ -387,11 +387,13 @@ fn proof_create_existing_output_fails_before_mutation() {
     fs::write(&existing, b"do not overwrite").unwrap();
 
     let before_work = snapshot(&ord.work());
-    let create = ord
-        .command(["proof", "create", "--json", "--output"])
-        .arg(&existing)
-        .output()
-        .unwrap();
+    let create = ord.run_in_process([
+        "proof",
+        "create",
+        "--json",
+        "--output",
+        existing.to_str().unwrap(),
+    ]);
     assert!(!create.status.success());
     assert!(
         String::from_utf8_lossy(&create.stderr).contains("already exists"),
@@ -409,11 +411,13 @@ fn proof_create_json_reports_custom_output_path() {
     fs::write(ord.work().join("file.txt"), b"custom path\n").unwrap();
     let custom = ord.dir().join("custom-dir").join("my-proof.ocp");
 
-    let create = ord
-        .command(["proof", "create", "--json", "--output"])
-        .arg(&custom)
-        .output()
-        .unwrap();
+    let create = ord.run_in_process([
+        "proof",
+        "create",
+        "--json",
+        "--output",
+        custom.to_str().unwrap(),
+    ]);
     assert!(
         create.status.success(),
         "proof create --output failed: {}",
@@ -423,14 +427,12 @@ fn proof_create_json_reports_custom_output_path() {
     assert_eq!(PathBuf::from(&reported), custom);
     assert!(custom.is_file());
 
-    let verified = ord
-        .command(["proof", "verify"])
-        .arg(&custom)
-        .arg("--trust-anchors")
-        .arg(ord.work().join(".ord").join("signers"))
-        .arg("--json")
-        .output()
-        .unwrap();
+    let signers = ord.work().join(".ord").join("signers");
+    let verified = verify_proof_in(
+        &ord.work(),
+        &custom,
+        &["--trust-anchors", signers.to_str().unwrap(), "--json"],
+    );
     assert!(
         verified.status.success(),
         "verify custom output failed: {}{}",
@@ -452,9 +454,9 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_keystore::KeyStore;
 
     let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-colocated-branch-msg");
-    git_common::ok(git_common::ord_command(&ord, &["init"]));
+    git_common::ok_ord_in_process(&ord, &["init"]);
     fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
-    git_common::ok(git_common::ord_command(&ord, &["save", "-m", "one"]));
+    git_common::ok_ord_in_process(&ord, &["save", "-m", "one"]);
 
     let first = git_common::git_ok(&ord, &["rev-parse", "HEAD"]);
     git_common::git_ok(&ord, &["branch", "topic"]);
@@ -496,12 +498,10 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     }
 
     fs::write(ord.work().join("note.txt"), b"two\n").unwrap();
-    let create = git_common::ord_command(
+    let create = git_common::run_ord_in_process(
         &ord,
         &["proof", "create", "-m", "proof branch note", "--json"],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(
         create.status.success(),
         "proof create -m on topic failed: {}",
@@ -558,12 +558,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     let malformed = dir.path().join("malformed.ocp");
     fs::write(&malformed, b"not a valid proof bundle").unwrap();
 
-    let bad_human = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&malformed)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let bad_human = run_in_process_in(dir.path(), ["proof", "verify", malformed.to_str().unwrap()]);
     assert_eq!(bad_human.status.code(), Some(1));
     let bad_stdout = String::from_utf8(bad_human.stdout).unwrap();
     assert!(
@@ -580,17 +575,18 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     let fixture = create_object_root_fixture("proof-verify-human-incomplete");
     let empty_root = dir.path().join("empty-objects");
     fs::create_dir(&empty_root).unwrap();
+    let fixture_signers = fixture.ord.work().join(".ord").join("signers");
 
-    let inc_human = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&fixture.proof_path)
-        .arg("--trust-anchors")
-        .arg(fixture.ord.work().join(".ord").join("signers"))
-        .arg("--object-root")
-        .arg(&empty_root)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let inc_human = verify_proof_in(
+        dir.path(),
+        &fixture.proof_path,
+        &[
+            "--trust-anchors",
+            fixture_signers.to_str().unwrap(),
+            "--object-root",
+            empty_root.to_str().unwrap(),
+        ],
+    );
     assert_eq!(inc_human.status.code(), Some(3));
     let inc_stdout = String::from_utf8(inc_human.stdout).unwrap();
     assert!(
@@ -602,17 +598,17 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     assert!(inc_stdout.contains("next action:"), "{inc_stdout}");
 
     // JSON mode emits the unified ordinality.cli.v1 incomplete error envelope on stderr.
-    let inc_json = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&fixture.proof_path)
-        .arg("--trust-anchors")
-        .arg(fixture.ord.work().join(".ord").join("signers"))
-        .arg("--object-root")
-        .arg(&empty_root)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let inc_json = verify_proof_in(
+        dir.path(),
+        &fixture.proof_path,
+        &[
+            "--trust-anchors",
+            fixture_signers.to_str().unwrap(),
+            "--object-root",
+            empty_root.to_str().unwrap(),
+            "--json",
+        ],
+    );
     assert_eq!(inc_json.status.code(), Some(3));
     assert!(
         inc_json.stdout.is_empty(),
@@ -653,13 +649,8 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
 
     // Snapshot the repository before verifying with --repo to guarantee zero writes.
     let before = snapshot(&ord.work());
-    let verified = ord
-        .command_in(&outside, ["proof", "verify"])
-        .arg(&copied)
-        .arg("--repo")
-        .arg(ord.work())
-        .output()
-        .unwrap();
+    let ord_work = ord.work();
+    let verified = verify_proof_in(&outside, &copied, &["--repo", ord_work.to_str().unwrap()]);
     assert!(
         verified.status.success(),
         "proof verify --repo failed: {}{}",
@@ -676,13 +667,8 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     let other = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-other-repo");
     assert!(other.run_in_process(["init", "--no-git"]).status.success());
     let other_before = snapshot(&other.work());
-    let mismatch = ord
-        .command_in(&outside, ["proof", "verify"])
-        .arg(&copied)
-        .arg("--repo")
-        .arg(other.work())
-        .output()
-        .unwrap();
+    let other_work = other.work();
+    let mismatch = verify_proof_in(&outside, &copied, &["--repo", other_work.to_str().unwrap()]);
     assert_eq!(mismatch.status.code(), Some(1));
     let mismatch_stdout = String::from_utf8(mismatch.stdout).unwrap();
     assert!(
@@ -696,14 +682,11 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     assert_eq!(snapshot(&other.work()), other_before);
 
     // JSON mode also emits ERR_PCC_REPOSITORY_MISMATCH under ordinality.cli.v1 on stderr.
-    let mismatch_json = ord
-        .command_in(&outside, ["proof", "verify"])
-        .arg(&copied)
-        .arg("--repo")
-        .arg(other.work())
-        .arg("--json")
-        .output()
-        .unwrap();
+    let mismatch_json = verify_proof_in(
+        &outside,
+        &copied,
+        &["--repo", other_work.to_str().unwrap(), "--json"],
+    );
     assert_eq!(mismatch_json.status.code(), Some(1));
     assert!(
         mismatch_json.stdout.is_empty(),
@@ -859,15 +842,19 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
 }
 
 fn verify_with_object_roots(fixture: &ObjectRootFixture, roots: &[&Path]) -> std::process::Output {
-    let mut cmd = std::process::Command::new(binary());
-    cmd.args(["proof", "verify"])
-        .arg(&fixture.proof_path)
-        .arg("--trust-anchors")
-        .arg(fixture.ord.work().join(".ord").join("signers"));
+    let signers = fixture.ord.work().join(".ord").join("signers");
+    let mut args: Vec<&OsStr> = Vec::with_capacity(6 + roots.len() * 2);
+    args.push(OsStr::new("proof"));
+    args.push(OsStr::new("verify"));
+    args.push(fixture.proof_path.as_os_str());
+    args.push(OsStr::new("--trust-anchors"));
+    args.push(signers.as_os_str());
     for root in roots {
-        cmd.arg("--object-root").arg(root);
+        args.push(OsStr::new("--object-root"));
+        args.push(root.as_os_str());
     }
-    cmd.arg("--json").output().expect("run ord proof verify")
+    args.push(OsStr::new("--json"));
+    run_in_process_in(&fixture.ord.work(), &args)
 }
 
 #[test]
