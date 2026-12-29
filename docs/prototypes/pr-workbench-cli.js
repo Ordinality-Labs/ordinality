@@ -293,6 +293,37 @@
         return;
       }
 
+      if (sub === 'comments') {
+        var unresolvedFlag = hasFlag(args, '--unresolved');
+        var allComments = global.OrdPrWorkbenchComments
+          ? global.OrdPrWorkbenchComments.ensureComments(pr)
+          : pr.reviewComments || [];
+        var visibleComments = unresolvedFlag
+          ? allComments.filter(function (c) { return !c.resolved; })
+          : allComments;
+        ctx.setOutput(fullCmd, {
+          forge: forge.id,
+          repo: forge.repo,
+          number: pr.number,
+          unresolved_only: unresolvedFlag,
+          count: visibleComments.length,
+          comments: visibleComments
+        });
+        ctx.announce(
+          'Loaded ' +
+            visibleComments.length +
+            ' review comment' +
+            (visibleComments.length === 1 ? '' : 's') +
+            ' for ' +
+            forge.itemTerm +
+            ' ' +
+            forge.itemPrefix +
+            pr.number +
+            '.'
+        );
+        return;
+      }
+
       if (sub === 'review') {
         var body = readFlagValue(args, '--body') || 'Verified proof receipt locally';
         var pathArg = readFlagValue(args, '--path');
