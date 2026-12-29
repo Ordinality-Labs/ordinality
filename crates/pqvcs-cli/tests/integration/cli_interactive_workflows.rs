@@ -531,7 +531,15 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
         .replacen("line 10\n", "TEN\n", 1);
     write(&ord, "multi.txt", edited.as_bytes());
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let temp_home = pqvcs_cli_test_support::TestDir::new("restore-and-stash-home");
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", temp_home.path());
+    env.set("LOCALAPPDATA", temp_home.path());
+    env.remove("XDG_DATA_HOME");
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+
+    let ctx = ord.run_context();
 
     // `ord restore -p`: skip hunk 1 (`n`), go back (`k`), accept hunk 1 (`y`), skip hunk 2 (`n`).
     let restore_args = RestoreArgs {
@@ -582,6 +590,40 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     let after_pop = fs::read_to_string(ord.work().join("multi.txt")).unwrap();
     assert_eq!(after_pop, edited);
     ok(ord.run_in_process(["verify"]));
+    assert!(
+        !temp_home.path().join(".local/share/pqvcs").exists()
+            && !temp_home.path().join("pqvcs").exists(),
+        "in-process interactive workflow must not write keys under the platform default key dir"
+    );
+}
+
+#[test]
+fn unisolated_in_process_run_context_cannot_write_device_keys_to_home() {
+    let ord = OrdHarness::new("unisolated-context-guardrail");
+    init_repo(&ord);
+
+    let temp_home = pqvcs_cli_test_support::TestDir::new("unisolated-context-home");
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", temp_home.path());
+    env.set("LOCALAPPDATA", temp_home.path());
+    env.remove("XDG_DATA_HOME");
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+
+    let unisolated_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let err = unisolated_ctx
+        .key_store()
+        .expect_err("unisolated RunContext must fail fast instead of using $HOME / %LOCALAPPDATA%");
+    assert!(
+        err.to_string()
+            .contains("platform default device key directory"),
+        "{err}"
+    );
+    assert!(
+        !temp_home.path().join(".local/share/pqvcs").exists()
+            && !temp_home.path().join("pqvcs").exists(),
+        "guardrail must prevent creating the platform default key dir"
+    );
 }
 
 #[test]

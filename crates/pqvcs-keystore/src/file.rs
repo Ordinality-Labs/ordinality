@@ -106,9 +106,32 @@ pub(crate) fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyn
 pub const DEVICE_KEY_DIR_VAR: &str = "ORD_KEY_DIR";
 /// The legacy environment variable alias for [`DEVICE_KEY_DIR_VAR`], consulted
 /// when `ORD_KEY_DIR` is unset or empty.
-pub(crate) const LEGACY_DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
+pub const LEGACY_DEVICE_KEY_DIR_VAR: &str = "PQVCS_KEY_DIR";
+/// Device_Key_Dir override environment variables in precedence order.
+pub const DEVICE_KEY_DIR_VARS: [&str; 2] = [DEVICE_KEY_DIR_VAR, LEGACY_DEVICE_KEY_DIR_VAR];
 /// The Device_Key_Dir's name under the per-user data directory.
 pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
+
+/// Which configuration source selected the Device_Key_Dir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKeyDirSource {
+    /// Selected from [`DEVICE_KEY_DIR_VAR`] (`ORD_KEY_DIR`).
+    PrimaryEnv,
+    /// Selected from [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`).
+    LegacyEnv,
+    /// Selected from the platform per-user data directory (`LOCALAPPDATA`,
+    /// `XDG_DATA_HOME`, or `HOME`).
+    PlatformDefault,
+}
+
+/// Diagnostic status of Device_Key_Dir environment variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceKeyDirEnvStatus {
+    /// Whether [`DEVICE_KEY_DIR_VAR`] (`ORD_KEY_DIR`) is set to a non-empty value.
+    pub ord_key_dir_set: bool,
+    /// Whether [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`) is set to a non-empty value.
+    pub pqvcs_key_dir_set: bool,
+}
 /// Largest key file accepted. The longest current Secret_Key_Text is an
 /// interim composite key: 448 text bytes, or 450 with `\r\n`; the RFC-bound
 /// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
@@ -212,12 +235,33 @@ impl KeyStore {
     /// `$HOME/.local/share/pqvcs` elsewhere). An empty variable counts as
     /// unset. Returns `None` when nothing is set.
     pub fn locate_device(env: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        Self::locate_with_fallback(
-            DEVICE_KEY_DIR_VAR,
-            LEGACY_DEVICE_KEY_DIR_VAR,
-            DEVICE_KEY_DIR_NAME,
-            env,
-        )
+        Self::locate_device_with_source(env).map(|(store, _)| store)
+    }
+
+    /// Resolves the Device_Key_Dir using `env` and reports which source
+    /// selected it. An empty variable counts as unset.
+    pub fn locate_device_with_source(
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<(Self, DeviceKeyDirSource)> {
+        if let Some(dir) = env(DEVICE_KEY_DIR_VAR).filter(|v| !v.is_empty()) {
+            return Some((Self::file(dir), DeviceKeyDirSource::PrimaryEnv));
+        }
+        if let Some(dir) = env(LEGACY_DEVICE_KEY_DIR_VAR).filter(|v| !v.is_empty()) {
+            return Some((Self::file(dir), DeviceKeyDirSource::LegacyEnv));
+        }
+        Self::locate_platform_default(DEVICE_KEY_DIR_NAME, env)
+            .map(|store| (store, DeviceKeyDirSource::PlatformDefault))
+    }
+
+    /// Inspects whether [`DEVICE_KEY_DIR_VAR`] and [`LEGACY_DEVICE_KEY_DIR_VAR`]
+    /// are set to non-empty values under `env`, matching [`Self::locate_device`]
+    /// semantics.
+    pub fn device_env_status(env: impl Fn(&str) -> Option<OsString>) -> DeviceKeyDirEnvStatus {
+        let non_empty = |name: &str| env(name).is_some_and(|v| !v.is_empty());
+        DeviceKeyDirEnvStatus {
+            ord_key_dir_set: non_empty(DEVICE_KEY_DIR_VAR),
+            pqvcs_key_dir_set: non_empty(LEGACY_DEVICE_KEY_DIR_VAR),
+        }
     }
 
     /// Like [`Self::locate`], checking `primary_var` first and falling back to
@@ -244,10 +288,17 @@ impl KeyStore {
         dir_name: &str,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Option<Self> {
-        let non_empty = |name: &str| env(name).filter(|v| !v.is_empty());
-        if let Some(dir) = non_empty(var) {
+        if let Some(dir) = env(var).filter(|v| !v.is_empty()) {
             return Some(Self::file(dir));
         }
+        Self::locate_platform_default(dir_name, env)
+    }
+
+    fn locate_platform_default(
+        dir_name: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<Self> {
+        let non_empty = |name: &str| env(name).filter(|v| !v.is_empty());
         #[cfg(windows)]
         if let Some(base) = non_empty("LOCALAPPDATA") {
             return Some(Self::file(PathBuf::from(base).join(dir_name)));
