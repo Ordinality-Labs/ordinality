@@ -317,6 +317,79 @@ where
     typed.execute_index(raw, idx);
 }
 
+/// Monomorphized trampoline function invoked by background workers for mutable
+/// per-index slices.
+///
+/// # Safety
+///
+/// `ctx` must point to a live `TypedBatchMut<'_, T, U, F>` and `idx` must have
+/// been uniquely claimed from `raw`.
+unsafe fn exec_typed_batch_mut<T, U, F>(raw: &RawBatch, ctx: *const (), idx: usize)
+where
+    T: Send,
+    U: Send,
+    F: Fn(&mut T) -> Result<U, KernelError> + Sync,
+{
+    // SAFETY: Caller guarantees `ctx` points to a live `TypedBatchMut<T, U, F>`
+    // protected by `InFlightGuard` and `BatchGuard`.
+    let typed = unsafe { &*ctx.cast::<TypedBatchMut<'_, T, U, F>>() };
+    typed.execute_index(raw, idx);
+}
+
+struct TypedBatchMut<'a, T, U, F> {
+    items_ptr: *mut T,
+    items_len: usize,
+    f: &'a F,
+    slots_ptr: *mut MaybeUninit<U>,
+    written: &'a [AtomicBool],
+    first_err: Mutex<Option<(usize, KernelError)>>,
+    _marker: PhantomData<&'a mut [T]>,
+}
+
+impl<T, U, F> TypedBatchMut<'_, T, U, F>
+where
+    T: Send,
+    U: Send,
+    F: Fn(&mut T) -> Result<U, KernelError> + Sync,
+{
+    fn execute_index(&self, raw: &RawBatch, idx: usize) {
+        if idx >= self.items_len {
+            return;
+        }
+        // SAFETY: `idx < self.items_len` was uniquely claimed via
+        // `RawBatch::claim()`, so no other thread accesses `items_ptr.add(idx)`.
+        // `T: Send` permits exclusive `&mut T` access on this worker, and
+        // `BatchGuard` keeps `items_ptr` alive until `in_flight == 0`.
+        let item = unsafe { &mut *self.items_ptr.add(idx) };
+        let outcome = catch_unwind(AssertUnwindSafe(|| (self.f)(item)));
+        match outcome {
+            Ok(Ok(val)) => {
+                // SAFETY: `idx` was uniquely claimed via `RawBatch::claim()`.
+                unsafe {
+                    (*self.slots_ptr.add(idx)).write(val);
+                }
+                if let Some(flag) = self.written.get(idx) {
+                    flag.store(true, Ordering::Release);
+                }
+            }
+            Ok(Err(err)) => {
+                raw.first_err_idx.fetch_min(idx, Ordering::AcqRel);
+                let mut guard = self
+                    .first_err
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if guard.as_ref().is_none_or(|(best, _)| idx < *best) {
+                    *guard = Some((idx, err));
+                }
+            }
+            Err(_) => {
+                raw.panicked.store(true, Ordering::Release);
+                raw.first_err_idx.store(0, Ordering::Release);
+            }
+        }
+    }
+}
+
 struct PoolQueue {
     batches: VecDeque<Arc<RawBatch>>,
     shutdown: bool,
@@ -375,6 +448,23 @@ pub(super) fn run_inline<T, U>(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
+            out.push(f(item)?);
+        }
+        Ok(out)
+    }));
+    match outcome {
+        Ok(res) => res,
+        Err(_) => Err(worker_panicked_error()),
+    }
+}
+
+fn run_inline_mut<T, U>(
+    items: &mut [T],
+    f: impl Fn(&mut T) -> Result<U, KernelError>,
+) -> Result<Vec<U>, KernelError> {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items.iter_mut() {
             out.push(f(item)?);
         }
         Ok(out)
@@ -531,6 +621,113 @@ impl StoreBatchPool {
             return run_inline(items, f);
         }
         self.execute_parallel(items, f)
+    }
+
+    /// Applies `f` mutably to every item in `items` inline when `total_bytes`
+    /// is below `PARALLEL_MIN_BYTES` (or fewer than 2 items), otherwise
+    /// dispatches across the pool with lock-free exclusive per-index access.
+    pub(crate) fn try_map_slice_mut_with_bytes<T, U>(
+        &self,
+        items: &mut [T],
+        total_bytes: usize,
+        f: impl Fn(&mut T) -> Result<U, KernelError> + Sync,
+    ) -> Result<Vec<U>, KernelError>
+    where
+        T: Send,
+        U: Send,
+    {
+        if items.len() <= 1 || total_bytes < PARALLEL_MIN_BYTES || self.max_workers <= 1 {
+            return run_inline_mut(items, f);
+        }
+        self.execute_parallel_mut(items, f)
+    }
+
+    fn execute_parallel_mut<T, U, F>(&self, items: &mut [T], f: F) -> Result<Vec<U>, KernelError>
+    where
+        T: Send,
+        U: Send,
+        F: Fn(&mut T) -> Result<U, KernelError> + Sync,
+    {
+        let len = items.len();
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let needed_bg = len.saturating_sub(1);
+        let bg_workers = self.ensure_workers(needed_bg);
+        if bg_workers == 0 {
+            return run_inline_mut(items, f);
+        }
+
+        let mut slots = SlotsGuard::<U>::new(len);
+        let slots_ptr = slots.as_mut_ptr();
+        let written = slots.written_slice();
+
+        let typed = TypedBatchMut {
+            items_ptr: items.as_mut_ptr(),
+            items_len: len,
+            f: &f,
+            slots_ptr,
+            written,
+            first_err: Mutex::new(None),
+            _marker: PhantomData,
+        };
+
+        let raw = Arc::new(RawBatch {
+            // SAFETY: Lifetime erasure is sound because `batch_guard` drops
+            // before `typed` and `slots`, waiting until `in_flight == 0`.
+            ctx: (&raw const typed).cast::<()>(),
+            exec_fn: exec_typed_batch_mut::<T, U, F>,
+            len,
+            next_idx: AtomicUsize::new(0),
+            first_err_idx: AtomicUsize::new(usize::MAX),
+            panicked: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+            done_lock: Mutex::new(()),
+            done_cv: Condvar::new(),
+        });
+
+        let batch_guard = BatchGuard {
+            batch: Arc::clone(&raw),
+            _lifetime: PhantomData,
+        };
+
+        {
+            let mut state = self
+                .shared
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !state.shutdown {
+                state.batches.push_back(Arc::clone(&raw));
+                drop(state);
+                if len == 2 {
+                    self.shared.cv.notify_one();
+                } else {
+                    self.shared.cv.notify_all();
+                }
+            }
+        }
+
+        while let Some(idx) = raw.claim() {
+            typed.execute_index(&raw, idx);
+        }
+
+        drop(batch_guard);
+
+        let panicked = raw.panicked.load(Ordering::Acquire);
+        let first_err = typed
+            .first_err
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        if panicked {
+            return Err(worker_panicked_error());
+        }
+        if let Some((_, err)) = first_err {
+            return Err(err);
+        }
+        slots.into_vec()
     }
 
     fn execute_parallel<T, U, F>(&self, items: &[T], f: F) -> Result<Vec<U>, KernelError>
