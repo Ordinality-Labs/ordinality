@@ -213,6 +213,13 @@ regexes = [
   '''^fedcba9876543210fedcba9876543210$''',
 ]
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic JWKS security test JWT literal in commit 5e094501"
+condition = "AND"
+commits = ["5e0945018feeb4155e2668d8f9fbd0f8a34d2a95"]
+paths = ['''^crates/pqvcs-hosted-service/tests/integration/unit/appliance_jwks_security\.rs$''']
+regexes = ['''^eyJhbGciOiJFUzI1NiJ9\.e30\.AA$''']
+
 [[rules]]
 id = "private-key"
 
