@@ -156,19 +156,9 @@ def classify_source(rel_posix: str) -> str | None:
     return None
 
 
-def is_production_source(rel_posix: str) -> bool:
-    """Return True if the POSIX relative path is a tracked production source file."""
-    return classify_source(rel_posix) == "production"
-
-
 def is_test_source(rel_posix: str) -> bool:
     """Return True if the POSIX relative path is a tracked test source file."""
     return classify_source(rel_posix) == "test"
-
-
-def count_lines(path: Path) -> int:
-    """Count lines in a binary-safe way (handles CRLF and embedded NUL bytes)."""
-    return len(path.read_bytes().splitlines())
 
 
 def count_inline_test_lines(source: str) -> int:

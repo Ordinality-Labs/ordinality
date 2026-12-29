@@ -2,6 +2,7 @@
 
 mod cli_absorb;
 mod cli_agent_checkpoint;
+mod cli_agent_compare_promote;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_agent_review;
@@ -30,6 +31,7 @@ mod cli_pr_presentation;
 mod cli_pr_reviews_and_stack;
 mod cli_pr_stack_batching;
 mod cli_pr_stack_merge;
+mod cli_pr_threads_and_checks;
 mod cli_pr_trust;
 #[cfg(unix)]
 mod cli_rebase_resume_and_guards;
@@ -48,6 +50,7 @@ mod cli_restore;
 mod cli_revert;
 mod cli_shelve;
 mod cli_show_range_diff;
+mod cli_step_nav;
 mod cli_switch_coalesce;
 mod cli_switch_dirty;
 mod cli_tree_stats_cache;

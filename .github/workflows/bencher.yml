@@ -6,6 +6,8 @@ on:
     paths:
       - 'crates/pqvcs-bench/**'
       - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-kernel-store/**'
+      - 'crates/pqvcs-path-guard/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -25,6 +27,8 @@ on:
     paths:
       - 'crates/pqvcs-bench/**'
       - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-kernel-store/**'
+      - 'crates/pqvcs-path-guard/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -96,7 +100,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/Cargo.toml', 'crates/pqvcs-kernel/Cargo.toml') }}-${{ steps.cache_bucket.outputs.date }}
+          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/Cargo.toml', 'crates/pqvcs-kernel/Cargo.toml', 'crates/pqvcs-kernel-store/Cargo.toml', 'crates/pqvcs-path-guard/Cargo.toml') }}-${{ steps.cache_bucket.outputs.date }}
           restore-keys: |
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
@@ -201,4 +205,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024

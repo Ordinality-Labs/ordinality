@@ -201,9 +201,17 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             _ => nested,
         }),
         "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
-            "show" | "diff" | "watch" | "review" | "close" => {
+            "show" | "diff" | "review" | "close" => {
                 with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
             }
+            "compare" | "watch" => {
+                with_arg_completer(nested, "runs", ArgValueCompleter::new(complete_runs))
+            }
+            "promote" => with_args_completer(
+                nested,
+                &["run", "discard"],
+                ArgValueCompleter::new(complete_runs),
+            ),
             "rollback" => {
                 let nested =
                     with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs));
