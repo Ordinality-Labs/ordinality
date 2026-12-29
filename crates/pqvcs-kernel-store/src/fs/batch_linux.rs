@@ -53,6 +53,7 @@ pub(super) fn publish_staged_objects_linux(
             target,
             dir,
             len,
+            raw_len: _,
             file,
             preserve_loose: _,
         } = item;

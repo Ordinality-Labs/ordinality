@@ -19,8 +19,9 @@ use super::batch_linux::{
     sync_published_targeted_linux, syncfs_dir,
 };
 use super::batch_pack::{
-    lookup_in_state, publish_pack_writer, read_staged_or_store_lookup, stage_direct_pack_slice,
-    try_stage_single_direct_pack, BatchPackConfig, StagedLookup,
+    lookup_in_state, publish_pack_writer, read_staged_or_store_lookup,
+    should_use_direct_pack_for_batch, stage_direct_pack_slice, try_stage_single_direct_pack,
+    BatchPackConfig, StagedLookup,
 };
 #[cfg(debug_assertions)]
 use super::stage_write_hook;
@@ -72,6 +73,8 @@ pub struct StagedWrite {
     pub(super) dir: PathBuf,
     /// Encoded payload size in bytes, tracked to avoid re-statting on publish.
     pub(super) len: u64,
+    /// Uncompressed canonical payload size in bytes, used to bound migration chunks.
+    pub(super) raw_len: u64,
     /// Retained open file handle for small batches.
     pub file: Option<File>,
     /// Keep this object as a loose file even if the batch promotes to a packfile.
@@ -93,6 +96,8 @@ pub struct BatchState {
     pub(super) pack_config: BatchPackConfig,
     pub(super) pack_writer: Option<StreamingPackWriter>,
     pub(super) staged_raw_bytes: u64,
+    pub(super) hinted_expected_objects: u64,
+    pub(super) hinted_expected_bytes: u64,
     #[cfg(not(target_os = "linux"))]
     published_loose_count: u64,
     #[cfg(not(target_os = "linux"))]
@@ -429,6 +434,7 @@ impl<'a> FsStoreBatch<'a> {
                 target,
                 dir: _,
                 len,
+                raw_len: _,
                 file,
                 preserve_loose: _,
             } = item;
@@ -630,6 +636,7 @@ impl<'a> FsStoreBatch<'a> {
                         target,
                         dir,
                         len: encoded_len,
+                        raw_len,
                         file: retained_file,
                         preserve_loose: force_loose,
                     });
@@ -665,6 +672,7 @@ impl<'a> FsStoreBatch<'a> {
                         target,
                         dir,
                         len: encoded_len,
+                        raw_len,
                         file: Some(file),
                         preserve_loose: force_loose,
                     });
@@ -725,6 +733,7 @@ impl<'a> FsStoreBatch<'a> {
                 target,
                 dir,
                 len,
+                raw_len: _,
                 file,
                 preserve_loose: _,
             } = item;
@@ -772,28 +781,6 @@ impl<'a> FsStoreBatch<'a> {
         }
         Ok(())
     }
-
-    fn should_use_direct_pack_for_batch(
-        &self,
-        incoming_count: usize,
-        incoming_bytes: usize,
-    ) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pack_writer.is_some() {
-            return true;
-        }
-        let loose_non_preserved = state
-            .staged
-            .iter()
-            .filter(|item| !item.preserve_loose)
-            .count();
-        let next_count =
-            u64::try_from(loose_non_preserved.saturating_add(incoming_count)).unwrap_or(u64::MAX);
-        let next_bytes = state
-            .staged_raw_bytes
-            .saturating_add(u64::try_from(incoming_bytes).unwrap_or(u64::MAX));
-        state.pack_config.should_promote(next_count, next_bytes)
-    }
 }
 
 impl Drop for FsStoreBatch<'_> {
@@ -838,7 +825,7 @@ impl FsStoreBatch<'_> {
         if let Some(bufs) = reclaim.as_deref_mut() {
             bufs.reserve(objects.len());
         }
-        if self.should_use_direct_pack_for_batch(objects.len(), total_bytes) {
+        if should_use_direct_pack_for_batch(self, objects.len(), total_bytes) {
             let items: Vec<(ObjectId, &[u8])> = objects
                 .iter()
                 .map(|obj| (obj.id().clone(), obj.as_bytes()))
@@ -911,7 +898,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             total_bytes = total_bytes.saturating_add(bytes.len());
         }
 
-        if self.should_use_direct_pack_for_batch(encoded.len(), total_bytes) {
+        if should_use_direct_pack_for_batch(self, encoded.len(), total_bytes) {
             let prepared = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
                 check_object(bytes)?;
                 Ok(ObjectId::of_encoded(self.store.alg, bytes))
@@ -980,5 +967,9 @@ impl ObjectStore for FsStoreBatch<'_> {
             };
             read_staged_or_store_lookup(self.store, id, owned_lookup, Some(&pack_snapshot))
         })
+    }
+
+    fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+        FsStoreBatch::hint_expected_size(self, expected_objects, expected_bytes);
     }
 }

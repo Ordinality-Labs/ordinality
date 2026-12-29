@@ -184,6 +184,15 @@ pub trait ObjectStore {
         }
         Ok(out)
     }
+
+    /// Hints that the caller expects to write at least `expected_objects`
+    /// objects totaling approximately `expected_bytes` raw bytes.
+    ///
+    /// Backends that support threshold-based direct packfile streaming (such as
+    /// `FsStoreBatch`) may use this hint to enter pack mode immediately on the
+    /// first eligible write. The default implementation is a no-op.
+    #[doc(hidden)]
+    fn hint_expected_size(&self, _expected_objects: u64, _expected_bytes: u64) {}
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for &S {
@@ -219,6 +228,10 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
         (**self).get_batch(ids)
+    }
+
+    fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+        (**self).hint_expected_size(expected_objects, expected_bytes);
     }
 }
 
