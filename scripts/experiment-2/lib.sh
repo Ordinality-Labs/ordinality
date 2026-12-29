@@ -303,7 +303,7 @@ e2e_prepare_environment() {
     export GIT_COMMITTER_EMAIL='experiment-two@example.invalid'
     export GIT_AUTHOR_DATE='1700000000 +0000'
     export GIT_COMMITTER_DATE='1700000000 +0000'
-    export PQVCS_KEY_DIR="$work/device-keys"
+    export ORD_KEY_DIR="$work/device-keys"
     export PQVCS_SIGN_KEY_DIR="$work/sign-keys"
     # E2E_GIT_BIN is already absolute (scripts/experiment-2.sh resolves it).
     # ord needs a native path on Windows.
@@ -315,7 +315,7 @@ e2e_prepare_environment() {
     export ORD_GIT
     export GIT_EDITOR=true
     unset VISUAL EDITOR
-    unset ORD_AGENT_RUN
+    unset PQVCS_KEY_DIR ORD_AGENT_RUN
     unset ORD_AGENT_KEY
 }
 

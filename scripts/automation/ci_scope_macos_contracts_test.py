@@ -21,6 +21,7 @@ class CiScopeMacosContractsMixin:
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
@@ -115,13 +116,32 @@ class CiScopeMacosContractsMixin:
             ("crates/pqvcs-cli-wc/src/lib.rs\n", "true"),
             ("crates/pqvcs-cli-git/src/lib.rs\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
+            ("crates/pqvcs-build-firewall/src/regular_file.rs\n", "true"),
+            ("crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs\n", "true"),
+            ("crates/pqvcs-cli-wc/src/wc/checkout.rs\n", "true"),
+            ("crates/pqvcs-keystore/src/signer.rs\n", "true"),
+            ("crates/pqvcs-sign/src/oidc_pkce.rs\n", "true"),
             ("README.md\n", "false"),
             ("", "true"),
         ):
             with self.subTest(macos_specific_path=path.strip() or "<empty>"):
                 out = self.run_classify_stdin(path, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_specific"], exp_specific)
+
+        macos_target_files = sorted(
+            p.relative_to(ROOT).as_posix()
+            for p in (ROOT / "crates").rglob("*.rs")
+            if 'target_os = "macos"' in p.read_text(encoding="utf-8")
+        )
+        self.assertGreater(len(macos_target_files), 0)
+        for rel_path in macos_target_files:
+            with self.subTest(target_os_macos_file=rel_path):
+                out = self.run_classify_stdin(f"{rel_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["macos_specific"], "true", f"{rel_path} must set macos_specific=true")
+                self.assertEqual(out["macos_rust"], "true")
+                self.assertEqual(out["local_rust"], "true")
 
         macos_build_body = self._extract_check_workflow_job_body(workflow_text, "macos_build")
         macos_clippy_body = self._extract_check_workflow_job_body(workflow_text, "macos_clippy")
@@ -357,11 +377,15 @@ class CiScopeMacosContractsMixin:
             'macos-pqvcs-sign-https-archive.tar.zst',
             "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
-            "--weights-file .config/linux-shard-weights.json",
+            "--weights-file .config/macos-shard-weights.json",
             "cargo-nextest nextest run",
             "--archive-file",
             "--config-file",
             "--profile ci-weighted-shard",
+            "Upload macOS shard JUnit XML (shard ${{ matrix.shard }})",
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "name: macos-shard-junit-${{ matrix.shard }}",
+            "path: target/nextest/ci-weighted-shard/junit.xml",
         ):
             self.assertIn(snippet, macos_shard_body)
         self.assertLess(
@@ -381,6 +405,7 @@ class CiScopeMacosContractsMixin:
             "rust-target-",
             "./actions/setup-rust-toolchain",
             '--partition "hash:${{ matrix.shard }}/4"',
+            "--weights-file .config/linux-shard-weights.json",
         ):
             self.assertNotIn(forbidden, macos_shard_body)
 
@@ -434,6 +459,7 @@ class CiScopeMacosContractsMixin:
             ("build_failed_fails", {"MACOS_BUILD_RESULT": "failure"}, 1),
             ("shard_failed_fails", {"MACOS_SHARD_RESULT": "failure"}, 1),
             ("clippy_failed_fails", {"MACOS_CLIPPY_RESULT": "failure"}, 1),
+            ("push_clippy_skipped_fails", {"MACOS_CLIPPY_RESULT": "skipped"}, 1),
             ("non_rust_skipped_passes", {"SCOPE_MACOS_RUST": "false", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("draft_skip_passes", {"EVENT_NAME": "pull_request", "SCOPE_SKIP": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("missing_flags_fail_closed", {"SCOPE_FAULT": "", "SCOPE_NO_DEFAULT": ""}, 1),
@@ -449,7 +475,9 @@ class CiScopeMacosContractsMixin:
             ("pr_full_ci_pass", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}, 0),
             ("pr_full_ci_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_SHARD_RESULT": "skipped"}, 1),
             ("pr_full_ci_build_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_BUILD_RESULT": "skipped"}, 1),
+            ("pr_full_ci_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_CLIPPY_RESULT": "skipped"}, 1),
             ("pr_macos_specific_pass", {"EVENT_NAME": "pull_request", "SCOPE_MACOS_SPECIFIC": "true"}, 0),
+            ("pr_macos_specific_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_MACOS_SPECIFIC": "true", "MACOS_CLIPPY_RESULT": "skipped"}, 1),
             ("decoupled_macos_fault_only_passes_with_primary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "success"}, 0),
             ("decoupled_macos_fault_only_fails_when_secondary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("decoupled_macos_fault_only_fails_when_secondary_failed", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "failure"}, 1),
