@@ -280,7 +280,10 @@ fn gc_repo_with_key_store(
             || (existing_pack_count == 1 && !to_pack.is_empty()));
 
     let mut temp_files = store.list_temp_files()?;
-    temp_files.extend(list_registered_repo_temp_files(repo.dir())?);
+    temp_files.extend(list_registered_repo_temp_files(
+        repo.dir(),
+        repo.workspace_dir(),
+    )?);
     let temp_file_bytes_planned: u64 = temp_files
         .iter()
         .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
