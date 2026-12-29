@@ -266,8 +266,6 @@ fn run_agent(
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = create_locked_active(&repo, &run)?;
-    let workspace = (repo.workspace_name().as_bytes() != View::DEFAULT_WORKSPACE)
-        .then(|| repo.workspace_name().to_owned());
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
         command: Some(
@@ -276,7 +274,7 @@ fn run_agent(
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
         ),
-        workspace,
+        workspace_name: Some(repo.workspace_name().to_owned()),
         ..RunMetadata::default()
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
@@ -1208,23 +1206,10 @@ pub(super) fn classify_run_status_with_open(
     else {
         return Ok(RunStatus::Dead);
     };
-    let path = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("active");
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(CliError::io(path.as_path(), source)),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            drop(file);
-            Ok(RunStatus::Dead)
-        }
-        Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
+    if pqvcs_cli_engine::commands::run_meta::probe_active_run_lock(repo, &run)? {
+        Ok(RunStatus::Active)
+    } else {
+        Ok(RunStatus::Dead)
     }
 }
 

@@ -2,26 +2,26 @@ use super::super::metadata::{decode_run_metadata, encode_run_metadata, RunMetada
 use super::{format_diffstat_cell, format_timeout_cell};
 
 #[test]
-fn metadata_v3_round_trips_discarded_and_workspace() {
+fn metadata_v4_round_trips_discarded_and_workspace() {
     let meta = RunMetadata {
         description: Some("attempt B".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(0),
         timed_out: false,
         timeout_ms: None,
+        workspace_name: Some("agent-b".to_owned()),
         discarded: true,
-        workspace: Some("agent-b".to_owned()),
     };
     let encoded = encode_run_metadata(&meta);
-    assert!(encoded.starts_with(b"ord/run-meta/v3\0"));
+    assert!(encoded.starts_with(b"ord/run-meta/v4\0"));
     assert_eq!(decode_run_metadata(&encoded), Some(meta));
 
-    // Truncated v3 payloads must be rejected cleanly.
+    // Truncated v4 payloads must be rejected cleanly.
     for len in 0..encoded.len() {
         assert_eq!(
             decode_run_metadata(encoded.get(..len).unwrap_or(&[])),
             None,
-            "v3 prefix of length {len} unexpectedly decoded"
+            "v4 prefix of length {len} unexpectedly decoded"
         );
     }
     let mut trailing = encoded.clone();
@@ -30,7 +30,7 @@ fn metadata_v3_round_trips_discarded_and_workspace() {
 }
 
 #[test]
-fn metadata_v1_and_v2_remain_unchanged_without_v3_fields() {
+fn metadata_v1_v2_and_v3_remain_unchanged_without_v4_fields() {
     let v1 = RunMetadata {
         description: Some("plain".to_owned()),
         command: Some(vec!["true".to_owned()]),
@@ -49,6 +49,14 @@ fn metadata_v1_and_v2_remain_unchanged_without_v3_fields() {
     let encoded_v2 = encode_run_metadata(&v2);
     assert!(encoded_v2.starts_with(b"ord/run-meta/v2\0"));
     assert_eq!(decode_run_metadata(&encoded_v2), Some(v2));
+
+    let v3 = RunMetadata {
+        workspace_name: Some("agent-a".to_owned()),
+        ..RunMetadata::default()
+    };
+    let encoded_v3 = encode_run_metadata(&v3);
+    assert!(encoded_v3.starts_with(b"ord/run-meta/v3\0"));
+    assert_eq!(decode_run_metadata(&encoded_v3), Some(v3));
 }
 
 #[test]

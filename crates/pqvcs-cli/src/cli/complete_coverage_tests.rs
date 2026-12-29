@@ -126,7 +126,7 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["op", "diff"], "from"),
         (&["op", "diff"], "to"),
         (&["op", "restore"], "op"),
-        (&["agent", "watch"], "run"),
+        (&["agent", "watch"], "runs"),
         (&["agent", "review"], "run"),
         (&["agent", "close"], "run"),
         (&["agent", "compare"], "runs"),

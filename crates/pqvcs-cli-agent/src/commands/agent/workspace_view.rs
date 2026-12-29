@@ -64,7 +64,7 @@ pub(super) fn view_workspace_tree_cached(
 
 /// Resolves the workspace name bytes in which an agent run executed.
 ///
-/// Prefers `metadata.workspace` when present and registered in the run's end
+/// Prefers `metadata.workspace_name` when present and registered in the run's end
 /// view. Otherwise inspects operations belonging to the run to detect which
 /// workspace's working-copy revision changed, preferring secondary workspaces
 /// over `default` when detected. Falls back to [`View::DEFAULT_WORKSPACE`].
@@ -76,7 +76,7 @@ pub(super) fn resolve_run_workspace(
     metadata: &RunMetadata,
 ) -> Result<Vec<u8>, CliError> {
     let end_view = View::decode(&store.get(&end.output_view)?).map_err(KernelError::from)?;
-    if let Some(ws) = metadata.workspace.as_deref()
+    if let Some(ws) = metadata.workspace_name.as_deref()
         && end_view.workspace(ws.as_bytes()).is_some()
     {
         return Ok(ws.as_bytes().to_vec());

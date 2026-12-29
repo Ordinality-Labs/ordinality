@@ -44,7 +44,10 @@ history or Git moves.
 - `--timeout <duration>`: maximum wall-clock runtime for the child command,
   supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
 - `--on-scope-violation <mode>`: action when the run ends with out-of-scope
-  edits (`revert` or `keep`; defaults to configured preference or `revert`).
+  edits (`revert`, `keep`, or `prompt`; defaults to configured preference or
+  `revert`). In `prompt` mode on an interactive terminal, `ord agent` prompts
+  to approve under the local device key, revert, or keep on disk (falling back
+  to `revert` when non-interactive).
 - `--scope <glob>`: allowed repository-relative path glob (repeatable; defaults
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
