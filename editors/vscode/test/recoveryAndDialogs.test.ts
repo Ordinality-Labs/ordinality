@@ -1,64 +1,14 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import type * as ExtensionModule from "../src/extension";
 import {
   createMockOrdScript,
   createVscodeHarness,
 } from "./scmWorkflowsHarness";
-
-type ModuleLoader = (
-  request: string,
-  parent: NodeJS.Module | undefined,
-  isMain: boolean
-) => unknown;
-
-const moduleApi = Module as unknown as { _load: ModuleLoader };
-
-function clearCaches(): void {
-  for (const p of [
-    require.resolve("../src/extension"),
-    require.resolve("../src/providers"),
-    require.resolve("../src/recoveryCommands"),
-    require.resolve("../src/scmCommands"),
-    require.resolve("../src/inlineBlame"),
-    require.resolve("../src/ordClient"),
-  ]) {
-    delete require.cache[p];
-  }
-}
-
-function withMockedVscode<T>(
-  vscodeMock: unknown,
-  fn: (modules: { ext: typeof ExtensionModule }) => T | Promise<T>
-): Promise<T> {
-  const originalLoad = moduleApi._load;
-  clearCaches();
-  moduleApi._load = function patchedLoad(
-    this: unknown,
-    request: string,
-    parent: NodeJS.Module | undefined,
-    isMain: boolean
-  ) {
-    if (request === "vscode") {
-      return vscodeMock;
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  return Promise.resolve()
-    .then(() => {
-      const ext = require("../src/extension") as typeof ExtensionModule;
-      return fn({ ext });
-    })
-    .finally(() => {
-      moduleApi._load = originalLoad;
-      clearCaches();
-    });
-}
+import { withMockedVscode } from "./vscodeTestHelpers";
 
 test("Command Palette discardFile and resolveConflict use active editor fallback or cancel-safe QuickPick", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-palette-recovery-"));
