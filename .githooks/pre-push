@@ -983,9 +983,22 @@ run_doc_honesty_changed_cmd() {
     printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/doc_honesty_scanner.py --paths-stdin
 }
 
+run_cli_docs_changed_cmd() {
+    set -- --changed-files
+    while IFS= read -r _path; do
+        [ -n "$_path" ] || continue
+        set -- "$@" "$_path"
+    done <<EOF
+$cli_docs_changed_paths
+EOF
+    without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py "$@"
+}
+
 classify_docs_static_modes() {
     doc_honesty_mode="none"
     run_cli_docs="false"
+    cli_docs_mode="none"
+    cli_docs_changed_paths=""
     prototype_audit_mode="none"
     if [ "$needs_docs_static" != "true" ]; then
         return 0
@@ -1030,6 +1043,12 @@ classify_docs_static_modes() {
             case "$_path" in
                 README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
+                    if [ -n "$cli_docs_changed_paths" ]; then
+                        cli_docs_changed_paths="${cli_docs_changed_paths}
+${_path}"
+                    else
+                        cli_docs_changed_paths="$_path"
+                    fi
                     ;;
             esac
         done <<EOF
@@ -1040,11 +1059,21 @@ EOF
     if [ "$docs_static_full" = "true" ]; then
         doc_honesty_mode="full"
         run_cli_docs="true"
+        cli_docs_mode="full"
         prototype_audit_mode="full"
-    elif [ -f scripts/doc_honesty_scanner.py ]; then
-        doc_honesty_mode="changed"
     else
-        doc_honesty_mode="full"
+        if [ "$run_cli_docs" = "true" ]; then
+            if [ -n "$cli_docs_changed_paths" ]; then
+                cli_docs_mode="changed"
+            else
+                cli_docs_mode="full"
+            fi
+        fi
+        if [ -f scripts/doc_honesty_scanner.py ]; then
+            doc_honesty_mode="changed"
+        else
+            doc_honesty_mode="full"
+        fi
     fi
 }
 
@@ -1102,7 +1131,11 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         pid_doc_honesty="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_doc_honesty"
     fi
-    if [ "$run_cli_docs" = "true" ]; then
+    if [ "$cli_docs_mode" = "changed" ]; then
+        start_bg_step "$pre_push_tmp/cli_docs" run_cli_docs_changed_cmd
+        pid_cli_docs="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_cli_docs"
+    elif [ "$cli_docs_mode" = "full" ]; then
         start_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
         pid_cli_docs="$bg_step_pid"
         py_bg_pids="$py_bg_pids $pid_cli_docs"

@@ -141,10 +141,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
 
-    if ctx.in_agent_run() && !args.dry_run {
+    let approval = if args.dry_run {
+        None
+    } else {
         let repo_dir = repo.dir().to_path_buf();
-        drop(idx);
-        drop(repo);
         let mode = if args.stack { "stacked" } else { "single" };
         let push_note = if args.push { " (with --push)" } else { "" };
         let summary = format!(
@@ -152,15 +152,17 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             target.kind.short_label(),
             target.repo_arg(),
         );
-        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-            ctx,
-            Some(&repo_dir),
-            "ord pr create",
-            &summary,
-        )?;
-        repo = ctx.open_repo(LockMode::Read)?;
-        idx = open_index_read_only(&repo)?;
-    }
+        if ctx.in_agent_run() {
+            drop(idx);
+            drop(repo);
+            let token = ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?;
+            repo = ctx.open_repo(LockMode::Read)?;
+            idx = open_index_read_only(&repo)?;
+            Some(token)
+        } else {
+            Some(ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?)
+        }
+    };
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
@@ -379,6 +381,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         );
     }
 
+    let Some(approval) = approval else {
+        return Ok(());
+    };
+
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
         progress.phase("pushing branches to remote...");
@@ -387,7 +393,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         for branch in &push_branches {
             git_args.push(OsStr::new(branch.as_str()));
         }
-        let _ = git.run(&git_args, b"")?;
+        let _ = super::run_approved_git_push(&git, &git_args, &approval)?;
     }
 
     // For `--stack`, fetch open PRs in one batched list call and index by head_ref.
@@ -455,7 +461,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         run_bounded_parallel_with_progress(
             &to_create,
             DEFAULT_FORGE_CONCURRENCY,
-            |(_, item)| adapter.create(&target, &item.request),
+            |(_, item)| adapter.create(&target, &item.request, &approval),
             |done, total| progress.set_count(done, Some(total)),
         )?
     };
@@ -587,7 +593,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             run_bounded_parallel_with_progress(
                 &pending_edits,
                 DEFAULT_FORGE_CONCURRENCY,
-                |edit| adapter.edit(&target, &edit.request),
+                |edit| adapter.edit(&target, &edit.request, &approval),
                 |done, total| progress.set_count(done, Some(total)),
             )?
         };

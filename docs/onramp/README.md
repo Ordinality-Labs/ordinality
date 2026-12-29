@@ -174,7 +174,7 @@ Verifies one or more files against pinned public Key_IDs or OIDC-attested epheme
 - `--key-file <PATH>`: Load **pinned public Key_IDs** from a UTF-8 file (one 96-character hex Key_ID per line; blank lines and `#` comments ignored; at least one Key_ID required; up to 64 KiB per file). Repeatable.
 - `--oidc-issuer <URL>`: Verify an OIDC-attested ephemeral key issued by this issuer URL (default: `https://token.actions.githubusercontent.com`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
 - `--oidc-repo <OWNER/NAME>`: Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online OIDC JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-- `--oidc-subject <SUBJECT>`: Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+- `--oidc-subject <SUBJECT>`: Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim, requiring JSON boolean `email_verified: true`).
 - `--oidc-jwks <PATH>`: Path to an offline OIDC JWKS JSON snapshot (or set `PQVCS_OIDC_JWKS_FILE`).
 - `--oidc-attestation <PATH>`: Explicit OIDC attestation file (default: `<FILE>.pqsig.oidc.json` or `oidc-attestation.json`).
 - `--offline`: Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit `--oidc-jwks` or cached JWKS.
