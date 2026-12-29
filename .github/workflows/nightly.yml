@@ -92,10 +92,10 @@ jobs:
         run: |
           cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_
           cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- df02_storage_performance
-      - name: Build release ord and run live prototype CLI audit
+      - name: Build debug ord and run live prototype CLI audit
         run: |
-          cargo build --locked --release -p pqvcs-cli --bin ord
-          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/release/ord
+          cargo build --locked -p pqvcs-cli --bin ord
+          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/debug/ord
 
   tier4_milestone_python:
     name: nightly (docs/m4..m8 python suites)
@@ -120,6 +120,10 @@ jobs:
       - name: Restore Cargo cache
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
       - name: Prebuild aws_lc_primitive_boundary
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         env:
@@ -231,7 +235,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
           [[ -x "$pqvcs_sign_bin" ]]
           "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
@@ -309,7 +313,7 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
           [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
-          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" || -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
@@ -486,7 +490,7 @@ jobs:
           [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
           [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
           [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
-          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" || -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi

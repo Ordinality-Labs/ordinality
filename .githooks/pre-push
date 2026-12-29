@@ -954,7 +954,7 @@ classify_docs_static_modes() {
         while IFS= read -r _path; do
             [ -z "$_path" ] && continue
             case "$_path" in
-                .github/workflows/*|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|docs/prototypes/prototype_*.py|packaging/homebrew/ordinality.rb.tmpl)
+                .github/workflows/*|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_*.py|packaging/homebrew/ordinality.rb.tmpl)
                     docs_static_full=true
                     break
                     ;;
@@ -979,7 +979,7 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
-                README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
+                README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
                     ;;
             esac
