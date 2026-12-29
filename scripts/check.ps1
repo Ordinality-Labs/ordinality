@@ -910,13 +910,13 @@ try {
 
     $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
     function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
-        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER; $prevC = Test-Path Env:ORD_BUILD_COMMIT; $origC = $env:ORD_BUILD_COMMIT
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
         $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
         try {
-            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; if ([string]::IsNullOrWhiteSpace($origC)) { $env:ORD_BUILD_COMMIT = "static-check" }; & $cmd
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
         } finally {
             if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }; if ($prevC) { $env:ORD_BUILD_COMMIT = $origC } else { Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
         }
     }
     function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
@@ -1915,6 +1915,7 @@ try {
                 $prefix = Join-Path $staticTmpDir "cli_mldsa_cfg"
                 $workerOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-cli-mldsa-cfg.py") + $existingArgs) })
+                $prefix = Join-Path $staticTmpDir "internal_feature_forwarding"; $workerOrderedSteps.Add(@{ Name = "internal feature forwarding guard"; Prefix = $prefix; Skipped = $false }); $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = @("scripts/check-feature-parity.py", "--internal-forwarding-only") })
 
                 $prefix = Join-Path $staticTmpDir "archive_bin_allowlist"
                 $workerOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
@@ -2191,9 +2192,8 @@ try {
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath) })
         }
         if ($runCliMldsaCfg) {
-            $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"
-            $localPreClippyOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-cli-mldsa-cfg.py") })
+            $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"; $localPreClippyOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-cli-mldsa-cfg.py") })
+            $prefix = Join-Path $localPreClippyTmpDir "internal_feature_forwarding"; $localPreClippyOrderedSteps.Add(@{ Name = "internal feature forwarding guard"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--internal-forwarding-only") })
         }
         if ($runArchiveBinAllowlist) {
             $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"
