@@ -439,6 +439,7 @@ pub(super) fn export_once(
             git.git_dir(),
             git.common_dir(),
             cfg.object_format,
+            &actual_state.raw_tag_oids,
             refresh_mode,
         );
     }
