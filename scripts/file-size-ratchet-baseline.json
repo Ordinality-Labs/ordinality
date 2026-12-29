@@ -226,7 +226,7 @@
     "crates/pqvcs-cli-inspect/src/commands/gc/render.rs": 79,
     "crates/pqvcs-cli-inspect/src/commands/key/manifest_format.rs": 65,
     "crates/pqvcs-cli-inspect/src/commands/log/format.rs": 136,
-    "crates/pqvcs-cli-inspect/src/commands/log_export.rs": 216,
+    "crates/pqvcs-cli-inspect/src/commands/log_export.rs": 210,
     "crates/pqvcs-cli-inspect/src/commands/op.rs": 80,
     "crates/pqvcs-cli-inspect/src/commands/orphan/locks.rs": 33,
     "crates/pqvcs-cli-inspect/src/commands/provenance.rs": 122,
