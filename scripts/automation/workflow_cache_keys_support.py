@@ -20,20 +20,11 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
-        "linux_build",
-        "linux_static",
-        "linux_secondary",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "windows_build",
-        "windows_static",
-        "windows_e5",
-        "windows_pr_core_build",
-        "windows_secondary_fault_build",
-        "windows_secondary_no_default_build",
-        "macos_build",
-        "macos_clippy",
-        "macos_secondary",
+        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
+        "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
+        "windows_pr_core_build", "windows_secondary_fault_build",
+        "windows_secondary_no_default_build", "macos_build", "macos_clippy",
+        "macos_pr_core_build", "macos_secondary",
     )
     for job_name in target_cache_jobs:
         with test_case.subTest(workflow="check.yml", job=job_name):
@@ -192,26 +183,15 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     )
 
     expected_restore_jobs = {
-        "linux_build",
-        "linux_static",
-        "linux_secondary",
-        "linux_ord_tui",
-        "linux_vscode_extension",
-        "windows_build",
-        "windows_static",
-        "windows_e5",
-        "windows_secondary_fault_build",
-        "windows_secondary_no_default_build",
-        "windows_pr_core_build",
-        "macos_build",
-        "macos_clippy",
-        "macos_secondary",
+        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
+        "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
+        "windows_secondary_fault_build", "windows_secondary_no_default_build",
+        "windows_pr_core_build", "macos_build", "macos_clippy",
+        "macos_pr_core_build", "macos_secondary",
     }
     expected_save_jobs = expected_restore_jobs - {
-        "windows_pr_core_build",
-        "windows_e5",
-        "linux_ord_tui",
-        "linux_vscode_extension",
+        "windows_pr_core_build", "windows_e5", "macos_pr_core_build",
+        "linux_ord_tui", "linux_vscode_extension",
     }
     expected_cache_key_prefix_jobs = {
         "linux_build",
