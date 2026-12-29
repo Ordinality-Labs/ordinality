@@ -35,8 +35,8 @@ use agent::{
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
-    RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
-    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
+    AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use diff::DEFAULT_DIFF_SYNTAX_STR;
 pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
@@ -93,7 +93,9 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "clone",
+    "fetch",
     "pull",
+    "push",
     "status",
     "diff",
     "show",
@@ -130,6 +132,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "doctor",
     "config",
     "proof",
+    "bundle",
     "pr",
     "version",
     "agent",

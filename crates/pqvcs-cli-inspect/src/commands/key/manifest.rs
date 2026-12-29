@@ -11,8 +11,8 @@ use pqvcs_kernel::record::PublicKeyFile;
 
 use super::manifest_format::{ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest};
 use super::{
-    list_repo_signer_ids, load_active_device_public_key, write_stdout_bytes, KeyExportManifestArgs,
-    KeyImportArgs,
+    list_repo_signer_ids, load_active_device_public_key, resolve_key_id_with, write_stdout_bytes,
+    KeyExportManifestArgs, KeyImportArgs,
 };
 use crate::commands::log::{hex_prefix, print, HEX_PREFIX};
 use crate::commands::RunContext;
@@ -20,9 +20,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, read_signer, signer_path};
 use crate::repo::LockMode;
-use crate::trust::{
-    global_store_path, local_store_path, parse_key_id, validate_label, ScopeStore, TrustStore,
-};
+use crate::trust::{global_store_path, local_store_path, validate_label, ScopeStore, TrustStore};
 
 pub(super) fn export_manifest(
     args: &KeyExportManifestArgs,
@@ -72,7 +70,7 @@ pub(super) fn export_manifest(
         }
         keys_to_export.extend(seen);
     } else if let Some(raw_id) = &args.key_id {
-        let id = parse_key_id(raw_id)?;
+        let id = resolve_key_id_with(raw_id, repo.as_ref(), key_store.as_ref(), &trust_store)?;
         let repo = repo.ok_or(CliError::NoRepository)?;
         let pk = read_signer(&repo, &id)?.ok_or_else(|| {
             CliError::Key(format!(

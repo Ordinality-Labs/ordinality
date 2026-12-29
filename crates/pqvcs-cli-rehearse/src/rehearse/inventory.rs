@@ -72,6 +72,9 @@ impl Pending {
             Self::GitRef(..) => Source::GitRef,
             Self::Pr(ForgeKind::GitHub, _) => Source::GithubPr,
             Self::Pr(ForgeKind::GitLab, _) => Source::GitlabMr,
+            Self::Pr(ForgeKind::Gitea, _) => Source::GiteaPr,
+            Self::Pr(ForgeKind::Forgejo, _) => Source::ForgejoPr,
+            Self::Pr(ForgeKind::AzureDevOps, _) => Source::AzureDevOpsPr,
             Self::Note(source, ..) => *source,
         }
     }
@@ -187,6 +190,18 @@ fn enumerate(
                 Source::GitlabMr,
                 "Install glab and run `glab auth login`, check the network, then run this command again.",
             ),
+            ForgeKind::Gitea => (
+                Source::GiteaPr,
+                "Install tea and run `tea login add`, check the network, then run this command again.",
+            ),
+            ForgeKind::Forgejo => (
+                Source::ForgejoPr,
+                "Install tea and run `tea login add`, check the network, then run this command again.",
+            ),
+            ForgeKind::AzureDevOps => (
+                Source::AzureDevOpsPr,
+                "Install az with the azure-devops extension and run `az login`, check the network, then run this command again.",
+            ),
         };
         match &forge_candidates.result {
             Ok(prs) => pending.extend(
@@ -232,9 +247,14 @@ fn probe(item: &Pending, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
         Pending::Pr(kind, pr) => match git {
             GitAccess::Ready(ctx) => {
                 let fetch_hint = match kind {
-                    ForgeKind::GitHub => format!("git fetch origin pull/{}/head", pr.number),
+                    ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo => {
+                        format!("git fetch origin pull/{}/head", pr.number)
+                    }
                     ForgeKind::GitLab => {
                         format!("git fetch origin merge-requests/{}/head", pr.number)
+                    }
+                    ForgeKind::AzureDevOps => {
+                        format!("git fetch origin refs/pull/{}/merge", pr.number)
                     }
                 };
                 ctx.probe(&pr.head, &fetch_hint)

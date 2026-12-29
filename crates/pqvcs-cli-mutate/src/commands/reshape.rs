@@ -209,10 +209,38 @@ pub(crate) fn run_reshape<F>(
 where
     F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
 {
-    run_reshape_with_output(
+    run_reshape_inner(ctx, key_store, force, false, compute)
+}
+
+/// Same as [`run_reshape`], allowing pause-compatible commands (`ord describe`)
+/// to run while an interactive rebase is paused.
+pub(crate) fn run_reshape_allowing_rebase<F>(
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    force: bool,
+    compute: F,
+) -> Result<(), CliError>
+where
+    F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
+{
+    run_reshape_inner(ctx, key_store, force, true, compute)
+}
+
+fn run_reshape_inner<F>(
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    force: bool,
+    allow_rebase: bool,
+    compute: F,
+) -> Result<(), CliError>
+where
+    F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
+{
+    run_reshape_with_output_inner(
         ctx,
         key_store,
         force,
+        allow_rebase,
         |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
         |ctx, repo, plan, op, ()| {
             let Some(plan) = plan else {
@@ -264,6 +292,32 @@ where
         R,
     ) -> Result<(), CliError>,
 {
+    run_reshape_with_output_inner(ctx, key_store, force, false, compute, emit)
+}
+
+fn run_reshape_with_output_inner<R, F, Emit>(
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    force: bool,
+    allow_rebase: bool,
+    compute: F,
+    emit: Emit,
+) -> Result<(), CliError>
+where
+    F: FnOnce(
+        &Repo,
+        &dyn ObjectStore,
+        &OpIndex,
+        &View,
+    ) -> Result<(Option<ReshapePlan>, R), CliError>,
+    Emit: FnOnce(
+        &RunContext,
+        &Repo,
+        Option<&ReshapePlan>,
+        Option<&ObjectId>,
+        R,
+    ) -> Result<(), CliError>,
+{
     let repo = ctx.open_repo(LockMode::Write)?;
     super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, force)?;
@@ -271,7 +325,11 @@ where
     let signer =
         LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    let (report, mut bridge) = if allow_rebase {
+        super::prepare_allowing_rebase(&repo, &mut idx, &signer, &signer, &[])?
+    } else {
+        super::prepare(&repo, &mut idx, &signer, &signer, &[])?
+    };
     if !ctx.is_json() {
         print_snapshot_warnings(ctx, &report);
     }
@@ -520,24 +578,7 @@ fn emit_reshape_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     fn assert_parity(summary: &ReshapeSummary, expected_plain: &str) {
         let plain = summary.render(Style::plain());

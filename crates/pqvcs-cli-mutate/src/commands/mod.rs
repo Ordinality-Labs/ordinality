@@ -6,6 +6,7 @@ pub mod abandon;
 pub mod absorb;
 pub mod apply;
 pub mod branch;
+pub mod bundle;
 pub mod cherry_pick;
 pub mod clean;
 pub mod describe;
@@ -38,6 +39,7 @@ pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
     bisect, dry_run, editor, file_diff, finish_sync_with_context, finish_with_context,
     has_colocated_git, integrate, mergetool, open_index_read_only, open_index_write, prepare,
-    prepare_before_snapshot, prepare_for_recovery, prepare_sync, rebase_state,
-    save_helpers as save, shelve_store, undo_helpers as undo, BridgeContext, RunContext,
+    prepare_allowing_rebase, prepare_before_snapshot, prepare_before_snapshot_allowing_rebase,
+    prepare_for_recovery, prepare_sync, rebase_state, save_helpers as save, shelve_store,
+    undo_helpers as undo, BridgeContext, RunContext,
 };

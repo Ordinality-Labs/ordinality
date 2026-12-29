@@ -409,21 +409,17 @@
           revertBtn.dataset.hunkAction = 'revert';
           revertBtn.textContent = hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk';
           revertBtn.addEventListener('click', function () {
-            if (hunk.status === 'reverted') {
-              hunk.status = 'modified';
-              hunk.selected = true;
-              recomputeFileStatusFromHunks(entry);
-              renderFileTree();
-              renderDiffPane();
-              setCommandOutput('Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, 'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
-            } else {
-              hunk.status = 'reverted';
-              hunk.selected = false;
-              recomputeFileStatusFromHunks(entry);
-              renderFileTree();
-              renderDiffPane();
-              setCommandOutput('Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, 'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
+            var isRestore = hunk.status === 'reverted';
+            hunk.status = isRestore ? 'modified' : 'reverted';
+            hunk.selected = isRestore;
+            recomputeFileStatusFromHunks(entry);
+            renderFileTree();
+            renderDiffPane();
+            if (global.OrdShellBus && global.OrdShellBus.store) {
+              global.OrdShellBus.store.dispatchWorkingCopyHunk({ action: isRestore ? 'restore' : 'revert', filePath: ws.selectedFile, hunkHeader: hunk.header, hunkId: hunk.id, revId: rev.id, sourceView: 'working-copy' });
             }
+            var verb = isRestore ? 'Restored hunk ' : 'Reverted hunk ';
+            setCommandOutput(verb + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, verb + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
           });
           actions.appendChild(revertBtn);
           header.appendChild(headerLeft);

@@ -2,7 +2,7 @@
 //! with lock-free `$EDITOR` / subprocess execution and signed operation-log
 //! recording so `ord undo` and `ord verify` work cleanly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -143,23 +143,37 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         let key_store = crate::keys::device_key_store()?;
         let signer =
             LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
-        let (report, _bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+        let (report, _bridge) =
+            super::prepare_allowing_rebase(&repo, &mut idx, &signer, &signer, &[])?;
         print_snapshot_warnings(ctx, &report);
+        let snapshot_op = report.op.clone();
 
-        // If the user modified files while paused (e.g. during `edit` or after
-        // a failed `exec` / conflict), fold the working-copy tree into
-        // `state.current_head`.
+        // Refuse to continue if unresolved conflicts remain in the working copy.
         let view = load_current_view(repo.store(), &idx)?;
         let active_wc = repo.workspace_working_copy(&view)?;
         let wc_change = load_change(repo.store(), active_wc)?;
+        let mut cache = TreeCache::new(repo.store());
+        if cache.has_conflict(&wc_change.tree)? {
+            return Err(after_snapshot(
+                snapshot_op.as_ref(),
+                CliError::Integrate(
+                    "cannot continue rebase while working copy has unresolved conflicts; resolve conflicts with 'ord resolve' and re-run 'ord rebase --continue', or run 'ord rebase --abort'"
+                        .to_owned(),
+                ),
+            ));
+        }
+
+        // If the user modified files or updated the commit description while
+        // paused (e.g. during `edit` or after a failed `exec` / conflict), fold
+        // both the working-copy tree and description into `state.current_head`.
         let head_change = load_change(repo.store(), &state.current_head)?;
-        if wc_change.tree != head_change.tree {
+        if wc_change.tree != head_change.tree || wc_change.description != head_change.description {
             let amended = Change {
                 id: head_change.id,
                 parents: head_change.parents.clone(),
                 predecessors: vec![state.current_head.clone()],
                 tree: wc_change.tree,
-                description: head_change.description,
+                description: wc_change.description,
                 time: SystemClock.now(),
             };
             let amended_id = repo.store().put(&amended.encode()?)?;
@@ -197,7 +211,8 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    let (report, mut bridge) =
+        super::prepare_allowing_rebase(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
     let current_view = load_current_view(repo.store(), &idx)?;
@@ -238,6 +253,28 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_cached_trees(cached_trees);
     }
     remove_state(&repo)?;
+    if ctx.is_json() {
+        let out = json::success_stream("rebase", 256, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", REBASE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("noop", false);
+                obj.field_bool("aborted", true);
+                obj.field_str("state", "aborted");
+                obj.field_str("op_id", &op.render());
+                obj.field_u64("rebased_count", 0);
+                obj.field_str("working_copy", &original_wc_rev.render());
+                obj.field_array("created_revisions", |_| {});
+                obj.field_array("conflicts", |_| {});
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
     write_stdout(ctx, "aborted interactive rebase\n")
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -471,7 +508,29 @@ fn execute_todo_state(
                     )));
                 }
                 if is_edit {
-                    pause_rebase(&state, disk_tree, force, ctx)?;
+                    let op = pause_rebase(&state, disk_tree, force, ctx)?;
+                    if ctx.is_json() {
+                        let out = json::success_stream("rebase", 384, |w| {
+                            w.object(|obj| {
+                                obj.field_str("schema", REBASE_JSON_SCHEMA);
+                                obj.field_bool("dry_run", false);
+                                obj.field_bool("noop", false);
+                                obj.field_bool("paused", true);
+                                obj.field_str("state", "paused");
+                                obj.field_str("op_id", &op.render());
+                                obj.field_u64("rebased_count", state.created.len() as u64);
+                                obj.field_str("working_copy", &final_id.render());
+                                obj.field_u64("remaining_steps", state.remaining.len() as u64);
+                                obj.field_array("created_revisions", |arr| {
+                                    for rev in &state.created {
+                                        arr.str(&rev.render());
+                                    }
+                                });
+                                obj.field_array("conflicts", |_| {});
+                            });
+                        });
+                        return write_stdout(ctx, &out);
+                    }
                     return write_stdout(
                         ctx,
                         &format!(
@@ -642,7 +701,7 @@ fn pause_rebase(
     disk_tree: Option<ObjectId>,
     force: bool,
     ctx: &RunContext,
-) -> Result<(), CliError> {
+) -> Result<ObjectId, CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -687,12 +746,12 @@ fn pause_rebase(
     )?;
     let op = tx_result.op;
     save_state(&repo, state)?;
-    super::finish_with_context(&repo, &mut idx, &signer, None).map_err(|source| {
-        CliError::RecordedThenFailed {
+    super::finish_with_context(&repo, &mut idx, &signer, None)
+        .map(|()| op.clone())
+        .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        }
-    })
+        })
 }
 
 fn finish_interactive_rebase(
@@ -775,6 +834,16 @@ fn finish_interactive_rebase(
 
     let rebased_count = state.created.len();
     if ctx.is_json() {
+        let next_wc = repo
+            .workspace_working_copy(&next_view)
+            .unwrap_or(&final_wc_rev);
+        let conflicted_revs =
+            collect_live_conflicts(repo.store(), &state, &final_wc_rev).map_err(|source| {
+                CliError::RecordedThenFailed {
+                    op: id_prefix(&op),
+                    source: Box::new(source),
+                }
+            })?;
         let out = json::success_stream("rebase", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", REBASE_JSON_SCHEMA);
@@ -782,19 +851,25 @@ fn finish_interactive_rebase(
                 obj.field_bool("noop", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_u64("rebased_count", rebased_count as u64);
-                obj.field_str(
-                    "working_copy",
-                    &repo
-                        .workspace_working_copy(&next_view)
-                        .unwrap_or(&final_wc_rev)
-                        .render(),
-                );
+                obj.field_str("working_copy", &next_wc.render());
                 obj.field_array("created_revisions", |arr| {
                     for rev in &state.created {
                         arr.str(&rev.render());
                     }
                 });
-                obj.field_array("conflicts", |_| {});
+                obj.field_array("conflicts", |arr| {
+                    for (rev, paths) in &conflicted_revs {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_bool("is_working_copy", rev == next_wc);
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, None)
@@ -820,6 +895,37 @@ fn finish_interactive_rebase(
             op: id_prefix(&op),
             source: Box::new(source),
         })
+}
+
+type RevisionConflicts = (ObjectId, Vec<Vec<u8>>);
+
+/// Checks each live revision created during the interactive rebase (excluding
+/// intermediate revisions superseded by `--continue`, `squash`, or `fixup`) for
+/// unresolved conflicts in its tree.
+fn collect_live_conflicts(
+    store: &dyn ObjectStore,
+    state: &RebaseState,
+    final_wc_rev: &ObjectId,
+) -> Result<Vec<RevisionConflicts>, CliError> {
+    let live_targets: HashSet<&ObjectId> = state
+        .rewritten
+        .values()
+        .chain(std::iter::once(&state.current_head))
+        .chain(std::iter::once(final_wc_rev))
+        .collect();
+    let mut seen: HashSet<&ObjectId> = HashSet::new();
+    let mut conflicted_revs = Vec::new();
+    for rev in &state.created {
+        if !live_targets.contains(rev) || !seen.insert(rev) {
+            continue;
+        }
+        let change = load_change(store, rev)?;
+        let paths = tree_merge::conflict_paths(store, &change.tree)?;
+        if !paths.is_empty() {
+            conflicted_revs.push((rev.clone(), paths));
+        }
+    }
+    Ok(conflicted_revs)
 }
 
 #[cfg(test)]

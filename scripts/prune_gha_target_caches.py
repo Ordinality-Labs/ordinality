@@ -75,6 +75,10 @@ ORD_TUI_TARGET_KEY_RE = re.compile(
     r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
+ORD_REPLAY_KEY_RE = re.compile(
+    r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
+)
 AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
     re.IGNORECASE,
@@ -92,6 +96,7 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 # of whether the pull request is open or closed.
 PR_IMMEDIATE_PURGE_PREFIXES = (
     "sccache/",
+    "ord-replay-",
     "ord-verify-proof-build-",
     "ord-verify-proof-deps-",
     "pqvcs-sign-build-",
@@ -111,6 +116,7 @@ FAMILY_ORDER = (
     "cargo-deny-advisory-db",
     "sentry-sidecar",
     "ord-tui-target",
+    "ord-replay",
     "aws-lc-prefix",
     "sccache-gha",
     "buildkit-index",
@@ -187,6 +193,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("ord-tui-target-"):
         match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
         return ("ord-tui-target", match.group(1)) if match else None
+    if cache_key.startswith("ord-replay-"):
+        match = ORD_REPLAY_KEY_RE.match(cache_key)
+        return ("ord-replay", match.group(1)) if match else None
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
@@ -407,6 +416,8 @@ def plan_cache_pruning(
             reason: str | None = None
             if isinstance(key, str) and key.startswith("sccache/"):
                 reason = f"PR sccache entry on PR #{pr_number}"
+            elif isinstance(key, str) and key.startswith("ord-replay-"):
+                reason = f"PR ord-replay entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith(
                 (
                     "ord-verify-proof-build-",

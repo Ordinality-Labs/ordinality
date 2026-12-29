@@ -180,7 +180,7 @@ pub(crate) fn diagnose_repo_with_len(
     let keys = v.load_signers(&ops, corrupted)?;
     let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
-    v.check_bridge(&ops, &walk)?;
+    v.check_bridge(&ops, &walk, true)?;
 
     if let Some((position, reason)) = v.first {
         let last_op = ops.last().and_then(|last| {
@@ -276,7 +276,7 @@ pub fn verify_repo_with_progress(
     v.check_agent_scopes(&ops, &agent_delegations)?;
     let seen = to_u64(walk.seen.len());
     progress("verifying git bridge...", Some(seen));
-    v.check_bridge(&ops, &walk)?;
+    v.check_bridge(&ops, &walk, false)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
         return Err(CliError::Verify {
@@ -924,13 +924,13 @@ impl<'a> Verify<'a> {
         }
     }
 
-    /// The M3 bridge checks (Requirement 15). The mapping is replayed in
-    /// Operation_Log order, with each sync record's commits parents first, so
-    /// a commit is checked against exactly the mappings held when it was added.
-    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
+    /// The M3 bridge checks (Requirement 15), replaying the mapping in
+    /// Operation_Log order with each sync record's commits checked parents first.
+    fn check_bridge(&mut self, ops: &[Op], walk: &Walk, repair_mode: bool) -> Result<(), CliError> {
         let mut expected_format = match colocate::read_config(self.repo) {
             Ok(Some(bridge)) => Some(bridge.object_format),
             Ok(None) => None,
+            Err(CliError::GitData(_)) if repair_mode => None,
             Err(CliError::GitData(msg)) => {
                 self.fail(0, format!("bridge config is invalid: {msg}"));
                 return Ok(());
@@ -1097,27 +1097,25 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     let rec = &op.rec;
     let t = rec.operation_type;
     // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
-    let (inputs, (min_created, max_created), agent): (usize, (usize, Option<usize>), Option<bool>) =
-        match t {
-            op_type::INIT => (0, (1, Some(1)), Some(false)),
-            op_type::SNAPSHOT
-            | op_type::RESTORE
-            | op_type::RESCUE
-            | op_type::GIT_IMPORT
-            | op_type::GIT_EXPORT
-            | op_type::SWITCH => (1, (1, Some(1)), None),
-            op_type::SAVE | op_type::STASH_PUSH => (1, (2, Some(2)), None),
-            op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
-            op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
-            op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
-                (2, (1, Some(1)), None)
-            }
-            op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
-            op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
-            op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
-            op_type::WORKSPACE => (1, (0, Some(1)), None),
-            _ => return Err(format!("unknown operation type {t}")),
-        };
+    let (inputs, (min_created, max_created), agent) = match t {
+        op_type::INIT => (0, (1, Some(1)), Some(false)),
+        op_type::SNAPSHOT
+        | op_type::RESTORE
+        | op_type::RESCUE
+        | op_type::GIT_IMPORT
+        | op_type::GIT_EXPORT
+        | op_type::SWITCH => (1, (1, Some(1)), None),
+        op_type::SAVE => (1, (2, None), None),
+        op_type::STASH_PUSH => (1, (2, Some(2)), None),
+        op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
+        op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
+        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => (2, (1, Some(1)), None),
+        op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
+        op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
+        op_type::WORKSPACE => (1, (0, Some(1)), None),
+        _ => return Err(format!("unknown operation type {t}")),
+    };
     if (position == 0) != (t == op_type::INIT) {
         return Err("init must be the first operation, and only the first".into());
     }
