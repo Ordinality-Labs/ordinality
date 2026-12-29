@@ -151,26 +151,17 @@ fn status_read_only_with_repo(
         .as_ref()
         .map(bisect::BisectStatus::from_state);
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let mut scan = match &bisect {
-        Some(active) => scan::scan_revision_with_store_against_tree(
-            repo,
-            &idx,
-            &active.checked_out_tree,
-            &overlay,
-        )?,
-        None => scan::scan_revision_with_store_for_status(repo, &idx, &overlay)?,
-    };
+    let (view_override, report, mut bridge) =
+        snapshot::scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
-    let snapshot_tree = scan.take_snapshot_tree();
-    let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
+    emit_scan_warnings(&report, is_json, ctx, &mut warnings);
     let status_report = collect_status_with_store_and_view(
         repo,
         &overlay,
         &idx,
-        scan.changed.map(|(view, _)| view),
+        view_override,
         bisect,
-        &scan.report,
+        &report,
         &mut bridge,
         warnings,
     )?;
