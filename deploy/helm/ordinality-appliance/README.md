@@ -17,12 +17,16 @@ appliance on Kubernetes:
 
 ## Install
 
-Unconfigured installs fail closed during bootstrap with `ERR_LICENSE_MISSING`.
-Choose one of the following license modes (setting both
-`license.existingSecret` and `license.localEvaluationPilot=true` is rejected at
-render time):
+Unconfigured installs fail fast at render time (and fail closed during bootstrap
+with `ERR_LICENSE_MISSING`). Choose one of the following license modes (setting
+`license.localEvaluationPilot=true` together with `license.existingSecret` or
+`license.inlineText` is rejected at render time):
 
-### Production (vendor-signed offline license)
+### Production (vendor-signed offline license in a Kubernetes Secret)
+
+Create a Kubernetes Secret containing your vendor-signed `license.txt` (or pass
+`--set-file license.inlineText=./license.txt`) and install the chart in
+`self-hosted-single-tenant` mode:
 
 ```sh
 kubectl create namespace ordinality-system --dry-run=client -o yaml | kubectl apply -f -
@@ -41,6 +45,11 @@ helm upgrade --install ordinality deploy/helm/ordinality-appliance \
 ```
 
 ### Non-production local evaluation pilot
+
+For local evaluation clusters without a vendor-signed license, opt in explicitly
+with `--set license.localEvaluationPilot=true` (defaults to `false` so
+production installs never enable unpinned `self-hosted-local-evaluation` mode
+by accident):
 
 ```sh
 helm upgrade --install ordinality deploy/helm/ordinality-appliance \

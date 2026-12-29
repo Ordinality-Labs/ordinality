@@ -1135,21 +1135,21 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
-            var statusLabel = '';
+            var statusLabel =
+              window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
-              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
-              statusLabel = 'Added line ';
               num = line.newNum;
             }
-            var srLabelHtml = statusLabel
-              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+            var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
               '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
@@ -3232,14 +3232,14 @@
         inspectorBody.innerHTML =
           '<button type="button" class="affected-file-row affected-file-btn mb-2" data-rehearsal-open-file="' +
           escapeHtml(c0.path) +
-          '" aria-label="Open ' +
+          '" aria-label="' +
           escapeHtml(c0.path) +
           ' line ' +
           escapeHtml(c0.line) +
-          ' in Conflict Resolver">' +
+          ', open in Conflict Resolver">' +
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
-          '</span>' +
+          '</span> ' +
           '<span class="mono text-muted" style="font-size: 11px;">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
@@ -3269,12 +3269,12 @@
               return (
                 '<button type="button" class="affected-file-row affected-file-btn" data-rehearsal-open-file="' +
                 escapeHtml(p) +
-                '" aria-label="Inspect ' +
+                '" aria-label="' +
                 escapeHtml(p) +
-                ' in Conflict Resolver">' +
+                ' clean, inspect in Conflict Resolver">' +
                 '<span class="mono" style="font-size: 12px;">' +
                 escapeHtml(p) +
-                '</span><span class="badge badge-ok">clean \u2192</span></button>'
+                '</span> <span class="badge badge-ok">clean \u2192</span></button>'
               );
             })
             .join('');
@@ -4711,7 +4711,7 @@
         ? window.OrdAriaState.bindMobileNavDrawer({
             trigger: '#toggle-mobile-nav-btn',
             panel: '#mobile-nav-drawer',
-            initialFocusEl: '#repo-selector',
+            initialFocusEl: '#repo-selector', toolsContainer: '.mobile-nav-drawer-tools', desktopAnchor: '.header-row-1-right',
             setOverlayOpen: setOverlayOpen
           })
         : null;
@@ -4850,7 +4850,7 @@
     renderCliDrawer();
   }
 
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
   wireEvents();
   renderAll();
   if (window.location.hash) {

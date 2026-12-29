@@ -24,6 +24,26 @@ use super::{
 use super::{probe_config_regular_metadata, WindowsOwnerChecker};
 use crate::error::CliError;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DiscoveredWorkspaceKind {
+    Primary,
+    Secondary { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedOwner {
+    #[cfg(unix)]
+    uid: u32,
+    #[cfg(windows)]
+    checker: WindowsOwnerChecker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedDiscovery {
+    workspace_kind: DiscoveredWorkspaceKind,
+    owner: VerifiedOwner,
+}
+
 /// Metadata for a discovered `.ord` repository, preserving both the local
 /// workspace root (for secondary workspaces) and the shared primary `.ord`
 /// directory (for preferences and shared store access).
@@ -35,6 +55,22 @@ pub struct DiscoveredRepo {
     pub workspace_dir: PathBuf,
     /// Shared primary `.ord` directory (equals `workspace_dir` for primary workspaces).
     pub repo_dir: PathBuf,
+    /// Verified discovery metadata captured by [`Repo::discover_repo`], when available.
+    verified: Option<VerifiedDiscovery>,
+}
+
+impl DiscoveredRepo {
+    /// Constructs a [`DiscoveredRepo`] from already-known paths without cached
+    /// discovery verification metadata. Opening this handle falls back to full
+    /// root validation.
+    pub fn new(root: PathBuf, workspace_dir: PathBuf, repo_dir: PathBuf) -> Self {
+        Self {
+            root,
+            workspace_dir,
+            repo_dir,
+            verified: None,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -57,16 +93,36 @@ impl Repo {
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+        #[cfg(unix)]
+        let verified_owner = Some(VerifiedOwner { uid });
         #[cfg(windows)]
-        let check_owner = lazy_windows_owner_checker();
+        let checker = WindowsOwnerChecker::current_process();
+        #[cfg(windows)]
+        let check_owner = {
+            let checker = checker.clone();
+            move |path: &Path, file: &File| checker.check_handle(path, file)
+        };
+        #[cfg(windows)]
+        let verified_owner = Some(VerifiedOwner { checker });
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::discover_repo_checked(cwd, check_owner)
+        #[cfg(not(any(unix, windows)))]
+        let verified_owner = Some(VerifiedOwner {});
+        Self::discover_repo_checked_with_owner(cwd, check_owner, verified_owner)
     }
 
+    #[cfg(test)]
     pub(super) fn discover_repo_checked(
         cwd: &Path,
+        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Option<DiscoveredRepo>, CliError> {
+        Self::discover_repo_checked_with_owner(cwd, check_owner, None)
+    }
+
+    fn discover_repo_checked_with_owner(
+        cwd: &Path,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+        verified_owner: Option<VerifiedOwner>,
     ) -> Result<Option<DiscoveredRepo>, CliError> {
         let cwd = normalize_cwd(cwd)?;
         for root in cwd.ancestors() {
@@ -79,11 +135,15 @@ impl Repo {
                 &dir_subject,
                 &mut check_owner,
             ) {
-                let primary_dir = res?;
+                let pointer = res?;
                 return Ok(Some(DiscoveredRepo {
                     root: root.to_path_buf(),
                     workspace_dir: dir,
-                    repo_dir: primary_dir,
+                    repo_dir: pointer.primary,
+                    verified: verified_owner.map(|owner| VerifiedDiscovery {
+                        workspace_kind: DiscoveredWorkspaceKind::Secondary { name: pointer.name },
+                        owner,
+                    }),
                 }));
             }
             let config_path = dir.join("config");
@@ -103,6 +163,10 @@ impl Repo {
                     root: root.to_path_buf(),
                     workspace_dir: dir.clone(),
                     repo_dir: dir,
+                    verified: verified_owner.map(|owner| VerifiedDiscovery {
+                        workspace_kind: DiscoveredWorkspaceKind::Primary,
+                        owner,
+                    }),
                 }));
             }
             #[cfg(not(windows))]
@@ -128,6 +192,10 @@ impl Repo {
                     root: root.to_path_buf(),
                     workspace_dir: dir.clone(),
                     repo_dir: dir,
+                    verified: verified_owner.map(|owner| VerifiedDiscovery {
+                        workspace_kind: DiscoveredWorkspaceKind::Primary,
+                        owner,
+                    }),
                 }));
             }
         }
@@ -157,7 +225,7 @@ impl Repo {
 
     /// Opens an already-discovered repository directly at `discovered.root`
     /// without re-walking ancestor directories, selecting the [`LockMode`] via
-    /// `select_mode` once the shared `.ord` directory is located (before
+    /// `select_mode` once the workspace `.ord` directory is located (before
     /// opening or acquiring `.ord/lock`), while deferring `.ord/oplog`
     /// ownership verification until [`Repo::verify_oplog_owner`] is called.
     pub fn open_discovered_without_oplog_check_with_mode_selector(
@@ -166,6 +234,102 @@ impl Repo {
         lock_timeout: Option<Duration>,
         command: Option<&str>,
     ) -> Result<Self, CliError> {
+        let mut select_mode = Some(select_mode);
+        let mut select_mode_once = |workspace_dir: &Path| {
+            select_mode
+                .take()
+                .map_or(LockMode::Read, |select| select(workspace_dir))
+        };
+
+        if let Some(verified) = &discovered.verified {
+            #[cfg(unix)]
+            let uid = verified.owner.uid;
+            #[cfg(unix)]
+            let mut check_owner =
+                |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+            #[cfg(windows)]
+            let checker = &verified.owner.checker;
+            #[cfg(windows)]
+            let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+            #[cfg(not(any(unix, windows)))]
+            let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+
+            let config_path = discovered.repo_dir.join("config");
+            let (config_file, config_meta) =
+                match open_file_nofollow(&config_path, FileAccess::Read) {
+                    Ok(opened) => opened,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        return match Self::try_open_at_root(
+                            &discovered.root,
+                            &mut select_mode_once,
+                            lock_timeout,
+                            command,
+                            OplogCheck::Defer,
+                            &mut check_owner,
+                        )? {
+                            Some(repo) => Ok(repo),
+                            None => Err(CliError::NoRepository),
+                        };
+                    }
+                    Err(e) => return Err(CliError::io(config_path.as_path(), e)),
+                };
+            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+
+            let mode = select_mode_once(&discovered.workspace_dir);
+            let lock_access = match mode {
+                LockMode::Write => FileAccess::ReadWrite,
+                LockMode::Read => FileAccess::Read,
+            };
+            let lock_path = discovered.workspace_dir.join("lock");
+            let lock_file = match lock::open_or_create_lock_file(
+                &discovered.workspace_dir,
+                &lock_path,
+                lock_access,
+                &mut check_owner,
+            ) {
+                Ok(file) => file,
+                Err(CliError::Io { ref source, .. })
+                    if source.kind() == io::ErrorKind::NotFound =>
+                {
+                    let mut fixed_mode = |_: &Path| mode;
+                    return match Self::try_open_at_root(
+                        &discovered.root,
+                        &mut fixed_mode,
+                        lock_timeout,
+                        command,
+                        OplogCheck::Defer,
+                        &mut check_owner,
+                    )? {
+                        Some(repo) => Ok(repo),
+                        None => Err(CliError::NoRepository),
+                    };
+                }
+                Err(e) => return Err(e),
+            };
+
+            let workspace_name = match &verified.workspace_kind {
+                DiscoveredWorkspaceKind::Primary => DEFAULT_WORKSPACE_NAME.to_owned(),
+                DiscoveredWorkspaceKind::Secondary { name } => name.clone(),
+            };
+
+            return Self::finish_open(
+                &discovered.root,
+                &discovered.repo_dir,
+                &discovered.workspace_dir,
+                workspace_name,
+                OpenedRepoFiles {
+                    config_path,
+                    config_file,
+                    lock_path,
+                    lock_file,
+                },
+                mode,
+                lock_timeout,
+                command,
+                false,
+            );
+        }
+
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
@@ -178,12 +342,6 @@ impl Repo {
         #[cfg(not(any(unix, windows)))]
         let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
 
-        let mut select_mode = Some(select_mode);
-        let mut select_mode_once = |shared_dir: &Path| {
-            select_mode
-                .take()
-                .map_or(LockMode::Read, |select| select(shared_dir))
-        };
         match Self::try_open_at_root(
             &discovered.root,
             &mut select_mode_once,
@@ -279,3 +437,6 @@ impl Repo {
         .map(Some)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -151,9 +151,12 @@ exit 0
             ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc", "sccache cc"),
             ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None, None),
             ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None, "sccache clang"),
+            ("empty_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"CC": ""}, None, "sccache cc"),
             ("prewrapped_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "sccache gcc"}, None, "sccache gcc"),
             ("explicit_aws_lc_cc", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": "clang"}, "sccache cc", None),
             ("empty_aws_lc_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": ""}, "sccache cc", None),
+            ("gha_backend_skips_cc_and_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok"}, None, None),
+            ("gha_backend_custom_cc_skips_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok", "CC": "clang"}, None, None),
         )
         for label, payload, cc_present, extra_env, expected_cc, expected_aws_lc_cc in cases:
             with self.subTest(case=label):

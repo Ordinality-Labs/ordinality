@@ -12,8 +12,21 @@ struct PatternAtom {
 }
 
 #[derive(Debug, Clone)]
+enum PatternProgram {
+    /// Optional ASCII literal prefix followed by a single repeated character class.
+    PrefixAndClass {
+        prefix: Vec<u8>,
+        charset: [bool; 128],
+        min: usize,
+        max: Option<usize>,
+    },
+    /// General NFA matcher for multi-class or quantified-prefix patterns.
+    Nfa(Vec<PatternAtom>),
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct AnchoredAsciiPattern {
-    atoms: Vec<PatternAtom>,
+    program: PatternProgram,
 }
 
 impl AnchoredAsciiPattern {
@@ -59,48 +72,121 @@ impl AnchoredAsciiPattern {
             idx = next;
             atoms.push(PatternAtom { charset, min, max });
         }
-        Ok(Self { atoms })
+        Ok(Self {
+            program: classify_atoms(atoms),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_fast_path(&self) -> bool {
+        matches!(self.program, PatternProgram::PrefixAndClass { .. })
     }
 
     pub(super) fn is_match(&self, input: &str) -> bool {
-        if !input.is_ascii() {
-            return false;
-        }
         let bytes = input.as_bytes();
-        let n = bytes.len();
-        let mut reachable = vec![false; n + 1];
-        reachable[0] = true;
+        match &self.program {
+            PatternProgram::PrefixAndClass {
+                prefix,
+                charset,
+                min,
+                max,
+            } => {
+                let Some(rest) = bytes.strip_prefix(prefix.as_slice()) else {
+                    return false;
+                };
+                let len = rest.len();
+                if len < *min || max.is_some_and(|m| len > m) {
+                    return false;
+                }
+                rest.iter().all(|&b| b < 128 && charset[usize::from(b)])
+            }
+            PatternProgram::Nfa(atoms) => {
+                if !input.is_ascii() {
+                    return false;
+                }
+                let n = bytes.len();
+                let mut reachable = vec![false; n + 1];
+                reachable[0] = true;
 
-        for atom in &self.atoms {
-            let mut next = vec![false; n + 1];
-            let mut any = false;
-            for (start, &is_set) in reachable.iter().enumerate() {
-                if !is_set {
-                    continue;
-                }
-                if atom.min == 0 {
-                    next[start] = true;
-                    any = true;
-                }
-                let mut count = 0usize;
-                while atom.max.is_none_or(|max| count < max) {
-                    let pos = start + count;
-                    if pos >= n || !atom.charset[usize::from(bytes[pos])] {
-                        break;
+                for atom in atoms {
+                    let mut next = vec![false; n + 1];
+                    let mut any = false;
+                    for (start, &is_set) in reachable.iter().enumerate() {
+                        if !is_set {
+                            continue;
+                        }
+                        if atom.min == 0 {
+                            next[start] = true;
+                            any = true;
+                        }
+                        let mut count = 0usize;
+                        while atom.max.is_none_or(|max| count < max) {
+                            let pos = start + count;
+                            if pos >= n || !atom.charset[usize::from(bytes[pos])] {
+                                break;
+                            }
+                            count += 1;
+                            if count >= atom.min {
+                                next[start + count] = true;
+                                any = true;
+                            }
+                        }
                     }
-                    count += 1;
-                    if count >= atom.min {
-                        next[start + count] = true;
-                        any = true;
+                    if !any {
+                        return false;
                     }
+                    reachable = next;
                 }
+                reachable[n]
             }
-            if !any {
-                return false;
-            }
-            reachable = next;
         }
-        reachable[n]
+    }
+}
+
+fn single_literal_byte(atom: &PatternAtom) -> Option<u8> {
+    if atom.min != 1 || atom.max != Some(1) {
+        return None;
+    }
+    let mut found = None;
+    for (b, &allowed) in atom.charset.iter().enumerate() {
+        if allowed {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(b as u8);
+        }
+    }
+    found
+}
+
+fn classify_atoms(atoms: Vec<PatternAtom>) -> PatternProgram {
+    let mut prefix = Vec::new();
+    let mut idx = 0usize;
+    while idx < atoms.len() {
+        if let Some(b) = single_literal_byte(&atoms[idx]) {
+            prefix.push(b);
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if idx == atoms.len() {
+        PatternProgram::PrefixAndClass {
+            prefix,
+            charset: [false; 128],
+            min: 0,
+            max: Some(0),
+        }
+    } else if idx + 1 == atoms.len() {
+        let tail = &atoms[idx];
+        PatternProgram::PrefixAndClass {
+            prefix,
+            charset: tail.charset,
+            min: tail.min,
+            max: tail.max,
+        }
+    } else {
+        PatternProgram::Nfa(atoms)
     }
 }
 

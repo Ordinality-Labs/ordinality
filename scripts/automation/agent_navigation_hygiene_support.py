@@ -17,6 +17,7 @@ HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "editors",
     "infra",
     "sidecars",
+    "scripts",
 )
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
 LOCKFILE_NAMES = frozenset(
