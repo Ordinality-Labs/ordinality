@@ -414,9 +414,9 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
 
     // Same-inode hard link whose sibling name differs only by ASCII case must
     // still verify exact casing without false rejection on case-sensitive Unix
-    // filesystems. On case-insensitive filesystems (such as macOS APFS),
-    // `hard_link` returns `AlreadyExists` because distinct directory entries
-    // differing only by ASCII case cannot coexist; skip only this sub-check.
+    // filesystems. On case-insensitive Unix filesystems (such as default macOS
+    // APFS), creating the case-flipped sibling returns AlreadyExists; skip only
+    // this sub-check there so the remaining assertions still run.
     #[cfg(unix)]
     match fs::hard_link(
         scratch.work.join("Sub/Item.txt"),
@@ -445,7 +445,7 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
             fs::remove_file(scratch.work.join("Sub/iTEM.TXT")).unwrap();
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => panic!("unexpected error creating case-flipped hard link: {err}"),
+        Err(err) => panic!("unexpected hard_link error: {err}"),
     }
 
     let non_zero_stat = StatFields {
