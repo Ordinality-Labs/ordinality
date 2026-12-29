@@ -7,11 +7,16 @@
 //! clean exit when it is a broken pipe; [`errln!`] ignores write errors,
 //! because there is nowhere left to report them.
 
+#[cfg(test)]
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::ToolError;
+#[cfg(test)]
+use crate::style::resolve_stdio_colors_with_env_and_tty;
+use crate::style::{resolve_stdio_colors, ColorChoice, SignStyle};
 
 /// The path named in errors from writing to standard output.
 pub const STDOUT_PATH: &str = "<standard output>";
@@ -34,7 +39,7 @@ macro_rules! errln {
 
 /// How a command formats its standard output and non-fatal notices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OutputMode {
+pub enum OutputFormat {
     /// Human-readable aligned text (the default).
     #[default]
     Human,
@@ -44,10 +49,114 @@ pub enum OutputMode {
     Quiet,
 }
 
+/// Resolved output format and independent stdout/stderr ANSI color state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutputMode {
+    format: OutputFormat,
+    stdout_color: bool,
+    stderr_color: bool,
+}
+
 impl OutputMode {
+    /// Plain human-readable output with color disabled on both streams.
+    pub const HUMAN: Self = Self {
+        format: OutputFormat::Human,
+        stdout_color: false,
+        stderr_color: false,
+    };
+
+    /// Structured JSON output with color disabled on both streams.
+    pub const JSON: Self = Self {
+        format: OutputFormat::Json,
+        stdout_color: false,
+        stderr_color: false,
+    };
+
+    /// Quiet output with color disabled on both streams.
+    pub const QUIET: Self = Self {
+        format: OutputFormat::Quiet,
+        stdout_color: false,
+        stderr_color: false,
+    };
+
+    /// Creates a human-readable [`OutputMode`] with explicit stream color flags.
+    pub const fn human(stdout_color: bool, stderr_color: bool) -> Self {
+        Self {
+            format: OutputFormat::Human,
+            stdout_color,
+            stderr_color,
+        }
+    }
+
+    /// Creates a quiet [`OutputMode`] with an explicit stderr color flag.
+    pub const fn quiet(stderr_color: bool) -> Self {
+        Self {
+            format: OutputFormat::Quiet,
+            stdout_color: false,
+            stderr_color,
+        }
+    }
+
+    /// Resolves the output format and independent stdout/stderr color flags
+    /// once per invocation against the process environment and terminal state.
+    pub(crate) fn resolve(json: bool, quiet: bool, color: ColorChoice) -> Self {
+        if json {
+            return Self::JSON;
+        }
+        let (stdout_color, stderr_color) = resolve_stdio_colors(color, false);
+        if quiet {
+            Self::quiet(stderr_color)
+        } else {
+            Self::human(stdout_color, stderr_color)
+        }
+    }
+
+    /// Resolves the output format and independent stdout/stderr color flags
+    /// using caller-supplied environment and terminal probes.
+    #[cfg(test)]
+    pub(crate) fn resolve_with_env_and_tty(
+        json: bool,
+        quiet: bool,
+        color: ColorChoice,
+        env: impl Fn(&str) -> Option<OsString>,
+        stdout_is_tty: impl FnOnce() -> bool,
+        stderr_is_tty: impl FnOnce() -> bool,
+    ) -> Self {
+        if json {
+            return Self::JSON;
+        }
+        let (stdout_color, stderr_color) =
+            resolve_stdio_colors_with_env_and_tty(color, false, env, stdout_is_tty, stderr_is_tty);
+        if quiet {
+            Self::quiet(stderr_color)
+        } else {
+            Self::human(stdout_color, stderr_color)
+        }
+    }
+
+    /// Returns the active output format (`Human`, `Json`, or `Quiet`).
+    pub const fn format(self) -> OutputFormat {
+        self.format
+    }
+
     /// Whether the command is emitting structured JSON envelopes.
-    pub fn is_json(self) -> bool {
-        matches!(self, Self::Json)
+    pub const fn is_json(self) -> bool {
+        matches!(self.format, OutputFormat::Json)
+    }
+
+    /// Whether the command is emitting human-readable text.
+    pub const fn is_human(self) -> bool {
+        matches!(self.format, OutputFormat::Human)
+    }
+
+    /// Returns a [`SignStyle`] configured for standard output.
+    pub(crate) const fn stdout_style(self) -> SignStyle {
+        SignStyle::new(self.stdout_color)
+    }
+
+    /// Returns a [`SignStyle`] configured for standard error.
+    pub(crate) const fn stderr_style(self) -> SignStyle {
+        SignStyle::new(self.stderr_color)
     }
 }
 
