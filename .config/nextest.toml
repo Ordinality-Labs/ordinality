@@ -58,7 +58,7 @@ priority = 90
 # which legitimately take several minutes on Windows. Warn every 60s and allow
 # up to 20m before terminating so valid Windows checks are never cut short.
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/prop_/)'
+filter = '(package(=pqvcs-cli) & test(/prop_/)) | (package(=pqvcs-kernel-store) & test(/^prop_store::/))'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
 # Explicit thread accounting across all 27 pqvcs-cli `prop_*` and `backend_prop_*`
@@ -126,7 +126,7 @@ filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
 priority = 80
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/prop_/)'
+filter = '(package(=pqvcs-cli) & test(/prop_/)) | (package(=pqvcs-kernel-store) & test(/^prop_store::/))'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
 [[profile.ci.overrides]]
@@ -203,7 +203,7 @@ filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|res
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag|cli_workspace|unit_proof)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag|cli_workspace|m8_protected|unit_proof)::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
@@ -215,12 +215,34 @@ filter = 'package(=pqvcs-hosted-service) & test(/^m7_protected_journey::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-kernel) & test(/^(prop_store|prop_history_targets)::/)'
+filter = 'package(=pqvcs-kernel) & test(/^prop_history_targets::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-kernel-store) & test(/^prop_store::/)'
 priority = 80
+
+# Prioritize slow non-CLI property suites and slow tail non-property tests so
+# they start early and avoid single-slot tail stalls on Windows shards.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-sign) & test(/^backend_prop_keystore::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-keystore) & test(/^backend_prop_keystore::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_no_panic|backend_prop_onramp_verify|backend_prop_signing|prop_chunking)::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^log_file_backend_tests::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-proof) & test(/^commands::(proof_protect|proof_verify)::/)'
+priority = 75
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli-inspect) & test(/^commands::verify::tests::/)'
