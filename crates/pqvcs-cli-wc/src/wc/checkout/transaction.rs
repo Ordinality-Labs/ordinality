@@ -664,7 +664,13 @@ pub fn execute_transaction_with_hooks(
 
     #[cfg(target_os = "linux")]
     {
-        if syncfs_enabled {
+        // Below `LINUX_SYNCFS_THRESHOLD` the batch flushes with targeted
+        // `sync_data`/`sync_dir` and `finish_with_same_mount_publish` does not
+        // run its publish closure, so Barrier 1 publishes the Git export and
+        // `.ord/checkout-pending` through the fully synced fallback path
+        // instead (`syncfs(2)` is still available to Barriers 2 and 3).
+        let below_threshold = has_barrier1_hook && batch.below_syncfs_threshold();
+        if syncfs_enabled && !below_threshold {
             let mut staged_marker = StagedMarker::stage(repo, &marker)?;
             if has_barrier1_hook {
                 let used_syncfs =
@@ -852,7 +858,8 @@ fn execute_without_checkout(
 
     #[cfg(target_os = "linux")]
     {
-        if syncfs_enabled {
+        let below_threshold = has_barrier1_hook && batch.below_syncfs_threshold();
+        if syncfs_enabled && !below_threshold {
             if has_barrier1_hook {
                 let used = batch.finish_with_same_mount_publish::<CliError, _>(true, || {
                     hooks.publish_barrier1_nosync(repo)
