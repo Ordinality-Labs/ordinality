@@ -117,7 +117,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+        for (name, rev) in self.git_remote_branches()? {
             remote_map.entry(rev).or_default().push(escape(&name));
         }
 

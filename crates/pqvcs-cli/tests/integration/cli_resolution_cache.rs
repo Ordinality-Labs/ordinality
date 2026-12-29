@@ -3,6 +3,7 @@
 //! `merge.reuse_resolutions`, `--no-reuse-resolutions`, graceful degradation,
 //! and rehearsal invariance.
 
+use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::{init_repo, text, write_work, OrdHarness};
 use std::fs;
 use std::path::Path;
@@ -159,6 +160,7 @@ fn resolve_mark_resolved_replays_custom_content_and_cache_list_clear_work() {
         list_json.contains("\"count\":1") && list_json.contains("\"path\":\"conflict.txt\""),
         "cache-list JSON should show 1 entry for conflict.txt:\n{list_json}"
     );
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &list_json);
 
     // Undo resolve + rebase, then rebase again -> replays custom content.
     ord_ok(&ord, &["undo"]);
@@ -180,8 +182,15 @@ fn resolve_mark_resolved_replays_custom_content_and_cache_list_clear_work() {
         clear_json.contains("\"removed\":1"),
         "cache-clear JSON should report removed:1:\n{clear_json}"
     );
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &clear_json);
     let empty_list = text(&ord_ok(&ord, &["resolve", "--cache-list"]));
     assert!(empty_list.contains("no cached resolutions"), "{empty_list}");
+    let empty_list_json = text(&ord_ok(&ord, &["--json", "resolve", "--cache-list"]));
+    assert!(
+        empty_list_json.contains("\"count\":0") && empty_list_json.contains("\"entries\":[]"),
+        "empty cache-list JSON should show 0 entries:\n{empty_list_json}"
+    );
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &empty_list_json);
 
     ord_ok(&ord, &["undo"]);
     ord_ok(&ord, &["rebase", "-d", "main"]);
