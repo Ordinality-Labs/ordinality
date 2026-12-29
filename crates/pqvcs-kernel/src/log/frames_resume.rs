@@ -564,7 +564,7 @@ pub(crate) fn open_verified_raw<T>(
     let (file, metadata) = regular_file::open_with_metadata(path, true)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
-    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     finish_open(file, path, rule, file_len, scanned)
 }
 
@@ -631,7 +631,7 @@ pub(crate) fn read_verified<T>(
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
-    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     if let Some(index) = scan.corruption {
         return Err(KernelError::Corrupt { index });
     }
@@ -677,6 +677,7 @@ pub(crate) fn open_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -726,6 +727,7 @@ pub(crate) fn refresh_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -772,6 +774,7 @@ pub(crate) fn read_from<T>(
         file_len,
         rule,
         start_offset,
+        0,
         prefix_frames,
         &mut decode,
     )?;
@@ -784,4 +787,64 @@ pub(crate) fn read_from<T>(
         bodies: scan.bodies,
         report: read_report(scan.end, file_len, None),
     }))
+}
+
+/// Like [`read_from`], but avoids requiring a preloaded `prefix_frames` vector.
+/// Returns only the trailing frames at or after `start_offset`, preserving
+/// exact corruption indices starting at `prefix_len`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_from_boundary<T>(
+    path: &Path,
+    rule: TailRule,
+    start_offset: u64,
+    prefix_len: usize,
+    verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+    verify_boundary: impl FnOnce(&File, u64) -> Result<bool, KernelError>,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<Option<ReadOnly<T>>, KernelError> {
+    let (file, metadata) = regular_file::open_with_metadata(path, false)?;
+    verify_file(&file, &metadata)?;
+    let file_len = metadata.len();
+    if file_len < start_offset || !verify_boundary(&file, file_len)? {
+        return Ok(None);
+    }
+    let base_index = u64::try_from(prefix_len).unwrap_or(u64::MAX);
+    let scan = scan_checked_from(
+        &file,
+        file_len,
+        rule,
+        start_offset,
+        base_index,
+        Vec::new(),
+        &mut decode,
+    )?;
+    if let Some(index) = scan.corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(Some(ReadOnly {
+        file,
+        frames: scan.frames,
+        bodies: scan.bodies,
+        report: read_report(scan.end, file_len, None),
+    }))
+}
+
+/// Scans an already-opened read-only `file` from byte 0 without reopening its
+/// path.
+pub(crate) fn read_from_open_file<T>(
+    file: File,
+    rule: TailRule,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Result<ReadOnly<T>, KernelError> {
+    let file_len = file.metadata()?.len();
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
+    if let Some(index) = scan.corruption {
+        return Err(KernelError::Corrupt { index });
+    }
+    Ok(ReadOnly {
+        file,
+        frames: scan.frames,
+        bodies: scan.bodies,
+        report: read_report(scan.end, file_len, None),
+    })
 }

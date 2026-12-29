@@ -978,18 +978,12 @@ fn save_with_terminal_and_input(
     Ok(())
 }
 
-mod commit;
-use commit::stage_save_objects_with_trees_in_batch;
-pub(crate) use commit::stage_saved_revision_in_batch;
-pub use commit::{
-    record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
-};
-
-mod branch;
-pub use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
-
+use pqvcs_cli_engine::commands::save_helpers::stage_save_objects_with_trees_in_batch;
+pub(crate) use pqvcs_cli_engine::commands::save_helpers::stage_saved_revision_in_batch;
 pub use pqvcs_cli_engine::commands::save_helpers::{
-    id_prefix, print_snapshot_warnings, write_stdout,
+    attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings,
+    record_save_commit, record_saved_revision, stage_save_objects_in_batch, write_stdout,
+    RecordedSave, SyncPointBranch,
 };
 
 #[cfg(test)]
