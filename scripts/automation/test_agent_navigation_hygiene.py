@@ -366,8 +366,12 @@ class AgentNavigationHygieneTest(
             "docs/m8/audit-wire-evidence/matrix.exit",
             ".github/badges/coverage.svg",
             "docs/m4/approved-wire-table.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m7/candidate-wire-table.md",
             "docs/m7/m8-wire-dossier.md",
+            "docs/m8/independent_reader.py",
+            "docs/m9/corpus_tool.py",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/wildcard-ratchet-baseline.json",
         )
@@ -379,10 +383,6 @@ class AgentNavigationHygieneTest(
                 )
 
         expected_searchable_paths = (
-            "docs/m9/corpus_tool.py",
-            "docs/m4/wire_table_data.py",
-            "docs/m4/gen_wire_table.py",
-            "docs/m8/independent_reader.py",
             "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
             "infra/pulumi/index.ts",
@@ -484,14 +484,17 @@ class AgentNavigationHygieneTest(
             self.assertNotIn(excluded, root_files)
             self.assertNotIn(excluded, scripts_files)
 
-        # Verify hand-authored generator scripts remain searchable.
-        for searchable in (
+        # Verify archived milestone scripts are excluded while active production sources remain searchable.
+        for excluded in (
             "docs/m4/wire_table_data.py",
             "docs/m4/gen_wire_table.py",
+            "docs/m8/independent_reader.py",
             "docs/m9/corpus_tool.py",
         ):
-            self.assertIn(searchable, root_files)
-            self.assertIn(searchable, docs_files)
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, docs_files)
+        self.assertIn("scripts/automation/run_tests.py", scripts_files)
+        self.assertIn("crates/pqvcs-kernel/src/lib.rs", kernel_files)
 
         # Verify zero vector files leak from crates/ or crates/pqvcs-kernel/.
         self.assertEqual(
