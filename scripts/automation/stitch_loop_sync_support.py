@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 
@@ -96,6 +97,203 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
     )
 
 
+class KeepAliveConnectionPool:
+    """Thread-safe, host-keyed keep-alive pool backed by stdlib http.client."""
+
+    def __init__(self, *, max_idle_per_host: int = 4) -> None:
+        self._max_idle_per_host = max(1, max_idle_per_host)
+        self._lock: Any = None
+        self._idle: dict[tuple[str, str, int, int], list[Any]] = {}
+        self._default_ssl_context: Any = None
+
+    def _get_lock(self) -> Any:
+        if self._lock is None:
+            import threading
+
+            self._lock = threading.Lock()
+        return self._lock
+
+    def _get_ssl_context(self, ssl_context: Any) -> Any:
+        if ssl_context is not None:
+            return ssl_context
+        if self._default_ssl_context is None:
+            import ssl
+
+            self._default_ssl_context = ssl.create_default_context()
+        return self._default_ssl_context
+
+    def acquire(
+        self,
+        scheme: str,
+        host: str,
+        port: int,
+        timeout: float,
+        *,
+        ssl_context: Any = None,
+    ) -> tuple[Any, bool]:
+        key = (scheme, host, port, id(ssl_context))
+        lock = self._get_lock()
+        with lock:
+            bucket = self._idle.get(key)
+            if bucket:
+                conn = bucket.pop()
+                conn.timeout = timeout
+                sock = getattr(conn, "sock", None)
+                if sock is not None:
+                    try:
+                        sock.settimeout(timeout)
+                    except OSError:
+                        pass
+                return conn, True
+
+        import http.client
+
+        if scheme == "https":
+            ctx = self._get_ssl_context(ssl_context)
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx), False
+        return http.client.HTTPConnection(host, port, timeout=timeout), False
+
+    def release(
+        self,
+        scheme: str,
+        host: str,
+        port: int,
+        conn: Any,
+        *,
+        ssl_context: Any = None,
+    ) -> None:
+        key = (scheme, host, port, id(ssl_context))
+        lock = self._get_lock()
+        evicted: Any = None
+        with lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < self._max_idle_per_host:
+                bucket.append(conn)
+            else:
+                evicted = conn
+        if evicted is not None:
+            self.discard(evicted)
+
+    def discard(self, conn: Any) -> None:
+        if conn is None:
+            return
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def close_all(self) -> None:
+        if self._lock is None and not self._idle:
+            return
+        lock = self._get_lock()
+        to_close: list[Any] = []
+        with lock:
+            for bucket in self._idle.values():
+                to_close.extend(bucket)
+            self._idle.clear()
+        for conn in to_close:
+            self.discard(conn)
+
+
+_DEFAULT_HTTP_POOL: KeepAliveConnectionPool | None = None
+
+
+def get_http_pool() -> KeepAliveConnectionPool:
+    global _DEFAULT_HTTP_POOL
+    if _DEFAULT_HTTP_POOL is None:
+        _DEFAULT_HTTP_POOL = KeepAliveConnectionPool()
+    return _DEFAULT_HTTP_POOL
+
+
+def close_http_pool() -> None:
+    if _DEFAULT_HTTP_POOL is not None:
+        _DEFAULT_HTTP_POOL.close_all()
+
+
+def _is_urllib_urlopen_patched() -> bool:
+    mod = sys.modules.get("urllib.request")
+    if mod is None:
+        return False
+    urlopen_fn = getattr(mod, "urlopen", None)
+    return not (
+        type(urlopen_fn).__name__ == "function"
+        and getattr(urlopen_fn, "__module__", None) == "urllib.request"
+        and getattr(urlopen_fn, "__name__", None) == "urlopen"
+    )
+
+
+def _has_http_proxy_env(scheme: str) -> bool:
+    keys = ("all_proxy", "ALL_PROXY")
+    if scheme == "https":
+        keys = ("https_proxy", "HTTPS_PROXY", *keys)
+    elif scheme == "http":
+        keys = ("http_proxy", "HTTP_PROXY", *keys)
+    return any(os.environ.get(key, "").strip() for key in keys)
+
+
+def _should_use_urllib_fallback(scheme: str, parsed_url: Any) -> bool:
+    if scheme not in ("http", "https"):
+        return True
+    if not parsed_url.hostname or parsed_url.username is not None or parsed_url.password is not None:
+        return True
+    if _is_urllib_urlopen_patched():
+        return True
+    if _has_http_proxy_env(scheme):
+        return True
+    return False
+
+
+def _send_pooled_http_request(
+    *,
+    pool: KeepAliveConnectionPool,
+    scheme: str,
+    host: str,
+    port: int,
+    target: str,
+    method: str,
+    payload: bytes | None,
+    req_headers: dict[str, str],
+    timeout: float,
+    ssl_context: Any,
+) -> tuple[int, str, Any]:
+    import http.client
+
+    stale_exc_types = (
+        http.client.RemoteDisconnected,
+        http.client.BadStatusLine,
+        ConnectionResetError,
+        BrokenPipeError,
+    )
+    pooled_headers = dict(req_headers)
+    if not any(k.lower() == "connection" for k in pooled_headers):
+        pooled_headers["Connection"] = "keep-alive"
+
+    for _ in range(2):
+        conn, reused = pool.acquire(scheme, host, port, timeout, ssl_context=ssl_context)
+        try:
+            conn.request(method, target, body=payload, headers=pooled_headers)
+            resp = conn.getresponse()
+            raw_bytes = resp.read()
+            status = resp.status
+            resp_headers = resp.headers
+            will_close = getattr(resp, "will_close", True)
+        except stale_exc_types:
+            pool.discard(conn)
+            if reused:
+                continue
+            raise
+        except Exception:
+            pool.discard(conn)
+            raise
+        if will_close:
+            pool.discard(conn)
+        else:
+            pool.release(scheme, host, port, conn, ssl_context=ssl_context)
+        return status, raw_bytes.decode("utf-8", errors="replace"), resp_headers
+
+    raise http.client.RemoteDisconnected("stale keep-alive connection closed")
+
+
 def http_json_request(
     url: str,
     *,
@@ -113,11 +311,12 @@ def http_json_request(
     sync_error_cls: type[RuntimeError],
     redact_fn: Callable[[str, Sequence[str]], str],
     snapshot_secrets_fn: Callable[[Sequence[str] | None, threading.Lock | None], tuple[str, ...]],
+    pool: KeepAliveConnectionPool | None = None,
+    ssl_context: Any = None,
 ) -> dict[str, Any]:
     import http.client
     import json
-    import urllib.error
-    import urllib.request
+    from urllib.parse import urlsplit
 
     req_headers = {"Accept": "application/json", "User-Agent": "ordinality-stitch-loop-sync/1"}
     if payload is not None:
@@ -128,49 +327,114 @@ def http_json_request(
     sleeper = sleep_fn if sleep_fn is not None else time.sleep
     raw = ""
 
-    for attempt in range(retries + 1):
-        req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
-        retry_headers: Any = None
-        retryable = False
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-            break
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", errors="replace").strip()
-            except Exception:
-                body = ""
-            detail = f" ({body[:240]})" if body else ""
-            secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-            err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
-            retryable = is_retryable_http_status(exc.code)
-            retry_headers = getattr(exc, "headers", None)
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-            secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-            detail = exc.reason if isinstance(exc, urllib.error.URLError) else (str(exc) or type(exc).__name__)
-            err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
-            retryable = True
+    parsed_url = urlsplit(url)
+    scheme = (parsed_url.scheme or "").lower()
+    use_urllib = _should_use_urllib_fallback(scheme, parsed_url)
 
-        if attempt < retries and retryable:
-            delay = compute_retry_delay(
-                attempt,
-                base_delay=retry_base_delay,
-                max_delay=retry_max_delay,
-                headers=retry_headers,
-            )
-            if on_retry is not None:
-                on_retry()
-            sys.stderr.write(
-                redact_fn(
-                    f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                    secret_snapshot,
+    if use_urllib:
+        import urllib.error
+        import urllib.request
+
+        for attempt in range(retries + 1):
+            req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
+            retry_headers: Any = None
+            retryable = False
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read().decode("utf-8")
+                break
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    body = ""
+                detail = f" ({body[:240]})" if body else ""
+                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
+                err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
+                retryable = is_retryable_http_status(exc.code)
+                retry_headers = getattr(exc, "headers", None)
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
+                detail = exc.reason if isinstance(exc, urllib.error.URLError) else (str(exc) or type(exc).__name__)
+                err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
+                retryable = True
+
+            if attempt < retries and retryable:
+                delay = compute_retry_delay(
+                    attempt,
+                    base_delay=retry_base_delay,
+                    max_delay=retry_max_delay,
+                    headers=retry_headers,
                 )
-            )
-            sleeper(delay)
-            continue
-        raise sync_error_cls(err_msg) from None
+                if on_retry is not None:
+                    on_retry()
+                sys.stderr.write(
+                    redact_fn(
+                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
+                        secret_snapshot,
+                    )
+                )
+                sleeper(delay)
+                continue
+            raise sync_error_cls(err_msg) from None
+    else:
+        active_pool = pool if pool is not None else get_http_pool()
+        host = parsed_url.hostname or ""
+        port = parsed_url.port or (443 if scheme == "https" else 80)
+        target = parsed_url.path or "/"
+        if parsed_url.query:
+            target = f"{target}?{parsed_url.query}"
+
+        for attempt in range(retries + 1):
+            retry_headers = None
+            retryable = False
+            try:
+                status, body_text, resp_headers = _send_pooled_http_request(
+                    pool=active_pool,
+                    scheme=scheme,
+                    host=host,
+                    port=port,
+                    target=target,
+                    method=method,
+                    payload=payload,
+                    req_headers=req_headers,
+                    timeout=timeout,
+                    ssl_context=ssl_context,
+                )
+                if 200 <= status < 300:
+                    raw = body_text
+                    break
+                body_clean = body_text.strip()
+                detail = f" ({body_clean[:240]})" if body_clean else ""
+                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
+                err_msg = redact_fn(f"HTTP {status} from {url}{detail}", secret_snapshot)
+                retryable = is_retryable_http_status(status)
+                retry_headers = resp_headers
+            except (http.client.HTTPException, TimeoutError, OSError) as exc:
+                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
+                detail = str(exc) or type(exc).__name__
+                err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
+                retryable = True
+
+            if attempt < retries and retryable:
+                delay = compute_retry_delay(
+                    attempt,
+                    base_delay=retry_base_delay,
+                    max_delay=retry_max_delay,
+                    headers=retry_headers,
+                )
+                if on_retry is not None:
+                    on_retry()
+                sys.stderr.write(
+                    redact_fn(
+                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
+                        secret_snapshot,
+                    )
+                )
+                sleeper(delay)
+                continue
+            raise sync_error_cls(err_msg) from None
 
     if not raw.strip():
         return {}
@@ -344,6 +608,7 @@ def build_parser(
     default_max_retries: int = DEFAULT_MAX_RETRIES,
     default_wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
     default_poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    default_initial_poll_interval_seconds: float | None = None,
 ) -> argparse.ArgumentParser:
     import argparse
     from pathlib import Path
@@ -439,7 +704,16 @@ def build_parser(
         "--poll-interval-seconds",
         type=float,
         default=default_poll_interval_seconds,
-        help="Seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0.",
+        help="Maximum seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0.",
+    )
+    parser.add_argument(
+        "--initial-poll-interval-seconds",
+        type=float,
+        default=default_initial_poll_interval_seconds,
+        help=(
+            "Optional initial seconds before doubling up to --poll-interval-seconds "
+            "(defaults to --poll-interval-seconds for fixed-interval polling)."
+        ),
     )
     parser.add_argument(
         "--skip-doc-drift-check",
@@ -447,6 +721,38 @@ def build_parser(
         help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
     )
     return parser
+
+
+def load_spannercg_ignore_file(
+    repo_root: str | os.PathLike[str],
+    env: Mapping[str, str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]] | None:
+    """Validate and load `SPANNERCG_IGNORE_FILE` from `repo_root` when configured."""
+    raw_path = env.get("SPANNERCG_IGNORE_FILE", "").strip()
+    if not raw_path:
+        return None
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    candidate = os.path.realpath(os.path.join(resolved_root, raw_path))
+    try:
+        inside = os.path.commonpath([candidate, resolved_root]) == resolved_root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise sync_error_cls(
+            f"SPANNERCG_IGNORE_FILE must stay inside repository root ({resolved_root}): {raw_path!r}"
+        ) from None
+    if candidate == resolved_root or not os.path.isfile(candidate):
+        raise sync_error_cls(f"SPANNERCG_IGNORE_FILE not found: {raw_path!r}")
+    rel_path = os.path.relpath(candidate, resolved_root).replace("\\", "/")
+    with open(candidate, encoding="utf-8") as handle:
+        patterns = [
+            line.strip()
+            for line in handle.read().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+    return rel_path, patterns
 
 
 def normalize_spannercg_cli_status(
