@@ -129,6 +129,7 @@ pub mod syncfs_hook {
     struct State {
         calls: usize,
         fail_on_call: Option<usize>,
+        fail_errno: Option<i32>,
     }
 
     thread_local! {
@@ -146,6 +147,18 @@ pub mod syncfs_hook {
             let mut state = s.borrow_mut();
             state.calls = 0;
             state.fail_on_call = Some(call_index);
+            state.fail_errno = None;
+        });
+    }
+
+    /// Fails the `call_index`-th `syncfs` invocation with `errno`
+    /// (for example `ENOSYS` or `EPERM`).
+    pub fn fail_on_call_errno(call_index: usize, errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some(call_index);
+            state.fail_errno = Some(errno);
         });
     }
 
@@ -156,6 +169,7 @@ pub mod syncfs_hook {
             let calls = state.calls;
             state.calls = 0;
             state.fail_on_call = None;
+            state.fail_errno = None;
             calls
         })
     }
@@ -167,7 +181,11 @@ pub mod syncfs_hook {
             state.calls = state.calls.saturating_add(1);
             if state.fail_on_call == Some(current) {
                 state.fail_on_call = None;
-                return Err(io::Error::other("injected syncfs failure"));
+                let errno = state.fail_errno.take();
+                return match errno {
+                    Some(code) => Err(io::Error::from_raw_os_error(code)),
+                    None => Err(io::Error::other("injected syncfs failure")),
+                };
             }
             Ok(())
         })
