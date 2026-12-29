@@ -97,6 +97,33 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
+        RequestKind::GitColocate => map_cancelled(
+            client.git_colocate_cancellable(handle),
+            WorkerPayload::GitColocate,
+        ),
+        RequestKind::GitSyncExt => map_cancelled(
+            client.git_sync_ext_cancellable(handle),
+            WorkerPayload::GitSyncExt,
+        ),
+        RequestKind::GitFetchExt { remote, prune } => map_cancelled(
+            client.git_fetch_ext_cancellable(remote.as_deref(), *prune, handle),
+            WorkerPayload::GitFetchExt,
+        ),
+        RequestKind::GitPull { options } => {
+            map_cancelled(client.git_pull_cancellable(options, handle), |result| {
+                WorkerPayload::GitPull {
+                    options: options.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::GitPushOpts { options } => map_cancelled(
+            client.git_push_opts_cancellable(options, handle),
+            |result| WorkerPayload::GitPushOpts {
+                options: options.clone(),
+                result,
+            },
+        ),
         RequestKind::Workspaces => map_cancelled(
             client.workspace_list_status_cancellable(handle),
             WorkerPayload::Workspaces,

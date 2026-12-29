@@ -249,22 +249,17 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
     frame.render_widget(Clear, area);
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
-        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs is opt-in offline by default)"),
+        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:Oplog)"),
         Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),
-        Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up"),
-        Line::from("  PgUp / PgDn            : Scroll detail pane by 10 lines"),
-        Line::from("  / (non-Log) / f        : Filter active list (Enter: keep, Esc: clear)"),
-        Line::from("  / (on Log)             : Filter log by revset (`ord log -r`, empty clears)"),
-        Line::from("  Enter                  : Open diff (Status/Log), PR details (PRs), or restore (Oplog)"),
-        Line::from("  b (on Status)          : Open Blame for selected file"),
-        Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
-        Line::from("  s (on Status / Log)    : Save working copy (`ord save --non-interactive`)"),
-        Line::from("  d (on Status / Log)    : Describe `@` or selected revision"),
-        Line::from("  c / n / D (Status/Log) : Switch / Create / Delete branch"),
-        Line::from("  x (on Status)          : Dry-run restore selected file (`ord restore`)"),
+        Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up (PgUp/PgDn: 10 lines)"),
+        Line::from("  / / f                  : Filter active list (Log `/`: revset `ord log -r`)"),
+        Line::from("  Enter / b / e          : Diff/PR detail/Oplog restore | Blame | Evolog"),
+        Line::from(
+            "  s / d / c / n / D / x  : Save (`ord save --non-interactive`) / Describe / Branch / Restore",
+        ),
         Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
         Line::from(
@@ -272,13 +267,14 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         ),
         Line::from("  u / U                  : Dry-run Undo (or Agent run undo) / Redo"),
         Line::from("  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync"),
+        Line::from("  y / Ctrl+x             : Git Sync menu (worker) / Cancel Git remote"),
+        Line::from(
+            "  z / M / L / v / X      : Stash menu | Dry-run Merge / Split / Revert / Clean",
+        ),
         Line::from(
             "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
         ),
-        Line::from("  r                      : Refresh active tab (fetches forge on 9:PRs)"),
-        Line::from(
-            "  ? / Esc                : Toggle help / Cancel remote or modal / Clear filter",
-        ),
+        Line::from("  r / ? / Esc            : Refresh (forge on 9:PRs) / Help / Cancel / Clear"),
         Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
     ];
     let help = Paragraph::new(lines)

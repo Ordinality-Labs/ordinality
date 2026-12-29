@@ -263,6 +263,7 @@ pub struct App {
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
     pub(crate) latest_oplog_detail_req: Option<RequestId>,
+    pub(crate) latest_git_remote_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
     pub(crate) latest_rehearse_req: Option<RequestId>,
@@ -389,6 +390,7 @@ impl App {
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
             latest_oplog_detail_req: None,
+            latest_git_remote_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
             latest_rehearse_req: None,
@@ -672,6 +674,7 @@ impl App {
             match key.code {
                 KeyCode::Char('d') | KeyCode::Char('D') => self.half_page_down(),
                 KeyCode::Char('u') | KeyCode::Char('U') => self.half_page_up(),
+                KeyCode::Char('x') | KeyCode::Char('X') => self.cancel_git_remote(),
                 _ => {}
             }
             return;
@@ -730,6 +733,10 @@ impl App {
             KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
             KeyCode::Char('0') => self.select_tab(Tab::Workspaces),
             KeyCode::Char('-') => self.select_tab(Tab::Oplog),
+            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_sync_preview();
+            }
+            KeyCode::Char('y') => self.open_git_menu(),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::Char('g') => self.jump_top(),
@@ -780,6 +787,24 @@ impl App {
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
             }
+            KeyCode::Char('z') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_stash_menu();
+            }
+            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_ready_preview();
+            }
+            KeyCode::Char('M') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_merge_prompt();
+            }
+            KeyCode::Char('L') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_split_prompt();
+            }
+            KeyCode::Char('v') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.preview_revert_selected();
+            }
+            KeyCode::Char('X') if self.active_tab == Tab::Status => {
+                self.preview_clean();
+            }
             KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
                 if self.watch_active {
                     self.stop_watch();
@@ -804,17 +829,11 @@ impl App {
             KeyCode::Char('K') if self.active_tab == Tab::PullRequests => {
                 self.request_pr_check(true);
             }
-            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_sync_preview();
-            }
             KeyCode::Char('o') if self.active_tab == Tab::PullRequests => {
                 self.request_pr_checkout_preview();
             }
             KeyCode::Char('N') if self.active_tab == Tab::PullRequests => {
                 self.open_pr_create_picker();
-            }
-            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_ready_preview();
             }
             _ => {}
         }

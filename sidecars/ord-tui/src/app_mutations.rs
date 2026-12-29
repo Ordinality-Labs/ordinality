@@ -534,6 +534,7 @@ impl App {
             PromptAction::PrCreateTitle { stack, draft } => {
                 self.handle_pr_create_title_submit(trimmed, stack, draft);
             }
+            _ => self.submit_ops_prompt(prompt),
         }
     }
 
@@ -589,6 +590,7 @@ impl App {
             | PickerAction::PrCreateMode) => {
                 self.handle_remote_picker_submit(action, item.value);
             }
+            other => self.submit_ops_picker(other, item),
         }
     }
 
@@ -715,6 +717,7 @@ impl App {
             | ConfirmAction::PrReady { .. }) => {
                 self.execute_remote_confirm(action);
             }
+            other => self.execute_ops_confirm(other),
         }
     }
 
