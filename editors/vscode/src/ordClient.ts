@@ -4,6 +4,27 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import {
+  buildGitFetchArgs,
+  buildGitPushArgs,
+  buildPrCheckArgs,
+  buildPrCheckoutArgs,
+  buildPrCommentsArgs,
+  buildPrCreateArgs,
+  buildPrListArgs,
+  buildPrReadyArgs,
+  buildPrStackStatusArgs,
+  buildPrSyncArgs,
+  buildPrViewArgs,
+  buildPullArgs,
+  GitFetchOptions,
+  GitPushOptions,
+  PrCheckOptions,
+  PrCreateOptions,
+  PrSyncOptions,
+  PrViewOptions,
+  PullOptions,
+} from "./remoteArgs";
+import {
   validateDescribeData,
   validateRebaseData,
   validateSquashData,
@@ -25,9 +46,24 @@ import {
   OpLogData,
   OpRestoreData,
   OpShowData,
+  PrCheckoutData,
+  PrChecksData,
+  PrCommentsData,
+  PrCreateData,
+  PrListData,
+  PrReadinessData,
+  PrReadyData,
+  PrStackStatusData,
+  PrStatusData,
+  PrSyncData,
+  PrViewData,
   ProofShowData,
+  PullData,
   RebaseData,
   RedoData,
+  GitFetchData,
+  GitPushData,
+  GitSyncData,
   ResolveApplyData,
   ResolveExtractData,
   ResolveListData,
@@ -149,6 +185,13 @@ export function parseEnvelope<T>(
   throw new OrdClientError(command, "protocol_error", detail);
 }
 
+export interface CallJsonOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export const DEFAULT_REMOTE_TIMEOUT_MS = 60_000;
+
 export interface OrdClientOptions {
   executablePath: string;
   repoDir: string;
@@ -169,8 +212,19 @@ export class OrdClient {
     this.env = options.env;
   }
 
-  public async callJson<T>(args: string[]): Promise<T> {
-    const label = args[0] ?? "ord";
+  public async callJson<T>(
+    args: string[],
+    options?: CallJsonOptions
+  ): Promise<T> {
+    const label = args.slice(0, 2).join(" ") || "ord";
+    if (options?.signal?.aborted) {
+      throw new OrdClientError(
+        label,
+        "cancelled",
+        "operation cancelled by user",
+        "retry the command when ready"
+      );
+    }
     const fullArgs = [
       "-C",
       this.repoDir,
@@ -187,16 +241,45 @@ export class OrdClient {
         {
           maxBuffer: 16 * 1024 * 1024,
           env: this.env ?? process.env,
+          timeout: options?.timeoutMs,
+          signal: options?.signal,
         }
       );
       return parseEnvelope<T>(label, stdout, stderr, 0);
     } catch (err: unknown) {
       const execErr = err as {
+        name?: string;
         code?: string | number;
+        killed?: boolean;
+        signal?: string | null;
         stdout?: string;
         stderr?: string;
         message?: string;
       };
+      if (
+        options?.signal?.aborted ||
+        execErr.code === "ABORT_ERR" ||
+        execErr.name === "AbortError"
+      ) {
+        throw new OrdClientError(
+          label,
+          "cancelled",
+          "operation cancelled by user",
+          "retry the command when ready"
+        );
+      }
+      if (
+        options?.timeoutMs !== undefined &&
+        execErr.killed === true &&
+        (!execErr.stdout || execErr.stdout.trim().length === 0)
+      ) {
+        throw new OrdClientError(
+          label,
+          "timeout",
+          `command timed out after ${options.timeoutMs}ms`,
+          "check network/forge connectivity or retry the command"
+        );
+      }
       if (execErr.code === "ENOENT") {
         throw new OrdClientError(
           label,
@@ -666,5 +749,109 @@ export class OrdClient {
     }
     args.push("--", op);
     return this.callJson<OpRestoreData>(args);
+  }
+
+  private remoteOptions(options?: CallJsonOptions): CallJsonOptions {
+    return {
+      timeoutMs: options?.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS,
+      signal: options?.signal,
+    };
+  }
+
+  public gitFetch(options?: GitFetchOptions & CallJsonOptions): Promise<GitFetchData> {
+    return this.callJson<GitFetchData>(buildGitFetchArgs(options), this.remoteOptions(options));
+  }
+
+  public pull(options?: PullOptions & CallJsonOptions): Promise<PullData> {
+    return this.callJson<PullData>(buildPullArgs(options), this.remoteOptions(options));
+  }
+
+  public gitPush(options?: GitPushOptions & CallJsonOptions): Promise<GitPushData> {
+    return this.callJson<GitPushData>(buildGitPushArgs(options), this.remoteOptions(options));
+  }
+
+  public gitSync(options?: CallJsonOptions): Promise<GitSyncData> {
+    return this.callJson<GitSyncData>(["git", "sync"], this.remoteOptions(options));
+  }
+
+  public prStatus(options?: CallJsonOptions): Promise<PrStatusData> {
+    return this.callJson<PrStatusData>(["pr", "status"], this.remoteOptions(options));
+  }
+
+  public prStackStatus(
+    options?: { base?: string } & CallJsonOptions
+  ): Promise<PrStackStatusData> {
+    return this.callJson<PrStackStatusData>(
+      buildPrStackStatusArgs(options?.base),
+      this.remoteOptions(options)
+    );
+  }
+
+  public prList(
+    options?: { state?: string; limit?: number } & CallJsonOptions
+  ): Promise<PrListData> {
+    return this.callJson<PrListData>(
+      buildPrListArgs(options?.state, options?.limit),
+      this.remoteOptions(options)
+    );
+  }
+
+  public prView(
+    number: number,
+    options?: PrViewOptions & CallJsonOptions
+  ): Promise<PrViewData> {
+    return this.callJson<PrViewData>(
+      buildPrViewArgs(number, options),
+      this.remoteOptions(options)
+    );
+  }
+
+  public prChecks(number: number, options?: CallJsonOptions): Promise<PrChecksData> {
+    return this.callJson<PrChecksData>(
+      ["pr", "checks", String(number)],
+      this.remoteOptions(options)
+    );
+  }
+
+  public prComments(
+    number: number,
+    options?: { unresolved?: boolean } & CallJsonOptions
+  ): Promise<PrCommentsData> {
+    return this.callJson<PrCommentsData>(
+      buildPrCommentsArgs(number, options?.unresolved),
+      this.remoteOptions(options)
+    );
+  }
+
+  public prCheck(options?: PrCheckOptions & CallJsonOptions): Promise<PrReadinessData> {
+    return this.callJson<PrReadinessData>(buildPrCheckArgs(options), options);
+  }
+
+  public prCreate(options?: PrCreateOptions & CallJsonOptions): Promise<PrCreateData> {
+    return this.callJson<PrCreateData>(buildPrCreateArgs(options), this.remoteOptions(options));
+  }
+
+  public prSync(options?: PrSyncOptions & CallJsonOptions): Promise<PrSyncData> {
+    return this.callJson<PrSyncData>(buildPrSyncArgs(options), this.remoteOptions(options));
+  }
+
+  public prCheckout(
+    number: number,
+    options?: { dryRun?: boolean } & CallJsonOptions
+  ): Promise<PrCheckoutData> {
+    return this.callJson<PrCheckoutData>(
+      buildPrCheckoutArgs(number, options?.dryRun),
+      this.remoteOptions(options)
+    );
+  }
+
+  public prReady(
+    number: number,
+    options?: { undo?: boolean; dryRun?: boolean } & CallJsonOptions
+  ): Promise<PrReadyData> {
+    return this.callJson<PrReadyData>(
+      buildPrReadyArgs(number, options),
+      this.remoteOptions(options)
+    );
   }
 }
