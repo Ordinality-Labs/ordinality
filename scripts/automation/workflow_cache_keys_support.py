@@ -229,6 +229,11 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         body = match.group(2)
         if "key: rust-target-" not in body:
             continue
+        # linux_appliance_container compiles inside the pinned Debian Bookworm
+        # container (glibc 2.36) and cannot reuse the host ubuntu-latest
+        # (glibc 2.39) AWS-LC static prefix cache.
+        if job_id == "linux_appliance_container":
+            continue
         found_restore_jobs.add(job_id)
 
         with test_case.subTest(job=job_id):
