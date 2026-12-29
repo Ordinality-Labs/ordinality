@@ -29,7 +29,9 @@ use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_scoped;
 use pqvcs_cli_core::prefs::{
-    resolve_diff_context, resolve_diff_syntax, DiffSyntaxMode, LayeredPreferences, PrefKey,
+    resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
+    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
+    LayeredPreferences, PrefKey,
 };
 
 /// Value for the `--syntax` flag on diff-rendering commands.
@@ -49,6 +51,24 @@ impl SyntaxChoice {
             Self::Auto => DiffSyntaxMode::Auto,
             Self::Always => DiffSyntaxMode::Always,
             Self::Never => DiffSyntaxMode::Never,
+        }
+    }
+}
+
+/// Value for the `--overflow` flag on side-by-side diff-rendering commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OverflowChoice {
+    /// Wrap long lines across aligned continuation rows.
+    Wrap,
+    /// Clip long lines at the pane edge with a visible overflow marker.
+    Truncate,
+}
+
+impl OverflowChoice {
+    pub(crate) const fn into_mode(self) -> DiffSideBySideOverflowMode {
+        match self {
+            Self::Wrap => DiffSideBySideOverflowMode::Wrap,
+            Self::Truncate => DiffSideBySideOverflowMode::Truncate,
         }
     }
 }
@@ -92,12 +112,29 @@ pub struct DiffArgs {
     #[arg(
         short = 'y',
         long = "side-by-side",
-        conflicts_with_all = ["stat", "name_only", "name_status", "word_diff", "tool"]
+        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
     )]
     pub side_by_side: bool,
-    /// Target terminal width in columns for `--side-by-side` output (defaults to `COLUMNS`, terminal width, or 80).
-    #[arg(long = "width", value_name = "COLS", requires = "side_by_side")]
+    /// Show changes in single-column unified layout (overrides `diff.layout=side-by-side`).
+    #[arg(
+        long = "unified",
+        conflicts_with_all = ["side_by_side", "stat", "name_only", "name_status", "word_diff", "tool"]
+    )]
+    pub unified: bool,
+    /// Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80).
+    #[arg(
+        long = "width",
+        value_name = "COLS",
+        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
+    )]
     pub width: Option<usize>,
+    /// Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`).
+    #[arg(
+        long = "overflow",
+        value_name = "MODE",
+        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
+    )]
+    pub(crate) overflow: Option<OverflowChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -137,7 +174,7 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     render_name_only, render_name_status_styled, render_patches_styled, render_patches_with_layout,
     render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
     write_diff_summary_counts, DiffDetail, DiffOptions, FileDiff, PatchLayout, PatchRenderMode,
-    DEFAULT_SIDE_BY_SIDE_WIDTH,
+    SideBySideOverflow, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Shows unified diffs or file stats for the working copy or between revisions
@@ -151,6 +188,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         || args.name_status
         || args.word_diff
         || args.side_by_side
+        || args.unified
     {
         None
     } else {
@@ -163,6 +201,28 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let context = resolve_diff_context(args.context, &prefs)?;
     let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
+    let explicit_layout = if args.side_by_side {
+        Some(DiffLayoutMode::SideBySide)
+    } else if args.unified {
+        Some(DiffLayoutMode::Unified)
+    } else {
+        None
+    };
+    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
+    let overflow_pref =
+        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
+    if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
+        return Err(KernelError::InvalidParams(
+            "--width requires --side-by-side or diff.layout=side-by-side",
+        )
+        .into());
+    }
+    if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
+        return Err(KernelError::InvalidParams(
+            "--overflow requires --side-by-side or diff.layout=side-by-side",
+        )
+        .into());
+    }
 
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -313,12 +373,21 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
-    let patch_layout = if args.side_by_side {
+    let use_side_by_side = args.side_by_side
+        || (layout_pref == DiffLayoutMode::SideBySide
+            && !args.word_diff
+            && !args.unified
+            && render_mode != PatchRenderMode::Raw);
+    let patch_layout = if use_side_by_side {
         let width = args
             .width
             .or_else(crate::term::terminal_columns)
             .unwrap_or(DEFAULT_SIDE_BY_SIDE_WIDTH);
-        PatchLayout::SideBySide { width }
+        let overflow = match overflow_pref {
+            DiffSideBySideOverflowMode::Wrap => SideBySideOverflow::Wrap,
+            DiffSideBySideOverflowMode::Truncate => SideBySideOverflow::Truncate,
+        };
+        PatchLayout::SideBySide { width, overflow }
     } else if args.word_diff {
         PatchLayout::WordDiff
     } else {
