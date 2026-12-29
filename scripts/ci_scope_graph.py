@@ -165,6 +165,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
     "scripts/ci_scope_fixture_patterns.py",
+    "scripts/ci_scope_helper.py",
     "scripts/ci_scope_workflow_diff.py",
     CHECK_WORKFLOW_PATH,
 )
