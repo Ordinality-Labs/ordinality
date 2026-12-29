@@ -33,7 +33,7 @@ pub use iam::{
     register_repository, revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
-pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
+pub use jwks_cache::{with_allowed_private_jwks_hosts, DEFAULT_JWKS_REFRESH_SECS};
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
