@@ -65,6 +65,7 @@ fn test_verify_args(files: Vec<PathBuf>, keys: Vec<KeyId>) -> VerifyArgs {
         revocation_authorities: Vec::new(),
         sig: None,
         sig_dir: None,
+        bundle: None,
         digest: None,
         profile: None,
         name: None,
