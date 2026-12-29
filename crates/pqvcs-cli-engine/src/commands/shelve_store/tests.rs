@@ -1,5 +1,10 @@
-use super::*;
-use pqvcs_kernel::hash::HashAlgorithm;
+use std::fs;
+use std::path::Path;
+
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+
+use super::{scan_shelves, shelves_dir, validate_shelf_name, write_shelf, ShelfManifest};
+use crate::repo::Repo;
 
 fn sample_id(byte: u8) -> ObjectId {
     ObjectId::from_digest(HashAlgorithm::Sha384, &[byte; 48]).expect("valid sha384 digest")
