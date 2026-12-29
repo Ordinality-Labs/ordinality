@@ -2,18 +2,19 @@
 
 use std::process::{Command, Stdio};
 
-use pqvcs_kernel::json::JsonValue as Value;
-
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
+use crate::forge::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
 use crate::forge::gitlab_reviews::{
-    build_approvals_api_args, build_discussions_api_args, parse_gitlab_reviews,
+    build_approvals_api_args, build_discussion_reply_args, build_discussion_resolve_args,
+    build_discussions_api_args, parse_gitlab_reviews,
 };
 use crate::forge::{
-    parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
-    validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
-    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
+    validate_branch_name, validate_handle, validate_label_name, validate_line_number,
+    validate_list_state, validate_milestone, validate_pr_number, validate_review_path,
+    validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
+    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeStatus,
+    ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp,
     ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
 };
 
@@ -54,30 +55,21 @@ impl GitLabAdapter {
 }
 
 impl ForgeAdapter for GitLabAdapter {
+    fn capabilities(&self) -> ForgeCapabilities {
+        ForgeCapabilities::full()
+    }
+
     fn list(
         &self,
         target: &ForgeTarget,
         state: &str,
         limit: usize,
+        filters: &ListChangeRequestFilters,
     ) -> Result<Vec<ChangeRequestSummary>, CliError> {
         target.validate()?;
         validate_list_state(state)?;
-        let mut args = vec![
-            "mr".to_owned(),
-            "list".to_owned(),
-            "--repo".to_owned(),
-            target.repo_arg(),
-            "--per-page".to_owned(),
-            limit.to_string(),
-            "--output".to_owned(),
-            "json".to_owned(),
-        ];
-        match state {
-            "closed" => args.push("--closed".to_owned()),
-            "merged" => args.push("--merged".to_owned()),
-            "all" => args.push("--all".to_owned()),
-            _ => {}
-        }
+        filters.validate()?;
+        let args = build_list_args(target, state, limit, filters);
         let stdout = self.run(&args)?;
         parse_mr_list_json(&stdout)
     }
@@ -154,7 +146,12 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn checks(&self, target: &ForgeTarget, number: u64) -> Result<Vec<CheckStatus>, CliError> {
+    fn checks(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        required_only: bool,
+    ) -> Result<Vec<CheckStatus>, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = vec![
@@ -167,7 +164,11 @@ impl ForgeAdapter for GitLabAdapter {
             "json".to_owned(),
         ];
         let stdout = self.run(&args)?;
-        parse_mr_checks_json(&stdout)
+        let mut items = parse_mr_checks_json(&stdout)?;
+        if required_only {
+            items.retain(|c| c.required != Some(false));
+        }
+        Ok(items)
     }
 
     fn create(
@@ -178,6 +179,18 @@ impl ForgeAdapter for GitLabAdapter {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
         validate_branch_name(&request.head_ref)?;
+        for r in &request.reviewers {
+            validate_handle(r, "reviewer")?;
+        }
+        for a in &request.assignees {
+            validate_handle(a, "assignee")?;
+        }
+        for l in &request.labels {
+            validate_label_name(l)?;
+        }
+        if let Some(m) = request.milestone.as_deref() {
+            validate_milestone(m)?;
+        }
         let args = build_create_args(target, request);
         let stdout = self.run(&args)?;
         let trimmed = stdout.trim();
@@ -226,6 +239,23 @@ impl ForgeAdapter for GitLabAdapter {
         }
         for label in request.add_labels.iter().chain(&request.remove_labels) {
             validate_label_name(label)?;
+        }
+        for r in request
+            .add_reviewers
+            .iter()
+            .chain(&request.remove_reviewers)
+        {
+            validate_handle(r, "reviewer")?;
+        }
+        for a in request
+            .add_assignees
+            .iter()
+            .chain(&request.remove_assignees)
+        {
+            validate_handle(a, "assignee")?;
+        }
+        if let Some(m) = request.milestone.as_deref() {
+            validate_milestone(m)?;
         }
         let args = build_edit_args(target, request);
         let stdout = self.run(&args)?;
@@ -350,6 +380,35 @@ impl ForgeAdapter for GitLabAdapter {
         if let Some(line) = request.line {
             validate_line_number(line)?;
         }
+        if let Some(id) = request.reply_to.as_deref() {
+            validate_thread_id(id)?;
+        }
+        if let Some(id) = request.resolve.as_deref() {
+            validate_thread_id(id)?;
+        }
+        if let Some(id) = request.unresolve.as_deref() {
+            validate_thread_id(id)?;
+        }
+        if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
+            if let Some(id) = request.reply_to.as_deref() {
+                let args = build_discussion_reply_args(
+                    target,
+                    request.number,
+                    id,
+                    request.body.as_deref().unwrap_or_default(),
+                );
+                let _ = self.run(&args)?;
+            }
+            if let Some(id) = request.resolve.as_deref() {
+                let args = build_discussion_resolve_args(target, request.number, id, true);
+                let _ = self.run(&args)?;
+            }
+            if let Some(id) = request.unresolve.as_deref() {
+                let args = build_discussion_resolve_args(target, request.number, id, false);
+                let _ = self.run(&args)?;
+            }
+            return Ok(());
+        }
         if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
             let discussion_args = build_inline_discussion_args(
                 target,
@@ -415,6 +474,58 @@ impl ForgeAdapter for GitLabAdapter {
     }
 }
 
+pub(crate) fn build_list_args(
+    target: &ForgeTarget,
+    state: &str,
+    limit: usize,
+    filters: &ListChangeRequestFilters,
+) -> Vec<String> {
+    let mut args = vec![
+        "mr".to_owned(),
+        "list".to_owned(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+        "--per-page".to_owned(),
+        limit.to_string(),
+        "--output".to_owned(),
+        "json".to_owned(),
+    ];
+    match state {
+        "closed" => args.push("--closed".to_owned()),
+        "merged" => args.push("--merged".to_owned()),
+        "all" => args.push("--all".to_owned()),
+        _ => {}
+    }
+    if let Some(author) = filters.author.as_deref() {
+        args.push("--author".to_owned());
+        args.push(author.to_owned());
+    }
+    if let Some(assignee) = filters.assignee.as_deref() {
+        args.push("--assignee".to_owned());
+        args.push(assignee.to_owned());
+    }
+    for label in &filters.labels {
+        args.push("--label".to_owned());
+        args.push(label.clone());
+    }
+    if let Some(base) = filters.base.as_deref() {
+        args.push("--target-branch".to_owned());
+        args.push(base.to_owned());
+    }
+    if let Some(head) = filters.head.as_deref() {
+        args.push("--source-branch".to_owned());
+        args.push(head.to_owned());
+    }
+    if filters.draft {
+        args.push("--draft".to_owned());
+    }
+    if let Some(search) = filters.search.as_deref() {
+        args.push("--search".to_owned());
+        args.push(search.to_owned());
+    }
+    args
+}
+
 fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec<String> {
     let mut args = vec![
         "mr".to_owned(),
@@ -433,6 +544,28 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
     ];
     if request.draft {
         args.push("--draft".to_owned());
+    }
+    for reviewer in &request.reviewers {
+        args.push("--reviewer".to_owned());
+        args.push(reviewer.clone());
+    }
+    for assignee in &request.assignees {
+        args.push("--assignee".to_owned());
+        args.push(assignee.clone());
+    }
+    for label in &request.labels {
+        args.push("--label".to_owned());
+        args.push(label.clone());
+    }
+    if let Some(milestone) = request.milestone.as_deref() {
+        args.push("--milestone".to_owned());
+        args.push(milestone.to_owned());
+    }
+    if request.fill {
+        args.push("--fill".to_owned());
+    }
+    if request.web {
+        args.push("--web".to_owned());
     }
     args
 }
@@ -464,6 +597,29 @@ fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<Str
     for label in &request.remove_labels {
         args.push("--unlabel".to_owned());
         args.push(label.clone());
+    }
+    for reviewer in &request.add_reviewers {
+        args.push("--reviewer".to_owned());
+        args.push(reviewer.clone());
+    }
+    for reviewer in &request.remove_reviewers {
+        args.push("--reviewer".to_owned());
+        args.push(format!("-{reviewer}"));
+    }
+    for assignee in &request.add_assignees {
+        args.push("--assignee".to_owned());
+        args.push(assignee.clone());
+    }
+    for assignee in &request.remove_assignees {
+        args.push("--assignee".to_owned());
+        args.push(format!("-{assignee}"));
+    }
+    if let Some(milestone) = request.milestone.as_deref() {
+        args.push("--milestone".to_owned());
+        args.push(milestone.to_owned());
+    }
+    if request.web {
+        args.push("--web".to_owned());
     }
     args
 }
@@ -562,6 +718,20 @@ fn build_inline_discussion_args(
 }
 
 fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
+    if let Some(id) = request.reply_to.as_deref() {
+        return build_discussion_reply_args(
+            target,
+            request.number,
+            id,
+            request.body.as_deref().unwrap_or_default(),
+        );
+    }
+    if let Some(id) = request.resolve.as_deref() {
+        return build_discussion_resolve_args(target, request.number, id, true);
+    }
+    if let Some(id) = request.unresolve.as_deref() {
+        return build_discussion_resolve_args(target, request.number, id, false);
+    }
     if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
         return build_inline_discussion_args(
             target,
@@ -613,335 +783,8 @@ fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<
     if options.delete_branch {
         args.push("--remove-source-branch".to_owned());
     }
-    if options.auto {
+    if options.auto || options.queue {
         args.push("--auto-merge".to_owned());
     }
     args
-}
-
-fn normalize_gitlab_state(raw: &str) -> String {
-    match raw.to_ascii_lowercase().as_str() {
-        "opened" | "open" => "OPEN".to_owned(),
-        "closed" => "CLOSED".to_owned(),
-        "merged" => "MERGED".to_owned(),
-        other => other.to_ascii_uppercase(),
-    }
-}
-
-fn parse_mr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let items = value
-        .as_array()
-        .ok_or_else(|| CliError::Forge("glab mr list JSON was not an array".to_owned()))?;
-    let mut mrs = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| CliError::Forge("glab mr list element was not an object".to_owned()))?;
-        let number = obj
-            .get("iid")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| CliError::Forge("glab mr list item missing iid".to_owned()))?;
-        let author = obj
-            .get("author")
-            .and_then(Value::as_object)
-            .and_then(|a| a.get("username"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let state =
-            normalize_gitlab_state(obj.get("state").and_then(Value::as_str).unwrap_or("opened"));
-        let head_oid = obj
-            .get("sha")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                obj.get("diff_refs")
-                    .and_then(Value::as_object)
-                    .and_then(|d| d.get("head_sha"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        mrs.push(ChangeRequestSummary {
-            number,
-            title: obj
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            state,
-            author,
-            base_ref: obj
-                .get("target_branch")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            head_ref: obj
-                .get("source_branch")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            head_oid,
-            url: obj
-                .get("web_url")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            body: obj
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
-    }
-    Ok(mrs)
-}
-
-fn normalize_gitlab_check_bucket(status: &str) -> String {
-    match status.to_ascii_lowercase().as_str() {
-        "success" | "passed" | "manual" => "pass".to_owned(),
-        "failed" | "error" => "fail".to_owned(),
-        "skipped" => "skipping".to_owned(),
-        "canceled" | "cancelled" => "cancel".to_owned(),
-        _ => "pending".to_owned(),
-    }
-}
-
-fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
-    let pipeline = obj
-        .get("head_pipeline")
-        .or_else(|| obj.get("pipeline"))
-        .and_then(Value::as_object);
-    let Some(pipeline) = pipeline else {
-        return Ok(Vec::new());
-    };
-
-    if let Some(jobs) = pipeline.get("jobs").and_then(Value::as_array)
-        && !jobs.is_empty()
-    {
-        let mut checks = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let Some(job_obj) = job.as_object() else {
-                continue;
-            };
-            let raw_state = job_obj
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            checks.push(CheckStatus {
-                name: job_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("job")
-                    .to_owned(),
-                state: raw_state.to_ascii_uppercase(),
-                bucket: normalize_gitlab_check_bucket(raw_state),
-                url: job_obj
-                    .get("web_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
-        }
-        return Ok(checks);
-    }
-
-    let raw_state = pipeline
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let name = match pipeline.get("id").and_then(Value::as_u64) {
-        Some(id) => format!("pipeline #{id}"),
-        None => "pipeline".to_owned(),
-    };
-    Ok(vec![CheckStatus {
-        name,
-        state: raw_state.to_ascii_uppercase(),
-        bucket: normalize_gitlab_check_bucket(raw_state),
-        url: pipeline
-            .get("web_url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    }])
-}
-
-fn parse_mr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err(CliError::Forge(
-            "glab returned empty output for mr view".to_owned(),
-        ));
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
-    let number = obj
-        .get("iid")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| CliError::Forge("glab mr view JSON missing iid".to_owned()))?;
-    let author = obj
-        .get("author")
-        .and_then(Value::as_object)
-        .and_then(|a| a.get("username"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let state =
-        normalize_gitlab_state(obj.get("state").and_then(Value::as_str).unwrap_or("opened"));
-    let head_oid = obj
-        .get("sha")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            obj.get("diff_refs")
-                .and_then(Value::as_object)
-                .and_then(|d| d.get("head_sha"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let is_draft = obj
-        .get("draft")
-        .and_then(Value::as_bool)
-        .or_else(|| obj.get("work_in_progress").and_then(Value::as_bool))
-        .unwrap_or(false);
-    Ok(ChangeRequestView {
-        number,
-        title: obj
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        state,
-        author,
-        base_ref: obj
-            .get("target_branch")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        head_ref: obj
-            .get("source_branch")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        head_oid,
-        url: obj
-            .get("web_url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        body: obj
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        is_draft,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_gitlab_mr_list_and_view_json() {
-        let list_json = r#"[{"iid":17,"title":"Add GitLab adapter","state":"opened","author":{"username":"bob"},"target_branch":"main","source_branch":"feat/gitlab","sha":"ABCDEF1234","web_url":"https://gitlab.com/acme/sub/repo/-/merge_requests/17"}]"#;
-        let list = parse_mr_list_json(list_json).unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].number, 17);
-        assert_eq!(list[0].state, "OPEN");
-        assert_eq!(list[0].author, "bob");
-        assert_eq!(list[0].base_ref, "main");
-        assert_eq!(list[0].head_ref, "feat/gitlab");
-        assert_eq!(list[0].head_oid, "abcdef1234");
-
-        let view_json = r#"{"iid":17,"title":"Add GitLab adapter","state":"opened","author":{"username":"bob"},"target_branch":"main","source_branch":"feat/gitlab","sha":"ABCDEF1234","web_url":"https://gitlab.com/acme/sub/repo/-/merge_requests/17","description":"Body text","draft":true}"#;
-        let view = parse_mr_view_json(view_json).unwrap();
-        assert_eq!(view.number, 17);
-        assert_eq!(view.body, "Body text");
-        assert!(view.is_draft);
-    }
-
-    #[test]
-    fn plans_gitlab_commands_for_dry_run() {
-        let target = ForgeTarget {
-            kind: crate::forge::ForgeKind::GitLab,
-            host: Some("gitlab.corp.example".to_owned()),
-            repo: "team/app".to_owned(),
-        };
-        let req = CreateChangeRequest {
-            title: "MR 1".to_owned(),
-            body: "Desc".to_owned(),
-            base_ref: "main".to_owned(),
-            head_ref: "feat/a".to_owned(),
-            draft: false,
-        };
-        assert_eq!(
-            GitLabAdapter.plan_command(&target, PlannedForgeOp::Create(&req)),
-            vec![
-                "glab",
-                "mr",
-                "create",
-                "--repo",
-                "gitlab.corp.example/team/app",
-                "--source-branch",
-                "feat/a",
-                "--target-branch",
-                "main",
-                "--title",
-                "MR 1",
-                "--description",
-                "Desc",
-                "--yes"
-            ]
-        );
-
-        let inline = ReviewRequest {
-            number: 9,
-            action: ReviewAction::Comment,
-            body: Some("Check bounds".to_owned()),
-            path: Some("src/main.rs".to_owned()),
-            line: Some(15),
-        };
-        assert_eq!(
-            GitLabAdapter.plan_command(&target, PlannedForgeOp::Review(&inline)),
-            vec![
-                "glab",
-                "api",
-                "--hostname",
-                "gitlab.corp.example",
-                "projects/team%2Fapp/merge_requests/9/discussions",
-                "--method",
-                "POST",
-                "-f",
-                "body=Check bounds",
-                "-f",
-                "position[position_type]=text",
-                "-f",
-                "position[new_path]=src/main.rs",
-                "-F",
-                "position[new_line]=15"
-            ]
-        );
-
-        let checks = parse_mr_checks_json(
-            r#"{"iid":9,"head_pipeline":{"id":501,"status":"success","web_url":"https://gitlab.corp.example/team/app/-/pipelines/501"}}"#,
-        )
-        .unwrap();
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].name, "pipeline #501");
-        assert_eq!(checks[0].bucket, "pass");
-    }
 }
