@@ -8,8 +8,10 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
+use super::iam::{load_iam_state, save_iam_state, with_iam_state_lock};
 use super::iam_license::resolve_appliance_deployment_mode;
-use super::iam_types::{ApplianceIamState, RegisteredRepository};
+use super::iam_types::{ApplianceIamState, RegisteredRepository, RevokeUserResult};
+use super::{write_file, write_file_atomic};
 use crate::control_plane_audit::JsonlAuditExporter;
 
 /// Returns a shared process-wide [`JsonlAuditExporter`] for `appliance_dir`
@@ -38,23 +40,83 @@ pub(super) fn shared_audit_exporter(
     })
 }
 
-pub(super) fn append_oidc_audit_best_effort(
+pub(super) fn append_login_audit_best_effort(
     appliance_dir: &Path,
     audit_jsonl_file: &str,
     now_ms: u64,
     principal: &str,
     scope_digest: &[u8; 48],
+    action: &str,
     outcome: &str,
 ) {
     if let Ok(exporter) = shared_audit_exporter(appliance_dir, audit_jsonl_file) {
-        let _ = exporter.append_governance_event(
-            now_ms,
-            principal,
-            scope_digest,
-            "oidc-login",
-            outcome,
-        );
+        let _ = exporter.append_governance_event(now_ms, principal, scope_digest, action, outcome);
     }
+}
+
+/// Revokes all active credentials in `state` matching any identifier in `targets`,
+/// updates `service-config.json` (`revokedLeafDigestsHex` and `tls.peers`), and
+/// returns `(revoked_identities, revoked_leaf_digests_hex, expired_secret_files)`.
+pub(super) fn revoke_matching_credentials_in_state(
+    state: &mut ApplianceIamState,
+    svc_cfg: &mut Value,
+    targets: &[&str],
+    now_ms: u64,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut revoked_identities = Vec::new();
+    let mut revoked_leaf_digests_hex = Vec::new();
+
+    for cred in &mut state.issued_credentials {
+        if cred.revoked || cred.expires_at_ms <= now_ms {
+            continue;
+        }
+        let matches = targets.iter().any(|target| {
+            !target.is_empty()
+                && (cred.subject == *target
+                    || cred
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(target))
+                    || cred.peer_identity == *target
+                    || cred.leaf_digest_hex.eq_ignore_ascii_case(target))
+        });
+        if matches {
+            cred.revoked = true;
+            cred.revoked_at_ms = Some(now_ms);
+            revoked_identities.push(cred.peer_identity.clone());
+            revoked_leaf_digests_hex.push(cred.leaf_digest_hex.clone());
+        }
+    }
+
+    if !revoked_identities.is_empty()
+        && let Some(tls) = svc_cfg.get_mut("tls")
+    {
+        if let Some(revoked_arr) = tls
+            .get_mut("revokedLeafDigestsHex")
+            .and_then(Value::as_array_mut)
+        {
+            for digest in &revoked_leaf_digests_hex {
+                if !revoked_arr
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(digest)))
+                {
+                    revoked_arr.push(Value::String(digest.clone()));
+                }
+            }
+        }
+        if let Some(peers) = tls.get_mut("peers").and_then(Value::as_array_mut) {
+            peers.retain(|peer| {
+                let id = peer.get("identity").and_then(Value::as_str).unwrap_or("");
+                !revoked_identities.iter().any(|rev| rev == id)
+            });
+        }
+    }
+    let expired_secret_files = prune_expired_credentials(state, svc_cfg, now_ms);
+    (
+        revoked_identities,
+        revoked_leaf_digests_hex,
+        expired_secret_files,
+    )
 }
 
 pub(super) fn filter_authorized_repos(
@@ -202,4 +264,119 @@ pub(super) fn sanitize_identity_label(raw: &str) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+/// Revokes all active per-user mTLS credentials matching `subject_or_identity`
+/// (matches OIDC `sub`, `peer_identity`, or `leaf_digest_hex`), appends the
+/// revoked leaf certificate digests to `service-config.json`, removes them from
+/// `tls.peers`, and records a SIEM JSONL audit event.
+pub fn revoke_user_credential(
+    appliance_dir: &Path,
+    subject_or_identity: &str,
+    now_ms: u64,
+) -> Result<RevokeUserResult, String> {
+    revoke_user_credential_with_actor(appliance_dir, subject_or_identity, now_ms, None)
+}
+
+pub(super) fn revoke_user_credential_with_actor(
+    appliance_dir: &Path,
+    subject_or_identity: &str,
+    now_ms: u64,
+    actor: Option<&str>,
+) -> Result<RevokeUserResult, String> {
+    let (result, expired_secret_files, audit_jsonl_file, scope_digest) =
+        with_iam_state_lock(appliance_dir, || {
+            revoke_user_credential_locked(appliance_dir, subject_or_identity, now_ms)
+        })?;
+    delete_expired_secret_files(appliance_dir, &expired_secret_files);
+
+    let principal = match actor {
+        Some(a) => format!("{a}:{subject_or_identity}"),
+        None => subject_or_identity.to_owned(),
+    };
+    let exporter = shared_audit_exporter(appliance_dir, &audit_jsonl_file)?;
+    exporter.append_governance_event(
+        now_ms,
+        &principal,
+        &scope_digest,
+        "grant-revoke",
+        "host-accepted",
+    )?;
+    Ok(result)
+}
+
+fn revoke_user_credential_locked(
+    appliance_dir: &Path,
+    subject_or_identity: &str,
+    now_ms: u64,
+) -> Result<(RevokeUserResult, Vec<String>, String, [u8; 48]), String> {
+    let mut state = load_iam_state(appliance_dir)?;
+    let mut svc_cfg = load_service_config_json(appliance_dir)?;
+    let (revoked_identities, revoked_leaf_digests_hex, expired_secret_files) =
+        revoke_matching_credentials_in_state(
+            &mut state,
+            &mut svc_cfg,
+            &[subject_or_identity],
+            now_ms,
+        );
+    if revoked_identities.is_empty() {
+        return Err(format!(
+            "no active credential found matching `{subject_or_identity}`"
+        ));
+    }
+    save_service_config_json(appliance_dir, &svc_cfg)?;
+    save_iam_state(appliance_dir, &state)?;
+
+    let scope_digest = primary_scope_digest(&state)?;
+    Ok((
+        RevokeUserResult {
+            target: subject_or_identity.to_owned(),
+            revoked_identities,
+            revoked_leaf_digests_hex,
+        },
+        expired_secret_files,
+        state.audit_jsonl_file,
+        scope_digest,
+    ))
+}
+
+/// Reads and exports the appliance SIEM JSONL audit log, optionally writing a
+/// copy to `output_path`.
+pub fn export_audit_jsonl(
+    appliance_dir: &Path,
+    output_path: Option<&Path>,
+) -> Result<String, String> {
+    let state = load_iam_state(appliance_dir)?;
+    let audit_path: PathBuf = appliance_dir.join(&state.audit_jsonl_file);
+    let content = if audit_path.exists() {
+        fs::read_to_string(&audit_path)
+            .map_err(|err| format!("read audit log {}: {err}", audit_path.display()))?
+    } else {
+        String::new()
+    };
+    if let Some(out) = output_path {
+        write_file(out, content.as_bytes(), false)?;
+    }
+    Ok(content)
+}
+
+pub(super) fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
+    let first = state
+        .repositories
+        .first()
+        .ok_or_else(|| "iam-state.json contains no registered repositories".to_owned())?;
+    decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
+}
+
+pub(super) fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
+    let path = appliance_dir.join("service-config.json");
+    let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))
+}
+
+pub(super) fn save_service_config_json(appliance_dir: &Path, val: &Value) -> Result<(), String> {
+    let path = appliance_dir.join("service-config.json");
+    let bytes = serde_json::to_vec_pretty(val)
+        .map_err(|err| format!("serialize service-config.json: {err}"))?;
+    write_file_atomic(&path, &bytes, false)
 }

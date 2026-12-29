@@ -11,8 +11,8 @@ use crate::git::objects::{parse_tree, CatFile, GitTreeEntry};
 #[cfg(debug_assertions)]
 use super::record_dirc_object_read;
 use super::{
-    is_valid_index_leaf_mode, parse_dirc, serialize_dirc, system_time_to_u32_secs, DircEntry,
-    DircEntryRef, StatFields, MAX_TREE_DEPTH,
+    is_valid_index_leaf_mode, parse_dirc, prior_dirc_version, serialize_dirc_with_checksum,
+    system_time_to_u32_secs, DircEntry, DircEntryRef, StatFields, MAX_TREE_DEPTH,
 };
 use crate::git::index::{empty_tree, IndexSnapshot, ResetTarget};
 
@@ -48,7 +48,7 @@ fn prior_dir_slice<'a>(entries: &'a [DircEntryRef<'a>], dir_path: &[u8]) -> &'a 
     let mut dir_prefix = Vec::with_capacity(dir_path.len().saturating_add(1));
     dir_prefix.extend_from_slice(dir_path);
     dir_prefix.push(b'/');
-    let start = entries.partition_point(|entry| entry.path < dir_prefix.as_slice());
+    let start = entries.partition_point(|entry| entry.path.as_ref() < dir_prefix.as_slice());
     let tail = entries.get(start..).unwrap_or(&[]);
     let len = tail.partition_point(|entry| entry.path.starts_with(dir_prefix.as_slice()));
     tail.get(..len).unwrap_or(&[])
@@ -65,7 +65,7 @@ fn try_copy_pruned_slice(
     }
     merged.reserve(slice.len());
     for prev in slice {
-        let skip_worktree = sparse.contains(prev.path);
+        let skip_worktree = sparse.contains(prev.path.as_ref());
         let stat = if prev.skip_worktree && !skip_worktree {
             StatFields::ZERO
         } else {
@@ -87,17 +87,17 @@ fn try_copy_pruned_slice(
 enum PriorLookup<'a> {
     None,
     Sorted(&'a [DircEntryRef<'a>]),
-    Map(HashMap<&'a [u8], DircEntryRef<'a>>),
+    Map(HashMap<&'a [u8], &'a DircEntryRef<'a>>),
 }
 
 impl<'a> PriorLookup<'a> {
-    fn get(&self, path: &[u8]) -> Option<DircEntryRef<'a>> {
+    fn get(&self, path: &[u8]) -> Option<&'a DircEntryRef<'a>> {
         match self {
             Self::None => None,
             Self::Sorted(entries) => entries
-                .binary_search_by(|entry| entry.path.cmp(path))
+                .binary_search_by(|entry| entry.path.as_ref().cmp(path))
                 .ok()
-                .and_then(|idx| entries.get(idx).copied()),
+                .and_then(|idx| entries.get(idx)),
             Self::Map(map) => map.get(path).copied(),
         }
     }
@@ -194,7 +194,7 @@ pub(crate) fn build_replacement_entries(
         Some((parsed, _)) => {
             let mut map = HashMap::with_capacity(parsed.entries.len());
             for entry in &parsed.entries {
-                map.insert(entry.path, *entry);
+                map.insert(entry.path.as_ref(), entry);
             }
             PriorLookup::Map(map)
         }
@@ -304,7 +304,7 @@ pub(crate) fn build_replacement_entries(
                     Some(prev)
                         if prev.mode == mode
                             && prev.oid == oid.as_slice()
-                            && is_clean_prior_entry(&prev)
+                            && is_clean_prior_entry(prev)
                             && (!prev.skip_worktree || skip_worktree) =>
                     {
                         let mut stat = prev.stat;
@@ -360,7 +360,7 @@ pub fn build_replacement_index(
         &[],
         cat_file,
     )?;
-    serialize_dirc(format, &merged)
+    serialize_dirc_with_checksum(format, &merged, prior_dirc_version(expected)).map(|(buf, _)| buf)
 }
 
 fn read_commit_tree_id(
