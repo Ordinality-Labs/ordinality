@@ -1464,20 +1464,19 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/pqvcs-sign-test-target
-          key: pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}
+          path: ${{ runner.temp }}/pqvcs-sign-target
+          key: pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.toml') }}-
+            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            pqvcs-sign-target-${{ runner.os }}-${{ runner.arch }}-release-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('Cargo.toml') }}-
       - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted' && steps.sign_target_cache.outputs.cache-matched-key == ''
+        if: runner.environment == 'github-hosted'
         continue-on-error: true
         uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        if: runner.environment != 'github-hosted' || steps.sign_target_cache.outputs.cache-matched-key == ''
         env:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
@@ -1485,11 +1484,11 @@ jobs:
       - name: Restore source mtimes from pqvcs-sign target cache
         if: runner.environment == 'github-hosted' && steps.sign_target_cache.outputs.cache-matched-key != ''
         shell: bash
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-test-target" --repo .
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo .
       - name: Prepare pqvcs-sign target cache pruning
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sign_target_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/pqvcs-sign-test-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"
+        run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/pqvcs-sign-target" --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"
       - name: Prepare golden test key and sample fixtures
         id: prepare
         shell: bash
@@ -1621,17 +1620,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-test-target" -p pqvcs-sign --features https-transport --lib --test integration
+          cargo test --locked --target-dir "${RUNNER_TEMP}/pqvcs-sign-target" -p pqvcs-sign --features https-transport --lib --test integration
       - name: Prune stale pqvcs-sign target artifacts
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sign_target_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/pqvcs-sign-test-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"
+        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/pqvcs-sign-target" --repo . --marker "${RUNNER_TEMP}/pqvcs-sign-target-cache-marker.json"
       - name: Save pqvcs-sign target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sign_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/pqvcs-sign-test-target
+          path: ${{ runner.temp }}/pqvcs-sign-target
           key: ${{ steps.sign_target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
