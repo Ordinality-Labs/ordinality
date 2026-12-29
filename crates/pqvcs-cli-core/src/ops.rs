@@ -453,6 +453,7 @@ struct Shape {
 }
 
 fn shape(t: u64) -> Option<Shape> {
+    use OutputCount::{AtLeast, Exact};
     let s = |extra_outputs, second, same_view, agent| Shape {
         extra_outputs,
         second,
@@ -460,26 +461,23 @@ fn shape(t: u64) -> Option<Shape> {
         agent,
     };
     Some(match t {
-        op_type::INIT => s(OutputCount::Exact(&[1]), false, false, Some(false)),
+        op_type::INIT => s(Exact(&[1]), false, false, Some(false)),
         op_type::SNAPSHOT | op_type::RESTORE | op_type::GIT_IMPORT | op_type::SWITCH => {
-            s(OutputCount::Exact(&[1]), false, false, None)
+            s(Exact(&[1]), false, false, None)
         }
-        op_type::SAVE | op_type::STASH_PUSH => s(OutputCount::Exact(&[2]), false, false, None),
-        op_type::UNDO | op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
-        op_type::RUN_START | op_type::RUN_END => {
-            s(OutputCount::Exact(&[0]), false, true, Some(true))
-        }
+        op_type::SAVE => s(AtLeast(2), false, false, None),
+        op_type::STASH_PUSH => s(Exact(&[2]), false, false, None),
+        op_type::UNDO | op_type::OP_RESTORE => s(Exact(&[0]), true, false, None),
+        op_type::RUN_START | op_type::RUN_END => s(Exact(&[0]), false, true, Some(true)),
         op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
-            s(OutputCount::Exact(&[1]), true, false, None)
+            s(Exact(&[1]), true, false, None)
         }
-        op_type::RESCUE | op_type::GIT_EXPORT => s(OutputCount::Exact(&[1]), false, true, None),
-        op_type::RUN_CLOSED => s(OutputCount::Exact(&[0, 1]), true, false, Some(false)),
-        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
-            s(OutputCount::AtLeast(1), false, false, None)
-        }
-        op_type::TAG | op_type::BRANCH => s(OutputCount::Exact(&[0]), false, false, None),
-        op_type::WORKSPACE => s(OutputCount::Exact(&[0, 1]), false, false, None),
-        op_type::STASH_DROP => s(OutputCount::Exact(&[0]), true, true, None),
+        op_type::RESCUE | op_type::GIT_EXPORT => s(Exact(&[1]), false, true, None),
+        op_type::RUN_CLOSED => s(Exact(&[0, 1]), true, false, Some(false)),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => s(AtLeast(1), false, false, None),
+        op_type::TAG | op_type::BRANCH => s(Exact(&[0]), false, false, None),
+        op_type::WORKSPACE => s(Exact(&[0, 1]), false, false, None),
+        op_type::STASH_DROP => s(Exact(&[0]), true, true, None),
         _ => return None,
     })
 }
