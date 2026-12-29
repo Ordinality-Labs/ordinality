@@ -56,7 +56,7 @@ pub fn atomic_write_with_retry(
 }
 
 #[cfg(not(debug_assertions))]
-fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
     pqvcs_kernel::atomic_rename::rename_with_retry(from, to)
 }
 
@@ -70,7 +70,7 @@ thread_local! {
 }
 
 #[cfg(debug_assertions)]
-fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_for_atomic_write(from: &Path, to: &Path) -> io::Result<()> {
     TEST_RENAME_HOOK.with(|slot| {
         let mut guard = slot.borrow_mut();
         if let Some(hook) = guard.as_mut() {

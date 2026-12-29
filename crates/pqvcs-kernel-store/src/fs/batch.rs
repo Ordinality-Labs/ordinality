@@ -26,10 +26,10 @@ use super::batch_pack::{
 use super::stage_write_hook;
 use super::{
     check_object_len, create_temp, existing_loose_object_is_valid, object_too_large,
-    publish_immutable_object, record_missing_parents, FsStore,
+    record_missing_parents, FsStore,
 };
 #[cfg(not(target_os = "linux"))]
-use super::{run_fs_sync_tasks, sync_dir, sync_dirs, FsSyncTask};
+use super::{publish_immutable_object, run_fs_sync_tasks, sync_dir, sync_dirs, FsSyncTask};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::check_object;
@@ -378,75 +378,45 @@ impl<'a> FsStoreBatch<'a> {
         F: FnOnce() -> Result<(), E>,
     {
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
-        if pack_writer.is_none() && staged.is_empty() && !has_extra {
-            return Ok(true);
-        }
+        super::batch_linux::finish_phase1_same_mount_linux(
+            self.store,
+            pack_writer,
+            staged,
+            touched_dirs,
+            parents,
+            has_extra,
+            publish_extra,
+        )
+    }
 
-        if let Err(err) = publish_pack_writer(self.store, pack_writer) {
-            cleanup_staged(staged);
-            return Err(err.into());
-        }
-        if staged.is_empty() && !has_extra {
-            return Ok(true);
-        }
-
-        let objects_path = self.store.root.join("objects");
-        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
-        let objects_dir = match sync_dir_handle {
-            Ok(dir) => dir,
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        };
-
-        // Phase 1: make all staged object payloads and any same-mount staged
-        // temp files durable before renaming any entry into place.
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {}
-            Err(e) if is_syncfs_unsupported(&e) => {
-                if !staged.is_empty() {
-                    let (published_count, published_bytes) =
-                        finish_targeted_linux(staged, touched_dirs, parents)?;
-                    self.store
-                        .record_loose_objects_added(published_count, published_bytes);
-                }
-                return Ok(false);
-            }
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        }
-
-        let mut published_count: u64 = 0;
-        let mut published_bytes: u64 = 0;
-        let mut iter = staged.into_iter();
-        while let Some(item) = iter.next() {
-            let StagedWrite {
-                id: _,
-                temp,
-                target,
-                dir: _,
-                len,
-                file,
-                preserve_loose: _,
-            } = item;
-            drop(file);
-            if let Err(e) = publish_immutable_object(&temp, &target) {
-                cleanup_staged(iter);
-                return Err(KernelError::from(e).into());
-            }
-            published_count = published_count.saturating_add(1);
-            published_bytes = published_bytes.saturating_add(len);
-        }
-
-        if has_extra {
-            publish_extra()?;
-        }
-        self.store
-            .record_loose_objects_added(published_count, published_bytes);
-        Ok(true)
+    /// Runs a two-barrier Linux same-mount publish: Phase 1 `syncfs(2)` before
+    /// renaming Ordinality and external loose objects, then Phase 2 `syncfs(2)`
+    /// to persist loose object directory entries before `publish_marker_extra`.
+    #[cfg(target_os = "linux")]
+    pub fn finish_two_phase_with_same_mount_publish<E, F1, F2>(
+        self,
+        has_phase1_extra: bool,
+        publish_objects_extra: F1,
+        has_phase2_extra: bool,
+        publish_marker_extra: F2,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F1: FnOnce() -> Result<(), E>,
+        F2: FnOnce() -> Result<(), E>,
+    {
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        super::batch_linux::finish_two_phase_same_mount_linux(
+            self.store,
+            pack_writer,
+            staged,
+            touched_dirs,
+            parents,
+            has_phase1_extra,
+            publish_objects_extra,
+            has_phase2_extra,
+            publish_marker_extra,
+        )
     }
 
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
