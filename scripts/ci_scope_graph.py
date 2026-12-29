@@ -317,6 +317,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
+    "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )
