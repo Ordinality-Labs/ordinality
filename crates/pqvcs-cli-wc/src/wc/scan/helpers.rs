@@ -516,6 +516,13 @@ pub(super) fn note_file_open() {
     FILE_OPEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
 }
 
+#[cfg(any(test, debug_assertions))]
+pub(super) fn add_file_open_count(count: usize) {
+    if count > 0 {
+        FILE_OPEN_COUNT.with(|c| c.set(c.get().saturating_add(count)));
+    }
+}
+
 /// Resets the test-only regular-file open counter to zero on the current thread.
 #[cfg(any(test, debug_assertions))]
 pub fn reset_file_open_count() {
