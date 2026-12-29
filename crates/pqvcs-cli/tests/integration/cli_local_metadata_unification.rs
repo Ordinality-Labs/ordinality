@@ -339,6 +339,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
         ("checkout-pending", b""),
         ("head", b"corrupt-head\n"),
         ("bisect-state.json", b"{truncated"),
+        ("rebase-state", b"corrupt-rebase-state\n"),
         ("wc-state", b"corrupt-wc-state"),
         ("git/export-pending", b"corrupt-export-marker\n"),
     ];

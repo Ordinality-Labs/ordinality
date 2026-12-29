@@ -9,6 +9,9 @@ pub(super) fn corrupt_local_metadata_hint(path: &Path) -> String {
     if file_name == Some("bisect-state.json") {
         return "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly".to_owned();
     }
+    if file_name == Some("rebase-state") {
+        return "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord rebase --abort --force' to clear it directly".to_owned();
+    }
     if file_name == Some("root")
         && let Some(ws_dir) = path.parent()
         && let Some(ws_name) = ws_dir.file_name().and_then(|n| n.to_str())

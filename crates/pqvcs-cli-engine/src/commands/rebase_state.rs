@@ -283,3 +283,20 @@ pub fn remove_state(repo: &Repo) -> Result<(), CliError> {
         Err(source) => Err(CliError::Io { path, source }),
     }
 }
+
+/// Removes `.ord/rebase-state` even if it is a non-regular entry such as a
+/// directory or symlink, and flushes the workspace directory.
+pub fn remove_state_force(repo: &Repo) -> Result<(), CliError> {
+    let path = state_path(repo);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => {
+            crate::helpers::remove_dir_tree_no_follow(&path)?;
+        }
+        Ok(_) => {
+            fs::remove_file(&path).map_err(|source| CliError::Io { path, source })?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(CliError::Io { path, source }),
+    }
+    crate::repo::flush_dir(repo.workspace_dir())
+}

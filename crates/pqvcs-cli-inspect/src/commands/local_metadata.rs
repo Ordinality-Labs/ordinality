@@ -85,6 +85,7 @@ pub(crate) struct LocalMetadataReport {
     pub(crate) checkout_pending: MarkerStatus,
     pub(crate) head_corrupt: Option<LocalMetadataFailure>,
     pub(crate) bisect_state_corrupt: Option<LocalMetadataFailure>,
+    pub(crate) rebase_state_corrupt: Option<LocalMetadataFailure>,
     pub(crate) git_export_pending: MarkerStatus,
     pub(crate) workspace_roots_corrupt: Vec<CorruptWorkspaceRoot>,
 }
@@ -103,6 +104,7 @@ impl LocalMetadataReport {
             || self.checkout_pending.corrupt().is_some()
             || self.head_corrupt.is_some()
             || self.bisect_state_corrupt.is_some()
+            || self.rebase_state_corrupt.is_some()
             || self.git_export_pending.corrupt().is_some()
             || !self.workspace_roots_corrupt.is_empty()
     }
@@ -153,6 +155,9 @@ impl LocalMetadataReport {
         }
         if let Some(ref fail) = self.bisect_state_corrupt {
             items.push(format!(".ord/bisect-state.json ({})", fail.display));
+        }
+        if let Some(ref fail) = self.rebase_state_corrupt {
+            items.push(format!(".ord/rebase-state ({})", fail.display));
         }
         if let Some(fail) = self.git_export_pending.corrupt() {
             items.push(format!(".ord/git/export-pending ({})", fail.display));
@@ -211,6 +216,9 @@ impl LocalMetadataReport {
         if let Some(ref fail) = self.bisect_state_corrupt {
             out.push(fail);
         }
+        if let Some(ref fail) = self.rebase_state_corrupt {
+            out.push(fail);
+        }
         if let Some(fail) = self.git_export_pending.corrupt() {
             out.push(fail);
         }
@@ -224,7 +232,7 @@ impl LocalMetadataReport {
 /// Inspects all local metadata files under `.ord/` strictly read-only:
 /// `.ord/wc-state`, `.ord/wc-state.journal`, `.ord/wc-rev`,
 /// `.ord/checkout-pending`, `.ord/head`, `.ord/bisect-state.json`,
-/// `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
+/// `.ord/rebase-state`, `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
 pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
     let mut report = LocalMetadataReport::default();
 
@@ -267,6 +275,13 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
     if let Err(err) = super::bisect::state::BisectState::load(repo) {
         report.bisect_state_corrupt = Some(LocalMetadataFailure::from_error(
             repo.workspace_dir().join("bisect-state.json"),
+            err,
+        ));
+    }
+
+    if let Err(err) = pqvcs_cli_engine::commands::rebase_state::load_state_optional(repo) {
+        report.rebase_state_corrupt = Some(LocalMetadataFailure::from_error(
+            repo.workspace_dir().join("rebase-state"),
             err,
         ));
     }

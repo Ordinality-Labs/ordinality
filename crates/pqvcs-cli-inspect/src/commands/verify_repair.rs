@@ -601,6 +601,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
         );
     }
+    if issues.rebase_state_corrupt.is_some() {
+        out.push_str(
+            "warning: removing corrupt .ord/rebase-state cannot restore the pre-rebase view automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
+        );
+    }
     if issues.git_export_pending_corrupt().is_some() {
         out.push_str(
             "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
@@ -617,11 +622,7 @@ fn report_local_metadata_dry_run(
     print_stdout(&out, ctx)
 }
 
-fn confirm_local_metadata_repair(
-    ctx: &RunContext,
-    yes: bool,
-    issues: &LocalMetadataReport,
-) -> Result<bool, CliError> {
+fn local_metadata_repair_prompt(issues: &LocalMetadataReport) -> String {
     let items = issues.describe_items().join(", ");
     let mut warning = String::new();
     if issues.rebuilds_wc_state_from_scratch() {
@@ -639,6 +640,11 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' afterward.",
         );
     }
+    if issues.rebase_state_corrupt.is_some() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/rebase-state cannot restore the pre-rebase view automatically; verify working-copy files with 'ord status' afterward.",
+        );
+    }
     if issues.git_export_pending_corrupt().is_some() {
         warning.push_str(
             "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
@@ -649,9 +655,17 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact.",
         );
     }
-    let prompt = format!(
+    format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
-    );
+    )
+}
+
+fn confirm_local_metadata_repair(
+    ctx: &RunContext,
+    yes: bool,
+    issues: &LocalMetadataReport,
+) -> Result<bool, CliError> {
+    let prompt = local_metadata_repair_prompt(issues);
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();
@@ -742,6 +756,16 @@ fn apply_local_metadata_repair(
         }
         super::bisect::state::BisectState::remove_force(repo)?;
         repaired_items.push("removed corrupt .ord/bisect-state.json".to_owned());
+    }
+
+    if issues.rebase_state_corrupt.is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/rebase-state (backup saved at {backup_display}); the pre-rebase view cannot be restored automatically — verify your working-copy files with 'ord status'"
+            ));
+        }
+        pqvcs_cli_engine::commands::rebase_state::remove_state_force(repo)?;
+        repaired_items.push("removed corrupt .ord/rebase-state".to_owned());
     }
 
     if issues.git_export_pending_corrupt().is_some() {
