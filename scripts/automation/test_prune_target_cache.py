@@ -13,10 +13,28 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from scripts.automation.prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
+    from scripts.automation.prune_target_cache_clippy_test import (
+        PruneTargetCacheClippyMixin,
+        _build_single_crate_template,
+        _build_workspace_template,
+        _copy_git_template,
+        _git_commit_all,
+        _init_git_template,
+        _restore_snapshot,
+        _touch_all_tracked,
+    )
     from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 except ModuleNotFoundError:
-    from prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
+    from prune_target_cache_clippy_test import (
+        PruneTargetCacheClippyMixin,
+        _build_single_crate_template,
+        _build_workspace_template,
+        _copy_git_template,
+        _git_commit_all,
+        _init_git_template,
+        _restore_snapshot,
+        _touch_all_tracked,
+    )
     from prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 
 from scripts import prune_target_cache as _prune_target_cache
@@ -29,18 +47,58 @@ def _load_prune_module():
     return _prune_target_cache
 
 
-def _init_git_repo(repo: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
-
-
-def _git_commit_all(repo: Path, message: str) -> None:
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True)
-
-
 class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMixin, unittest.TestCase):
+    _class_tmp: tempfile.TemporaryDirectory[str]
+    _class_root: Path
+    _git_template: Path | None = None
+    _single_crate_ws: Path | None = None
+    _single_crate_snapshot: Path | None = None
+    _workspace_ws: Path | None = None
+    _workspace_snapshot: Path | None = None
+    _workspace_cold_check_stderr: str = ""
+    _workspace_cold_clippy_stderr: str = ""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._class_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._class_tmp.cleanup)
+        cls._class_root = Path(cls._class_tmp.name)
+
+        has_git = bool(shutil.which("git"))
+        has_cargo = bool(shutil.which("cargo"))
+
+        if has_git:
+            cls._git_template = _init_git_template(cls._class_root)
+        if has_cargo:
+            cls._single_crate_ws, cls._single_crate_snapshot = _build_single_crate_template(cls._class_root)
+        if has_cargo and has_git and cls._git_template is not None:
+            (
+                cls._workspace_ws,
+                cls._workspace_snapshot,
+                cls._workspace_cold_check_stderr,
+                cls._workspace_cold_clippy_stderr,
+            ) = _build_workspace_template(cls._class_root, cls._git_template)
+
+    @classmethod
+    def init_git_repo(cls, repo: Path) -> None:
+        assert cls._git_template is not None, "git template unavailable"
+        _copy_git_template(cls._git_template, repo)
+
+    @staticmethod
+    def git_commit_all(repo: Path, message: str) -> None:
+        _git_commit_all(repo, message)
+
+    @classmethod
+    def restore_single_crate_workspace(cls) -> Path:
+        assert cls._single_crate_ws is not None and cls._single_crate_snapshot is not None
+        return _restore_snapshot(cls._single_crate_snapshot, cls._single_crate_ws)
+
+    @classmethod
+    def restore_workspace_template(cls) -> Path:
+        assert cls._workspace_ws is not None and cls._workspace_snapshot is not None
+        return _restore_snapshot(cls._workspace_snapshot, cls._workspace_ws)
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -81,11 +139,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("does not exist", ok.stdout)
 
-        bad = subprocess.run(
-            [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
-            capture_output=True,
-            text=True,
-        )
+        bad = self.run_script("--dry-run", "--prepare")
         self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
         self.assertIn("cannot be combined", bad.stderr)
 
@@ -229,24 +283,12 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
 
     @unittest.skipUnless(shutil.which("cargo"), "cargo integration test requires cargo")
     def test_prepare_and_prune_keeps_warm_cargo_cache_and_removes_stale_unit(self) -> None:
-        ws = self.tmp_root / "ws"
-        (ws / "src").mkdir(parents=True)
-        (ws / "Cargo.toml").write_text(
-            '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"\n',
-            encoding="utf-8",
-        )
-        (ws / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
-
-        old_src = time.time() - 86400.0
-        os.utime(ws / "Cargo.toml", (old_src, old_src))
-        os.utime(ws / "src" / "lib.rs", (old_src, old_src))
-
+        ws = self.restore_single_crate_workspace()
         env = dict(os.environ, CARGO_INCREMENTAL="0")
-        subprocess.run(["cargo", "check"], cwd=ws, env=env, check=True, capture_output=True)
 
         target = ws / "target"
         # Inject an obsolete unit and non-reusable target/doc output.
-        obsolete = target / "debug" / "build" / "sample" / "0000000000000000"
+        obsolete = target / "debug" / "build" / "sample-app" / "0000000000000000"
         (obsolete / "out").mkdir(parents=True)
         obsolete_file = obsolete / "out" / "stale.rlib"
         obsolete_file.write_bytes(b"stale")
@@ -263,7 +305,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         prep = self.run_script("--prepare", "--target", str(target), "--marker", str(marker))
         self.assertEqual(prep.returncode, 0, prep.stdout + prep.stderr)
 
-        # Warm build should reuse `sample` without recompiling.
+        # Warm build should reuse `sample-app` without recompiling.
         warm1 = subprocess.run(
             ["cargo", "check"],
             cwd=ws,
@@ -272,7 +314,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             capture_output=True,
             text=True,
         )
-        self.assertNotIn("Checking sample", warm1.stderr)
+        self.assertNotIn("Checking sample-app", warm1.stderr)
 
         prune_proc = self.run_script("--target", str(target), "--marker", str(marker))
         self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
@@ -291,7 +333,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             capture_output=True,
             text=True,
         )
-        self.assertNotIn("Checking sample", warm2.stderr)
+        self.assertNotIn("Checking sample-app", warm2.stderr)
 
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_prune_writes_and_preserves_source_mtimes_manifest(self) -> None:
@@ -303,8 +345,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         dirty_file = repo / "dirty.txt"
         dirty_file.write_text("clean\n", encoding="utf-8")
 
-        _init_git_repo(repo)
-        _git_commit_all(repo, "initial")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
 
         # Make dirty_file dirty and add an untracked file; neither should be recorded.
         dirty_file.write_text("modified\n", encoding="utf-8")
@@ -370,8 +412,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         changed.write_text("pub const B: u32 = 1;\n", encoding="utf-8")
         dirty.write_text("pub const C: u32 = 1;\n", encoding="utf-8")
 
-        _init_git_repo(repo)
-        _git_commit_all(repo, "base")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "base")
 
         old_ns = 1_700_000_000_234_567_800
         for f in (unchanged, changed, dirty):
@@ -386,7 +428,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         # Simulate a PR modifying `changed.rs` (committed), local edit to `dirty.rs`,
         # an untracked file, and fresh checkout timestamps on everything.
         changed.write_text("pub const B: u32 = 2;\n", encoding="utf-8")
-        _git_commit_all(repo, "pr change")
+        self.git_commit_all(repo, "pr change")
 
         dirty.write_text("pub const C: u32 = 99;\n", encoding="utf-8")
         untracked = repo / "src" / "untracked.rs"
@@ -424,8 +466,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         except (OSError, NotImplementedError):
             self.skipTest("symlinks unavailable on this platform")
 
-        _init_git_repo(repo)
-        _git_commit_all(repo, "with symlink")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "with symlink")
 
         target = repo / "target"
         target.mkdir(parents=True)
@@ -514,81 +556,22 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         "cargo workspace mtime simulation requires cargo and git",
     )
     def test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit(self) -> None:
-        ws = self.tmp_root / "cargo-ws"
-        (ws / "crates" / "crate_a" / "src").mkdir(parents=True)
-        (ws / "crates" / "crate_b" / "src").mkdir(parents=True)
-        (ws / "crates" / "crate_c" / "src").mkdir(parents=True)
-
-        (ws / ".gitignore").write_text("/target/\n", encoding="utf-8")
-        (ws / "Cargo.toml").write_text(
-            '[workspace]\nresolver = "2"\nmembers = ["crates/crate_a", "crates/crate_b", "crates/crate_c"]\n',
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_a" / "Cargo.toml").write_text(
-            '[package]\nname = "crate_a"\nversion = "0.1.0"\nedition = "2021"\n',
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_a" / "src" / "lib.rs").write_text(
-            "pub fn a() -> u32 { 1 }\n",
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_b" / "Cargo.toml").write_text(
-            '[package]\nname = "crate_b"\nversion = "0.1.0"\nedition = "2021"\n\n'
-            '[dependencies]\ncrate_a = { path = "../crate_a" }\n',
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_b" / "src" / "lib.rs").write_text(
-            "pub fn b() -> u32 { crate_a::a() + 1 }\n",
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_c" / "Cargo.toml").write_text(
-            '[package]\nname = "crate_c"\nversion = "0.1.0"\nedition = "2021"\n',
-            encoding="utf-8",
-        )
-        (ws / "crates" / "crate_c" / "src" / "lib.rs").write_text(
-            "pub fn c() -> u32 { 42 }\n",
-            encoding="utf-8",
-        )
-
-        _init_git_repo(ws)
-        _git_commit_all(ws, "initial workspace")
+        ws = self.restore_workspace_template()
 
         # Initial main build + prune (saves target/.ci-source-mtimes.json).
         env = dict(os.environ, CARGO_INCREMENTAL="0", CARGO_TARGET_DIR=str(ws / "target"))
-        cold = subprocess.run(
-            ["cargo", "check", "--workspace"],
-            cwd=ws,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        self.assertIn("Checking crate_a", cold.stderr)
-        self.assertIn("Checking crate_b", cold.stderr)
-        self.assertIn("Checking crate_c", cold.stderr)
+        self.assertIn("Checking crate_a", self._workspace_cold_check_stderr)
+        self.assertIn("Checking crate_b", self._workspace_cold_check_stderr)
+        self.assertIn("Checking crate_c", self._workspace_cold_check_stderr)
 
         target = ws / "target"
         prune_proc = self.run_script("--target", str(target), cwd=ws)
         self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
         self.assertTrue((target / ".ci-source-mtimes.json").is_file())
 
-        def touch_all_tracked(ts_ns: int) -> None:
-            ls = subprocess.run(
-                ["git", "ls-files", "-z"],
-                cwd=ws,
-                check=True,
-                capture_output=True,
-            )
-            for raw in ls.stdout.split(b"\x00"):
-                if not raw:
-                    continue
-                p = ws.joinpath(*raw.decode("utf-8").split("/"))
-                if p.is_file() and not p.is_symlink():
-                    os.utime(p, ns=(ts_ns, ts_ns))
-
         # Scenario 1: Zero-Rust-change run after fresh shallow checkout (newer mtimes).
         future_ns = int((time.time() + 10.0) * 1_000_000_000)
-        touch_all_tracked(future_ns)
+        _touch_all_tracked(ws, future_ns)
 
         restore1 = self.run_script("--restore-mtimes", "--target", str(target), cwd=ws)
         self.assertEqual(restore1.returncode, 0, restore1.stdout + restore1.stderr)
@@ -610,10 +593,10 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             "pub fn a() -> u32 { 2 }\n",
             encoding="utf-8",
         )
-        _git_commit_all(ws, "modify crate_a")
+        self.git_commit_all(ws, "modify crate_a")
 
         future_ns_2 = int((time.time() + 20.0) * 1_000_000_000)
-        touch_all_tracked(future_ns_2)
+        _touch_all_tracked(ws, future_ns_2)
 
         restore2 = self.run_script("--restore-mtimes", "--target", str(target), cwd=ws)
         self.assertEqual(restore2.returncode, 0, restore2.stdout + restore2.stderr)
@@ -983,27 +966,11 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
     def test_cargo_units_real_cargo_warm_build_preserves_build_script_and_prunes_stale(
         self,
     ) -> None:
-        ws = self.tmp_root / "ws-json"
-        (ws / "src").mkdir(parents=True)
-        (ws / "Cargo.toml").write_text(
-            '[package]\nname = "sample_bs"\nversion = "0.1.0"\nedition = "2021"\n',
-            encoding="utf-8",
-        )
-        (ws / "build.rs").write_text(
-            'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n',
-            encoding="utf-8",
-        )
-        (ws / "src" / "lib.rs").write_text("pub fn v() -> u32 { 7 }\n", encoding="utf-8")
-
-        old_src = time.time() - 86400.0
-        for p in (ws / "Cargo.toml", ws / "build.rs", ws / "src" / "lib.rs"):
-            os.utime(p, (old_src, old_src))
-
+        ws = self.restore_single_crate_workspace()
         env = dict(os.environ, CARGO_INCREMENTAL="0")
-        subprocess.run(["cargo", "check"], cwd=ws, env=env, check=True, capture_output=True)
 
         target = ws / "target"
-        stale_unit = target / "debug" / "build" / "sample_bs" / "0000000000000000"
+        stale_unit = target / "debug" / "build" / "sample-app" / "0000000000000000"
         (stale_unit / "out").mkdir(parents=True)
         (stale_unit / "out" / "stale.rlib").write_bytes(b"stale")
 
@@ -1027,7 +994,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             capture_output=True,
             text=True,
         )
-        self.assertNotIn("Checking sample_bs", warm_json.stderr)
+        self.assertNotIn("Checking sample-app", warm_json.stderr)
         active_units = self.tmp_root / "cargo-active-units.jsonl"
         active_units.write_text(warm_json.stdout, encoding="utf-8")
 
@@ -1052,15 +1019,15 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             capture_output=True,
             text=True,
         )
-        self.assertNotIn("Checking sample_bs", warm_after.stderr)
-        self.assertNotIn("Compiling sample_bs", warm_after.stderr)
+        self.assertNotIn("Checking sample-app", warm_after.stderr)
+        self.assertNotIn("Compiling sample-app", warm_after.stderr)
 
     def test_dry_run_with_valid_active_units_reports_summary_without_modifying_target(self) -> None:
         repo = self.tmp_root / "repo-dry-run"
         repo.mkdir()
-        _init_git_repo(repo)
+        self.init_git_repo(repo)
         (repo / "lib.rs").write_text("pub fn x() -> u32 { 1 }\n", encoding="utf-8")
-        _git_commit_all(repo, "init")
+        self.git_commit_all(repo, "init")
 
         target = repo / "target"
         marker = self.tmp_root / "dry-run-marker.json"
@@ -1307,8 +1274,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             p = repo.joinpath(*rel.split("/"))
             p.write_text(content, encoding="utf-8")
 
-        _init_git_repo(repo)
-        _git_commit_all(repo, "initial")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
 
         old_ns = 1_700_000_000_333_444_500
         for rel in {**kept_files, **skipped_files}:
@@ -1730,42 +1697,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
     def test_cargo_units_real_cargo_retains_unhashed_bin_and_example_for_warm_reuse(
         self,
     ) -> None:
-        ws = self.tmp_root / "ws-bin-example"
-        (ws / "src").mkdir(parents=True)
-        (ws / "examples").mkdir(parents=True)
-        (ws / "Cargo.toml").write_text(
-            '[package]\nname = "sample-app"\nversion = "0.1.0"\nedition = "2021"\n\n'
-            '[[bin]]\nname = "sample-bin"\npath = "src/main.rs"\n',
-            encoding="utf-8",
-        )
-        (ws / "src" / "lib.rs").write_text("pub fn v() -> u32 { 42 }\n", encoding="utf-8")
-        (ws / "src" / "main.rs").write_text(
-            'fn main() { println!("{}", sample_app::v()); }\n', encoding="utf-8"
-        )
-        (ws / "examples" / "sample-ex.rs").write_text(
-            'fn main() { println!("{}", sample_app::v()); }\n', encoding="utf-8"
-        )
-
-        old_src = time.time() - 86400.0
-        for p in (
-            ws / "Cargo.toml",
-            ws / "src" / "lib.rs",
-            ws / "src" / "main.rs",
-            ws / "examples" / "sample-ex.rs",
-        ):
-            os.utime(p, (old_src, old_src))
-
+        ws = self.restore_single_crate_workspace()
         env = dict(os.environ, CARGO_INCREMENTAL="0")
-        subprocess.run(
-            ["cargo", "test", "--no-run"], cwd=ws, env=env, check=True, capture_output=True
-        )
-        subprocess.run(
-            ["cargo", "build", "--bins", "--examples"],
-            cwd=ws,
-            env=env,
-            check=True,
-            capture_output=True,
-        )
 
         target = ws / "target"
         stale_unit = target / "debug" / "build" / "sample-app" / "0000000000000000"
@@ -1866,8 +1799,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             has_symlink = True
         except (OSError, NotImplementedError):
             has_symlink = False
-        _init_git_repo(repo)
-        _git_commit_all(repo, "init parallel")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "init parallel")
         dirty.write_text("pub const D: u32 = 2;\n", encoding="utf-8")
         recorded_ns = {}
         for idx, p in enumerate(files):
@@ -1882,7 +1815,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         if has_symlink:
             self.assertNotIn("crates/pkg/src/link.rs", manifest["files"])
         files[0].write_text("pub const CHANGED: u32 = 999;\n", encoding="utf-8")
-        _git_commit_all(repo, "edit one")
+        self.git_commit_all(repo, "edit one")
         fresh_ns = int(time.time() * 1_000_000_000)
         [os.utime(p, ns=(fresh_ns, fresh_ns)) for p in (*files, dirty)]
         changed_fresh, dirty_fresh = files[0].stat().st_mtime_ns, dirty.stat().st_mtime_ns
@@ -1900,7 +1833,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         for idx, p in enumerate(staged):
             p.write_text(f"pub const S{idx}: u32 = {idx};\n", encoding="utf-8")
             os.utime(p, ns=(1_700_000_100_000_000_000, 1_700_000_100_000_000_000))
-        _init_git_repo(repo)
+        self.init_git_repo(repo)
         subprocess.run(["git", "add", "src"], cwd=repo, check=True)
         expected_ns, calls, orig_run_git = [p.stat().st_mtime_ns for p in staged], [], mod.run_git
         with mock.patch.object(mod, "run_git", side_effect=lambda r, *a: (calls.append(a), orig_run_git(r, *a))[1]):

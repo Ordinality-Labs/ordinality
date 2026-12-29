@@ -31,13 +31,13 @@ class SignActionContractsTest(unittest.TestCase):
             'bin_name="pqvcs-sign"',
             'if [[ "${RUNNER_OS:-}" == "Windows" ]]; then',
             'bin_name="pqvcs-sign.exe"',
-            'bin="$target/release-dist/$bin_name"',
+            'bin="$target/$build_profile/$bin_name"',
             'echo "bin-name=$bin_name"',
         ):
             self.assertIn(token, cache_keys_step.run)
 
         expected_bin_path = (
-            "${{ runner.temp }}/pqvcs-sign-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         )
         for step_name in (
             "Restore pqvcs-sign build cache (opt-in)",
@@ -49,6 +49,7 @@ class SignActionContractsTest(unittest.TestCase):
             cache_path = step.with_inputs.get("path", "").strip()
             self.assertEqual(cache_path, expected_bin_path)
             self.assertNotIn("release-dist/pqvcs-sign", cache_path)
+            self.assertNotIn("build-profile }}/pqvcs-sign", cache_path)
             self.assertNotIn("*", cache_path)
             self.assertNotIn("restore-keys", step.with_inputs)
 

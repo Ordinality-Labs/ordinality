@@ -434,13 +434,26 @@ fn git_object_id_vectors() {
         );
 
         let format = production_format(case.u64("format"));
-        let id = pqvcs_kernel::git::git_object_id(
-            format,
-            production_type(case.one("type")),
-            case.one("body"),
-        );
+        let prod_ty = production_type(case.one("type"));
+        let body = case.one("body");
+        let id = pqvcs_kernel::git::git_object_id(format, prod_ty, body);
         assert_eq!(id.bytes(), case.one("id"), "{}: production git id", case.id);
         assert_eq!(id.bytes().len(), format.digest_len());
+
+        let mut streamed = pqvcs_kernel::git::GitObjectHasher::new(
+            format,
+            prod_ty,
+            u64::try_from(body.len()).unwrap(),
+        );
+        for chunk in body.chunks(7) {
+            streamed.update(chunk);
+        }
+        assert_eq!(
+            streamed.finish(),
+            id,
+            "{}: streaming GitObjectHasher",
+            case.id
+        );
     }
 }
 

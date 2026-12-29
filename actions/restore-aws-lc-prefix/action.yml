@@ -52,25 +52,17 @@ runs:
     - name: Compute AWS-LC prefix cache key (Windows)
       id: key_windows
       if: runner.environment == 'github-hosted' && runner.os == 'Windows'
-      shell: pwsh
+      shell: cmd
       env:
         CARGO_LOCK: ${{ inputs.cargo-lock }}
         CARGO_TOML: ${{ inputs.cargo-toml }}
         CARGO_CONFIG: ${{ inputs.cargo-config }}
       run: |
-        $argsList = @(
-          "scripts/aws-lc-prefix.py",
-          "cache-key",
-          "--cargo-lock", $env:CARGO_LOCK,
-          "--cargo-toml", $env:CARGO_TOML,
-          "--os", "${{ runner.os }}",
-          "--arch", "${{ runner.arch }}",
-          "--github-output", $env:GITHUB_OUTPUT
+        if not "%CARGO_CONFIG%"=="" (
+          python scripts/aws-lc-prefix.py cache-key --cargo-lock "%CARGO_LOCK%" --cargo-toml "%CARGO_TOML%" --cargo-config "%CARGO_CONFIG%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "%GITHUB_OUTPUT%"
+        ) else (
+          python scripts/aws-lc-prefix.py cache-key --cargo-lock "%CARGO_LOCK%" --cargo-toml "%CARGO_TOML%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "%GITHUB_OUTPUT%"
         )
-        if ($env:CARGO_CONFIG) {
-          $argsList += @("--cargo-config", $env:CARGO_CONFIG)
-        }
-        python @argsList
 
     - name: Restore AWS-LC static prefix cache
       id: cache
@@ -166,8 +158,8 @@ runs:
         (steps.cache.outputs.cache-hit == 'true' ||
          steps.cache_retry_1.outputs.cache-hit == 'true' ||
          steps.cache_retry_2.outputs.cache-hit == 'true')
-      shell: pwsh
+      shell: cmd
       env:
         PREFIX_PATH: ${{ inputs.prefix-path }}
         CARGO_LOCK: ${{ inputs.cargo-lock }}
-      run: python scripts/aws-lc-prefix.py verify --prefix $env:PREFIX_PATH --cargo-lock $env:CARGO_LOCK --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+      run: python scripts/aws-lc-prefix.py verify --prefix "%PREFIX_PATH%" --cargo-lock "%CARGO_LOCK%" --os "${{ runner.os }}" --arch "${{ runner.arch }}" --fast --allow-missing --github-env "%GITHUB_ENV%" --github-output "%GITHUB_OUTPUT%"

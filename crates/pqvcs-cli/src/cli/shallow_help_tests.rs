@@ -541,8 +541,8 @@ fn pure_group_help_uses_shallow_children_without_args() {
         }
     }
     assert_eq!(
-        group_count, 14,
-        "expected 14 pure subcommand groups in TopCommand::ALL"
+        group_count, 15,
+        "expected 15 pure subcommand groups in TopCommand::ALL"
     );
 }
 
