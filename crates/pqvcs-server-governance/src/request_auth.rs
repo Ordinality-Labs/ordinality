@@ -52,7 +52,6 @@ pub const REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS: u16 = 422;
 const NONCE_KEY_TAG: &[u8] = b"pqvcs/request-auth/nonce-key/v3\0";
 const NONCE_SCOPE_TAG: &[u8] = b"pqvcs/request-auth/nonce-scope/v1\0";
 const NONCE_ENTRY_TAG: &[u8] = b"pqvcs/request-auth/nonce-entry/v1\0";
-const NONCE_READ_CHUNK_BYTES: usize = 4_096;
 const MAX_NONCE_SCOPE_BYTES: usize = 512;
 #[doc(hidden)]
 pub const MAX_NONCE_ENTRY_BYTES: usize = 1_024;
@@ -425,7 +424,6 @@ pub struct RequestAuth<S, H> {
     #[doc(hidden)]
     pub challenge_expiry: BTreeMap<u64, BTreeSet<[u8; CTX_ID_LEN]>>,
     pending_nonce_syncs: BTreeMap<[u8; CTX_ID_LEN], PendingNonceSync>,
-    nonce_read_chunk_bytes: usize,
 }
 
 impl<S, H> RequestAuth<S, H> {
@@ -437,7 +435,6 @@ impl<S, H> RequestAuth<S, H> {
             challenges: BTreeMap::new(),
             challenge_expiry: BTreeMap::new(),
             pending_nonce_syncs: BTreeMap::new(),
-            nonce_read_chunk_bytes: NONCE_READ_CHUNK_BYTES,
         }
     }
 
@@ -704,16 +701,9 @@ where
         path: &StoragePath,
         max_bytes: usize,
     ) -> Result<Vec<u8>, RequestAuthError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions,
-        };
-        let mut options = BoundedReadOptions::new(self.nonce_read_chunk_bytes, Some(max_bytes));
-        options.halve_on_bounds_exceeded = true;
-        match read_bounded_object(&mut self.storage, path, options) {
-            Ok(output) => {
-                self.nonce_read_chunk_bytes = output.effective_chunk_bytes;
-                Ok(output.bytes)
-            }
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        match self.storage.read_object_bounded(path, 0, max_bytes, false) {
+            Ok(bytes) => Ok(bytes),
             Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
                 Err(RequestAuthError::Storage(StorageFailure::NotFound))
             }

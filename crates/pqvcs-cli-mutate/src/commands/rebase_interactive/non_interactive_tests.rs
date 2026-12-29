@@ -83,3 +83,83 @@ fn interactive_rebase_entry_points_block_non_interactive_even_with_editor() {
         env.remove(NON_INTERACTIVE_VAR);
     }
 }
+
+#[test]
+fn collect_live_conflicts_reports_live_conflicted_revisions_and_skips_superseded() {
+    use std::collections::{HashMap, VecDeque};
+
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel::store::MemoryStore;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let clean_tree = store
+        .put(&Tree::new(Vec::new()).unwrap().encode().unwrap())
+        .unwrap();
+    let stale_conflict_tree = store
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"stale.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: clean_tree.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let live_conflict_tree = store
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"live.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: clean_tree.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let make_change = |tree: ObjectId| {
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree,
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        store.put(&change.encode().unwrap()).unwrap()
+    };
+
+    let orig_a = make_change(clean_tree.clone());
+    let orig_b = make_change(clean_tree.clone());
+    let superseded_rev = make_change(stale_conflict_tree);
+    let resolved_rev = make_change(clean_tree);
+    let live_conflicted_rev = make_change(live_conflict_tree);
+
+    let mut rewritten = HashMap::new();
+    rewritten.insert(orig_a, resolved_rev.clone());
+    rewritten.insert(orig_b, live_conflicted_rev.clone());
+
+    let state = RebaseState {
+        original_view_id: resolved_rev.clone(),
+        current_head: live_conflicted_rev.clone(),
+        had_commit_step: true,
+        trailing_empty_wc: None,
+        rewritten,
+        created: vec![
+            superseded_rev,
+            resolved_rev.clone(),
+            live_conflicted_rev.clone(),
+        ],
+        remaining: VecDeque::new(),
+    };
+
+    let conflicts = collect_live_conflicts(&store, &state, &live_conflicted_rev).unwrap();
+    assert_eq!(
+        conflicts,
+        vec![(live_conflicted_rev, vec![b"live.txt".to_vec()])]
+    );
+}
