@@ -276,11 +276,15 @@ classify_paths() {
         local crate_names=""
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             crate_names="${BASH_REMATCH[1]}"
+            case "$path" in
+                crates/pqvcs-kernel/vectors/pack/*.txt|crates/pqvcs-kernel/vectors/objects/loose-framing.txt) crate_names+=" pqvcs-kernel-store" ;;
+            esac
         else
             case "$path" in
                 docs/onramp/format.md|docs/onramp/schemas/*) crate_names="pqvcs-sign" ;;
                 artifacts/*/*.schema.json) crate_names="pqvcs-evidence-gate-adapter" ;;
-                docs/format-spec/*|docs/m2/format.md|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
+                docs/m2/format.md) crate_names="pqvcs-kernel pqvcs-kernel-store" ;;
+                docs/format-spec/*|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
                 docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
                 docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted-lifecycle" ;;
                 docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
