@@ -19,18 +19,21 @@ use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::log::{OpLogFile, OpenReport, ReadReport};
-use pqvcs_kernel::record::StoredRecord;
+use pqvcs_kernel::record::{op_type, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
 use crate::ops::{IndexData, IndexedOp, OpIndex};
-pub(crate) use crate::ops_checkpoint_codec::{read_checkpoint, write_checkpoint};
+pub(crate) use crate::ops_checkpoint_codec::{
+    read_checkpoint, read_checkpoint_header, write_checkpoint,
+};
 pub(crate) use crate::ops_checkpoint_guard::{
     advance_chain_after_append, advance_chain_from_file, chain_state_from_digest,
     compute_chain_digest_from_file, compute_chain_state, current_time_ns, is_settled, stat_matches,
     stat_matches_and_settled, verify_unsettled_tail_from_file, ChainDigestState,
     OplogStatFingerprint,
 };
+use crate::ops_lazy::{build_streamed_tail_op, FullIndex, LazyReadOnlyIndex, OpIndexState};
 use crate::repo::{LockMode, Repo};
 
 /// Controls whether [`crate::ops::record_batch_coalesced`] writes
@@ -54,7 +57,10 @@ impl OpIndex {
         stored_records: &[StoredRecord],
         checkpoint: CheckpointPolicy,
     ) {
-        self.log_file_len = self.log.end_offset();
+        let OpIndexState::Eager(full) = &self.state else {
+            return;
+        };
+        self.log_file_len = full.log.end_offset();
         advance_chain_after_append(
             repo.config().hash,
             &mut self.chain_state,
@@ -63,7 +69,7 @@ impl OpIndex {
             stored_records,
         );
         if checkpoint == CheckpointPolicy::Write {
-            write_checkpoint(repo, &self.log, &self.index, self.chain_state.as_ref());
+            write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
             if let Some(state) = self.chain_state.as_mut() {
                 state.needs_settle = false;
             }
@@ -78,13 +84,16 @@ impl OpIndex {
     /// mutating never rewrite `.ord/opindex.cache` as a side effect of opening
     /// the index.
     pub fn settle_checkpoint_if_needed(&mut self, repo: &Repo) {
+        let OpIndexState::Eager(full) = &self.state else {
+            return;
+        };
         let Some(state) = self.chain_state.as_ref() else {
             return;
         };
         if !state.needs_settle {
             return;
         }
-        let settled = self
+        let settled = full
             .log
             .file
             .as_ref()
@@ -98,7 +107,7 @@ impl OpIndex {
                 state.settled_prefix_offset = state.oplog_offset;
                 state.settled_prefix_digest = state.digest.clone();
             }
-            write_checkpoint(repo, &self.log, &self.index, self.chain_state.as_ref());
+            write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
             if let Some(state) = self.chain_state.as_mut() {
                 state.needs_settle = false;
             }
@@ -168,7 +177,7 @@ impl IndexData {
     }
 }
 
-fn map_oplog_io(path: &std::path::Path, err: KernelError) -> CliError {
+pub(crate) fn map_oplog_io(path: &std::path::Path, err: KernelError) -> CliError {
     match err {
         KernelError::Io(source) => {
             #[cfg(unix)]
@@ -357,8 +366,7 @@ impl OpIndex {
                 }
                 return Ok((
                     Self {
-                        log,
-                        index,
+                        state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                         store: repo.store().clone(),
                         hydrated: OnceLock::new(),
                         log_file_len,
@@ -400,8 +408,7 @@ impl OpIndex {
         write_checkpoint(repo, &log, &index, chain_state.as_ref());
         Ok((
             Self {
-                log,
-                index,
+                state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                 store: repo.store().clone(),
                 hydrated: OnceLock::new(),
                 log_file_len,
@@ -416,28 +423,32 @@ impl OpIndex {
     /// Operations [`open`](Self::open) would give, but a torn tail is left in place and reported,
     /// a missing log is [`CliError::Io`], and [`crate::ops::record`] on the result fails without
     /// writing.
+    ///
+    /// When a valid v3 `.ord/opindex.cache` header is present and the single
+    /// boundary frame in `.ord/oplog` matches, only the header and any trailing
+    /// frames after `oplog_offset` are read; the full checkpoint body and lookup
+    /// tables are loaded lazily on first full-history access.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let alg = repo.config().hash;
         let map_io = |e: KernelError| map_oplog_io(&path, e);
 
-        if let Some(ckpt) = read_checkpoint(repo) {
-            let mut index = ckpt.index;
-            let expected_last = ckpt.last_op_id;
-            if let Some((log, report, replay_err)) =
-                OpLogFile::open_read_only_from_offset_and_stream_verified(
+        if let Some((ckpt_file, header)) = read_checkpoint_header(repo) {
+            let expected_last = header.last_op_id.clone();
+            let mut tail_ops = Vec::new();
+            if let Some((oplog_file, tail_frames, report, replay_err)) =
+                OpLogFile::open_read_only_from_boundary_and_stream_verified(
                     &path,
-                    ckpt.oplog_offset,
-                    ckpt.frames,
+                    header.oplog_offset,
+                    header.op_count,
+                    header.last_frame,
                     |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
-                    |payload| {
-                        expected_last
-                            .as_ref()
-                            .is_some_and(|expected| ObjectId::of_encoded(alg, payload) == *expected)
-                    },
+                    |payload| ObjectId::of_encoded(alg, payload) == expected_last,
                     |position, payload, op| {
-                        crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
+                        let tail = build_streamed_tail_op(alg, position, payload, op)?;
+                        tail_ops.push(tail);
+                        Ok(())
                     },
                 )
                 .map_err(map_io)?
@@ -445,13 +456,44 @@ impl OpIndex {
                 if let Some(err) = replay_err {
                     return Err(err);
                 }
-                let log_file_len = report
-                    .unrecovered_tail_offset
-                    .saturating_add(report.unrecovered_tail_bytes);
+                let oplog_end = report.unrecovered_tail_offset;
+                let log_file_len = oplog_end.saturating_add(report.unrecovered_tail_bytes);
+                let has_tail_undo = tail_ops
+                    .iter()
+                    .any(|tail| tail.indexed.op_type == op_type::UNDO);
+                let has_rescue_ops = header.rescue_count > 0
+                    || tail_ops
+                        .iter()
+                        .any(|tail| tail.indexed.op_type == op_type::RESCUE);
+                let current_view = tail_ops
+                    .last()
+                    .map(|tail| tail.indexed.output_view.clone())
+                    .or_else(|| Some(header.last_output_view.clone()));
+                let last_git_sync = tail_ops
+                    .iter()
+                    .rev()
+                    .find_map(|tail| tail.git_sync.clone())
+                    .or_else(|| header.last_git_sync.clone());
+                let total_op_count = header.op_count.saturating_add(tail_ops.len());
                 return Ok((
                     Self {
-                        log,
-                        index,
+                        state: OpIndexState::Lazy(Box::new(LazyReadOnlyIndex {
+                            header,
+                            ckpt_file,
+                            oplog_path: path,
+                            oplog_file,
+                            oplog_end,
+                            alg,
+                            tail_frames,
+                            tail_ops,
+                            has_tail_undo,
+                            has_rescue_ops,
+                            current_view,
+                            last_git_sync,
+                            total_op_count,
+                            last_op: OnceLock::new(),
+                            full: OnceLock::new(),
+                        })),
                         store: repo.store().clone(),
                         hydrated: OnceLock::new(),
                         log_file_len,
@@ -503,8 +545,7 @@ impl OpIndex {
             .saturating_add(report.unrecovered_tail_bytes);
         Ok((
             Self {
-                log,
-                index,
+                state: OpIndexState::Eager(Box::new(FullIndex { log, index })),
                 store: repo.store().clone(),
                 hydrated: OnceLock::new(),
                 log_file_len,
@@ -517,9 +558,10 @@ impl OpIndex {
 
     pub(crate) fn get_or_hydrate(&self) -> &HydratedGitSyncs {
         self.hydrated.get_or_init(|| {
-            let mut ops = self.index.ops.clone();
+            let index = self.index_data();
+            let mut ops = index.ops.clone();
             let mut first_error: Option<u64> = None;
-            for (pos, sync_id) in &self.index.unhydrated_git_syncs {
+            for (pos, sync_id) in &index.unhydrated_git_syncs {
                 let decoded = self
                     .store
                     .get(sync_id)
@@ -560,7 +602,8 @@ impl OpIndex {
     /// [`KernelError::Corrupt`] at the first operation position whose
     /// `GitSyncRecord` is missing, unreadable, hash-mismatched, or undecodable.
     pub fn ensure_git_syncs_hydrated(&self) -> Result<(), CliError> {
-        if self.index.unhydrated_git_syncs.is_empty() {
+        self.ensure_full_index_loaded()?;
+        if self.index_data().unhydrated_git_syncs.is_empty() {
             return Ok(());
         }
         if let Some(index) = self.get_or_hydrate().error {
