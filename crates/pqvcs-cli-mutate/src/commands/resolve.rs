@@ -1002,7 +1002,7 @@ fn apply_tool_workflow(
                 if !committed_paths.is_empty() {
                     let remaining = resolved_paths.get(index..).unwrap_or(&[]);
                     let summary = render_partial_tool_summary(&committed_paths, remaining);
-                    let _ = write_stdout(ctx, &summary);
+                    let err = tool_mode::write_partial_summary(ctx, &summary, err);
                     return Err(err);
                 }
                 return Err(after_snapshot(snapshot_op.as_ref(), err));
