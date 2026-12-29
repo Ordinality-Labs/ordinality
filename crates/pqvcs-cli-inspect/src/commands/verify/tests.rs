@@ -1,8 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use super::walk::Expect;
-use super::*;
+use super::{
+    fs, op_id, op_type, shape, verify_repo, CliError, LocalOperationRecord, ObjectId, Op,
+    OpLogFile, Repo, SignedHeader, SignedRecord, StoredRecord, Verify, View, Walk,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::ObjectStore;

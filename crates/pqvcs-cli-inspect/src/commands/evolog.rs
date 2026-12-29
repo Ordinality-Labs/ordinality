@@ -658,7 +658,7 @@ mod tests {
     use pqvcs_kernel::history::{ChangeId, Tree};
     use pqvcs_kernel::store::ObjectStore;
 
-    use super::*;
+    use super::{topo_sort_predecessors, Change, HashMap, ObjectId};
     use crate::ops::test_support::{fixture, init};
 
     #[test]

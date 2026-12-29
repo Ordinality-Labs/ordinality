@@ -46,7 +46,7 @@ use pqvcs_kernel::root::{
     RootSigner, SignedLogKeyCertificate,
 };
 use pqvcs_kernel::verify::Verifier;
-use proptest::prelude::*;
+use proptest::prelude::{any, prop, prop_oneof, proptest, ProptestConfig, Strategy};
 use proptest::sample::Index;
 
 fn config() -> ProptestConfig {

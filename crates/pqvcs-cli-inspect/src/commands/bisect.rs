@@ -826,7 +826,7 @@ fn classify_bisect_exit_code(code: i32) -> Result<StepVerdict, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{classify_bisect_exit_code, StepVerdict};
 
     #[test]
     fn classify_bisect_exit_code_handles_posix_and_negative_windows_crash_codes() {
