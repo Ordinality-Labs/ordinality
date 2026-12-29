@@ -796,6 +796,7 @@ class CiScopeWorkflowContractsTest(
             "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
+            "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py",
             "scripts/generate_firewall_graph.py",
@@ -963,33 +964,34 @@ class CiScopeWorkflowContractsTest(
     def test_crate_fixture_patterns_parity_between_shell_and_graph(self) -> None:
         graph = self._ci_scope_graph
         self.assertGreater(len(graph.CRATE_FIXTURE_PATTERNS), 0)
-
         for pattern, expected_crates in graph.CRATE_FIXTURE_PATTERNS:
             sample_path = pattern.replace("*", "sample")
-            expected_sorted = ",".join(sorted(expected_crates))
+            expected_sorted = ",".join(sorted(expected_crates)); expected_compile = "true" if graph._is_compile_embedded_fixture(sample_path) else "false"
             with self.subTest(fixture_pattern=pattern, sample_path=sample_path):
-                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates)
-                scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(scoped["rust"], "true")
-                self.assertEqual(scoped["rust_workspace"], "false")
-                self.assertEqual(
-                    scoped["affected_crates"],
-                    expected_sorted,
-                    f"scripts/ci-scope.sh affected_crates drifted from CRATE_FIXTURE_PATTERNS for {pattern!r}",
-                )
-
-        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]
-        matched_tracked = 0
+                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates); scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
+                self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", expected_compile, "false", expected_sorted))
+        readme = "docs/m7/wire-vectors/README.md"; self.assertEqual(graph._match_fixture_crates(readme), ())
+        readme_scoped = self.run_classify_stdin(f"{readme}\n", mode="check", include_metadata=True)
+        self.assertEqual((readme_scoped["rust"], readme_scoped["rust_compile"], readme_scoped["affected_crates"]), ("false", "false", ""))
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]; matched_tracked, embedded_tracked = 0, 0
         for path in tracked:
             fixture_crates = graph._match_fixture_crates(path)
-            if not fixture_crates:
-                continue
-            matched_tracked += 1
+            if not fixture_crates: continue
+            matched_tracked += 1; is_embedded = graph._is_compile_embedded_fixture(path); embedded_tracked += int(is_embedded)
             scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-            self.assertEqual(scoped["rust"], "true", path)
-            self.assertEqual(scoped["rust_workspace"], "false", path)
-            self.assertEqual(scoped["affected_crates"], ",".join(sorted(fixture_crates)), path)
+            self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", "true" if is_embedded else "false", "false", ",".join(sorted(fixture_crates))), path)
         self.assertGreaterEqual(matched_tracked, 57)
+        self.assertEqual(embedded_tracked, len(graph.COMPILE_EMBEDDED_FIXTURE_PATTERNS))
+        inc_re, discovered, root_resolved = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"', re.DOTALL), {}, ROOT.resolve()
+        for rs_file in (ROOT / "crates").rglob("*.rs"):
+            crate_name = rs_file.relative_to(ROOT / "crates").parts[0]
+            for match in inc_re.finditer(rs_file.read_text(encoding="utf-8", errors="ignore")):
+                try:
+                    rel = (rs_file.parent / match.group(1)).resolve().relative_to(root_resolved).as_posix()
+                except ValueError:
+                    continue
+                if graph._match_fixture_crates(rel): discovered.setdefault(rel, set()).add(crate_name)
+        self.assertEqual(discovered, {pat: set(crates) for pat, crates in graph.COMPILE_EMBEDDED_FIXTURE_PATTERNS}, "crates/ include_str!/include_bytes! fixture refs drifted from COMPILE_EMBEDDED_FIXTURE_PATTERNS")
 
 
 if __name__ == "__main__":
