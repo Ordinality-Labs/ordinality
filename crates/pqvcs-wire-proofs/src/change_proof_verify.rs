@@ -925,10 +925,26 @@ pub fn evaluate_verified_with_objects(
         Ok(envelope) => envelope,
         Err(error) => return ProofVerdict::Refused(error),
     };
+    evaluate_decoded_verified_with_objects(&envelope, evaluation_time, objects, trust_anchors)
+}
+
+/// Evaluates an already-decoded canonical envelope with mandatory logical
+/// evaluation time, exact content-addressed object closure, and trust-anchored
+/// cryptographic signature verification.
+///
+/// Cryptographic verification failures, untrusted signers, and expired warrants
+/// always return [`ProofVerdict::Refused`] and are never downgraded to
+/// [`ProofVerdict::Incomplete`].
+pub fn evaluate_decoded_verified_with_objects(
+    envelope: &ProofEnvelope,
+    evaluation_time: u64,
+    objects: &BTreeMap<Vec<u8>, Vec<u8>>,
+    trust_anchors: &ProofTrustAnchors,
+) -> ProofVerdict {
     let deferred_witness_cell = std::sync::Mutex::new(Vec::<DeferredWitnessSignature>::new());
     let verdict = match envelope.version {
         ProofVersion::V1 => {
-            evaluate_decoded_with_witness(&envelope, Some(evaluation_time), Some(objects), None)
+            evaluate_decoded_with_witness(envelope, Some(evaluation_time), Some(objects), None)
         }
         ProofVersion::V2 => {
             let Some(witness_anchors) = trust_anchors.witness_anchors() else {
@@ -959,7 +975,7 @@ pub fn evaluate_verified_with_objects(
                     .with_deferred_signature_collector(&collect_cb);
             let witness_context = witness_verifiers.context();
             evaluate_decoded_with_witness(
-                &envelope,
+                envelope,
                 Some(evaluation_time),
                 Some(objects),
                 Some(&witness_context),
@@ -971,87 +987,45 @@ pub fn evaluate_verified_with_objects(
         Err(poisoned) => poisoned.into_inner(),
     };
 
-    match verdict {
-        ProofVerdict::Refused(error) => {
-            // Preserve exact precedence: any deferred witness signature collected
-            // before `error` was reached would have failed first sequentially.
+    if let ProofVerdict::Refused(error) = verdict {
+        // Preserve exact precedence: any deferred witness signature collected
+        // before `error` was reached would have failed first sequentially.
+        if let Err(sig_error) = verify_deferred_witness_only(&deferred_witness, trust_anchors) {
+            return ProofVerdict::Refused(sig_error);
+        }
+        return ProofVerdict::Refused(error);
+    }
+
+    let prepared = match prepare_envelope_cryptography(envelope, evaluation_time, trust_anchors) {
+        Ok(prepared) => prepared,
+        Err(env_error) => {
             if let Err(sig_error) = verify_deferred_witness_only(&deferred_witness, trust_anchors) {
                 return ProofVerdict::Refused(sig_error);
             }
-            ProofVerdict::Refused(error)
+            return ProofVerdict::Refused(env_error);
         }
-        ProofVerdict::Accepted(accepted) => {
-            let prepared =
-                match prepare_envelope_cryptography(&envelope, evaluation_time, trust_anchors) {
-                    Ok(prepared) => prepared,
-                    Err(env_error) => {
-                        if let Err(sig_error) =
-                            verify_deferred_witness_only(&deferred_witness, trust_anchors)
-                        {
-                            return ProofVerdict::Refused(sig_error);
-                        }
-                        return ProofVerdict::Refused(env_error);
-                    }
-                };
-            let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-            let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-            // Witness signatures precede envelope signatures in refusal order.
-            for entry in &deferred_witness {
-                requests.push(SignatureVerificationRequest {
-                    algorithm: &entry.algorithm,
-                    public_key: &entry.public_key,
-                    payload: &entry.payload,
-                    signature: &entry.signature,
-                });
-                refusals.push(refusal(
-                    RefusalCode::PccWitnessMismatch,
-                    entry.error.field(),
-                ));
-            }
-            prepared.push_requests_and_refusals(&mut requests, &mut refusals);
-            let outcomes = trust_anchors.verify_signatures_batch(&requests);
-            for (index, refusal_err) in refusals.into_iter().enumerate() {
-                if !matches!(outcomes.get(index), Some(Ok(()))) {
-                    return ProofVerdict::Refused(refusal_err);
-                }
-            }
-            ProofVerdict::Accepted(accepted)
-        }
-        ProofVerdict::Incomplete(incomplete) => {
-            let prepared =
-                match prepare_envelope_cryptography(&envelope, evaluation_time, trust_anchors) {
-                    Ok(prepared) => prepared,
-                    Err(env_error) => {
-                        if let Err(sig_error) =
-                            verify_deferred_witness_only(&deferred_witness, trust_anchors)
-                        {
-                            return ProofVerdict::Refused(sig_error);
-                        }
-                        return ProofVerdict::Refused(env_error);
-                    }
-                };
-            let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-            let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
-            for entry in &deferred_witness {
-                requests.push(SignatureVerificationRequest {
-                    algorithm: &entry.algorithm,
-                    public_key: &entry.public_key,
-                    payload: &entry.payload,
-                    signature: &entry.signature,
-                });
-                refusals.push(refusal(
-                    RefusalCode::PccWitnessMismatch,
-                    entry.error.field(),
-                ));
-            }
-            prepared.push_requests_and_refusals(&mut requests, &mut refusals);
-            let outcomes = trust_anchors.verify_signatures_batch(&requests);
-            for (index, refusal_err) in refusals.into_iter().enumerate() {
-                if !matches!(outcomes.get(index), Some(Ok(()))) {
-                    return ProofVerdict::Refused(refusal_err);
-                }
-            }
-            ProofVerdict::Incomplete(incomplete)
+    };
+    let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+    let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+    // Witness signatures precede envelope signatures in refusal order.
+    for entry in &deferred_witness {
+        requests.push(SignatureVerificationRequest {
+            algorithm: &entry.algorithm,
+            public_key: &entry.public_key,
+            payload: &entry.payload,
+            signature: &entry.signature,
+        });
+        refusals.push(refusal(
+            RefusalCode::PccWitnessMismatch,
+            entry.error.field(),
+        ));
+    }
+    prepared.push_requests_and_refusals(&mut requests, &mut refusals);
+    let outcomes = trust_anchors.verify_signatures_batch(&requests);
+    for (index, refusal_err) in refusals.into_iter().enumerate() {
+        if !matches!(outcomes.get(index), Some(Ok(()))) {
+            return ProofVerdict::Refused(refusal_err);
         }
     }
+    verdict
 }

@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 mod diagnostic;
 mod git_excludes;
@@ -85,15 +86,18 @@ struct IndexedPattern {
 
 /// Indexed pattern list for one `.gitignore` or Git exclude file layer.
 ///
-/// Common unanchored basename literals (`foo`) and leading-dot extension
-/// suffixes (`*.o`, `*.gen.rs`) are indexed in hash maps with their highest
-/// matching 0-based rule index; all other patterns live in a compact fallback
-/// vector scanned in reverse until the fallback index drops below the best
-/// indexed match.
+/// Common unanchored basename literals (`foo`), anchored single-segment
+/// literals (`/target`), all-literal fixed multi-segment paths (`docs/build`),
+/// and leading-dot extension suffixes (`*.o`, `*.gen.rs`) are indexed in hash
+/// maps with their highest matching 0-based rule index; all other patterns
+/// live in a compact fallback vector scanned in reverse until the fallback
+/// index drops below the best indexed match.
 #[derive(Debug, Clone, Default)]
 struct RuleList {
     count: usize,
     literals: HashMap<Box<[u8]>, RuleVerdict>,
+    root_literals: HashMap<Box<[u8]>, RuleVerdict>,
+    fixed_literals: HashMap<Box<[u8]>, RuleVerdict>,
     extensions: HashMap<Box<[u8]>, RuleVerdict>,
     /// Whether any key in `extensions` contains a `.` after its leading `.`
     /// (e.g. `.gen.rs`). When `false`, only the final `.` in a basename can
@@ -135,6 +139,43 @@ impl RuleList {
                         .or_default()
                         .record(idx, ignored, dir_only);
                 }
+                PatternKind::RootSingle(SegMatcher::Literal(mut lit)) => {
+                    if ignore_case {
+                        lit.make_ascii_lowercase();
+                    }
+                    self.root_literals
+                        .entry(lit)
+                        .or_default()
+                        .record(idx, ignored, dir_only);
+                }
+                PatternKind::Fixed(matchers)
+                    if matchers.len() >= 2
+                        && matchers.iter().all(|m| matches!(m, SegMatcher::Literal(_))) =>
+                {
+                    let total_len =
+                        matchers
+                            .iter()
+                            .fold(matchers.len().saturating_sub(1), |acc, m| match m {
+                                SegMatcher::Literal(lit) => acc.saturating_add(lit.len()),
+                                _ => acc,
+                            });
+                    let mut joined = Vec::with_capacity(total_len);
+                    for (i, m) in matchers.into_iter().enumerate() {
+                        if i > 0 {
+                            joined.push(b'/');
+                        }
+                        if let SegMatcher::Literal(lit) = m {
+                            joined.extend_from_slice(&lit);
+                        }
+                    }
+                    if ignore_case {
+                        joined.make_ascii_lowercase();
+                    }
+                    self.fixed_literals
+                        .entry(joined.into_boxed_slice())
+                        .or_default()
+                        .record(idx, ignored, dir_only);
+                }
                 kind => {
                     self.fallback.push(IndexedPattern {
                         idx,
@@ -161,12 +202,16 @@ impl RuleList {
             return None;
         }
         let mut best: Option<(usize, bool)> = None;
-        if !self.literals.is_empty() || !self.extensions.is_empty() {
+        let check_root_lit = !has_slash && !self.root_literals.is_empty();
+        if !self.literals.is_empty() || !self.extensions.is_empty() || check_root_lit {
             let folded = FoldedBytes::new(basename, ignore_case);
             let key = folded.as_slice();
             if !self.literals.is_empty()
                 && let Some(slot) = self.literals.get(key)
             {
+                update_best(&mut best, slot.get(is_dir));
+            }
+            if check_root_lit && let Some(slot) = self.root_literals.get(key) {
                 update_best(&mut best, slot.get(is_dir));
             }
             if !self.extensions.is_empty() {
@@ -185,6 +230,12 @@ impl RuleList {
                 {
                     update_best(&mut best, slot.get(is_dir));
                 }
+            }
+        }
+        if has_slash && !self.fixed_literals.is_empty() {
+            let folded = FoldedBytes::new(rel, ignore_case);
+            if let Some(slot) = self.fixed_literals.get(folded.as_slice()) {
+                update_best(&mut best, slot.get(is_dir));
             }
         }
         if !self.fallback.is_empty() {
@@ -223,7 +274,7 @@ struct ScopedRules {
     /// this `.gitignore`'s directory begins (`0` for root, `dir.len() + 1` for
     /// a nested directory).
     rel_offset: usize,
-    rules: RuleList,
+    rules: Arc<RuleList>,
 }
 
 /// The `.gitignore` files read so far: root rules plus any nested directory
@@ -233,15 +284,15 @@ struct ScopedRules {
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreRules {
     ignore_case: bool,
-    root: RuleList,
+    root: Arc<RuleList>,
     nested: HashMap<Vec<u8>, RuleList>,
     /// Active nested `.gitignore` scopes pushed during a top-down directory
     /// walk via [`IgnoreRules::push_scope`].
     walk_stack: Vec<ScopedRules>,
     /// `.git/info/exclude` (Requirement 5.1), below every `.gitignore`.
-    info_exclude: RuleList,
+    info_exclude: Arc<RuleList>,
     /// `core.excludesFile` (Requirement 5.1), below `.git/info/exclude`.
-    excludes_file: RuleList,
+    excludes_file: Arc<RuleList>,
     /// Longest directory key in `nested`, used to skip hash lookups for deeper
     /// ancestor prefixes that cannot exist in `nested`.
     max_nested_dir_len: usize,
@@ -276,25 +327,28 @@ impl IgnoreRules {
     /// below every `.gitignore`; `core.excludesFile` applies below
     /// `.git/info/exclude`, as gitignore(5) orders them.
     pub fn add_exclude_file(&mut self, source: ExcludeSource, contents: &[u8]) {
+        let mut patterns = file_patterns(contents).peekable();
+        if patterns.peek().is_none() {
+            return;
+        }
         let ignore_case = self.ignore_case;
         let list = match source {
-            ExcludeSource::InfoExclude => &mut self.info_exclude,
-            ExcludeSource::ExcludesFile => &mut self.excludes_file,
+            ExcludeSource::InfoExclude => Arc::make_mut(&mut self.info_exclude),
+            ExcludeSource::ExcludesFile => Arc::make_mut(&mut self.excludes_file),
         };
-        list.extend(file_patterns(contents), ignore_case);
+        list.extend(patterns, ignore_case);
     }
 
     /// Adds the contents of the `.gitignore` in `dir` (`b""` for the root,
     /// otherwise `a/b` with no leading or trailing `/`). A second file for
     /// the same directory is read after the first.
     pub fn add_file(&mut self, dir: &[u8], contents: &[u8]) {
-        let patterns = file_patterns(contents);
-        if dir.is_empty() {
-            self.root.extend(patterns, self.ignore_case);
+        let mut parsed = file_patterns(contents).peekable();
+        if parsed.peek().is_none() {
             return;
         }
-        let mut parsed = patterns.peekable();
-        if parsed.peek().is_none() {
+        if dir.is_empty() {
+            Arc::make_mut(&mut self.root).extend(parsed, self.ignore_case);
             return;
         }
         if dir.len() > self.max_nested_dir_len {
@@ -308,6 +362,37 @@ impl IgnoreRules {
             list.extend(parsed, self.ignore_case);
             self.nested.insert(key.as_slice().to_vec(), list);
         }
+    }
+
+    /// Returns a cloned [`IgnoreRules`] with the `.gitignore` layer for `dir`
+    /// attached (sharing existing `Arc<RuleList>` layers), or `None` when
+    /// `contents` holds no active patterns.
+    ///
+    /// For the repository root (`dir.is_empty()`), the parsed patterns are
+    /// attached to the root layer; for nested directories, they are pushed onto
+    /// the top-down walk stack.
+    pub fn with_scope(&self, dir: &[u8], contents: &[u8]) -> Option<Self> {
+        let mut patterns = file_patterns(contents).peekable();
+        patterns.peek()?;
+        if dir.is_empty() {
+            let mut next = self.clone();
+            if next.root.is_empty() {
+                let mut rules = RuleList::default();
+                rules.extend(patterns, self.ignore_case);
+                next.root = Arc::new(rules);
+            } else {
+                Arc::make_mut(&mut next.root).extend(patterns, self.ignore_case);
+            }
+            return Some(next);
+        }
+        let mut rules = RuleList::default();
+        rules.extend(patterns, self.ignore_case);
+        let mut next = self.clone();
+        next.walk_stack.push(ScopedRules {
+            rel_offset: dir.len().saturating_add(1),
+            rules: Arc::new(rules),
+        });
+        Some(next)
     }
 
     /// Pushes a `.gitignore` layer for `dir` onto the top-down walk stack.
@@ -326,7 +411,10 @@ impl IgnoreRules {
         } else {
             dir.len().saturating_add(1)
         };
-        self.walk_stack.push(ScopedRules { rel_offset, rules });
+        self.walk_stack.push(ScopedRules {
+            rel_offset,
+            rules: Arc::new(rules),
+        });
         true
     }
 
