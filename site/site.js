@@ -279,17 +279,20 @@ if (byId('workflow-sandbox')) {
 }
 
 if (byId('commands')) {
-  const systems = document.querySelectorAll('.system-picker button');
+  const systems = [...document.querySelectorAll('.system-picker button')];
   function selectSystem(system) {
-    for (const button of systems) button.setAttribute('aria-pressed', button.value === system);
+    for (const button of systems) button.setAttribute('aria-pressed', String(button.value === system));
     for (const snippet of document.querySelectorAll('[data-system]')) {
       snippet.hidden = snippet.dataset.system !== system;
     }
   }
-  const defaultSystem = /Windows/i.test(navigator.userAgent) && [...systems].some(b => b.value === 'windows')
-    ? 'windows'
-    : systems[0].value;
-  selectSystem(defaultSystem);
+  const availableSystems = new Set(systems.map(button => button.value));
+  const ua = (navigator.userAgent || '').toLowerCase();
+  let initialSystem = systems[0]?.value;
+  if (ua.includes('mac') && availableSystems.has('macos')) initialSystem = 'macos';
+  else if (ua.includes('win') && availableSystems.has('windows')) initialSystem = 'windows';
+  else if (ua.includes('linux') && availableSystems.has('linux')) initialSystem = 'linux';
+  if (initialSystem) selectSystem(initialSystem);
   for (const button of systems) {
     button.closest('.system-picker').hidden = false;
     button.addEventListener('click', () => selectSystem(button.value));
@@ -297,6 +300,11 @@ if (byId('commands')) {
 
   const cliFixtures = {
     init: {
+      status: 'clean · Git-colocated',
+      diff: 'Initialized Git-colocated repository in .ord/ beside .git/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: true, signature_profile: 'composite-mldsa87-p384' } }
+    },
+    'init-no-git': {
       status: 'clean · standalone',
       diff: 'Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
       json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: false, signature_profile: 'composite-mldsa87-p384' } }
@@ -332,9 +340,9 @@ if (byId('commands')) {
       json: { schema_version: 'ordinality.cli.v1', command: 'verify', ok: true, result: { checked_revisions: 3, invalid: 0, mode: 'offline' } }
     },
     agent: {
-      status: 'run 8f2a · active',
-      diff: 'Started delegated run 8f2a (agent-runner-04)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
-      json: { schema_version: 'ordinality.cli.v1', command: 'agent', ok: true, result: { run_id: '8f2a', actor: 'agent-runner-04', touched_paths: ['charts/Sales.tsx'] } }
+      status: 'run 8f2a · scoped',
+      diff: 'Started delegated run 8f2a (agent-runner-04, scope: src/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'agent', ok: true, result: { run_id: '8f2a', actor: 'agent-runner-04', scope: ['src/**'], touched_paths: ['charts/Sales.tsx'] } }
     },
     'agent-list': {
       status: '1 recorded run',
