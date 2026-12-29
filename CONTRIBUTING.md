@@ -2,11 +2,15 @@
 
 Thank you for your interest in contributing to Ordinality.
 
-> **Early developer preview:** Ordinality is a local-first early developer
-> preview with no server, daemon, or multi-user landing service. File formats
-> are drafts and are not frozen. Do not claim FIPS validation, CNSA 2.0
-> compliance, hardware-backed keys, cryptographic certification, or
-> compatibility guarantees in code, documentation, or pull requests.
+> **Early developer preview:** Default `ord` is local-first early developer
+> preview software with zero hosted network calls, no background daemon, and no
+> hosted multi-tenant SaaS or multi-user landing service (an opt-in self-hosted
+> single-tenant governance appliance is packaged separately under
+> [`deploy/appliance/`](deploy/appliance/README.md)). File formats are drafts
+> and are not frozen. Do not claim FIPS validation, CNSA 2.0 compliance (for
+> either default or strict profiles), hardware-backed keys, cryptographic
+> certification, or compatibility guarantees in code, documentation, or pull
+> requests.
 
 ## Naming conventions
 
@@ -152,6 +156,7 @@ python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
+python3 scripts/check-feature-parity.py
 python3 scripts/check-file-size-ratchet.py --check-slack
 python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py

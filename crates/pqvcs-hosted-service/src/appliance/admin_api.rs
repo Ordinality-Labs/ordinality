@@ -1,17 +1,23 @@
 //! Authenticated HTTPS admin endpoints (`/v1/admin/*`) and operator/token
 //! authentication for the self-hosted Ordinality appliance.
 
+use std::borrow::Cow;
+use std::fmt;
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use pqvcs_hosted_net::tls::cert_digest;
 use pqvcs_server_proofs_change::change_proof::sha384;
-use serde_json::{json, Value};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::{json, Map, Value};
 
 use super::iam::{
-    configure_oidc_with_actor, configure_saml_with_actor, export_audit_jsonl, load_iam_state,
-    load_service_config_json, primary_scope_digest, register_repository_with_actor,
+    configure_oidc_with_actor, configure_saml_with_actor, load_iam_state, load_service_config_json,
+    primary_scope_digest, register_repository_with_actor, resolve_audit_log_path,
     revoke_user_credential_with_actor, shared_audit_exporter, RegisterRepoOptions,
 };
 use super::oidc::OidcConfig;
@@ -538,10 +544,31 @@ fn handle_configure_oidc(
             );
         }
     };
+    if let Some(raw_ca_val) = parsed.get("jwks_ca_cert_file")
+        && !raw_ca_val.is_null()
+        && raw_ca_val.as_str().is_none_or(|s| !s.trim().is_empty())
+    {
+        return HttpResponse::json(
+            400,
+            "Bad Request",
+            &json!({
+                "error": "jwks_ca_cert_file cannot be configured via the remote admin API; configure custom CA bundles locally on the appliance host"
+            }),
+        );
+    }
     let config = match OidcConfig::from_json(&parsed) {
         Ok(cfg) => cfg,
         Err(err) => return HttpResponse::json(400, "Bad Request", &json!({"error": err})),
     };
+    if config.jwks_ca_cert_file.is_some() {
+        return HttpResponse::json(
+            400,
+            "Bad Request",
+            &json!({
+                "error": "jwks_ca_cert_file cannot be configured via the remote admin API; configure custom CA bundles locally on the appliance host"
+            }),
+        );
+    }
     let issuer = config.issuer.clone();
     let audience = config.audience.clone();
     match configure_oidc_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
@@ -658,11 +685,71 @@ fn handle_revoke_user(
         Err(err) => {
             let (status, reason) = if err.contains("no active credential found") {
                 (404, "Not Found")
+            } else if err.contains("ambiguous email") {
+                (409, "Conflict")
             } else {
                 (400, "Bad Request")
             };
             HttpResponse::json(status, reason, &json!({"error": err}))
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuditExportFormat {
+    Both,
+    Jsonl,
+    Events,
+}
+
+impl AuditExportFormat {
+    fn include_jsonl(self) -> bool {
+        matches!(self, Self::Both | Self::Jsonl)
+    }
+
+    fn include_events(self) -> bool {
+        matches!(self, Self::Both | Self::Events)
+    }
+}
+
+struct RevisionProbe {
+    revision: u64,
+}
+
+impl<'de> Deserialize<'de> for RevisionProbe {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RevisionVisitor;
+
+        impl<'de> Visitor<'de> for RevisionVisitor {
+            type Value = RevisionProbe;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON audit event object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut revision = 0u64;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "revision" {
+                        let val: Value = map.next_value()?;
+                        if let Some(n) = val.as_u64() {
+                            revision = n;
+                        }
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(RevisionProbe { revision })
+            }
+        }
+
+        deserializer.deserialize_map(RevisionVisitor)
     }
 }
 
@@ -673,6 +760,7 @@ fn handle_query_audit(
 ) -> HttpResponse {
     let mut since_revision: Option<u64> = None;
     let mut limit: Option<usize> = None;
+    let mut format = AuditExportFormat::Both;
 
     if let Some(q) = query {
         for pair in q.split('&').filter(|p| !p.is_empty()) {
@@ -704,6 +792,18 @@ fn handle_query_audit(
                         );
                     }
                 },
+                "format" => match v {
+                    "jsonl" => format = AuditExportFormat::Jsonl,
+                    "events" => format = AuditExportFormat::Events,
+                    "both" => format = AuditExportFormat::Both,
+                    _ => {
+                        return HttpResponse::json(
+                            400,
+                            "Bad Request",
+                            &json!({"error": "invalid format parameter; expected `jsonl`, `events`, or `both`"}),
+                        );
+                    }
+                },
                 other => {
                     return HttpResponse::json(
                         400,
@@ -715,41 +815,81 @@ fn handle_query_audit(
         }
     }
 
-    let raw = match export_audit_jsonl(appliance_dir, None) {
-        Ok(content) => content,
+    let audit_path = match resolve_audit_log_path(appliance_dir) {
+        Ok(path) => path,
         Err(err) => {
             return HttpResponse::json(500, "Internal Server Error", &json!({"error": err}));
         }
     };
 
-    let mut filtered_lines = Vec::new();
+    let mut jsonl = String::new();
     let mut events = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if let Some(min_rev) = since_revision {
-            let rev = val.get("revision").and_then(Value::as_u64).unwrap_or(0);
-            if rev <= min_rev {
-                continue;
+    let mut count: usize = 0;
+
+    match fs::File::open(&audit_path) {
+        Ok(file) => {
+            let mut reader = BufReader::new(file);
+            let mut line_buf = String::new();
+            loop {
+                line_buf.clear();
+                match reader.read_line(&mut line_buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err) => {
+                        return HttpResponse::json(
+                            500,
+                            "Internal Server Error",
+                            &json!({"error": format!("read audit log {}: {err}", audit_path.display())}),
+                        );
+                    }
+                }
+                let trimmed = line_buf.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if format.include_events() {
+                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    if let Some(min_rev) = since_revision {
+                        let rev = val.get("revision").and_then(Value::as_u64).unwrap_or(0);
+                        if rev <= min_rev {
+                            continue;
+                        }
+                    }
+                    events.push(val);
+                    if format.include_jsonl() {
+                        jsonl.push_str(trimmed);
+                        jsonl.push('\n');
+                    }
+                } else {
+                    let Ok(probe) = serde_json::from_str::<RevisionProbe>(trimmed) else {
+                        continue;
+                    };
+                    if let Some(min_rev) = since_revision
+                        && probe.revision <= min_rev
+                    {
+                        continue;
+                    }
+                    jsonl.push_str(trimmed);
+                    jsonl.push('\n');
+                }
+                count += 1;
+                if let Some(max) = limit
+                    && count >= max
+                {
+                    break;
+                }
             }
         }
-        filtered_lines.push(trimmed);
-        events.push(val);
-        if let Some(max) = limit
-            && events.len() >= max
-        {
-            break;
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return HttpResponse::json(
+                500,
+                "Internal Server Error",
+                &json!({"error": format!("read audit log {}: {err}", audit_path.display())}),
+            );
         }
-    }
-
-    let mut jsonl = filtered_lines.join("\n");
-    if !jsonl.is_empty() {
-        jsonl.push('\n');
     }
 
     let _ = append_appliance_governance_event(
@@ -760,16 +900,20 @@ fn handle_query_audit(
         "host-accepted",
     );
 
-    HttpResponse::json(
-        200,
-        "OK",
-        &json!({
-            "schema": "pqvcs/admin-audit-export/v1",
-            "count": events.len(),
-            "events": events,
-            "jsonl": jsonl,
-        }),
-    )
+    let mut resp = Map::new();
+    resp.insert(
+        "schema".to_owned(),
+        Value::String("pqvcs/admin-audit-export/v1".to_owned()),
+    );
+    resp.insert("count".to_owned(), json!(count));
+    if format.include_events() {
+        resp.insert("events".to_owned(), Value::Array(events));
+    }
+    if format.include_jsonl() {
+        resp.insert("jsonl".to_owned(), Value::String(jsonl));
+    }
+
+    HttpResponse::json(200, "OK", &Value::Object(resp))
 }
 
 fn parse_hex_16(raw: &str, field: &str) -> Result<[u8; 16], String> {

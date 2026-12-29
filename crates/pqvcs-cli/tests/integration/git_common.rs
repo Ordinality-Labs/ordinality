@@ -512,4 +512,152 @@ mod tests {
             "stale template cache must not be laundered into a valid case cache"
         );
     }
+
+    #[test]
+    fn disk_cached_templates_are_readonly_and_instantiate_with_warm_config_cache() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::git::{
+            colocated_repo, colocated_with_bare_origin, isolate_git_env, DISABLE_TEMPLATE_CACHE_ENV,
+        };
+
+        let cache_disabled = std::env::var_os(DISABLE_TEMPLATE_CACHE_ENV).is_some_and(|raw| {
+            let text = raw.to_string_lossy();
+            let trimmed = text.trim();
+            !trimmed.is_empty() && trimmed != "0"
+        });
+
+        let ord = colocated_repo("disk-cache-warm-colocated");
+        {
+            let _env = isolate_git_env(&ord);
+            assert!(
+                read_cache_valid_at(&ord.work()).unwrap().is_some(),
+                "instantiated disk-cached colocated_repo must hit warm config-cache"
+            );
+        }
+
+        let (remote_ord, _bare) = colocated_with_bare_origin("disk-cache-warm-origin");
+        assert!(
+            !remote_ord.dir().join("peer").exists(),
+            "colocated_with_bare_origin must not create a peer clone directory"
+        );
+        {
+            let _env = isolate_git_env(&remote_ord);
+            assert!(
+                read_cache_valid_at(&remote_ord.work()).unwrap().is_some(),
+                "instantiated disk-cached colocated_with_bare_origin must hit warm config-cache"
+            );
+        }
+
+        if !cache_disabled {
+            let key_dir = ord.key_dir();
+            let cache_entry_root = key_dir
+                .parent()
+                .expect("template key_dir must live inside cached template root");
+            assert!(
+                cache_entry_root.join(".ready").is_file(),
+                "published disk-cached template must contain a .ready marker: {}",
+                cache_entry_root.display()
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let key_mode = fs::metadata(&key_dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    key_mode, 0o500,
+                    "cached template device-keys directory must be read-only (0o500)"
+                );
+                let root_mode =
+                    fs::metadata(cache_entry_root).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    root_mode & 0o222,
+                    0,
+                    "cached template root must be read-only after publication"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rebase_config_cache_paths_supports_shared_home_directory() {
+        use pqvcs_cli::git::config::{
+            find_and_read, read_cache, read_cache_valid_at, FoundGitConfig,
+        };
+        use pqvcs_cli::repo::{LockMode, Repo};
+        use pqvcs_cli::test_env::EnvGuard;
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths};
+        use pqvcs_cli_test_support::{init_repo, TestDir};
+
+        let dir = TestDir::new("config-cache-shared-home");
+        let home = dir.path().join("home");
+        let base = dir.path().join("base");
+        let copied = dir.path().join("copied");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&base).unwrap();
+
+        let mut env = EnvGuard::new();
+        env.set("HOME", &home);
+        env.set("USERPROFILE", &home);
+        env.set("XDG_CONFIG_HOME", home.join(".config"));
+        env.set("GIT_CONFIG_NOSYSTEM", "1");
+        env.set("GIT_ATTR_NOSYSTEM", "1");
+        env.set("LC_ALL", "C");
+        env.remove("ORD_GIT");
+
+        let mut git_init = std::process::Command::new(git_executable());
+        pqvcs_cli::test_env::apply_to_command(&mut git_init);
+        let init_out = git_init
+            .current_dir(&base)
+            .args(["init", "--quiet", "--template=", "--initial-branch=main"])
+            .output()
+            .unwrap();
+        assert!(init_out.status.success(), "{init_out:?}");
+
+        let template_ord = OrdHarness::shared("config-cache-shared-home-ord");
+        init_repo(&template_ord);
+        copy_dir_linking_objects(&template_ord.work().join(".ord"), &base.join(".ord"));
+
+        {
+            let repo = Repo::open(&base, LockMode::Write).unwrap();
+            let found = find_and_read(&repo).unwrap();
+            assert!(matches!(found, FoundGitConfig::Ready(..)));
+        }
+
+        copy_dir_linking_objects(&base, &copied);
+        rebase_config_cache_paths(&base, &copied, &home, &home);
+
+        let cache = read_cache(&copied.join(".ord/git/config-cache"))
+            .expect("rebased copy should retain a valid config-cache");
+        assert_eq!(cache.git_dir, copied.join(".git"));
+        assert_eq!(
+            cache.home.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.userprofile.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.xdg_config_home.as_deref(),
+            Some(home.join(".config").as_os_str().as_encoded_bytes())
+        );
+
+        assert!(
+            read_cache_valid_at(&copied).unwrap().is_some(),
+            "rebased config-cache with shared home should validate as a warm hit"
+        );
+
+        // Missing rebased file must still abort safely and leave the copied cache untouched.
+        let broken = dir.path().join("broken");
+        copy_dir_linking_objects(&base, &broken);
+        fs::remove_file(broken.join(".git/config")).unwrap();
+        let broken_cache = broken.join(".ord/git/config-cache");
+        let before = fs::read(&broken_cache).unwrap();
+        rebase_config_cache_paths(&base, &broken, &home, &home);
+        assert_eq!(
+            fs::read(&broken_cache).unwrap(),
+            before,
+            "missing .git/config must abort rebase_config_cache_paths"
+        );
+    }
 }

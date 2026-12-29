@@ -61,6 +61,28 @@
       return lines.join('\n');
     }
 
+    function formatManifestDiff(kt) {
+      var manifestFile = (kt.manifest && kt.manifest.file) || 'team-signers.manifest';
+      var lines = ['--- a/' + manifestFile, '+++ b/' + manifestFile];
+      kt.keys.forEach(function (k) {
+        if (k.revoked) {
+          lines.push('- ' + k.label + '  ' + k.short_id + '  trusted:' + k.scope);
+          lines.push('+ ' + k.label + '  ' + k.short_id + '  revoked');
+        } else if (k.archived) {
+          lines.push('- ' + k.label + '  ' + k.short_id + '  active');
+          lines.push('+ ' + k.label + '  ' + k.short_id + '  archived');
+        } else {
+          lines.push('  ' + k.label + '  ' + k.short_id + '  ' + (k.trusted ? 'trusted:' + k.scope : 'untrusted'));
+        }
+      });
+      if (kt.manifest && kt.manifest.pending_import && kt.manifest.pending_import.length) {
+        kt.manifest.pending_import.forEach(function (p) {
+          lines.push('+ ' + p.label + '  ' + p.short_id + '  trusted:local (pending import)');
+        });
+      }
+      return lines.join('\n');
+    }
+
     function rotateActiveKey(state, labelOverride) {
       var kt = state.data.keyTrustBlame;
       var active = kt.keys.find(function (k) {
@@ -102,6 +124,9 @@
       kt.keys.unshift(freshKey);
       state.selectedKeyShortId = newShort;
       state.keyLabelDraft = '';
+      if (window.OrdShellBus && window.OrdShellBus.store) {
+        window.OrdShellBus.store.mutateSignerKey('rotate', { key: freshKey, sourceView: 'key-trust-blame' });
+      }
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
@@ -127,12 +152,21 @@
         return;
       }
       var reason = String(reasonOverride || state.keyRevokeReasonDraft || '').trim() || 'lost-device';
-      target.revoked = true;
-      target.trusted = false;
-      target.scope = 'none';
-      target.revocation_reason = reason;
       state.selectedKeyShortId = target.short_id;
       state.keyRevokeReasonDraft = '';
+      if (window.OrdShellBus && window.OrdShellBus.store) {
+        window.OrdShellBus.store.mutateSignerKey('revoke', {
+          key: target,
+          shortId: target.short_id,
+          reason: reason,
+          sourceView: 'key-trust-blame'
+        });
+      } else {
+        target.revoked = true;
+        target.trusted = false;
+        target.scope = 'none';
+        target.revocation_reason = reason;
+      }
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
@@ -249,9 +283,26 @@
           escapeHtml(entryLabel) +
           '</span>' +
           '</div>' +
-          '<pre class="manifest-preview-pre" id="key-manifest-preview">' +
-          escapeHtml(formatManifestText(kt, state.keyManifestDryRun)) +
+          '<pre class="manifest-preview-pre" id="key-manifest-preview" tabindex="0" role="region" aria-label="Trust manifest preview">' +
+          escapeHtml(
+            state.keyManifestDiffMode
+              ? formatManifestDiff(kt)
+              : formatManifestText(kt, state.keyManifestDryRun)
+          ) +
           '</pre>' +
+          '<div class="manifest-meta-row">' +
+          '<div class="manifest-toolbar" role="group" aria-label="Key manifest controls">' +
+          '<button type="button" class="btn btn-xs" id="key-manifest-copy-btn">Copy Manifest</button>' +
+          '<button type="button" class="btn btn-xs" id="key-manifest-mode-btn" aria-pressed="' +
+          String(Boolean(state.keyManifestDiffMode)) +
+          '">' +
+          (state.keyManifestDiffMode ? 'Raw View' : 'Diff View') +
+          '</button>' +
+          '</div>' +
+          '<span class="mono manifest-status-text" id="key-manifest-status" aria-live="polite">' +
+          escapeHtml(state.keyManifestStatus || '') +
+          '</span>' +
+          '</div>' +
           '<div class="lifecycle-actions-row lifecycle-actions-end">' +
           '<button type="button" class="btn btn-sm" id="key-export-manifest-btn">Export Manifest</button>' +
           '<button type="button" class="btn btn-sm" id="key-import-dryrun-btn">Dry-Run Import</button>' +
@@ -302,10 +353,29 @@
           onRerender();
         });
 
+        document.getElementById('key-manifest-copy-btn').addEventListener('click', function () {
+          var manifestFile = manifest.file || 'team-signers.manifest';
+          var text = state.keyManifestDiffMode
+            ? formatManifestDiff(kt)
+            : formatManifestText(kt, state.keyManifestDryRun);
+          state.keyManifestStatus = 'Copied ' + (state.keyManifestDiffMode ? 'diff' : 'manifest');
+          copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
+          var statusEl = document.getElementById('key-manifest-status');
+          if (statusEl) statusEl.textContent = state.keyManifestStatus;
+        });
+
+        document.getElementById('key-manifest-mode-btn').addEventListener('click', function () {
+          state.keyManifestDiffMode = !state.keyManifestDiffMode;
+          state.keyManifestStatus = state.keyManifestDiffMode ? 'Showing manifest diff' : 'Showing raw manifest';
+          announceStatus(state.keyManifestStatus + '.');
+          onRerender();
+        });
+
         document.getElementById('key-export-manifest-btn').addEventListener('click', function () {
           var manifestFile = manifest.file || 'team-signers.manifest';
           var text = formatManifestText(kt, false);
           manifest.last_exported = '2026-12-27T17:46:00Z';
+          state.keyManifestStatus = 'Exported ' + manifestFile + ' (' + kt.keys.length + ' entries)';
           copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
           appendCliLog(
             '$ ord key export-manifest --all --output ' + manifestFile + ' --json',
@@ -361,6 +431,12 @@
           manifest.pending_import = [];
           manifest.imported_count = (manifest.imported_count || 0) + added.length;
           state.keyManifestDryRun = false;
+          if (added.length && window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.mutateSignerKey('import', {
+              shortId: added[0],
+              sourceView: 'key-trust-blame'
+            });
+          }
           appendCliLog(
             '$ ord key import ' + manifestFile + ' --yes' + scopeFlag + ' --json',
             cliEnvelope('key import', {
@@ -375,6 +451,26 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'key-revoke-btn') {
+            return [
+              container.querySelector('#key-export-btn'),
+              container.querySelector('#key-label-save-btn'),
+              container.querySelector('#key-rotate-btn')
+            ];
+          }
+          if (key === 'key-import-apply-btn') {
+            return [
+              container.querySelector('#key-import-dryrun-btn'),
+              container.querySelector('#key-export-manifest-btn')
+            ];
+          }
+          return [
+            container.querySelector('#key-rotate-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }
@@ -490,12 +586,16 @@
             return;
           }
           var replaceFlag = st.enrolled ? ' --replace' : '';
-          st.enrolled = true;
-          st.sync_enabled = true;
           st.target = preset.target;
           enrollment.pin_digest = preset.preview_digest;
           enrollment.enrolled_at = '2026-12-27T17:46:00Z';
           state.hostedApproveDigestInput = preset.preview_digest;
+          if (window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.setHostedSyncEnabled(true, { enrolled: true, sourceView: 'hosted-policy-gates' });
+          } else {
+            st.enrolled = true;
+            st.sync_enabled = true;
+          }
           appendCliLog(
             '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag + ' --json',
             cliEnvelope('hosted enroll', {
@@ -511,8 +611,12 @@
 
         document.getElementById('hosted-unenroll-btn').addEventListener('click', function () {
           if (!st.enrolled) return;
-          st.enrolled = false;
-          st.sync_enabled = false;
+          if (window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.setHostedSyncEnabled(false, { enrolled: false, sourceView: 'hosted-policy-gates' });
+          } else {
+            st.enrolled = false;
+            st.sync_enabled = false;
+          }
           appendCliLog(
             '$ ord hosted unenroll --yes --json',
             cliEnvelope('hosted unenroll', {
@@ -632,6 +736,31 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'hosted-unenroll-btn') {
+            return [
+              container.querySelector('#hosted-enroll-btn'),
+              container.querySelector('#hosted-trust-publisher-btn'),
+              container.querySelector('#hosted-use-preview-digest-btn')
+            ];
+          }
+          if (
+            key === 'hosted-login-btn' ||
+            key === 'hosted-policy-pull-btn' ||
+            key === 'hosted-proof-push-btn' ||
+            key === 'hosted-sync-status-btn'
+          ) {
+            return [
+              container.querySelector('#hosted-client-mode-checkbox'),
+              container.querySelector('#hosted-enroll-btn')
+            ];
+          }
+          return [
+            container.querySelector('#hosted-enroll-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }

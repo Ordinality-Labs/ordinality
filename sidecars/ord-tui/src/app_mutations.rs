@@ -308,20 +308,28 @@ impl App {
             return;
         };
         let path = conflict.path.clone();
+        let side_detail = |labels: &[&str], fallback_idx: usize| -> String {
+            conflict
+                .sides
+                .iter()
+                .find(|s| labels.iter().any(|l| s.label.eq_ignore_ascii_case(l)))
+                .or_else(|| conflict.sides.get(fallback_idx))
+                .map_or_else(|| "-".to_owned(), |s| s.display_summary())
+        };
         let items = vec![
             PickerItem {
                 label: "current (ours)".to_owned(),
-                detail: conflict.current.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["current", "ours"], 0),
                 value: "current".to_owned(),
             },
             PickerItem {
                 label: "after (base)".to_owned(),
-                detail: conflict.base.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["after", "base"], 1),
                 value: "after".to_owned(),
             },
             PickerItem {
                 label: "before (theirs)".to_owned(),
-                detail: conflict.other.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["before", "theirs"], 2),
                 value: "before".to_owned(),
             },
         ];
@@ -361,6 +369,21 @@ impl App {
             RequestKind::RedoOpDryRun,
             " Loading Redo Preview ",
             "Running `ord redo --dry-run`...",
+        );
+    }
+
+    pub(crate) fn preview_op_restore_selected(&mut self) {
+        let Some(entry) = self.selected_op_entry() else {
+            self.set_info("no operation selected to restore");
+            return;
+        };
+        let op_id = entry.op_id.clone();
+        let short = short_id(&op_id, 12);
+        let message = format!("Running `ord op restore --dry-run -- {short}`...");
+        self.dispatch_modal_read(
+            RequestKind::OpRestoreDryRun { op_id },
+            " Loading Op Restore Preview ",
+            message,
         );
     }
 
@@ -508,6 +531,9 @@ impl App {
                 }
                 self.preview_rebase(revision, trimmed);
             }
+            PromptAction::PrCreateTitle { stack, draft } => {
+                self.handle_pr_create_title_submit(trimmed, stack, draft);
+            }
         }
     }
 
@@ -557,6 +583,11 @@ impl App {
                     " Loading Resolve Preview ",
                     message,
                 );
+            }
+            action @ (PickerAction::PullMode
+            | PickerAction::PushMode
+            | PickerAction::PrCreateMode) => {
+                self.handle_remote_picker_submit(action, item.value);
             }
         }
     }
@@ -652,6 +683,14 @@ impl App {
                     "Running `ord redo`...",
                 );
             }
+            ConfirmAction::OpRestore { op_id } => {
+                let message = format!("Running `ord op restore -- {}`...", short_id(&op_id, 12));
+                self.dispatch_write_mutation(
+                    RequestKind::OpRestore { op_id },
+                    " Restoring Operation ",
+                    message,
+                );
+            }
             ConfirmAction::ResolveTake { path, side } => {
                 let message = format!("Running `ord resolve --take {side} -- {path}`...");
                 self.dispatch_write_mutation(
@@ -667,6 +706,14 @@ impl App {
                     " Marking Resolved ",
                     message,
                 );
+            }
+            action @ (ConfirmAction::Pull { .. }
+            | ConfirmAction::GitPush { .. }
+            | ConfirmAction::PrSync
+            | ConfirmAction::PrCreate { .. }
+            | ConfirmAction::PrCheckout { .. }
+            | ConfirmAction::PrReady { .. }) => {
+                self.execute_remote_confirm(action);
             }
         }
     }

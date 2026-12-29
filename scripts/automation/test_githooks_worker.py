@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from scripts.automation.githooks_test_support import (
@@ -223,7 +224,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
-        ("scripts/check-wildcard-reexports.py",),
+        ("scripts/check-wildcard-reexports.py", "--check-slack"),
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }
@@ -275,6 +276,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         def run_worker(
             manifest_content=None,
             needs_deps=None,
+            check_workflow_scoped=None,
             missing_manifest=False,
             stub_static=False,
             stub_visibility_ratchet=True,
@@ -301,6 +303,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 env["WORKER_TEST_STUB_VISIBILITY_RATCHET"] = "1"
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
+            env.pop("ORD_WORKER_CHECK_WORKFLOW_SCOPED", None)
+            env.pop("ORD_WORKER_SKIP_NAMING_GUARD", None)
             if missing_manifest:
                 env["ORD_WORKER_CHANGED_FILES_FILE"] = str(self.tmp_root / "does-not-exist.txt")
             elif manifest_content is not None:
@@ -309,6 +313,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 env["ORD_WORKER_CHANGED_FILES_FILE"] = str(manifest_file)
             if needs_deps is not None:
                 env["ORD_WORKER_NEEDS_DEPS"] = needs_deps
+            if check_workflow_scoped is not None:
+                env["ORD_WORKER_CHECK_WORKFLOW_SCOPED"] = check_workflow_scoped
             proc = subprocess.run(
                 [shutil.which("bash"), str(ROOT / "scripts" / "check.sh"), "--worker", "-p", "pqvcs-server-ops"],
                 cwd=ROOT,
@@ -463,6 +469,43 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         )
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_propagates_ord_worker_check_workflow_scoped(self):
+        run_worker = self._make_check_sh_worker_runner()
+        mixed_manifest = ".github/workflows/check.yml\ncrates/pqvcs-server-ops/src/lib.rs\n"
+
+        # 1. With ORD_WORKER_CHECK_WORKFLOW_SCOPED=1, check.yml does not fail closed --worker-plan.
+        proc, calls, static_calls = run_worker(
+            mixed_manifest,
+            needs_deps="0",
+            check_workflow_scoped="1",
+            stub_static=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            ("scripts/check-visibility-ratchet.py", "crates/pqvcs-server-ops/src/lib.rs"),
+            static_calls,
+        )
+        self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-server-ops --lib --bins --tests --examples -- -D warnings",
+            calls,
+        )
+        self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
+
+        # 2. Without ORD_WORKER_CHECK_WORKFLOW_SCOPED=1 (0 or unset), check.yml fails closed.
+        for wf_val in ("0", None):
+            with self.subTest(ord_worker_check_workflow_scoped=wf_val):
+                fc_proc, fc_calls, fc_static = run_worker(
+                    mixed_manifest,
+                    needs_deps="0",
+                    check_workflow_scoped=wf_val,
+                    stub_static=True,
+                )
+                self._assert_fail_closed_worker_run(fc_proc, fc_calls, fc_static)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    @mock.patch.dict(os.environ, {"ORD_WORKER_SKIP_NAMING_GUARD": "1"})
     def test_check_sh_worker_fail_closed_on_root_manifest(self):
         run_worker = self._make_check_sh_worker_runner()
         proc, cargo_calls, static_calls = run_worker("Cargo.toml\n", needs_deps="0", stub_static=True)

@@ -184,6 +184,18 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("proof creation failed: {msg}"),
             "check the requested revision or output path and retry 'ord proof create'",
         ),
+        CliError::WitnessTrustAnchors(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "inspect or regenerate the witness trust anchors file passed to '--witness-trust-anchors' and retry",
+        ),
+        CliError::ProofVerification(msg) => CliDiagnostic::with_hint(
+            format!("proof verification failed: {msg}"),
+            "check the proof bundle, trust anchors, and verification flags, then retry 'ord proof verify <path>'",
+        ),
+        CliError::ProofProtect(msg) => CliDiagnostic::with_hint(
+            format!("proof protection failed: {msg}"),
+            "check the source proof, witness evidence inputs, and trust anchors (run 'ord proof protect --help' for required flags)",
+        ),
         CliError::NothingToUndo => CliDiagnostic::with_hint(
             "nothing to undo",
             "run 'ord op log' to inspect recorded operations",
@@ -229,7 +241,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         }
         CliError::BinaryFile(path) => CliDiagnostic::with_hint(
             format!("cannot annotate binary file: {}", escape(path)),
-            "use 'ord diff' or 'ord file show' to inspect non-text files",
+            "use 'ord diff' or 'ord file show <path>' to inspect non-text files",
         ),
         CliError::InvalidUsage(msg) => CliDiagnostic::with_hint(
             msg.clone(),
@@ -322,7 +334,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::UndoRevision(msg) => CliDiagnostic::with_hint(
             msg.clone(),
-            "run 'ord log' to inspect revision parents, or pass '--parent <N>' for a merge revision",
+            "run 'ord log' to inspect revision parents, or run 'ord undo --revision <rev> --parent <N>' for a merge revision",
         ),
         CliError::NotConflicted { path, conflicted } => CliDiagnostic::with_hint(
             format_not_conflicted(path, conflicted),
@@ -384,7 +396,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 "workspace '{}' has been forgotten from the repository",
                 escape(workspace.as_bytes())
             ),
-            "run 'ord workspace list' from another workspace, or recreate it with 'ord workspace add'",
+            "run 'ord workspace list' from another workspace, or recreate it with 'ord workspace add <path>'",
         ),
         CliError::Branch(msg) => CliDiagnostic::with_hint(
             msg.clone(),
@@ -394,10 +406,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord branch list' or 'ord status' to inspect branches and working-copy state",
         ),
-        CliError::Shelve(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",
-        ),
+        CliError::Shelve(msg) => {
+            let hint = if is_corrupt_shelf_message(msg) {
+                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove damaged shelf entries, or 'ord stash drop <name> --force' to delete a corrupt legacy shelf directly"
+            } else {
+                "run 'ord stash list' or 'ord status' to inspect local stashes and working-copy edits"
+            };
+            CliDiagnostic::with_hint(msg.clone(), hint)
+        }
         CliError::Stash(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
@@ -416,7 +432,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::Rehearse(msg) => CliDiagnostic::with_hint(
             msg.clone(),
-            "check the arguments passed to 'ord rehearse' and retry",
+            "check the arguments and run 'ord rehearse --help' to see valid options",
         ),
         CliError::Forge(msg) => forge::format_forge_diagnostic(msg),
         CliError::Bisect(msg) => CliDiagnostic::with_hint(
@@ -429,15 +445,15 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::AgentEnv(msg) => CliDiagnostic::with_hint(
             format!("agent environment: {msg}"),
-            "unset both ORD_AGENT_RUN and ORD_AGENT_KEY outside an agent run, or launch via 'ord agent'",
+            "unset both ORD_AGENT_RUN and ORD_AGENT_KEY outside an agent run, or launch via 'ord agent -- <command>'",
         ),
         CliError::DeadRunRecovery => CliDiagnostic::with_hint(
             "a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available",
-            "run 'ord agent close' outside the agent first",
+            "run 'ord agent close <prefix>' outside the agent first",
         ),
         CliError::AgentWindow => CliDiagnostic::with_hint(
             "the agent run's delegation is not valid now",
-            "start a new 'ord agent' session with a fresh delegation window",
+            "start a new 'ord agent -- <command>' session with a fresh delegation window",
         ),
         CliError::AgentRunBoundary(msg) => CliDiagnostic::with_hint(
             msg.clone(),
@@ -569,6 +585,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         }
         CliError::DoctorExit { exit_code } => {
             CliDiagnostic::summary_only(format!("doctor exited with status {exit_code}"))
+        }
+        CliError::ForgeExit { exit_code } => {
+            CliDiagnostic::summary_only(format!("forge command exited with status {exit_code}"))
         }
     }
 }
@@ -823,11 +842,11 @@ fn format_delegation_diagnostic(error: &DelegationError) -> CliDiagnostic {
     match error {
         DelegationError::NotCovered { reason } => CliDiagnostic::with_hint(
             format!("agent delegation does not authorize this action ({reason})"),
-            "start a new 'ord agent' session with a policy that covers this action",
+            "start a new 'ord agent -- <command>' session with a policy that covers this action",
         ),
         DelegationError::OutsideWindow => CliDiagnostic::with_hint(
             "the agent delegation is outside its valid time window",
-            "start a new 'ord agent' run with a fresh delegation window",
+            "start a new 'ord agent -- <command>' run with a fresh delegation window",
         ),
         DelegationError::TooLong => CliDiagnostic::with_hint(
             "agent delegation duration exceeds the 7-day maximum",
@@ -839,7 +858,7 @@ fn format_delegation_diagnostic(error: &DelegationError) -> CliDiagnostic {
         ),
         DelegationError::Missing => CliDiagnostic::with_hint(
             "required agent delegation record is missing",
-            "run 'ord agent list' or start a new 'ord agent' session",
+            "run 'ord agent list' or start a new 'ord agent -- <command>' session",
         ),
     }
 }
@@ -922,6 +941,15 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
             conflicted.join(", ")
         )
     }
+}
+
+fn is_corrupt_shelf_message(msg: &str) -> bool {
+    msg.contains("damaged shelf")
+        || msg.contains("unsupported shelf manifest")
+        || msg.contains("is not valid UTF-8")
+        || msg.contains("exceeds maximum size")
+        || msg.contains("unexpected non-file entry in shelves")
+        || msg.contains("unexpected non-directory shelves path")
 }
 
 fn untrusted_signer_hint(key_ids: &[String]) -> String {

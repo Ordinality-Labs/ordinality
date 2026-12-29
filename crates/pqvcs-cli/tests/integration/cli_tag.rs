@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use pqvcs_cli::keys::current_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::View;
@@ -271,11 +272,15 @@ fn colocated_git_sync_exports_imports_and_preserves_annotated_tags() {
         "expected tag deleted: {check_deleted}"
     );
 
-    // Undoing the tag delete restores the tag in ord and exports it to Git.
+    // Undoing the tag delete restores the exact original annotated tag object in Git.
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0-ann"]),
-        commit_two
+        ann_tag_oid
+    );
+    assert_eq!(
+        git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.0-ann"]),
+        "tag"
     );
 
     // Full offline repository verification passes.
@@ -629,24 +634,6 @@ fn recovery_from_wedged_export_pending_via_delete_parent_tag_on_reftable_backend
         "tag-recover-reftable",
         "reftable",
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]

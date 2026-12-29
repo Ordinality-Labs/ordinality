@@ -24,8 +24,8 @@ use super::iam_helpers::{
 };
 pub use super::iam_helpers::{export_audit_jsonl, revoke_user_credential};
 pub(super) use super::iam_helpers::{
-    load_service_config_json, primary_scope_digest, revoke_user_credential_with_actor,
-    save_service_config_json, shared_audit_exporter,
+    load_service_config_json, primary_scope_digest, resolve_audit_log_path,
+    revoke_user_credential_with_actor, save_service_config_json, shared_audit_exporter,
 };
 use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
 pub use super::iam_types::{
@@ -33,7 +33,8 @@ pub use super::iam_types::{
     RegisteredRepository, DEFAULT_AUDIT_JSONL_REL, IAM_STATE_FILE, IAM_STATE_SCHEMA,
 };
 use super::oidc::{
-    hosted_grant_name, resolve_grants_for_bindings, verify_oidc_jwt, OidcConfig, OidcGroupBinding,
+    hosted_grant_name, resolve_grants_for_bindings, verify_oidc_jwt_with_ca_root, OidcConfig,
+    OidcGroupBinding,
 };
 use super::saml::{verify_saml_response, SamlConfig};
 use super::{
@@ -505,21 +506,22 @@ pub fn exchange_oidc_token(
         );
     };
 
-    let claims = match verify_oidc_jwt(id_token, &oidc, now_ms / 1000) {
-        Ok(c) => c,
-        Err(err) => {
-            append_login_audit_best_effort(
-                appliance_dir,
-                &snapshot.audit_jsonl_file,
-                now_ms,
-                "unverified-oidc",
-                &fallback_scope,
-                "oidc-login",
-                "host-deny-scope",
-            );
-            return Err(format!("host-deny-scope: {err}"));
-        }
-    };
+    let claims =
+        match verify_oidc_jwt_with_ca_root(id_token, &oidc, now_ms / 1000, Some(appliance_dir)) {
+            Ok(c) => c,
+            Err(err) => {
+                append_login_audit_best_effort(
+                    appliance_dir,
+                    &snapshot.audit_jsonl_file,
+                    now_ms,
+                    "unverified-oidc",
+                    &fallback_scope,
+                    "oidc-login",
+                    "host-deny-scope",
+                );
+                return Err(format!("host-deny-scope: {err}"));
+            }
+        };
 
     mint_user_credential_for_identity(
         appliance_dir,

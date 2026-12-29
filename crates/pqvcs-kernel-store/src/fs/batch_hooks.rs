@@ -128,7 +128,8 @@ pub mod syncfs_hook {
     #[derive(Default)]
     struct State {
         calls: usize,
-        fail_on_call: Option<usize>,
+        fail_on_call: Option<(usize, Option<i32>)>,
+        on_call: Option<Box<dyn FnMut(usize)>>,
     }
 
     thread_local! {
@@ -140,12 +141,32 @@ pub mod syncfs_hook {
         STATE.with(|s| *s.borrow_mut() = State::default());
     }
 
+    /// Registers a callback invoked on each `syncfs` call with its 0-based index.
+    pub fn set_on_call<F>(callback: F)
+    where
+        F: FnMut(usize) + 'static,
+    {
+        STATE.with(|s| {
+            s.borrow_mut().on_call = Some(Box::new(callback));
+        });
+    }
+
     /// Fails the `call_index`-th `syncfs` invocation.
     pub fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             state.calls = 0;
-            state.fail_on_call = Some(call_index);
+            state.fail_on_call = Some((call_index, None));
+        });
+    }
+
+    /// Fails the `call_index`-th `syncfs` invocation with `errno`
+    /// (for example `ENOSYS` or `EPERM`).
+    pub fn fail_on_call_errno(call_index: usize, errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_on_call = Some((call_index, Some(errno)));
         });
     }
 
@@ -156,6 +177,7 @@ pub mod syncfs_hook {
             let calls = state.calls;
             state.calls = 0;
             state.fail_on_call = None;
+            state.on_call = None;
             calls
         })
     }
@@ -165,9 +187,17 @@ pub mod syncfs_hook {
             let mut state = s.borrow_mut();
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
-            if state.fail_on_call == Some(current) {
+            if let Some(callback) = state.on_call.as_mut() {
+                callback(current);
+            }
+            if let Some((target, errno)) = state.fail_on_call
+                && target == current
+            {
                 state.fail_on_call = None;
-                return Err(io::Error::other("injected syncfs failure"));
+                return match errno {
+                    Some(code) => Err(io::Error::from_raw_os_error(code)),
+                    None => Err(io::Error::other("injected syncfs failure")),
+                };
             }
             Ok(())
         })

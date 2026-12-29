@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    commit_empty, config, flat, fs, git, parse_git_id, root, start_repo,
+    take_attribute_probe_tree_reads, take_parsed_git_tree_misses, take_tree_budget_reads, text,
+    CatFile, CliError, Git, GitId,
+};
 use pqvcs_cli_git::git::attributes::take_disk_attribute_reads;
 use pqvcs_cli_git::git::import::{convert_git_tree, OverlayTreeCaches};
 
@@ -101,9 +105,8 @@ fn overlay_tree_reuses_session_caches_and_prunes_unchanged_subtrees() {
     );
     let budget_reads = take_tree_budget_reads();
     assert_eq!(
-        budget_reads,
-        candidate_count * 2,
-        "each candidate should only budget-walk its root and 1 changed subtree (got {budget_reads})"
+        budget_reads, 0,
+        "incremental candidate conversions with parent trees should skip root budget walks (got {budget_reads})"
     );
     let probe_reads = take_attribute_probe_tree_reads();
     assert!(

@@ -1,7 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::*;
+#[cfg(windows)]
+use super::system_config_file;
+#[cfg(unix)]
+use super::ExcludesSetting;
+use super::{
+    configured_excludes_file, default_excludes_file, git_excludes, strip_comment, unquote,
+    user_excludes_file, ExcludeSource, IgnoreRules, MAX_GIT_CONFIG_BYTES,
+};
 use crate::env::EnvGuard;
 use crate::ops::test_support::TestDir as OpsTestDir;
 
@@ -815,4 +823,160 @@ fn git_excludes_resolves_linked_worktree_common_dir_and_rejects_bad_gitfiles() {
         fs::write(sym_ord.join("git").join("config"), b"format = 1\n").unwrap();
         assert!(git_excludes(&sym_root, &sym_ord).is_none());
     }
+}
+
+#[test]
+fn with_scope_skips_empty_files_and_shares_arc_layers() {
+    let mut base = IgnoreRules::new();
+    base.add_exclude_file(ExcludeSource::ExcludesFile, b"*.log\n");
+    base.add_exclude_file(ExcludeSource::InfoExclude, b"!keep.log\n");
+
+    // Empty / comment-only files return None for both root and nested scopes.
+    assert!(base.with_scope(b"", b"").is_none());
+    assert!(base.with_scope(b"", b"# comment only\n   \n").is_none());
+    assert!(base.with_scope(b"sub", b"# comment only\n\n").is_none());
+
+    // Attaching root rules shares exclude layers and populates root.
+    let with_root = base
+        .with_scope(b"", b"/target/\n*.tmp\n")
+        .expect("non-empty root");
+    assert!(Arc::ptr_eq(&base.info_exclude, &with_root.info_exclude));
+    assert!(Arc::ptr_eq(&base.excludes_file, &with_root.excludes_file));
+    assert!(!Arc::ptr_eq(&base.root, &with_root.root));
+    assert!(base.root.is_empty());
+    assert!(with_root.is_ignored_in_scope(b"target", true));
+    assert!(!with_root.is_ignored_in_scope(b"target", false));
+
+    // Attaching a nested scope shares root and exclude layers.
+    let with_sub = with_root
+        .with_scope(b"sub", b"!keep.tmp\n/local\n")
+        .expect("non-empty nested");
+    assert!(Arc::ptr_eq(&with_root.root, &with_sub.root));
+    assert!(Arc::ptr_eq(&with_root.info_exclude, &with_sub.info_exclude));
+    assert!(Arc::ptr_eq(
+        &with_root.excludes_file,
+        &with_sub.excludes_file
+    ));
+    assert_eq!(with_sub.walk_stack.len(), 1);
+    assert!(!with_sub.is_ignored_in_scope(b"sub/keep.tmp", false));
+    assert!(with_sub.is_ignored_in_scope(b"sub/local", false));
+    assert!(!with_sub.is_ignored_in_scope(b"sub/deep/local", false));
+
+    // Attaching a deeper scope shares the parent walk_stack layer too.
+    let with_deep = with_sub
+        .with_scope(b"sub/deep", b"docs/out\n")
+        .expect("non-empty deep");
+    assert!(Arc::ptr_eq(&with_sub.root, &with_deep.root));
+    assert_eq!(with_deep.walk_stack.len(), 2);
+    assert!(Arc::ptr_eq(
+        &with_sub.walk_stack.first().unwrap().rules,
+        &with_deep.walk_stack.first().unwrap().rules,
+    ));
+    assert!(with_deep.is_ignored_in_scope(b"sub/deep/docs/out", false));
+    assert!(!with_sub.is_ignored_in_scope(b"sub/deep/docs/out", false));
+
+    // Copy-on-write via Arc::make_mut keeps shared clones isolated.
+    let mut mutated = with_root.clone();
+    assert!(Arc::ptr_eq(&with_root.root, &mutated.root));
+    // Empty add_file / add_exclude_file does not break Arc sharing.
+    mutated.add_file(b"", b"# nothing\n");
+    mutated.add_exclude_file(ExcludeSource::InfoExclude, b"\n");
+    assert!(Arc::ptr_eq(&with_root.root, &mutated.root));
+    assert!(Arc::ptr_eq(&with_root.info_exclude, &mutated.info_exclude));
+
+    mutated.add_file(b"", b"!keep.tmp\n");
+    assert!(!Arc::ptr_eq(&with_root.root, &mutated.root));
+    assert!(with_root.is_ignored(b"keep.tmp", false));
+    assert!(!mutated.is_ignored(b"keep.tmp", false));
+}
+
+#[test]
+fn indexed_anchored_root_and_fixed_literals_preserve_precedence_and_case_folding() {
+    // Pure anchored literals should be indexed without entering fallback.
+    let indexed_only = rules(&[(
+        "",
+        "/target/\n/dist\n!/dist/\ndocs/build\n!docs/build/\n/a/b/c\n",
+    )]);
+    assert!(indexed_only.root.fallback.is_empty());
+    assert_eq!(indexed_only.root.root_literals.len(), 2);
+    assert_eq!(indexed_only.root.fixed_literals.len(), 2);
+
+    assert!(ignored_dir(&indexed_only, "target"));
+    assert!(!ignored(&indexed_only, "target"));
+    assert!(!ignored_dir(&indexed_only, "sub/target"));
+    assert!(ignored(&indexed_only, "dist"));
+    assert!(!ignored_dir(&indexed_only, "dist"));
+    assert!(!ignored(&indexed_only, "sub/dist"));
+    assert!(ignored(&indexed_only, "docs/build"));
+    assert!(!ignored_dir(&indexed_only, "docs/build"));
+    assert!(!ignored(&indexed_only, "x/docs/build"));
+    assert!(ignored(&indexed_only, "a/b/c"));
+    assert!(ignored(&indexed_only, "a/b/c/d"));
+    assert!(!indexed_only.is_ignored_entry(b"a/b/c/d", false));
+    assert!(!ignored(&indexed_only, "a/b/d"));
+
+    // Non-literal RootSingle and Fixed patterns remain in fallback.
+    let mixed_wildcards = rules(&[("", "/temp-*\nsrc/gen/*.rs\n/exact\nsrc/gen/exact.rs\n")]);
+    assert_eq!(mixed_wildcards.root.fallback.len(), 2);
+    assert_eq!(mixed_wildcards.root.root_literals.len(), 1);
+    assert_eq!(mixed_wildcards.root.fixed_literals.len(), 1);
+    assert!(ignored(&mixed_wildcards, "temp-1"));
+    assert!(!ignored(&mixed_wildcards, "sub/temp-1"));
+    assert!(ignored(&mixed_wildcards, "src/gen/foo.rs"));
+    assert!(ignored(&mixed_wildcards, "src/gen/exact.rs"));
+    assert!(ignored(&mixed_wildcards, "exact"));
+
+    // Exact rule-index ordering across fallback, basename literals, extensions,
+    // root_literals, and fixed_literals.
+    let precedence = rules(&[(
+        "",
+        concat!(
+            "docs/*\n",         // 0: fallback (ignored)
+            "!docs/keep\n",     // 1: fixed_literals (negated)
+            "docs/k*\n",        // 2: fallback (ignored)
+            "!docs/keep2\n",    // 3: fixed_literals (negated)
+            "/root-*\n",        // 4: fallback (ignored)
+            "!/root-a\n",       // 5: root_literals (negated)
+            "/root-a/\n",       // 6: root_literals (dir_only ignored)
+            "*.txt\n",          // 7: extensions (ignored)
+            "!docs/note.txt\n", // 8: fixed_literals (negated)
+            "/root.txt\n",      // 9: root_literals (ignored)
+            "!root.txt\n",      // 10: literals (negated)
+            "/root.txt/\n",     // 11: root_literals (dir_only ignored)
+        ),
+    )]);
+    // Rule 2 (`docs/k*`) beats rule 1 (`!docs/keep`).
+    assert!(ignored(&precedence, "docs/keep"));
+    // Rule 3 (`!docs/keep2`) beats rule 2 (`docs/k*`).
+    assert!(!ignored(&precedence, "docs/keep2"));
+    // Rule 5 (`!/root-a`) beats rule 4 (`/root-*`) for files, but rule 6 (`/root-a/`) wins for dirs.
+    assert!(!ignored(&precedence, "root-a"));
+    assert!(ignored_dir(&precedence, "root-a"));
+    // Rule 8 (`!docs/note.txt`) beats rule 7 (`*.txt`), only at `docs/note.txt`.
+    assert!(!ignored(&precedence, "docs/note.txt"));
+    assert!(ignored(&precedence, "other/note.txt"));
+    // Rule 10 (`!root.txt`) beats rule 9 (`/root.txt`) for files; rule 11 (`/root.txt/`) wins for dirs.
+    assert!(!ignored(&precedence, "root.txt"));
+    assert!(ignored_dir(&precedence, "root.txt"));
+    assert!(!ignored_dir(&precedence, "sub/root.txt"));
+
+    // ASCII case folding for root_literals and fixed_literals.
+    let mut folded = IgnoreRules::with_ignore_case(true);
+    folded.add_file(
+        b"",
+        b"/RootDir/\nDocs/Build\n!Docs/Build/\n/Caf\xc3\xa9\nSub/Caf\xc3\xa9\n",
+    );
+    assert!(folded.root.fallback.is_empty());
+    assert!(ignored_dir(&folded, "rootdir"));
+    assert!(ignored_dir(&folded, "ROOTDIR"));
+    assert!(!ignored(&folded, "rootdir"));
+    assert!(!ignored_dir(&folded, "sub/rootdir"));
+    assert!(ignored(&folded, "docs/build"));
+    assert!(ignored(&folded, "DOCS/BUILD"));
+    assert!(!ignored_dir(&folded, "docs/build"));
+    // Non-ASCII bytes are not Unicode case-folded.
+    assert!(ignored(&folded, "caf\u{e9}"));
+    assert!(!ignored(&folded, "caf\u{c9}"));
+    assert!(ignored(&folded, "SUB/caf\u{e9}"));
+    assert!(!ignored(&folded, "SUB/caf\u{c9}"));
 }

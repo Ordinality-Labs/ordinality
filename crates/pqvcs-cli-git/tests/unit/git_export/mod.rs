@@ -11,14 +11,12 @@ use pqvcs_cli_git::git::objects::{
     NewCommit,
 };
 use pqvcs_cli_git::git::refs::GitState;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -319,9 +317,11 @@ fn with_tree_builder<R>(
     let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
     let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
     let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
+    let mut budget_cache = HashMap::new();
     let mut builder = TreeBuilder::new(
         &mut objects,
         &mut attrs_loader,
+        &mut budget_cache,
         &attrs,
         None,
         &filter_policy,
@@ -331,8 +331,10 @@ fn with_tree_builder<R>(
     f(&mut builder, &empty)
 }
 
+mod case_fold_parity_tests;
 mod case_fold_tests;
 mod part_1;
 mod part_2;
 mod part_3;
 mod reuse_tests;
+mod unchanged_ref_probe_tests;

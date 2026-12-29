@@ -41,6 +41,7 @@ pub mod record;
 pub mod regular_file;
 pub mod root;
 pub mod store;
+pub mod tag;
 pub mod verify;
 
 pub use error::{ArtifactError, DecodeError, DelegationError, KernelError, ProofError, SigError};

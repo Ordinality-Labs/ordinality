@@ -1,6 +1,7 @@
 //! `ord merge <REV>... [-m MSG] [--no-ff]` — conflict-preserving multi-parent
 //! merge creation (or fast-forward when applicable).
 
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -19,6 +20,7 @@ use super::integrate::{
     format_conflict_summary, format_dry_run_conflicts, load_change, load_current_view,
     merge_base_tree, resolve_revisions, rev_prefix,
 };
+use super::message::{self, MessageArgs};
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
 };
@@ -76,9 +78,9 @@ pub struct MergeArgs {
         conflicts_with = "revisions"
     )]
     pub strict_all_candidates: bool,
-    /// Description for the merge revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
+    #[command(flatten)]
+    pub message: MessageArgs,
     /// Create a merge revision even when fast-forward is possible.
     #[arg(long)]
     pub no_ff: bool,
@@ -114,11 +116,19 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             "merge --from-rehearsal must be invoked through the CLI rehearsal bridge".to_owned(),
         ));
     }
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
     if args.dry_run {
-        return merge_dry_run(args, ctx);
+        return merge_dry_run(args, ctx, &mut input);
     }
     let key_store = crate::keys::device_key_store()?;
-    merge_with_terminal(args, ctx, &key_store, ctx.stdin_is_interactive())
+    merge_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -130,23 +140,29 @@ pub fn merge_with_terminal_for_test(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    merge_with_terminal(args, ctx, key_store, is_terminal)
+    let mut empty: &[u8] = &[];
+    merge_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
 }
 
-fn merge_with_terminal(
+fn merge_with_terminal_and_input(
     args: &MergeArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    args.message.validate(false, "")?;
     if args.dry_run {
-        return merge_dry_run(args, ctx);
+        return merge_dry_run(args, ctx, input);
     }
-    let message = if args.message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json() {
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
+    let message = if explicit_message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json()
+    {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
+            let _ = message::resolve_trailers(&args.message, &repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let simulated_view = if idx.current_view().is_some() {
@@ -173,7 +189,7 @@ fn merge_with_terminal(
             None => None,
         }
     } else {
-        args.message.clone()
+        explicit_message
     };
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
@@ -357,7 +373,13 @@ pub(super) fn apply_merge_plan_locked(
 /// Read-only preview of `ord merge --dry-run`. Opens under the shared lock and
 /// never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working
 /// copy.
-fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn merge_dry_run(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    args.message.validate(false, "")?;
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
     run_dry_run(ctx, args.force, "ord merge", |state| {
         let view = state.effective_view()?;
         let plan = compute_merge(
@@ -366,7 +388,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             state.idx,
             &view,
             args,
-            args.message.as_deref(),
+            explicit_message.as_deref(),
             true,
         )?;
         render_merge_dry_run(ctx, state.overlay, plan)
@@ -458,6 +480,7 @@ fn prepare_merge_prompt(
 
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -613,6 +636,7 @@ fn compute_merge(
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
@@ -656,6 +680,7 @@ fn compute_merge(
                 let summary = if dry_run {
                     format!("would fast-forward to {}\n", rev_prefix(theirs))
                 } else {
+                    cache.persist_local_stats(repo);
                     format!("fast-forwarded to {}\n", rev_prefix(theirs))
                 };
                 return Ok(MergeOutcomePlan::Apply {
@@ -690,7 +715,8 @@ fn compute_merge(
     };
     let (acc_tree, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
 
-    let description = message.unwrap_or("").as_bytes().to_vec();
+    let trailers = message::resolve_trailers(&args.message, repo)?;
+    let description = message::compose_message(message.unwrap_or(""), &trailers).into_bytes();
     let merge_change = Change {
         id: ChangeId::random()?,
         parents: parents.clone(),
@@ -737,6 +763,10 @@ fn compute_merge(
     } else {
         vec![(merge_id.clone(), conflicted_paths)]
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,

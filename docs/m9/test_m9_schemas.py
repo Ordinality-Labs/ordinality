@@ -791,7 +791,17 @@ class ResolveSchema(unittest.TestCase):
             )
             with self.subTest(mode=f"{mode}-dry-run"):
                 self.assertEqual(self.errors(dry_run_doc), [])
-        for name, doc in (("list", list_doc), ("show", show_doc), ("extract", extract_doc)):
+        cache_list_doc = resolve_envelope({
+            "schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 2,
+            "entries": [
+                {"key": "d" * 96, "created_at": 1700000000, "kind": "file", "target": "sha384:" + "e" * 96, "path": "conflict.txt"},
+                {"key": "f" * 96, "created_at": 0, "kind": "absent", "target": None, "path": None},
+            ],
+        })
+        cache_list_empty_doc = resolve_envelope({"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 0, "entries": []})
+        cache_clear_doc = resolve_envelope({"schema": "pqvcs/resolve/v1", "mode": "cache_clear", "removed": 1})
+        cache_clear_empty_doc = resolve_envelope({"schema": "pqvcs/resolve/v1", "mode": "cache_clear", "removed": 0})
+        for name, doc in (("list", list_doc), ("show", show_doc), ("extract", extract_doc), ("cache_list", cache_list_doc), ("cache_list_empty", cache_list_empty_doc), ("cache_clear", cache_clear_doc), ("cache_clear_empty", cache_clear_empty_doc)):
             with self.subTest(mode=name):
                 self.assertEqual(self.errors(doc), [])
 
@@ -894,6 +904,22 @@ class ResolveSchema(unittest.TestCase):
             }
         )
         self.assertTrue(self.errors(bad_schema))
+
+        entry = {"key": "0" * 96, "created_at": 1700000000, "kind": "file", "target": "sha384:" + "1" * 96, "path": "notes.txt"}
+        for label, payload in (
+            ("conflict-kind", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "kind": "conflict"}]}),
+            ("short-key", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "key": "a" * 64}]}),
+            ("upper-key", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "key": "A" * 96}]}),
+            ("nonhex-key", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "key": "g" * 96}]}),
+            ("neg-ts", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "created_at": -1}]}),
+            ("extra-entry", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 1, "entries": [{**entry, "extra": True}]}),
+            ("neg-count", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": -1, "entries": []}),
+            ("extra-list", {"schema": "pqvcs/resolve/v1", "mode": "cache_list", "count": 0, "entries": [], "extra": 1}),
+            ("neg-removed", {"schema": "pqvcs/resolve/v1", "mode": "cache_clear", "removed": -1}),
+            ("extra-clear", {"schema": "pqvcs/resolve/v1", "mode": "cache_clear", "removed": 0, "extra": 1}),
+        ):
+            with self.subTest(invalid_cache=label):
+                self.assertTrue(self.errors(resolve_envelope(payload)))
 
 
 def shelf(

@@ -140,9 +140,10 @@
           '</div>' +
         '</aside>' +
       '</div>' +
-      '<section class="card pr-output-strip" aria-label="Pull request CLI output">' +
+      '<section class="card pr-output-strip" id="pr-output-strip" aria-label="Pull request CLI output">' +
         '<div class="card-header"><h2 class="section-label">PR CLI OUTPUT</h2><span class="code-chip" id="pr-cli-output-cmd">ord pr view 1786</span></div>' +
         '<pre class="pr-output-pre wb-2d-scroll" id="pr-cli-output-pre" tabindex="0" role="region" aria-label="Pull request CLI output log"></pre>' +
+        '<div class="pr-output-toolbar-bar"><div class="pr-output-toolbar" role="group" aria-label="PR CLI output controls"><label class="sr-only" for="pr-cli-output-filter">Filter PR CLI output lines</label><input type="search" class="pr-output-filter-input" id="pr-cli-output-filter" placeholder="Filter lines..." autocomplete="off"><button type="button" class="btn btn-xs" id="pr-cli-output-copy-btn">Copy Output</button><button type="button" class="btn btn-xs" id="pr-cli-output-expand-btn" aria-expanded="false" aria-controls="pr-cli-output-pre">Expand</button></div><span class="pr-output-status mono" id="pr-cli-output-status" aria-live="polite"></span></div>' +
       '</section>';
   }
 
@@ -152,6 +153,7 @@
     mountPrWorkbenchShell();
 
     var state = null;
+    var commentsCtrl = null;
 
     function resolveRepoFixture(allData, repoId) {
       var byRepo = allData.byRepo || {};
@@ -161,21 +163,16 @@
       return { repoId: fallback, repoName: 'my-team/app-repo', branch: 'main', defaultForge: 'github', forges: allData.forges };
     }
 
-    function createState(initialRepoId) {
+    function createState(initialRepoId, workspaceName) {
       var allData = cloneData(global.ORD_PR_FIXTURES);
       var repoData = resolveRepoFixture(allData, initialRepoId || allData.defaultRepo);
       var forgeId = repoData.defaultForge || allData.defaultForge || 'github';
       var forge = repoData.forges[forgeId] || repoData.forges.github;
+      var wsName = workspaceName || 'default';
+      if (global.OrdShellBus && global.OrdShellBus.registerPrBaseline) global.OrdShellBus.registerPrBaseline(repoData.repoId, wsName, repoData.forges);
       return {
-        allData: allData,
-        repoId: repoData.repoId,
-        forge: forgeId,
-        selectedNumber: forge.defaultId,
-        opts: { stack: true, attachProof: true, draft: false },
-        previewMode: 'create',
-        openComposerIdx: null,
-        editOpen: false,
-        lastOutput: ''
+        allData: allData, repoId: repoData.repoId, workspaceName: wsName, forge: forgeId, selectedNumber: forge.defaultId,
+        opts: { stack: true, attachProof: true, draft: false }, previewMode: 'create', openComposerIdx: null, editOpen: false, lastOutput: ''
       };
     }
 
@@ -250,13 +247,14 @@
       return buildCreateCommand();
     }
 
+    var outputToolbar = null;
     function setOutput(cmd, payload, opts) {
       var o = opts || {};
       var outText = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
       state.lastOutput = '$ ' + cmd + '\n' + outText;
       var pre = document.getElementById('pr-cli-output-pre');
       var cmdBadge = document.getElementById('pr-cli-output-cmd');
-      if (pre) pre.textContent = state.lastOutput;
+      if (outputToolbar) outputToolbar.onNewOutput(); else if (pre) pre.textContent = state.lastOutput;
       if (cmdBadge) cmdBadge.textContent = cmd;
       if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
@@ -350,6 +348,7 @@
       if (editBtn) editBtn.setAttribute('aria-expanded', state.editOpen ? 'true' : 'false');
       if (editForm) editForm.classList.toggle('is-hidden', !state.editOpen);
       if (editInput && state.editOpen) editInput.value = pr.title;
+      if (global.OrdShellBus && global.OrdShellBus.syncPrLifecycleGate) global.OrdShellBus.syncPrLifecycleGate(document.getElementById('pr-lifecycle-bar'), document.getElementById('pr-sync-btn'));
     }
 
     function submitInlineComment(lineIdx, text) {
@@ -534,9 +533,8 @@
         attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
       }
       var approveBtnEl = document.getElementById('pr-approve-btn');
-      if (approveBtnEl) {
-        approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
-      }
+      if (approveBtnEl) approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
+      if (commentsCtrl) commentsCtrl.render();
     }
 
     function renderInspector() {
@@ -552,28 +550,26 @@
     }
 
     function renderAllPr() {
-      renderForgeToggle();
-      renderPrList();
-      renderDetailPane();
-      renderInspector();
+      renderForgeToggle(); renderPrList(); renderDetailPane(); renderInspector();
+      if (global.OrdShellBus && global.OrdShellBus.updatePrDirty) global.OrdShellBus.updatePrDirty(state.repoId, state.workspaceName || 'default', getRepoData().forges);
     }
 
     function setRepository(repoId, options) {
       var opts = options || {};
-      var repoData = resolveRepoFixture(state.allData, repoId);
-      if (state.repoId === repoData.repoId && !opts.force) return;
-      state.repoId = repoData.repoId;
-      state.forge = repoData.defaultForge || 'github';
-      var forge = getForge();
-      state.selectedNumber = forge.defaultId;
-      state.previewMode = 'create';
-      state.openComposerIdx = null;
-      state.editOpen = false;
+      var res = global.OrdShellBus && global.OrdShellBus.hydratePrRepoState
+        ? global.OrdShellBus.hydratePrRepoState(state, repoId, opts, { resolveRepoFixture: resolveRepoFixture, getRepoData: getRepoData, getForge: getForge })
+        : false;
+      if (!res) return;
+      if (commentsCtrl) commentsCtrl.reset();
       renderAllPr();
-      renderInitialOutput();
-      if (!opts.silent) {
-        announce('Switched PR workbench to ' + repoData.repoName + ' (' + forge.items.length + ' requests).');
-      }
+      if (!res.cached) renderInitialOutput(); else if (outputToolbar) outputToolbar.onNewOutput();
+      if (!opts.silent) announce('Switched PR workbench to ' + res.repoData.repoName + ' (' + getForge().items.length + ' requests).');
+    }
+
+    function resetRepo(repoId) {
+      var fresh = resolveRepoFixture(cloneData(global.ORD_PR_FIXTURES), repoId || state.repoId);
+      if (state.allData && state.allData.byRepo && fresh) state.allData.byRepo[fresh.repoId] = fresh;
+      if (state.repoId === fresh.repoId) setRepository(fresh.repoId, { silent: true, skipSave: true, force: true, workspaceName: 'default' });
     }
 
     function selectForge(forgeId) {
@@ -777,15 +773,14 @@
       var forge = getForge();
       var repo = getRepoData();
       var cmd = 'ord pr sync --dry-run' + forgeSuffix();
+      var syncGate = global.OrdShellBus && global.OrdShellBus.store ? global.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
       setOutput(cmd, {
-        forge: forge.id,
-        repo: forge.repo,
-        base: repo.branch,
-        dry_run: true,
+        forge: forge.id, repo: forge.repo, base: repo.branch, dry_run: true,
+        hosted_sync_gate: syncGate.syncEnabled ? 'enabled' : 'local_only_disabled',
         rebased_branches: forge.items.map(function (it) { return it.branch; }),
         objects_written: 0
       });
-      announce('Previewed stack sync for ' + forge.repo + '.');
+      announce(syncGate.syncEnabled ? 'Previewed stack sync for ' + forge.repo + '.' : 'Hosted transfer sync disabled; local-only dry-run previewed for ' + forge.repo + '.');
     });
 
     bindClick('pr-checkout-btn', function () {
@@ -916,21 +911,26 @@
 
     document.addEventListener('ord:working-copy-change', function (e) {
       var detail = (e && e.detail) || {};
-      if (detail.repoId && detail.repoId !== state.repoId) {
-        setRepository(detail.repoId, { silent: true });
-      }
+      if (detail.repoId && detail.repoId !== state.repoId) setRepository(detail.repoId, { silent: true, workspaceName: detail.workspaceName });
     });
-
-    renderAllPr();
-    renderInitialOutput();
-
+    document.addEventListener('ord:workspace-changed', function (e) {
+      var detail = (e && e.detail) || {};
+      setRepository(detail.repoId || state.repoId, { silent: true, workspaceName: detail.workspaceName || 'default' });
+    });
+    outputToolbar = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.bindOutputToolbar ? global.OrdPrWorkbenchCli.bindOutputToolbar({ getLastOutput: function () { return state.lastOutput; }, announce: announce }) : null;
+    commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
+    if (global.OrdShellBus && global.OrdShellBus.store) {
+      var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
+      global.OrdShellBus.store.subscribe('pr-workbench', 'hosted-policy:sync-changed', onSyncGate);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onSyncGate);
+    }
+    renderAllPr(); renderInitialOutput();
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
-      setRepo: setRepository,
-      setRepository: setRepository,
-      getRepository: function () { return state.repoId; },
+      setRepo: setRepository, setRepository: setRepository, getRepository: function () { return state.repoId; },
       executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
-      reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo); renderAllPr(); renderInitialOutput(); }
+      resetRepo: resetRepo,
+      reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo, 'default'); renderAllPr(); renderInitialOutput(); }
     };
   }
 
@@ -987,12 +987,6 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      initPrWorkbench();
-      initGitBridgeClonePull();
-    });
-  } else {
-    initPrWorkbench();
-    initGitBridgeClonePull();
-  }
+    document.addEventListener('DOMContentLoaded', function () { initPrWorkbench(); initGitBridgeClonePull(); });
+  } else { initPrWorkbench(); initGitBridgeClonePull(); }
 })(window);

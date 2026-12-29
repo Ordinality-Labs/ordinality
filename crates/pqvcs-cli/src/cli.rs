@@ -16,6 +16,8 @@ mod color_tests;
 mod command_name;
 mod complete;
 #[cfg(test)]
+mod complete_coverage_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
@@ -27,6 +29,8 @@ mod fast_path_tests;
 mod help;
 #[cfg(test)]
 mod help_topic_tests;
+#[cfg(test)]
+mod hint_guard_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -41,7 +45,7 @@ mod version_tests;
 
 pub use binary::run_binary;
 use in_process::finish_exit_code;
-pub use in_process::{run_in_process, InProcessOutput};
+pub use in_process::{run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
@@ -71,7 +75,7 @@ use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::fix::{self, FixArgs};
 use crate::commands::gc::{self, GcArgs};
-use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
+use crate::commands::git::{self, CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
@@ -96,6 +100,7 @@ use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
 use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::step::{self, StepArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -218,8 +223,12 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
+    /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
+    Fetch(FetchArgs),
     /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
+    /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
+    Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
@@ -237,6 +246,10 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Step the working-copy parent forward to a child revision.
+    Next(StepArgs),
+    /// Step the working-copy parent backward to a parent revision.
+    Prev(StepArgs),
     /// Stash, list, pop, or drop uncommitted working-copy edits.
     Stash(StashArgs),
     /// Update the description of a revision.
@@ -400,6 +413,7 @@ fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
+    stdin: Option<Vec<u8>>,
     presentation: Presentation,
     pager_cmd: Option<String>,
     preloaded_ctx: Option<RunContext>,
@@ -489,6 +503,10 @@ fn run_with_sinks(
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
+    };
+    let ctx = match stdin {
+        Some(bytes) => ctx.with_stdin_bytes(bytes),
+        None => ctx,
     }
     .with_presentation(presentation)
     .with_non_interactive(cli.global.non_interactive)
@@ -502,7 +520,9 @@ fn run_with_sinks(
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Clone(a) => git::clone_top(a, &ctx),
+        Command::Fetch(a) => git::fetch_top(a, &ctx),
         Command::Pull(a) => git::pull_top(a, &ctx),
+        Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
@@ -510,6 +530,8 @@ fn run_with_sinks(
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Next(a) => step::next(a, &ctx),
+        Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),

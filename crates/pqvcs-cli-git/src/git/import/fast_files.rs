@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::{fold_key, NameFolding};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::colocate::ResolvedGitDirs;
+use super::super::refs::files_name_folding;
 use super::super::MAX_GIT_CONFIG_BYTES;
 use super::{
     config, refs, same_state, CliError, Git, GitConfig, GitState, GitSyncRecord, HeadState,
@@ -81,6 +82,10 @@ pub fn fast_files_state_with_mapping(
             Err(_) => return FastFilesRead::Skipped,
         },
     };
+    // Folding follows the authoritative Git config: a `core.ignorecase` /
+    // normalization setting that disagrees with Ord's config must not change how
+    // the fast scan matches ref names, or it would disagree with the slow path.
+    let folding = authoritative_cfg.map_or_else(NameFolding::default, files_name_folding);
     let ignorecase = match authoritative_cfg {
         Some(cfg) => {
             if !matches!(cfg.ref_storage, RefStorage::Files) || cfg.object_format != format {
@@ -95,12 +100,11 @@ pub fn fast_files_state_with_mapping(
             None
         }
     };
-    let scan_ignorecase = ignorecase.unwrap_or(false);
     match refs::read_files_state_fast(
         &git_dirs.git_dir,
         &git_dirs.common_dir,
         format,
-        scan_ignorecase,
+        folding,
         mapping,
         sync_point,
     ) {
@@ -135,7 +139,7 @@ pub(super) fn resolve_fast_state(
     fast_state: Option<FastStateEntry>,
     fast_fallback: Option<FastFallbackEntry>,
 ) -> Result<GitState, CliError> {
-    match fast_state {
+    let state = match fast_state {
         Some((git_dir, common_dir, format, fast_ignorecase, state))
             if matches!(cfg.ref_storage, RefStorage::Files)
                 && format == cfg.object_format
@@ -143,7 +147,7 @@ pub(super) fn resolve_fast_state(
                 && same_git_dir(git.git_dir(), &git_dir)
                 && same_git_dir(git.common_dir(), &common_dir) =>
         {
-            Ok(state)
+            state
         }
         _ if matches!(cfg.ref_storage, RefStorage::Files)
             && fast_fallback
@@ -154,10 +158,12 @@ pub(super) fn resolve_fast_state(
                         && same_git_dir(git.common_dir(), common_dir)
                 }) =>
         {
-            refs::read_state_fallback(git.git_dir(), cfg, git)
+            refs::read_state_fallback(git.git_dir(), cfg, git)?
         }
-        _ => refs::read_state_with_known_commits(git.git_dir(), cfg, git, mapping, sync_point),
-    }
+        _ => refs::read_state_with_known_commits(git.git_dir(), cfg, git, mapping, sync_point)?,
+    };
+    super::super::tag::warn_skipped_non_commit_tags(&state.skipped_non_commit_tags);
+    Ok(state)
 }
 
 pub(super) fn state_is_stale(repo: &Repo, state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
@@ -174,6 +180,7 @@ pub(super) fn copy_state(state: &GitState) -> GitState {
         head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
+        skipped_non_commit_tags: state.skipped_non_commit_tags.clone(),
     }
 }
 
@@ -236,15 +243,18 @@ pub(super) fn try_fast_import(
     if !has_publish
         && let Some(sync) = effective_sync
         && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
-        && super::ref_state_cache::validate(
+        && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,
             format,
             &git_dirs.git_dir,
             &git_dirs.common_dir,
         )
-        && let Some(state) =
-            super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+        && let Some(state) = super::super::sync::state::state_from_sync_with_raw_tags(
+            repo.workspace_name().as_bytes(),
+            sync,
+            raw_tag_oids,
+        )
     {
         return FastImportAttempt::Synced(state);
     }
@@ -257,7 +267,9 @@ pub(super) fn try_fast_import(
         effective_sync,
     ) {
         FastFilesRead::State { state, ignorecase } => {
-            if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
+            if state.raw_tag_oids.is_empty()
+                && effective_sync.is_some_and(|sync| same_state(repo, &state, sync))
+            {
                 if !has_publish {
                     super::ref_state_cache::refresh_after_write(
                         repo,
@@ -265,6 +277,7 @@ pub(super) fn try_fast_import(
                         &git_dirs.git_dir,
                         &git_dirs.common_dir,
                         format,
+                        Some(&state.raw_tag_oids),
                     );
                 }
                 return FastImportAttempt::Synced(state);
@@ -316,7 +329,7 @@ pub fn observe_git_state(
     if matches!(config.ref_storage, RefStorage::Files)
         && let Ok(Some(bridge_cfg)) = bridge.bridge_config(repo)
         && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
-        && super::ref_state_cache::validate(
+        && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,
             bridge_cfg.object_format,
@@ -334,8 +347,11 @@ pub fn observe_git_state(
             )?
         };
         if let Some(sync) = bridge.sync_point(idx).or(loaded_sync.as_ref())
-            && let Some(state) =
-                super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+            && let Some(state) = super::super::sync::state::state_from_sync_with_raw_tags(
+                repo.workspace_name().as_bytes(),
+                sync,
+                raw_tag_oids,
+            )
         {
             if let Some(sync) = loaded_sync {
                 bridge.set_sync_point(idx, sync);

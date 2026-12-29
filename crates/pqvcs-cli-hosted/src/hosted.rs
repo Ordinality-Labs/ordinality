@@ -53,6 +53,15 @@ use render::{
     write_status_json, write_status_unenrolled_json,
 };
 
+/// Renders the plain-text and JSON unenrolled `ord hosted status` outputs so
+/// CLI hint guards can validate every suggested recovery command offline.
+pub fn unenrolled_status_diagnostic_texts() -> [String; 2] {
+    let text = status_unenrolled_text(crate::term::Style::plain());
+    let mut writer = crate::json::JsonWriter::new();
+    writer.object(write_status_unenrolled_json);
+    [text, writer.into_string()]
+}
+
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
 pub(crate) const TRANSPORT_PROFILE_FILE: &str = "hosted-transport";
@@ -313,7 +322,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
-        HostedCommand::ProofPush(args) => super::hosted_online::proof_push(&repo, args, ctx),
+        HostedCommand::ProofPush(args) => super::hosted_online::proof_push(repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::SyncStatus(args) => super::hosted_online::sync_status(&repo, args, ctx),
     }

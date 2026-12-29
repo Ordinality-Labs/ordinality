@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::time::SystemTime;
 
+use pqvcs_cli_core::helpers::os_str_from_bytes;
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
 
 use crate::git::attributes::Attributes;
@@ -21,7 +22,12 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::export::VerifiedExportStat;
 #[cfg(unix)]
 use crate::git::worktree_resolver::SafeSymlink;
-use crate::git::worktree_resolver::{SafeOpen, SafeRead, WorktreeResolver};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use crate::git::worktree_resolver::{
+    take_regular_file_open_count, take_regular_file_stat_count,
+};
+use crate::git::worktree_resolver::{SafeOpen, SafeRead, SafeStat, WorktreeResolver};
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -68,22 +74,14 @@ pub fn refresh_dirc_entries(
     export_hints: Option<&HashMap<Vec<u8>, VerifiedExportStat>>,
 ) -> TargetedRefresh {
     let mut tracked_attr_dirs = HashSet::new();
+    let mut tracked_attr_paths: Vec<&[u8]> = Vec::new();
     let mut zeroed = Vec::new();
-    let mut folded_paths: HashMap<Vec<u8>, &[u8]> = HashMap::new();
-    let mut has_case_collision = false;
     for (idx, entry) in entries.iter().enumerate() {
-        if cfg.ignorecase && !has_case_collision {
-            let folded = folded_index_key(&entry.path);
-            if let Some(&existing) = folded_paths.get(&folded) {
-                if existing != entry.path.as_slice() {
-                    has_case_collision = true;
-                }
-            } else {
-                folded_paths.insert(folded, entry.path.as_slice());
-            }
-        }
         if let Some(dir) = tracked_gitattributes_dir(&entry.path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
+            if cfg.ignorecase {
+                tracked_attr_paths.push(entry.path.as_slice());
+            }
         }
         if entry.stat.is_zeroed() && !entry.skip_worktree {
             zeroed.push(ZeroedTarget {
@@ -98,7 +96,13 @@ pub fn refresh_dirc_entries(
     if zeroed.is_empty() {
         return TargetedRefresh::Unchanged;
     }
-    if has_case_collision {
+    if cfg.ignorecase
+        && has_scoped_case_collision(
+            entries.iter().map(|entry| entry.path.as_slice()),
+            &zeroed,
+            &tracked_attr_paths,
+        )
+    {
         return TargetedRefresh::FallbackToGit;
     }
 
@@ -144,21 +148,13 @@ pub fn refresh_zeroed_entries(
 
     let mut zeroed = Vec::new();
     let mut tracked_attr_dirs = HashSet::new();
-    let mut folded_paths: HashMap<Vec<u8>, &[u8]> = HashMap::new();
-    let mut has_case_collision = false;
+    let mut tracked_attr_paths: Vec<&[u8]> = Vec::new();
     for entry in &parsed.entries {
-        if cfg.ignorecase && !has_case_collision {
-            let folded = folded_index_key(entry.path.as_ref());
-            if let Some(&existing) = folded_paths.get(&folded) {
-                if existing != entry.path.as_ref() {
-                    has_case_collision = true;
-                }
-            } else {
-                folded_paths.insert(folded, entry.path.as_ref());
-            }
-        }
         if let Some(dir) = tracked_gitattributes_dir(entry.path.as_ref(), cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
+            if cfg.ignorecase {
+                tracked_attr_paths.push(entry.path.as_ref());
+            }
         }
         if entry.stat.is_zeroed()
             && entry.stage == 0
@@ -178,7 +174,13 @@ pub fn refresh_zeroed_entries(
     if zeroed.is_empty() {
         return TargetedRefresh::Unchanged;
     }
-    if has_case_collision {
+    if cfg.ignorecase
+        && has_scoped_case_collision(
+            parsed.entries.iter().map(|entry| entry.path.as_ref()),
+            &zeroed,
+            &tracked_attr_paths,
+        )
+    {
         return TargetedRefresh::FallbackToGit;
     }
 
@@ -192,6 +194,7 @@ pub fn refresh_zeroed_entries(
     ) else {
         return TargetedRefresh::FallbackToGit;
     };
+    drop(tracked_attr_paths);
     drop(zeroed);
     drop(parsed);
 
@@ -266,6 +269,39 @@ fn compute_zeroed_stat_updates(
                 let Some(path_attrs) = path_attrs.as_ref() else {
                     continue;
                 };
+                let matching_hint = export_hints
+                    .and_then(|hints| hints.get(entry.path))
+                    .filter(|hint| hint.mode == entry.mode && hint.oid.bytes() == entry.oid);
+                let asks_git = convert::asks_git(path_attrs);
+                if matching_hint.is_some() || asks_git {
+                    let SafeStat::Regular {
+                        mut stat,
+                        len,
+                        #[cfg(unix)]
+                        is_executable,
+                    } = resolver.stat_regular_file(entry.path)
+                    else {
+                        continue;
+                    };
+                    if len > MAX_IN_PROCESS_REFRESH_BYTES {
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    if is_executable != (entry.mode == 0o100755) {
+                        continue;
+                    }
+                    if let Some(hint) = matching_hint
+                        && stat == hint.stat
+                    {
+                        stat.smudge_if_racy(index_write_sec);
+                        updates.push((entry.slot, stat));
+                        continue;
+                    }
+                    if asks_git {
+                        delegated_candidates.push((entry, stat));
+                        continue;
+                    }
+                }
                 let SafeOpen::File(opened) = resolver.open_regular_file(entry.path) else {
                     continue;
                 };
@@ -284,20 +320,6 @@ fn compute_zeroed_stat_updates(
                 let Some(mut stat) = StatFields::from_metadata(meta) else {
                     continue;
                 };
-                if let Some(hint) = export_hints.and_then(|hints| hints.get(entry.path))
-                    && hint.mode == entry.mode
-                    && hint.oid.bytes() == entry.oid
-                    && stat == hint.stat
-                {
-                    stat.smudge_if_racy(index_write_sec);
-                    updates.push((entry.slot, stat));
-                    continue;
-                }
-                if convert::asks_git(path_attrs) {
-                    drop(opened);
-                    delegated_candidates.push((entry, stat));
-                    continue;
-                }
                 let SafeRead::Bytes(contents) = opened.read_bounded(MAX_IN_PROCESS_REFRESH_BYTES)
                 else {
                     continue;
@@ -358,10 +380,59 @@ fn compute_zeroed_stat_updates(
     Some(updates)
 }
 
+fn has_scoped_case_collision<'a>(
+    all_paths: impl Iterator<Item = &'a [u8]>,
+    zeroed: &[ZeroedTarget<'a>],
+    tracked_attr_paths: &[&'a [u8]],
+) -> bool {
+    let mut target_folded: HashMap<Vec<u8>, &'a [u8]> =
+        HashMap::with_capacity(zeroed.len().saturating_add(tracked_attr_paths.len()));
+    for path in zeroed
+        .iter()
+        .map(|entry| entry.path)
+        .chain(tracked_attr_paths.iter().copied())
+    {
+        let folded = folded_index_key(path);
+        if let Some(&existing) = target_folded.get(&folded) {
+            if existing != path {
+                return true;
+            }
+        } else {
+            target_folded.insert(folded, path);
+        }
+    }
+
+    let mut scratch = Vec::new();
+    for path in all_paths {
+        fold_index_key_into(path, &mut scratch);
+        if let Some(&target_path) = target_folded.get(scratch.as_slice())
+            && target_path != path
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn folded_index_key(path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    fold_index_key_into(path, &mut out);
+    out
+}
+
+fn fold_index_key_into(path: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    if path.is_ascii() {
+        out.reserve(path.len());
+        out.extend(path.iter().map(u8::to_ascii_lowercase));
+        return;
+    }
     match std::str::from_utf8(path) {
-        Ok(text) => text.to_lowercase().into_bytes(),
-        Err(_) => path.to_ascii_lowercase(),
+        Ok(text) => out.extend_from_slice(text.to_lowercase().as_bytes()),
+        Err(_) => {
+            out.reserve(path.len());
+            out.extend(path.iter().map(u8::to_ascii_lowercase));
+        }
     }
 }
 
@@ -399,18 +470,6 @@ fn parse_hex_oid(format: ObjectFormat, line: &[u8]) -> Option<Vec<u8>> {
     };
     let decoded = hex::decode(trimmed).ok()?;
     (decoded.len() == expected_len).then_some(decoded)
-}
-
-fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(OsStr::from_bytes(bytes))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(bytes).ok().map(OsStr::new)
-    }
 }
 
 /// Verifies zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)

@@ -8,6 +8,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::bisect::BisectStatus;
 use super::RescueItem;
 use crate::commands::integrate::load_change;
 use crate::commands::log::prefix;
@@ -19,6 +20,7 @@ use crate::repo::Repo;
 use crate::term::CHANGE_PREFIX;
 use crate::wc::state::{FlatEntries, WcState};
 use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
+use pqvcs_cli_engine::wc::scan;
 
 pub(super) struct LazyCurrentEntries {
     effective_tree: ObjectId,
@@ -60,15 +62,51 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
+pub(super) fn scan_read_only(
+    repo: &Repo,
+    idx: &OpIndex,
+    overlay: &dyn ObjectStore,
+    bisect: Option<&BisectStatus>,
+) -> Result<(Option<View>, scan::SnapshotReport, BridgeContext), CliError> {
+    let mut bridge = BridgeContext::default();
+    let mut scan = match bisect {
+        Some(active) => scan::scan_revision_with_store_against_tree_with_context(
+            repo,
+            idx,
+            &active.checked_out_tree,
+            overlay,
+            Some(&mut bridge),
+        )?,
+        None => scan::scan_revision_with_store_for_status_with_context(
+            repo,
+            idx,
+            overlay,
+            Some(&mut bridge),
+        )?,
+    };
+    let snapshot_tree = scan.take_snapshot_tree();
+    attach_read_only_scan(&mut bridge, scan.state, snapshot_tree);
+    Ok((scan.changed.map(|(view, _)| view), scan.report, bridge))
+}
+
+pub(super) fn attach_read_only_scan(
+    bridge: &mut BridgeContext,
+    state: WcState,
+    snapshot_tree: Option<SnapshotTreeState>,
+) {
+    if let Some(tree) = snapshot_tree {
+        bridge.set_snapshot_tree(tree);
+    }
+    bridge.set_wc_state(state);
+}
+
+#[cfg(test)]
 pub(super) fn read_only_bridge(
     state: WcState,
     snapshot_tree: Option<SnapshotTreeState>,
 ) -> BridgeContext {
     let mut bridge = BridgeContext::default();
-    if let Some(tree) = snapshot_tree {
-        bridge.set_snapshot_tree(tree);
-    }
-    bridge.set_wc_state(state);
+    attach_read_only_scan(&mut bridge, state, snapshot_tree);
     bridge
 }
 
@@ -155,6 +193,9 @@ pub(super) fn rescue_items(
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
 ) -> Result<Vec<RescueItem>, CliError> {
+    if !idx.has_rescue_ops() {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {

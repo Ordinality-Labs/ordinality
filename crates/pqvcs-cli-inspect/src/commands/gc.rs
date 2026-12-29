@@ -19,10 +19,12 @@ use pqvcs_kernel::store::{BatchWorkerPool, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
 use pqvcs_kernel_store::{FsStore, PackConsolidationSummary, PackFileInfo, PackIndexSnapshot};
 
+mod compaction;
 mod guard;
 mod order;
 mod render;
 
+use compaction::{plan_compaction, CompactionInputs, CompactionPlan};
 use order::{extract_children_with_context, sort_ids_for_pack, PackOrderMeta, WalkContext};
 
 pub(crate) use render::write_summary_json;
@@ -76,6 +78,9 @@ pub struct GcArgs {
         default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
     )]
     pub keep_discarded_days: u64,
+    /// Force full consolidation of all reachable objects into a single packfile.
+    #[arg(long)]
+    pub full: bool,
     /// Proceed even when local orphans or recovery markers exist (human-only;
     /// refused inside `ord agent` runs; writes a `RESCUE` (9) operation for
     /// unsaved working-copy files before pruning).
@@ -259,11 +264,6 @@ fn gc_repo_with_key_store(
         .into_iter()
         .filter(|info| info.alg == store.alg())
         .collect();
-    let existing_pack_count = existing_packs.len();
-    let existing_pack_bytes: u64 = existing_packs
-        .iter()
-        .fold(0u64, |acc, info| acc.saturating_add(info.total_bytes()));
-    let has_legacy_pack = existing_packs.iter().any(|info| info.format_version < 3);
     let unreachable_packed = pack_snapshot.count_unreachable(&reachable)?;
     let mut reachable_matching: Vec<ObjectId> = reachable
         .iter()
@@ -273,11 +273,16 @@ fn gc_repo_with_key_store(
     sort_ids_for_pack(&mut reachable_matching, &order_meta);
     sort_ids_for_pack(&mut to_pack, &order_meta);
 
-    let should_consolidate = !reachable_matching.is_empty()
-        && (existing_pack_count > 1
-            || unreachable_packed > 0
-            || has_legacy_pack
-            || (existing_pack_count == 1 && !to_pack.is_empty()));
+    let compaction_plan = plan_compaction(CompactionInputs {
+        existing_packs,
+        to_pack: &to_pack,
+        reachable: &reachable,
+        reachable_matching,
+        order_meta: &order_meta,
+        pack_snapshot: &pack_snapshot,
+        unreachable_packed,
+        full_requested: args.full,
+    })?;
 
     let mut temp_files = store.list_temp_files()?;
     temp_files.extend(list_registered_repo_temp_files(
@@ -306,25 +311,7 @@ fn gc_repo_with_key_store(
             planned_packed_uncompressed_bytes,
             planned_packs_consolidated,
             planned_pack_bytes_reclaimed,
-        ) = if should_consolidate {
-            let mut total_uncompressed = to_pack_bytes;
-            let to_pack_set: HashSet<&ObjectId> = to_pack.iter().collect();
-            for id in &reachable_matching {
-                if !to_pack_set.contains(id)
-                    && let Some(len) = pack_snapshot.lookup_uncompressed_len(id)?
-                {
-                    total_uncompressed = total_uncompressed.saturating_add(u64::from(len));
-                }
-            }
-            (
-                to_u64(reachable_matching.len()),
-                total_uncompressed,
-                to_u64(existing_pack_count),
-                existing_pack_bytes,
-            )
-        } else {
-            (to_u64(to_pack.len()), to_pack_bytes, 0, 0)
-        };
+        ) = compaction_plan.dry_run_stats(&to_pack, to_pack_bytes, &pack_snapshot)?;
 
         return Ok(GcSummary {
             dry_run: true,
@@ -353,7 +340,7 @@ fn gc_repo_with_key_store(
         });
     }
 
-    // Phase 1: Pack all reachable objects atomically (fsynced v2 .pack + .idx)
+    // Phase 1: Pack new or compacted objects atomically (fsynced v3 .pack + .idx)
     // BEFORE removing any superseded packfile or loose object file.
     let mut packed_objects: u64 = 0;
     let mut packed_uncompressed_bytes: u64 = 0;
@@ -363,44 +350,81 @@ fn gc_repo_with_key_store(
     let mut loose_removed: u64 = 0;
     let mut loose_bytes_removed: u64 = 0;
 
-    if should_consolidate {
-        if let Some(p) = progress.as_deref_mut() {
-            p.phase_with_count(
-                "consolidating packfiles...",
-                to_u64(reachable_matching.len()),
-                None,
-            );
-        }
-        let consolidation: PackConsolidationSummary =
-            store.consolidate_packs(retained_loose, &reachable_matching)?;
-        packed_objects = consolidation.pack.object_count;
-        packed_uncompressed_bytes = consolidation.pack.uncompressed_bytes;
-        pack_bytes_written = consolidation
-            .pack
-            .pack_bytes
-            .saturating_add(consolidation.pack.idx_bytes);
-        packs_consolidated = consolidation.packs_removed;
-        pack_bytes_reclaimed = consolidation.pack_bytes_removed;
+    match compaction_plan {
+        CompactionPlan::None => {}
+        CompactionPlan::Incremental => {
+            if let Some(p) = progress.as_deref_mut() {
+                p.phase_with_count("packing loose objects...", to_u64(to_pack.len()), None);
+            }
+            let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
+            packed_objects = pack_summary.object_count;
+            packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
+            pack_bytes_written = pack_summary
+                .pack_bytes
+                .saturating_add(pack_summary.idx_bytes);
 
-        if !to_pack.is_empty() {
             let stats = store.remove_loose_objects(&to_pack)?;
             loose_removed = loose_removed.saturating_add(stats.files_removed);
             loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
         }
-    } else if !to_pack.is_empty() {
-        if let Some(p) = progress.as_deref_mut() {
-            p.phase_with_count("packing loose objects...", to_u64(to_pack.len()), None);
-        }
-        let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
-        packed_objects = pack_summary.object_count;
-        packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
-        pack_bytes_written = pack_summary
-            .pack_bytes
-            .saturating_add(pack_summary.idx_bytes);
+        CompactionPlan::Subset {
+            superseded_packs,
+            object_ids,
+        } => {
+            if object_ids.is_empty() {
+                let (removed, bytes) = store.remove_superseded_packs(&superseded_packs)?;
+                packs_consolidated = removed;
+                pack_bytes_reclaimed = bytes;
+            } else {
+                if let Some(p) = progress.as_deref_mut() {
+                    p.phase_with_count(
+                        "consolidating packfiles...",
+                        to_u64(object_ids.len()),
+                        None,
+                    );
+                }
+                let consolidation: PackConsolidationSummary = store.consolidate_pack_subset(
+                    retained_loose,
+                    &object_ids,
+                    &superseded_packs,
+                )?;
+                packed_objects = consolidation.pack.object_count;
+                packed_uncompressed_bytes = consolidation.pack.uncompressed_bytes;
+                pack_bytes_written = consolidation
+                    .pack
+                    .pack_bytes
+                    .saturating_add(consolidation.pack.idx_bytes);
+                packs_consolidated = consolidation.packs_removed;
+                pack_bytes_reclaimed = consolidation.pack_bytes_removed;
 
-        let stats = store.remove_loose_objects(&to_pack)?;
-        loose_removed = loose_removed.saturating_add(stats.files_removed);
-        loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+                if !to_pack.is_empty() {
+                    let stats = store.remove_loose_objects(&to_pack)?;
+                    loose_removed = loose_removed.saturating_add(stats.files_removed);
+                    loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+                }
+            }
+        }
+        CompactionPlan::Full { object_ids, .. } => {
+            if let Some(p) = progress.as_deref_mut() {
+                p.phase_with_count("consolidating packfiles...", to_u64(object_ids.len()), None);
+            }
+            let consolidation: PackConsolidationSummary =
+                store.consolidate_packs(retained_loose, &object_ids)?;
+            packed_objects = consolidation.pack.object_count;
+            packed_uncompressed_bytes = consolidation.pack.uncompressed_bytes;
+            pack_bytes_written = consolidation
+                .pack
+                .pack_bytes
+                .saturating_add(consolidation.pack.idx_bytes);
+            packs_consolidated = consolidation.packs_removed;
+            pack_bytes_reclaimed = consolidation.pack_bytes_removed;
+
+            if !to_pack.is_empty() {
+                let stats = store.remove_loose_objects(&to_pack)?;
+                loose_removed = loose_removed.saturating_add(stats.files_removed);
+                loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+            }
+        }
     }
 
     if let Some(p) = progress {
@@ -782,7 +806,7 @@ fn to_u64(n: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{extract_children_with_context, parse_discarded_sidecar_ms, ObjectId, WalkContext};
 
     #[test]
     fn parses_discarded_sidecar_timestamps() {
@@ -810,7 +834,6 @@ mod tests {
             .unwrap();
             ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes)
         };
-
         let wc = id(b"wc");
         let branch = id(b"branch");
         let tag = id(b"tag");
@@ -840,7 +863,8 @@ mod tests {
                 ConflictSide::entry(EntryKind::File, add2.clone()),
             ],
         };
-        let conflict_ctx = WalkContext::with_path(Arc::from(b"dir/file.txt".as_slice()), (5, 1));
+        let conflict_ctx =
+            WalkContext::with_path(super::Arc::from(b"dir/file.txt".as_slice()), (5, 1));
         let (children, chunks) =
             extract_children_with_context(&InspectedObject::MultiConflict(mc), &conflict_ctx);
         assert!(chunks.is_empty());

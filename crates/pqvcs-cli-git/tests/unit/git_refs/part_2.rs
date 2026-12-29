@@ -1,4 +1,15 @@
-use super::*;
+#[cfg(unix)]
+use super::make_fifo;
+use super::{
+    case_folding, commit_file, dangle_release, escape_bytes, files_state, find_git, fixed_id, fs,
+    git_ok, git_version_at_least, head_link_matches, head_ref_exists, init_repo, init_scratch,
+    loose_ref_text, output_text, parse_git_id, parse_head_file, read_files_head_link,
+    read_files_state, read_files_state_with_limits, read_files_state_with_mapping, read_head_link,
+    read_state, read_state_fallback, ref_exists, ref_get, rev_parse, test_config, transaction,
+    CliError, FastRead, HeadLink, HeadState, HeadUpdate, LooseRefBudget, Mapping, ObjectFormat,
+    RefError, RefStorage, RefUpdate, MAX_LOOSE_REF_DEPTH, MAX_PACKED_REFS_BYTES,
+    MAX_REF_FILE_BYTES,
+};
 
 #[test]
 fn dangling_alias_transaction_is_moved_and_changes_nothing() {
@@ -196,7 +207,7 @@ fn head_only_change_after_the_read_is_moved() {
         git_ok(&scratch, checkout);
         let link = read_files_head_link(&scratch.git_dir()).unwrap();
         assert!(
-            !head_link_matches(&link, &observed, false),
+            !head_link_matches(&link, &observed, case_folding(false)),
             "{case}: a HEAD-only change must not match the observed HEAD"
         );
         let Some(git) = find_git(&scratch) else {
@@ -325,7 +336,7 @@ fn fifo_packed_refs_fails_closed_without_blocking() {
     let _ = fs::remove_file(&packed_path);
     make_fifo(&packed_path);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             fast,
@@ -357,7 +368,7 @@ fn fifo_head_fails_closed_without_blocking() {
     fs::remove_file(&head_path).unwrap();
     make_fifo(&head_path);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             fast,
@@ -384,7 +395,7 @@ fn fifo_loose_ref_fails_closed_without_blocking() {
     let fifo_ref = scratch.git_dir().join("refs/heads/fifo-branch");
     make_fifo(&fifo_ref);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             fast,
@@ -407,7 +418,7 @@ fn symlinked_ref_files_fail_closed_without_following() {
     // Symlinked loose ref file
     let loose_sym = scratch.git_dir().join("refs/heads/sym-branch");
     symlink(&target, &loose_sym).unwrap();
-    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             loose_res,
@@ -420,7 +431,7 @@ fn symlinked_ref_files_fail_closed_without_following() {
     // Symlinked packed-refs
     let packed_sym = scratch.git_dir().join("packed-refs");
     symlink(&target, &packed_sym).unwrap();
-    let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             packed_res,
@@ -434,7 +445,8 @@ fn symlinked_ref_files_fail_closed_without_following() {
     let head_path = scratch.git_dir().join("HEAD");
     fs::remove_file(&head_path).unwrap();
     symlink(&target, &head_path).unwrap();
-    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let head_state_res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             head_state_res,
@@ -460,7 +472,7 @@ fn oversized_loose_ref_and_head_fail_closed() {
 
     let loose_path = scratch.git_dir().join("refs/heads/huge");
     fs::write(&loose_path, &oversized).unwrap();
-    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             loose_res,
@@ -472,7 +484,8 @@ fn oversized_loose_ref_and_head_fail_closed() {
 
     let head_path = scratch.git_dir().join("HEAD");
     fs::write(&head_path, &oversized).unwrap();
-    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let head_state_res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             head_state_res,
@@ -505,7 +518,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         packed_len - 1,
         None,
         None,
@@ -529,7 +542,8 @@ fn deeply_nested_loose_ref_dirs_fall_back_without_recursion() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "deeply nested loose ref directories must fall back, got {res:?}"
@@ -553,7 +567,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         MAX_PACKED_REFS_BYTES,
         None,
         None,
@@ -652,7 +666,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         None,
         None,
     )
@@ -686,7 +700,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         Some(&mapping),
         None,
     )
@@ -756,7 +770,8 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
             output_text(&git_ok(&scratch, &["rev-parse", "refs/tags/v1.0"])).as_bytes(),
         )
         .unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         let FastRead::State(fast) = res else {
             panic!("commit-targeting loose annotated tag must stay on fast path, got {res:?}");
         };
@@ -782,7 +797,8 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         commit_file(&scratch, "a", "first");
         let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
         git_ok(&scratch, &["tag", "blob-tag", &blob_hex]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose blob tag must fall back, got {res:?}"
@@ -795,7 +811,8 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         commit_file(&scratch, "a", "first");
         let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
         git_ok(&scratch, &["tag", "tree-tag", &tree_hex]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose tree tag must fall back, got {res:?}"
@@ -810,7 +827,8 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
             &scratch,
             &["symbolic-ref", "refs/tags/sym-tag", "refs/heads/main"],
         );
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "symbolic loose tag must fall back, got {res:?}"
@@ -833,7 +851,8 @@ fn packed_annotated_blob_tag_falls_back_and_does_not_poison_known_commits() {
         "expected blob-ann to be packed"
     );
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "packed annotated blob tag must fall back, got {res:?}"
@@ -842,7 +861,8 @@ fn packed_annotated_blob_tag_falls_back_and_does_not_poison_known_commits() {
     // A loose lightweight tag targeting the same blob must also fall back
     // (the packed annotated blob tag must not seed `known_commits`).
     git_ok(&scratch, &["tag", "blob-loose", &blob_hex]);
-    let res_with_loose = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res_with_loose =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res_with_loose, FastRead::Fallback),
         "loose blob tag alongside packed annotated blob tag must fall back, got {res_with_loose:?}"
@@ -871,7 +891,8 @@ fn packed_lightweight_tree_tag_falls_back() {
         "expected tree-tag to be packed"
     );
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "packed lightweight tree tag must fall back, got {res:?}"
@@ -906,7 +927,8 @@ fn packed_non_commit_tag_falls_back_when_refs_tags_dir_is_absent() {
         "expected refs/tags directory to be absent"
     );
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "packed non-commit tag must fall back even when refs/tags is absent, got {res:?}"

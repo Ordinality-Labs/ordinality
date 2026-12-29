@@ -383,7 +383,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 57 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -391,7 +391,7 @@ Interactive terminal UI: run the opt-in `ord-tui` companion binary."
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 53 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 58 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -434,7 +434,9 @@ macro_rules! core_commands_body {
 Core commands:
   init     Create a repository in the current or target directory
   clone    Clone a Git repository and initialize Ordinality colocation in one step
+  fetch    Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality
   pull     Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  push     Export local changes, push to a Git remote, and sync updated remote-tracking refs
   status   Show what changed in the working copy
   diff     Show line-level changes in the working copy or between revisions
   save     Describe the current change and start a new one
@@ -459,7 +461,9 @@ macro_rules! long_categories_body {
             "Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
+  fetch        Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality
   pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  push         Export local changes, push to a Git remote, and sync updated remote-tracking refs
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -496,6 +500,8 @@ History editing and conflict resolution:
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
+  next         Step the working-copy parent forward to a child revision
+  prev         Step the working-copy parent backward to a parent revision
 
 Agent control, proofs, and verification:
   agent        Run a command (a coding agent) under its own key
@@ -573,8 +579,9 @@ macro_rules! long_options_plain {
           Print version
 
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules
+  ord help revsets        Complete revset syntax, operators, and all 24 functions
+  ord help templates      Complete log template placeholders, combinators, and styling rules
+  ord help git-migration  Git-to-ord command equivalence table and mental-model guide
 
 Interactive terminal UI:
   ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
@@ -619,7 +626,9 @@ macro_rules! core_commands_body_ansi {
 \x1b[1m\x1b[4mCore commands:\x1b[0m
   \x1b[1minit\x1b[0m     Create a repository in the current or target directory
   \x1b[1mclone\x1b[0m    Clone a Git repository and initialize Ordinality colocation in one step
+  \x1b[1mfetch\x1b[0m    Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality
   \x1b[1mpull\x1b[0m     Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  \x1b[1mpush\x1b[0m     Export local changes, push to a Git remote, and sync updated remote-tracking refs
   \x1b[1mstatus\x1b[0m   Show what changed in the working copy
   \x1b[1mdiff\x1b[0m     Show line-level changes in the working copy or between revisions
   \x1b[1msave\x1b[0m     Describe the current change and start a new one
@@ -644,7 +653,9 @@ macro_rules! long_categories_body_ansi {
             "\x1b[1m\x1b[4mRepository and everyday workflow:\x1b[0m
   \x1b[1minit\x1b[0m         Create a repository in the current or target directory
   \x1b[1mclone\x1b[0m        Clone a Git repository and initialize Ordinality colocation in one step
+  \x1b[1mfetch\x1b[0m        Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality
   \x1b[1mpull\x1b[0m         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  \x1b[1mpush\x1b[0m         Export local changes, push to a Git remote, and sync updated remote-tracking refs
   \x1b[1mworkspace\x1b[0m    Add, list, forget, or update linked workspaces sharing this repository
   \x1b[1mstatus\x1b[0m       Show what changed in the working copy
   \x1b[1mdiff\x1b[0m         Show line-level changes in the working copy or between revisions
@@ -681,6 +692,8 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
+  \x1b[1mnext\x1b[0m         Step the working-copy parent forward to a child revision
+  \x1b[1mprev\x1b[0m         Step the working-copy parent backward to a parent revision
 
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m
   \x1b[1magent\x1b[0m        Run a command (a coding agent) under its own key
@@ -758,8 +771,9 @@ macro_rules! long_options_ansi {
           Print version
 
 \x1b[1m\x1b[4mAdditional help topics:\x1b[0m
-  \x1b[1mord help revsets\x1b[0m     Complete revset syntax, operators, and all 24 functions
-  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules
+  \x1b[1mord help revsets\x1b[0m        Complete revset syntax, operators, and all 24 functions
+  \x1b[1mord help templates\x1b[0m      Complete log template placeholders, combinators, and styling rules
+  \x1b[1mord help git-migration\x1b[0m  Git-to-ord command equivalence table and mental-model guide
 
 \x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
   \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"

@@ -443,7 +443,8 @@ fn read_manifest_file(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -460,10 +461,20 @@ fn read_manifest_file(
     }
 }
 
+pub(super) fn window_total_bytes(window: &[(ObjectId, u64)]) -> usize {
+    window.iter().fold(0usize, |acc, (_, len)| {
+        acc.saturating_add(usize::try_from(*len).unwrap_or(usize::MAX))
+    })
+}
+
 fn non_file_object_error(kind: ObjectKind) -> KernelError {
     match kind {
         ObjectKind::Chunk => KernelError::InvalidParams("object is a chunk, not a file"),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => {
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => {
             KernelError::InvalidParams("object is a history object, not a file")
         }
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => {
@@ -513,7 +524,8 @@ fn read_manifest_to_writer<W: io::Write>(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -613,9 +625,13 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
             read_manifest_file(store, id, &manifest)
         }
         ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => Err(
-            KernelError::InvalidParams("object is a history object, not a file"),
-        ),
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => Err(KernelError::InvalidParams(
+            "object is a history object, not a file",
+        )),
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
             KernelError::InvalidParams("object is a Git bridge object, not a file"),
         ),

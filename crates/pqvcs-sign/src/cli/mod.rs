@@ -20,10 +20,13 @@ use clap::{
 };
 
 mod fast_path;
+mod scan;
 mod top_level_help;
 
 use fast_path::{match_fast_path, FastPath};
+use scan::{is_top_level_help_request, scan_stage_one, scan_version_subcommand_stage_one};
 
+use crate::dsse::{self, AttestArgs, VerifyAttestationArgs};
 use crate::error::ToolError;
 use crate::git_signer::{self, GitSignerArgs};
 use crate::json;
@@ -62,7 +65,7 @@ const CLI_ABOUT: &str = "Signs release files and CI artifacts with post-quantum 
 const CLI_LONG_ABOUT: &str = "\
 Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
 
-Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).";
+Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).";
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -107,6 +110,10 @@ pub(crate) enum Command {
     Keygen(KeygenArgs),
     /// Git gpg.program adapter for signing and verifying commits and tags.
     GitSigner(GitSignerArgs),
+    /// Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle.
+    Attest(AttestArgs),
+    /// Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact.
+    VerifyAttestation(Box<VerifyAttestationArgs>),
 }
 
 impl Command {
@@ -120,6 +127,8 @@ impl Command {
             Self::SetupCi(_) => "setup-ci",
             Self::Keygen(_) => "keygen",
             Self::GitSigner(_) => "git-signer",
+            Self::Attest(_) => "attest",
+            Self::VerifyAttestation(_) => "verify-attestation",
         }
     }
 }
@@ -133,10 +142,12 @@ enum TopCommand {
     SetupCi,
     Keygen,
     GitSigner,
+    Attest,
+    VerifyAttestation,
 }
 
 impl TopCommand {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Sign,
         Self::Verify,
         Self::Inspect,
@@ -144,6 +155,8 @@ impl TopCommand {
         Self::SetupCi,
         Self::Keygen,
         Self::GitSigner,
+        Self::Attest,
+        Self::VerifyAttestation,
     ];
 
     fn from_name(name: &str) -> Option<Self> {
@@ -155,6 +168,8 @@ impl TopCommand {
             "setup-ci" => Some(Self::SetupCi),
             "keygen" => Some(Self::Keygen),
             "git-signer" => Some(Self::GitSigner),
+            "attest" => Some(Self::Attest),
+            "verify-attestation" => Some(Self::VerifyAttestation),
             _ => None,
         }
     }
@@ -168,6 +183,8 @@ impl TopCommand {
             Self::SetupCi => "setup-ci",
             Self::Keygen => "keygen",
             Self::GitSigner => "git-signer",
+            Self::Attest => "attest",
+            Self::VerifyAttestation => "verify-attestation",
         }
     }
 
@@ -193,6 +210,12 @@ impl TopCommand {
                 .long_about(None),
             Self::GitSigner => cmd
                 .about("Git gpg.program adapter for signing and verifying commits and tags")
+                .long_about(None),
+            Self::Attest => cmd
+                .about("Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle")
+                .long_about(None),
+            Self::VerifyAttestation => cmd
+                .about("Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact")
                 .long_about(None),
         }
     }
@@ -279,6 +302,9 @@ enum KeyDispatch {
     /// `pqvcs-sign key --help`, `pqvcs-sign key -h`, `pqvcs-sign help key`,
     /// or `pqvcs-sign key help` with shallow child summaries.
     HelpSummary,
+    /// Unrecognized `key` flag, unknown child subcommand, or invalid `key help <unknown>`
+    /// routed through `KeyBaseArgs` + shallow child stubs instead of full `Cli::command()`.
+    ShallowError,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,222 +312,6 @@ struct StageOneMatch {
     top: TopCommand,
     key_dispatch: Option<KeyDispatch>,
     via_help: bool,
-}
-
-fn is_hyphen_prefixed(arg: &OsStr) -> bool {
-    arg.as_encoded_bytes().first() == Some(&b'-')
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeadingScan {
-    Token(usize),
-    HelpFlag,
-    EndOfArgs,
-    Fallback,
-}
-
-fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
-    while let Some(arg) = args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            return LeadingScan::Fallback;
-        };
-        if text == "-h" || text == "--help" {
-            return LeadingScan::HelpFlag;
-        }
-        if matches!(text, "--" | "-V" | "--version") {
-            return LeadingScan::Fallback;
-        }
-        if matches!(text, "--json" | "-q" | "--quiet") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" {
-            let Some(next) = args.get(idx.saturating_add(1)) else {
-                return LeadingScan::Fallback;
-            };
-            let Some(next_text) = next.to_str() else {
-                return LeadingScan::Fallback;
-            };
-            if next_text.starts_with('-') {
-                return LeadingScan::Fallback;
-            }
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if text.starts_with("--color=") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return LeadingScan::Fallback;
-        }
-        return LeadingScan::Token(idx);
-    }
-    LeadingScan::EndOfArgs
-}
-
-/// Skip known leading global flags starting at `idx`, returning the index of
-/// the first non-flag token or `None` to fall back to full `Cli::command()`.
-fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
-    match scan_leading_global_flags(args, idx) {
-        LeadingScan::Token(token_idx) => Some(token_idx),
-        LeadingScan::HelpFlag | LeadingScan::EndOfArgs | LeadingScan::Fallback => None,
-    }
-}
-
-fn is_top_level_help_request(args: &[OsString]) -> bool {
-    if args.len() <= 1 {
-        return true;
-    }
-    match scan_leading_global_flags(args, 1) {
-        LeadingScan::HelpFlag => true,
-        LeadingScan::Token(idx) => {
-            args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-                && idx.saturating_add(1) == args.len()
-        }
-        LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
-    }
-}
-
-fn has_help_flag_before_separator(args: &[OsString]) -> bool {
-    for arg in args {
-        if arg == OsStr::new("--") {
-            return false;
-        }
-        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
-            return true;
-        }
-    }
-    false
-}
-
-/// Inspect arguments following `key` to determine whether a nested lifecycle
-/// subcommand (`rotate`, `revoke`, `attest-oidc`), `key` help, or base `key`
-/// flags are invoked, or whether parsing should fall back to full
-/// `Cli::command()`.
-fn scan_key_dispatch(args: &[OsString], start_idx: usize) -> Option<(KeyDispatch, bool)> {
-    let mut idx = start_idx;
-    while let Some(arg) = args.get(idx) {
-        let text = arg.to_str()?;
-        if text == "-h" || text == "--help" {
-            return Some((KeyDispatch::HelpSummary, false));
-        }
-        if matches!(text, "--" | "-V" | "--version") {
-            return None;
-        }
-        if matches!(text, "--json" | "-q" | "--quiet") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "--color" {
-            let next = args.get(idx.saturating_add(1))?;
-            let next_text = next.to_str()?;
-            if next_text.starts_with('-') {
-                return None;
-            }
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if text.starts_with("--color=") {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if matches!(
-            text,
-            "--key-file" | "--signer-backend" | "--key-uri" | "--ca-bundle" | "--profile"
-        ) {
-            let next = args.get(idx.saturating_add(1))?;
-            if is_hyphen_prefixed(next.as_os_str()) {
-                return None;
-            }
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if text.starts_with("--key-file=")
-            || text.starts_with("--signer-backend=")
-            || text.starts_with("--key-uri=")
-            || text.starts_with("--ca-bundle=")
-            || text.starts_with("--profile=")
-        {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return None;
-        }
-        if text == "help" {
-            let next_idx = idx.saturating_add(1);
-            if next_idx == args.len() {
-                return Some((KeyDispatch::HelpSummary, true));
-            }
-            let child_idx = skip_global_flags(args, next_idx)?;
-            let child_name = args.get(child_idx)?.to_str()?;
-            let child = KeyChild::from_name(child_name)?;
-            return Some((KeyDispatch::Child(child), true));
-        }
-        let child = KeyChild::from_name(text)?;
-        return Some((KeyDispatch::Child(child), false));
-    }
-
-    Some((KeyDispatch::BaseOnly, false))
-}
-
-fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
-    let top_idx = skip_global_flags(args, 1)?;
-    let top_name = args.get(top_idx)?.to_str()?;
-
-    if top_name == "help" {
-        let target_idx = skip_global_flags(args, top_idx.saturating_add(1))?;
-        let target_name = args.get(target_idx)?.to_str()?;
-        let top = TopCommand::from_name(target_name)?;
-        if top != TopCommand::Key {
-            return Some(StageOneMatch {
-                top,
-                key_dispatch: None,
-                via_help: true,
-            });
-        }
-        let next_idx = target_idx.saturating_add(1);
-        if next_idx == args.len() {
-            return Some(StageOneMatch {
-                top,
-                key_dispatch: Some(KeyDispatch::HelpSummary),
-                via_help: true,
-            });
-        }
-        if has_help_flag_before_separator(args.get(next_idx..).unwrap_or_default()) {
-            return Some(StageOneMatch {
-                top,
-                key_dispatch: Some(KeyDispatch::HelpSummary),
-                via_help: true,
-            });
-        }
-        let child_idx = skip_global_flags(args, next_idx)?;
-        let child_name = args.get(child_idx)?.to_str()?;
-        let child = KeyChild::from_name(child_name)?;
-        return Some(StageOneMatch {
-            top,
-            key_dispatch: Some(KeyDispatch::Child(child)),
-            via_help: true,
-        });
-    }
-
-    let top = TopCommand::from_name(top_name)?;
-
-    if top != TopCommand::Key {
-        return Some(StageOneMatch {
-            top,
-            key_dispatch: None,
-            via_help: false,
-        });
-    }
-
-    let (key_dispatch, via_help) = scan_key_dispatch(args, top_idx.saturating_add(1))?;
-    Some(StageOneMatch {
-        top,
-        key_dispatch: Some(key_dispatch),
-        via_help,
-    })
 }
 
 fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
@@ -519,7 +329,7 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
                     }
                     base.subcommand(child.build_command())
                 }
-                Some(KeyDispatch::HelpSummary) => {
+                Some(KeyDispatch::HelpSummary | KeyDispatch::ShallowError) => {
                     for child in KeyChild::ALL {
                         base = base.subcommand(child.build_shallow_command());
                     }
@@ -531,6 +341,8 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
         TopCommand::SetupCi => SetupCiArgs::augment_args(base),
         TopCommand::Keygen => KeygenArgs::augment_args(base),
         TopCommand::GitSigner => GitSignerArgs::augment_args(base),
+        TopCommand::Attest => AttestArgs::augment_args(base),
+        TopCommand::VerifyAttestation => VerifyAttestationArgs::augment_args(base),
     };
     stage_one.top.apply_about(cmd)
 }
@@ -568,14 +380,32 @@ fn build_shallow_top_level_command() -> ClapCommand {
     root
 }
 
+fn build_shallow_error_command() -> ClapCommand {
+    let mut root = add_version_arg(
+        ClapCommand::new("pqvcs-sign")
+            .disable_version_flag(true)
+            .arg_required_else_help(true),
+    );
+    root = GlobalArgs::augment_args(root)
+        .mut_args(|arg| arg.global(false))
+        .override_usage(top_level_usage());
+    for top in TopCommand::ALL {
+        root = root.subcommand(ClapCommand::new(top.cli_name()).disable_help_flag(true));
+    }
+    root
+}
+
 fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
     let mut root = add_version_arg(
         ClapCommand::new("pqvcs-sign")
             .disable_version_flag(true)
             .arg_required_else_help(true),
     );
-    let keep_help_subcommand =
-        stage_one.via_help || matches!(stage_one.key_dispatch, Some(KeyDispatch::HelpSummary));
+    let keep_help_subcommand = stage_one.via_help
+        || matches!(
+            stage_one.key_dispatch,
+            Some(KeyDispatch::HelpSummary | KeyDispatch::ShallowError)
+        );
     if !keep_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
@@ -600,13 +430,23 @@ fn extract_top_command(
                     };
                     Some(child.extract(child_matches)?)
                 }
-                Some(KeyDispatch::BaseOnly) | Some(KeyDispatch::HelpSummary) | None => None,
+                Some(KeyDispatch::ShallowError) => {
+                    if sub_matches.subcommand().is_some() {
+                        return Ok(None);
+                    }
+                    None
+                }
+                Some(KeyDispatch::BaseOnly | KeyDispatch::HelpSummary) | None => None,
             };
             Command::Key(base.into_key_args(action))
         }
         TopCommand::SetupCi => Command::SetupCi(SetupCiArgs::from_arg_matches(sub_matches)?),
         TopCommand::Keygen => Command::Keygen(KeygenArgs::from_arg_matches(sub_matches)?),
         TopCommand::GitSigner => Command::GitSigner(GitSignerArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Attest => Command::Attest(AttestArgs::from_arg_matches(sub_matches)?),
+        TopCommand::VerifyAttestation => Command::VerifyAttestation(Box::new(
+            VerifyAttestationArgs::from_arg_matches(sub_matches)?,
+        )),
     };
     Ok(Some(command))
 }
@@ -643,31 +483,77 @@ pub(crate) fn build_cli_command() -> ClapCommand {
     Cli::command()
 }
 
+fn parse_scoped_command(
+    stage_one: StageOneMatch,
+    args: &[OsString],
+) -> Result<Option<Cli>, clap::Error> {
+    let mut cmd = build_scoped_command(stage_one);
+    let matches = cmd.try_get_matches_from_mut(args)?;
+    let global = GlobalArgs::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
+    if let Some((_, sub_matches)) = matches.subcommand()
+        && let Some(command) =
+            extract_top_command(stage_one, sub_matches).map_err(|err| err.format(&mut cmd))?
+    {
+        let cli = Cli {
+            version: matches.get_flag("version"),
+            global,
+            command: Some(command),
+        };
+        validate_cli(&cli, &mut cmd)?;
+        return Ok(Some(cli));
+    }
+    Ok(None)
+}
+
+fn is_shallow_root_error(err: &clap::Error) -> bool {
+    if matches!(
+        err.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        return false;
+    }
+    err.get(clap::error::ContextKind::Usage)
+        .is_some_and(|usage| usage.to_string().starts_with("Usage: pqvcs-sign ["))
+}
+
 /// Parses `args` (including `argv[0]`) using two-stage lazy `clap` dispatch,
 /// falling back to full [`Cli::command()`] when required, and applies all
 /// post-parse conflict checks.
 pub(crate) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
-    if let Some(stage_one) = scan_stage_one(args) {
-        let mut cmd = build_scoped_command(stage_one);
-        let matches = cmd.try_get_matches_from_mut(args)?;
-        let global = GlobalArgs::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
-        if let Some((_, sub_matches)) = matches.subcommand()
-            && let Some(command) =
-                extract_top_command(stage_one, sub_matches).map_err(|err| err.format(&mut cmd))?
-        {
-            let cli = Cli {
-                version: false,
-                global,
-                command: Some(command),
-            };
-            validate_cli(&cli, &mut cmd)?;
-            return Ok(cli);
-        }
+    if let Some(stage_one) = scan_stage_one(args)
+        && let Some(cli) = parse_scoped_command(stage_one, args)?
+    {
+        return Ok(cli);
     }
 
     if is_top_level_help_request(args) {
         let mut cmd = build_shallow_top_level_command();
         let _matches = cmd.try_get_matches_from_mut(args)?;
+    }
+
+    if let Some(stage_one) = scan_version_subcommand_stage_one(args)
+        && let Some(cli) = parse_scoped_command(stage_one, args)?
+    {
+        return Ok(cli);
+    }
+
+    let mut shallow_err_cmd = build_shallow_error_command();
+    match shallow_err_cmd.try_get_matches_from_mut(args) {
+        Ok(matches) => {
+            if matches.subcommand().is_none() {
+                let global = GlobalArgs::from_arg_matches(&matches)
+                    .map_err(|err| err.format(&mut shallow_err_cmd))?;
+                let cli = Cli {
+                    version: matches.get_flag("version"),
+                    global,
+                    command: None,
+                };
+                validate_cli(&cli, &mut shallow_err_cmd)?;
+                return Ok(cli);
+            }
+        }
+        Err(err) if is_shallow_root_error(&err) => return Err(err),
+        Err(_) => {}
     }
 
     let mut cmd = Cli::command().override_usage(top_level_usage());
@@ -686,6 +572,8 @@ fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
         Command::SetupCi(a) => setup_ci::setup_ci_with_mode(a, mode),
         Command::Keygen(a) => setup_ci::keygen_with_mode(a, mode),
         Command::GitSigner(a) => git_signer::git_signer_with_mode(a, mode),
+        Command::Attest(a) => dsse::attest_with_mode(a, mode),
+        Command::VerifyAttestation(a) => dsse::verify_attestation_with_mode(a, mode),
     }
 }
 
@@ -881,6 +769,8 @@ pub(crate) fn run_binary() -> ExitCode {
     finish_exit(result, command_name, mode, is_verify)
 }
 
+#[cfg(test)]
+mod error_dispatch_tests;
 #[cfg(test)]
 mod fast_path_tests;
 #[cfg(test)]

@@ -5,10 +5,12 @@
 //! mutating `.ord/`. `restore` restores the output state of a past operation
 //! by recording a new signed forward operation under [`LockMode::Write`].
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
+pub(super) use pqvcs_cli_engine::commands::undo_helpers::{
+    diff_branches, write_branch_deltas, write_branch_deltas_json, BranchDelta,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
@@ -111,31 +113,6 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BranchDeltaKind {
-    Added,
-    Moved,
-    Deleted,
-}
-
-impl BranchDeltaKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Moved => "moved",
-            Self::Deleted => "deleted",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BranchDelta {
-    name: Vec<u8>,
-    kind: BranchDeltaKind,
-    before: Option<ObjectId>,
-    after: Option<ObjectId>,
-}
-
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
@@ -150,18 +127,33 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
     if ctx.is_json() {
-        let count = idx.ops().len().min(limit);
-        let capacity = 128usize.saturating_add(count.saturating_mul(512));
-        let body = json::try_success_stream("op log", capacity, |w| {
-            w.object(|root| -> Result<(), CliError> {
-                root.field_array("operations", |arr| -> Result<(), CliError> {
-                    for op in idx.ops().iter().rev().take(limit) {
-                        arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
-                    }
-                    Ok(())
+        let body = if args.count.is_some() {
+            let recent = idx.recent_ops(limit);
+            let capacity = 128usize.saturating_add(recent.len().saturating_mul(512));
+            json::try_success_stream("op log", capacity, |w| {
+                w.object(|root| -> Result<(), CliError> {
+                    root.field_array("operations", |arr| -> Result<(), CliError> {
+                        for op in &recent {
+                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                        }
+                        Ok(())
+                    })
                 })
-            })
-        })?;
+            })?
+        } else {
+            let count = idx.ops().len().min(limit);
+            let capacity = 128usize.saturating_add(count.saturating_mul(512));
+            json::try_success_stream("op log", capacity, |w| {
+                w.object(|root| -> Result<(), CliError> {
+                    root.field_array("operations", |arr| -> Result<(), CliError> {
+                        for op in idx.ops().iter().rev().take(limit) {
+                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                        }
+                        Ok(())
+                    })
+                })
+            })?
+        };
         return print(&body, ctx);
     }
 
@@ -475,51 +467,6 @@ pub(super) fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, 
         .map_err(CliError::from)
 }
 
-pub(super) fn diff_branches(before: Option<&View>, after: &View) -> Vec<BranchDelta> {
-    let before_map: BTreeMap<&[u8], &ObjectId> = before.map_or_else(BTreeMap::new, |view| {
-        view.branches()
-            .iter()
-            .map(|(name, id)| (name.as_slice(), id))
-            .collect()
-    });
-    let after_map: BTreeMap<&[u8], &ObjectId> = after
-        .branches()
-        .iter()
-        .map(|(name, id)| (name.as_slice(), id))
-        .collect();
-
-    let mut deltas = Vec::new();
-    for (&name, &after_id) in &after_map {
-        match before_map.get(name) {
-            None => deltas.push(BranchDelta {
-                name: name.to_vec(),
-                kind: BranchDeltaKind::Added,
-                before: None,
-                after: Some(after_id.clone()),
-            }),
-            Some(&before_id) if before_id != after_id => deltas.push(BranchDelta {
-                name: name.to_vec(),
-                kind: BranchDeltaKind::Moved,
-                before: Some(before_id.clone()),
-                after: Some(after_id.clone()),
-            }),
-            Some(_) => {}
-        }
-    }
-    for (&name, &before_id) in &before_map {
-        if !after_map.contains_key(name) {
-            deltas.push(BranchDelta {
-                name: name.to_vec(),
-                kind: BranchDeltaKind::Deleted,
-                before: Some(before_id.clone()),
-                after: None,
-            });
-        }
-    }
-    deltas.sort_by(|a, b| a.name.cmp(&b.name));
-    deltas
-}
-
 fn diff_working_copy_files(
     store: &dyn ObjectStore,
     listing: &Listing<'_>,
@@ -593,59 +540,6 @@ fn write_working_copy_delta(
     Ok(())
 }
 
-pub(super) fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta], style: Style) {
-    if deltas.is_empty() {
-        let _ = writeln!(
-            out,
-            "{}     {}",
-            style.header("branches:"),
-            style.dim("(no changes)"),
-        );
-        return;
-    }
-    let _ = writeln!(
-        out,
-        "{}",
-        style.header(&format!("branches ({}):", deltas.len())),
-    );
-    for delta in deltas {
-        let name = style.branch_badge(&escape(&delta.name));
-        match delta.kind {
-            BranchDeltaKind::Added => {
-                if let Some(after) = &delta.after {
-                    let _ = writeln!(
-                        out,
-                        "  {}   {name} -> {}",
-                        style.added("added"),
-                        style.revision_id_unique(&hex_prefix(after.digest(), HEX_PREFIX)),
-                    );
-                }
-            }
-            BranchDeltaKind::Moved => {
-                if let (Some(before), Some(after)) = (&delta.before, &delta.after) {
-                    let _ = writeln!(
-                        out,
-                        "  {}   {name}: {} -> {}",
-                        style.modified("moved"),
-                        style.revision_id_unique(&hex_prefix(before.digest(), HEX_PREFIX)),
-                        style.revision_id_unique(&hex_prefix(after.digest(), HEX_PREFIX)),
-                    );
-                }
-            }
-            BranchDeltaKind::Deleted => {
-                if let Some(before) = &delta.before {
-                    let _ = writeln!(
-                        out,
-                        "  {} {name} (was {})",
-                        style.deleted("deleted"),
-                        style.revision_id_unique(&hex_prefix(before.digest(), HEX_PREFIX)),
-                    );
-                }
-            }
-        }
-    }
-}
-
 fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
     if diffs.is_empty() {
         let _ = writeln!(
@@ -677,7 +571,11 @@ pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
         .as_deref()
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
-    let created = listing.idx.created_revisions(op.position);
+    let created: &[ObjectId] = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+        listing.idx.created_revisions(op.position)
+    } else {
+        op.created.as_slice()
+    };
     let git_sync = listing.git_operation_info(op)?;
 
     let op_id = op.op_id.render();
@@ -722,23 +620,6 @@ pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
     Ok(())
 }
 
-pub(super) fn write_branch_deltas_json<S: json::JsonSink>(
-    arr: &mut json::JsonArray<'_, S>,
-    deltas: &[BranchDelta],
-) {
-    for d in deltas {
-        let name = crate::display::escape_cow(&d.name);
-        let before = d.before.as_ref().map(ObjectId::render);
-        let after = d.after.as_ref().map(ObjectId::render);
-        arr.object(|obj| {
-            obj.field_str("name", &name);
-            obj.field_str("status", d.kind.as_str());
-            obj.field_opt_str("before", before.as_deref());
-            obj.field_opt_str("after", after.as_deref());
-        });
-    }
-}
-
 fn write_file_diffs_json<S: json::JsonSink>(
     arr: &mut json::JsonArray<'_, S>,
     diffs: &[FileDiff],
@@ -766,10 +647,13 @@ fn write_file_diffs_json<S: json::JsonSink>(
 }
 
 #[cfg(test)]
+use pqvcs_cli_engine::commands::undo_helpers::BranchDeltaKind;
+
+#[cfg(test)]
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
 
-    use super::*;
+    use super::{diff_branches, BranchDelta, BranchDeltaKind, ObjectId, View};
 
     fn oid(label: &[u8]) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, label)

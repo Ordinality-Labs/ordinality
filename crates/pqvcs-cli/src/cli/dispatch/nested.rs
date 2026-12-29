@@ -7,7 +7,10 @@ use crate::commands::bisect::{
     BisectMarkArgs, BisectResetArgs, BisectRunArgs, BisectSkipArgs, BisectStartArgs,
     BisectStatusArgs,
 };
-use crate::commands::branch::{BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
+use crate::commands::branch::{
+    BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchRenameArgs, BranchSetArgs,
+    BranchTrackArgs, BranchUntrackArgs,
+};
 use crate::commands::bundle::{BundleCreateArgs, BundleImportArgs, BundleVerifyArgs};
 use crate::commands::config::{
     ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -17,7 +20,7 @@ use crate::commands::file::{
     FileTrackArgs, FileUntrackArgs,
 };
 use crate::commands::git::{
-    CloneArgs, ColocateArgs, FetchArgs, LfsArgs, MappingArgs, PullArgs, PushArgs,
+    CloneArgs, ColocateArgs, FetchArgs, LfsArgs, MappingArgs, PullArgs, PushArgs, RemoteArgs,
     SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
@@ -39,8 +42,9 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentCheckpointArgs, AgentCloseArgs, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
+    AgentCheckpointArgs, AgentCloseArgs, AgentCompareArgs, AgentDiffArgs, AgentListArgs,
+    AgentPolicyArgs, AgentPromoteArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -58,8 +62,8 @@ use pqvcs_cli_mutate::commands::stash::{
 };
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommentsArgs, PrCreateArgs,
-    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs,
-    PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReplyArgs,
+    PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,7 @@ pub(in crate::cli) enum NestedChild {
     GitFetch,
     GitPull,
     GitPush,
+    GitRemote,
     GitLfs,
     GitSubmodule,
     GitSparse,
@@ -123,6 +128,8 @@ pub(in crate::cli) enum NestedChild {
     PrDiff,
     PrStatus,
     PrReview,
+    PrReply,
+    PrResolveThread,
     PrMerge,
     FileAnnotate,
     FileShow,
@@ -134,6 +141,8 @@ pub(in crate::cli) enum NestedChild {
     TagList,
     TagSet,
     TagDelete,
+    TagShow,
+    TagVerify,
     KeyExport,
     KeyExportManifest,
     KeyImport,
@@ -178,9 +187,14 @@ pub(in crate::cli) enum NestedChild {
     AgentReview,
     AgentCheckpoint,
     AgentRollback,
+    AgentCompare,
+    AgentPromote,
     BranchList,
     BranchCreate,
     BranchSet,
+    BranchRename,
+    BranchTrack,
+    BranchUntrack,
     BranchDelete,
     StashPush,
     StashShow,
@@ -238,6 +252,7 @@ impl NestedChild {
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "pull") => Some(Self::GitPull),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "remote") => Some(Self::GitRemote),
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "sparse") => Some(Self::GitSparse),
@@ -258,6 +273,8 @@ impl NestedChild {
             (TopCommand::Pr, "diff") => Some(Self::PrDiff),
             (TopCommand::Pr, "status") => Some(Self::PrStatus),
             (TopCommand::Pr, "review") => Some(Self::PrReview),
+            (TopCommand::Pr, "reply") => Some(Self::PrReply),
+            (TopCommand::Pr, "resolve-thread") => Some(Self::PrResolveThread),
             (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -269,6 +286,8 @@ impl NestedChild {
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
+            (TopCommand::Tag, "show") => Some(Self::TagShow),
+            (TopCommand::Tag, "verify") => Some(Self::TagVerify),
             (TopCommand::Key, "export") => Some(Self::KeyExport),
             (TopCommand::Key, "export-manifest") => Some(Self::KeyExportManifest),
             (TopCommand::Key, "import") => Some(Self::KeyImport),
@@ -313,9 +332,14 @@ impl NestedChild {
             (TopCommand::Agent, "review") => Some(Self::AgentReview),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
+            (TopCommand::Agent, "compare") => Some(Self::AgentCompare),
+            (TopCommand::Agent, "promote") => Some(Self::AgentPromote),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
+            (TopCommand::Branch, "rename") => Some(Self::BranchRename),
+            (TopCommand::Branch, "track") => Some(Self::BranchTrack),
+            (TopCommand::Branch, "untrack") => Some(Self::BranchUntrack),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "show") => Some(Self::StashShow),
@@ -378,6 +402,7 @@ impl NestedChild {
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPull => PullArgs::augment_args(ClapCommand::new("pull")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitRemote => RemoteArgs::augment_args(ClapCommand::new("remote")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitSparse => GitSparseArgs::augment_args(ClapCommand::new("sparse")),
@@ -400,6 +425,10 @@ impl NestedChild {
             Self::PrDiff => PrDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::PrStatus => PrStatusArgs::augment_args(ClapCommand::new("status")),
             Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
+            Self::PrReply => PrReplyArgs::augment_args(ClapCommand::new("reply")),
+            Self::PrResolveThread => {
+                PrResolveThreadArgs::augment_args(ClapCommand::new("resolve-thread"))
+            }
             Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -413,6 +442,18 @@ impl NestedChild {
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
+            Self::TagShow => ClapCommand::new("show").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to show"),
+            ),
+            Self::TagVerify => ClapCommand::new("verify").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to verify"),
+            ),
             Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
             Self::KeyExportManifest => {
                 KeyExportManifestArgs::augment_args(ClapCommand::new("export-manifest"))
@@ -463,9 +504,14 @@ impl NestedChild {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
             }
             Self::AgentRollback => AgentRollbackArgs::augment_args(ClapCommand::new("rollback")),
+            Self::AgentCompare => AgentCompareArgs::augment_args(ClapCommand::new("compare")),
+            Self::AgentPromote => AgentPromoteArgs::augment_args(ClapCommand::new("promote")),
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
+            Self::BranchRename => BranchRenameArgs::augment_args(ClapCommand::new("rename")),
+            Self::BranchTrack => BranchTrackArgs::augment_args(ClapCommand::new("track")),
+            Self::BranchUntrack => BranchUntrackArgs::augment_args(ClapCommand::new("untrack")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
@@ -526,6 +572,7 @@ impl NestedChild {
                 "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
+            Self::GitRemote => "List, add, remove, rename, update URLs, or inspect Git remotes in a colocated repository",
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
             Self::GitSparse => "Manage Git sparse-checkout patterns in a colocated repository",
@@ -550,6 +597,8 @@ impl NestedChild {
             Self::PrDiff => "Print the unified diff for a pull request or merge request",
             Self::PrStatus => "Show pull/merge request status for the current branch and authenticated user",
             Self::PrReview => "Submit a review (approve, comment, request changes, or inline comment) on a request",
+            Self::PrReply => "Reply to an existing inline review thread",
+            Self::PrResolveThread => "Resolve or unresolve an existing inline review thread",
             Self::PrMerge => "Merge a pull request or merge request",
             Self::FileAnnotate => "Attribute each line of a file to its originating revision and signer",
             Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
@@ -560,9 +609,11 @@ impl NestedChild {
             Self::FileCheckIgnore => {
                 "Check which ignore rule matches a path and whether it is tracked (read-only)"
             }
-            Self::TagList => "List lightweight tags in the current view",
-            Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
-            Self::TagDelete => "Delete a lightweight tag from the current view",
+            Self::TagList => "List tags in the current view",
+            Self::TagSet => "Create or move a tag pointing to a saved revision",
+            Self::TagShow => "Show metadata and message for a tag",
+            Self::TagVerify => "Verify the signature of a signed tag",
+            Self::TagDelete => "Delete a tag from the current view",
             Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
             Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
             Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",
@@ -611,9 +662,20 @@ impl NestedChild {
             }
             Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
             Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
+            Self::AgentCompare => "Compare two or more recorded agent runs side by side",
+            Self::AgentPromote => "Promote a finished winning agent run into the current workspace",
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
+            Self::BranchRename => {
+                "Rename a local branch (defaults to the active branch when `<old>` is omitted)"
+            }
+            Self::BranchTrack => {
+                "Configure upstream tracking for a local branch in colocated `.git/config`"
+            }
+            Self::BranchUntrack => {
+                "Clear upstream tracking for a local branch in colocated `.git/config`"
+            }
             Self::BranchDelete => "Delete a local branch from the current view",
             Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
             Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",

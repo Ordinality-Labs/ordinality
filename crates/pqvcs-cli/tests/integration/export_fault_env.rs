@@ -198,11 +198,12 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
         fs::write(ord.work().join("stable.txt"), "stable\n").unwrap();
         save_with_terminal_for_test(
             &SaveArgs {
-                message: Some("first".to_owned()),
+                message: (Some("first".to_owned())).into(),
                 include: Vec::new(),
                 allow_empty: false,
                 no_verify: false,
                 amend: false,
+                no_rebase: false,
                 verbose: false,
                 patch: false,
                 dry_run: false,
@@ -216,11 +217,12 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
         fs::write(ord.work().join("note.txt"), "first\nsecond\n").unwrap();
         save_with_terminal_for_test(
             &SaveArgs {
-                message: Some("second".to_owned()),
+                message: (Some("second".to_owned())).into(),
                 include: Vec::new(),
                 allow_empty: false,
                 no_verify: false,
                 amend: false,
+                no_rebase: false,
                 verbose: false,
                 patch: false,
                 dry_run: false,

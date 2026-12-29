@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { ConflictCodeLensProvider } from "./conflictCodeLens";
 import {
   formatDescribeAppliedMessage,
   formatRebaseAppliedMessage,
@@ -9,6 +10,7 @@ import {
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
 } from "./dialogFormatting";
+import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -26,7 +28,9 @@ import {
   REV_SCHEME,
   StatusTreeProvider,
 } from "./providers";
+import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
+import { registerRemoteCommands } from "./remoteCommands";
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
@@ -116,6 +120,15 @@ async function performGuardedSwitch(
 export function activate(context: vscode.ExtensionContext): void {
   warnedWorkspaceExecutablePath = false;
 
+  const initialFileDecorationsEnabled =
+    vscode.workspace
+      .getConfiguration?.("ordinality")
+      ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+  const fileDecorationProvider = new OrdinalityFileDecorationProvider(
+    vscode,
+    initialFileDecorationsEnabled
+  );
+
   let refreshWorkingCopy = (_repoRoot: string): void => {};
   let refreshRepoState = (_repoRoot: string): void => {};
   let refreshActiveRepo = (_repoRoot?: string): void => {};
@@ -125,6 +138,9 @@ export function activate(context: vscode.ExtensionContext): void {
     onRepoStateChanged: (repoRoot) => refreshRepoState(repoRoot),
     onActiveRepoChanged: (repoRoot) => refreshActiveRepo(repoRoot),
     onWorkspaceFoldersChanged: () => refreshWorkspaceFolders(),
+    onStatusUpdated: (repoRoot, status) =>
+      fileDecorationProvider.updateRepoStatus(repoRoot, status),
+    onRepoRemoved: (repoRoot) => fileDecorationProvider.removeRepo(repoRoot),
   });
 
   const getClient = (repoRoot?: string): OrdClient | undefined =>
@@ -149,15 +165,20 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
+  const prProvider = new PrTreeProvider(() => getClient());
   const inlineBlame = new InlineBlameController(
     vscode,
     (uri) => workspaceManager.getRepoRootForUri(uri),
     getClient
   );
+  const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) =>
+    workspaceManager.getRepoRootForUri(uri)
+  );
 
   const refreshWorkingCopyViews = (): void => {
     statusProvider.refresh();
     conflictsProvider.refresh();
+    conflictCodeLensProvider.refresh();
   };
 
   const refreshHistoryViews = (): void => {
@@ -184,12 +205,14 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshWorkingCopyViews();
     refreshHistoryViews();
     proofProvider.refresh();
+    prProvider.resetToOffline();
   };
 
   refreshWorkspaceFolders = (): void => {
     refreshWorkingCopyViews();
     refreshHistoryViews();
     proofProvider.refresh();
+    prProvider.resetToOffline();
   };
 
   const refreshRepositoryMutation = (repoRoot?: string): void => {
@@ -212,7 +235,35 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     workspaceManager,
+    fileDecorationProvider,
     inlineBlame,
+    ...(typeof vscode.window.registerFileDecorationProvider === "function"
+      ? [vscode.window.registerFileDecorationProvider(fileDecorationProvider)]
+      : []),
+    ...(typeof vscode.workspace.onDidChangeConfiguration === "function"
+      ? [
+          vscode.workspace.onDidChangeConfiguration((event) => {
+            if (
+              event.affectsConfiguration("ordinality.fileDecorations.enabled")
+            ) {
+              const enabled =
+                vscode.workspace
+                  .getConfiguration?.("ordinality")
+                  ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+              fileDecorationProvider.setEnabled(enabled);
+            }
+          }),
+        ]
+      : []),
+    conflictCodeLensProvider,
+    ...(typeof vscode.languages?.registerCodeLensProvider === "function"
+      ? [
+          vscode.languages.registerCodeLensProvider(
+            { scheme: "file" },
+            conflictCodeLensProvider
+          ),
+        ]
+      : []),
     vscode.workspace.registerTextDocumentContentProvider(
       REV_SCHEME,
       contentProvider
@@ -232,6 +283,12 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAll: refreshRepositoryMutation,
       inlineBlame,
     }),
+    ...registerRemoteCommands({
+      workspaceManager,
+      getClient,
+      refreshAll: refreshRepositoryMutation,
+      prProvider,
+    }),
     vscode.window.registerTreeDataProvider("ordinality.status", statusProvider),
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),
@@ -242,6 +299,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.window.registerTreeDataProvider("ordinality.agents", agentsProvider),
     vscode.window.registerTreeDataProvider("ordinality.proof", proofProvider),
+    vscode.window.registerTreeDataProvider("ordinality.prs", prProvider),
 
     vscode.commands.registerCommand("ordinality.refresh", refreshManual),
 

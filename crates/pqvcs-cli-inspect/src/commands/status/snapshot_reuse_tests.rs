@@ -5,7 +5,11 @@ use std::cell::RefCell;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::*;
+use super::{
+    collect_status, collect_status_with_store, collect_status_with_store_and_view, scan, snapshot,
+    status_json, status_read_only_with_repo, status_render, BridgeContext, Entry, KernelError,
+    ObjectId, OpIndex, Repo, RunContext, ScanOverlayStore, StatusReport, Style, Warning, WcState,
+};
 use crate::ops::test_support::{fixture, init};
 
 #[test]
@@ -593,4 +597,99 @@ fn colocated_status_no_snapshot_hits_ref_state_cache_and_falls_back_on_mutations
         moved_rendered.contains("b-01"),
         "expected moved HEAD b-01: {moved_rendered}"
     );
+}
+
+#[test]
+fn status_read_only_with_repo_reuses_bridge_context_on_stale_config_cache() {
+    use std::process::Command;
+
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+    use pqvcs_cli_git::git::colocate;
+    use pqvcs_cli_git::git::config as git_config;
+    use pqvcs_cli_git::git::import::import;
+
+    fn run_git(root: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    pqvcs_cli_git::register_bridge_provider();
+
+    let mut f = fixture();
+    let root = f.repo.root().to_path_buf();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root);
+
+    run_git(&root, &["init", "-q", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "Test User"]);
+    run_git(&root, &["config", "user.email", "test@example.com"]);
+    std::fs::write(root.join("file.txt"), b"initial\n").unwrap();
+    run_git(&root, &["add", "file.txt"]);
+    run_git(&root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let config_cache_path = f.repo.dir().join("git").join("config-cache");
+    assert!(
+        config_cache_path.exists(),
+        "import should warm .ord/git/config-cache"
+    );
+    let cache_before = std::fs::read(&config_cache_path).unwrap();
+    let ctx = RunContext::without_directory(crate::term::Presentation::plain());
+
+    let run_status = |repo: &Repo| -> (String, String) {
+        let mut rendered = None;
+        status_read_only_with_repo(repo, &ctx, |report| {
+            rendered = Some((
+                status_render::render_status_text(report, Style::plain()),
+                render_status_json(report),
+            ));
+            Ok(())
+        })
+        .unwrap();
+        rendered.expect("status_read_only_with_repo must emit a report")
+    };
+
+    // 1. Warm config-cache: zero uncached Git config reads and cache unchanged.
+    git_config::reset_read_uncached_count();
+    let (warm_text, warm_json) = run_status(&f.repo);
+    assert_eq!(
+        git_config::read_uncached_count(),
+        0,
+        "warm config-cache should perform 0 uncached Git config reads"
+    );
+    assert_eq!(std::fs::read(&config_cache_path).unwrap(), cache_before);
+    assert!(
+        warm_text.contains("main"),
+        "expected HEAD main: {warm_text}"
+    );
+
+    // 2. Make .ord/git/config-cache stale by mutating .git/config.
+    //    Read-only status must probe Git config only once (shared via BridgeContext)
+    //    and leave config-cache untouched.
+    run_git(&root, &["config", "user.name", "Stale Cache Test User"]);
+    git_config::reset_read_uncached_count();
+    let (stale_text, stale_json) = run_status(&f.repo);
+    assert_eq!(
+        git_config::read_uncached_count(),
+        1,
+        "stale config-cache should probe Git config at most once across scan and observe_git"
+    );
+    assert_eq!(
+        std::fs::read(&config_cache_path).unwrap(),
+        cache_before,
+        "read-only status must not rewrite .ord/git/config-cache"
+    );
+    assert_eq!(stale_text, warm_text);
+    assert_eq!(stale_json, warm_json);
 }

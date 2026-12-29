@@ -1,5 +1,11 @@
-use super::*;
+use super::{
+    lookup_cached, lookup_in_store, path_matches_prefix, path_matches_prefix_components,
+    paths_for_repo, repo_names, resolve_lexical, resolve_path_filter, CliError, EntryKind,
+    InvalidPathReason, KernelError, KernelTreeEntry, LexicalResolve, LexicalSegment, NameFolding,
+    ObjectId, ObjectStore, Path, PathBuf, Tree, TreeCache,
+};
 use crate::wc::portable::Normalization;
+use pqvcs_kernel::encoding::Canonical;
 
 const STRICT: NameFolding = NameFolding {
     case: false,

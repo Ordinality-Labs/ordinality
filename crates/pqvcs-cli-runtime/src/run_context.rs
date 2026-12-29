@@ -1,14 +1,13 @@
 //! Explicit directory and presentation context for running an `ord` command.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, debug_assertions))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
 #[cfg(not(any(test, debug_assertions)))]
 use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
@@ -32,100 +31,8 @@ use crate::term::Presentation;
 /// when set to any non-empty value (matching `NO_COLOR` convention).
 pub const NON_INTERACTIVE_VAR: &str = "ORD_NON_INTERACTIVE";
 
-/// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
-/// stderr during in-process execution.
-#[derive(Debug, Clone, Default)]
-pub struct OutputBuffer {
-    bytes: Arc<Mutex<Vec<u8>>>,
-}
-
-impl OutputBuffer {
-    /// Creates an empty capture buffer.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns a cloned handle to the underlying shared capture buffer.
-    pub fn shared_buffer(&self) -> Arc<Mutex<Vec<u8>>> {
-        Arc::clone(&self.bytes)
-    }
-
-    /// Drains and returns all captured bytes.
-    pub fn take_bytes(&self) -> Vec<u8> {
-        match self.bytes.lock() {
-            Ok(mut guard) => std::mem::take(&mut *guard),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        }
-    }
-
-    pub(crate) fn append(&self, data: &[u8]) {
-        match self.bytes.lock() {
-            Ok(mut guard) => guard.extend_from_slice(data),
-            Err(poisoned) => poisoned.into_inner().extend_from_slice(data),
-        }
-    }
-}
-
-impl PartialEq for OutputBuffer {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bytes, &other.bytes)
-    }
-}
-
-impl Eq for OutputBuffer {}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OutputSink {
-    Stdout,
-    Stderr,
-    Buffer(OutputBuffer),
-}
-
-impl OutputSink {
-    fn write_all_and_flush(&self, bytes: &[u8]) -> io::Result<()> {
-        match self {
-            Self::Stdout => {
-                let mut out = io::stdout().lock();
-                out.write_all(bytes).and_then(|()| out.flush())
-            }
-            Self::Stderr => {
-                let mut err = io::stderr().lock();
-                err.write_all(bytes).and_then(|()| err.flush())
-            }
-            Self::Buffer(buf) => {
-                buf.append(bytes);
-                Ok(())
-            }
-        }
-    }
-}
-
-/// [`io::Write`] adapter targeting a [`RunContext`] stdout or stderr sink.
-#[derive(Debug, Clone)]
-pub struct SinkWriter {
-    sink: OutputSink,
-}
-
-impl Write for SinkWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &self.sink {
-            OutputSink::Stdout => io::stdout().lock().write(buf),
-            OutputSink::Stderr => io::stderr().lock().write(buf),
-            OutputSink::Buffer(buffer) => {
-                buffer.append(buf);
-                Ok(buf.len())
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match &self.sink {
-            OutputSink::Stdout => io::stdout().lock().flush(),
-            OutputSink::Stderr => io::stderr().lock().flush(),
-            OutputSink::Buffer(_) => Ok(()),
-        }
-    }
-}
+use sinks::OutputSink;
+pub use sinks::{OutputBuffer, SinkWriter};
 
 #[derive(Debug, Default)]
 struct CachedContextState {
@@ -196,6 +103,7 @@ pub struct RunContext {
     pager_cmd: Option<String>,
     stdout: OutputSink,
     stderr: OutputSink,
+    stdin_bytes: Option<Vec<u8>>,
     lock_timeout: Option<Duration>,
     command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
@@ -227,6 +135,7 @@ impl RunContext {
             pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            stdin_bytes: None,
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -289,6 +198,7 @@ impl RunContext {
                 pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                stdin_bytes: None,
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -317,6 +227,7 @@ impl RunContext {
                 pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                stdin_bytes: None,
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -334,6 +245,7 @@ impl RunContext {
             pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            stdin_bytes: None,
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -433,6 +345,35 @@ impl RunContext {
         self.stdout = OutputSink::Buffer(stdout);
         self.stderr = OutputSink::Buffer(stderr);
         self
+    }
+
+    /// Attaches an explicit in-memory byte buffer to serve as standard input
+    /// during in-process execution instead of reading `io::stdin()`.
+    pub fn with_stdin_bytes(mut self, bytes: Vec<u8>) -> Self {
+        self.stdin_bytes = Some(bytes);
+        self
+    }
+
+    /// Reads all bytes from the attached in-memory stdin buffer if present, or
+    /// from the process's standard input otherwise.
+    pub fn read_stdin_bytes(&self) -> Result<Vec<u8>, CliError> {
+        if let Some(bytes) = &self.stdin_bytes {
+            return Ok(bytes.clone());
+        }
+        let mut buf = Vec::new();
+        io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<stdin>"),
+                source,
+            })?;
+        Ok(buf)
+    }
+
+    /// Returns `true` when stdout or stderr is bound to an in-memory capture
+    /// buffer (for example during in-process CLI execution).
+    pub fn has_output_buffers(&self) -> bool {
+        matches!(self.stdout, OutputSink::Buffer(_)) || matches!(self.stderr, OutputSink::Buffer(_))
     }
 
     /// Returns whether the configured stdout sink is an interactive terminal.
@@ -899,24 +840,6 @@ impl RunContext {
             &mut stderr,
         )
     }
-
-    /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
-    /// and `PATH` lookup for the duration of commands executed with this context.
-    pub fn with_git_executable(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.git_executable = Some(exe.into());
-        self
-    }
-
-    /// Explicit Git executable override, if configured.
-    pub fn git_executable(&self) -> Option<&Path> {
-        self.git_executable.as_deref()
-    }
-
-    /// Installs a thread-local Git executable override guard for this context's
-    /// [`Self::git_executable`], returning `None` when no override is configured.
-    pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
-        self.git_executable.clone().map(override_git_executable)
-    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -936,7 +859,9 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+mod git;
 mod interactive;
+mod sinks;
 
 #[cfg(test)]
 mod tests {

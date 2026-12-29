@@ -12,13 +12,21 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{normalization_probe, Repo};
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+mod parse;
 mod path_helpers;
 mod warm_cache;
 
+use self::parse::{
+    ascii_lower, filter_bool_driver, is_filter_command_key, parse_entry_bool, parse_eol,
+    parse_object_format, parse_ref_storage, subsection_key,
+};
+#[doc(hidden)]
+pub use self::parse::{parse_bool, parse_entry_autocrlf};
 use self::path_helpers::{
     default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
 };
@@ -72,12 +80,16 @@ pub struct GitConfig {
     pub symlinks: bool,
     /// Whether Git treats paths as case-insensitive.
     pub ignorecase: bool,
+    /// Unicode normalization rule probed on the Git common directory.
+    pub normalization: Normalization,
     /// The configured commit identity name, if set.
     pub name: Option<Vec<u8>>,
     /// The configured commit identity email, if set.
     pub email: Option<Vec<u8>>,
     /// The configured commit editor (`core.editor`), if set.
     pub editor: Option<Vec<u8>>,
+    /// The configured commit message template (`commit.template`), if set.
+    pub commit_template: Option<PathBuf>,
     /// The global excludes file to read, if any.
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
@@ -229,20 +241,21 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, true)
+    read_with_discovery(git, repo, true, true)
 }
 
 /// Reads the effective Git configuration immediately after `ord` created a
 /// fresh local `.git` directory with `git init`, skipping the redundant
 /// `git rev-parse --absolute-git-dir` ownership discovery probe.
 pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, false)
+    read_with_discovery(git, repo, false, true)
 }
 
-fn read_with_discovery(
+pub(crate) fn read_with_discovery(
     git: &Git,
     repo: &Repo,
     check_discovery: bool,
+    write_cache_on_miss: bool,
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = config_cache_path(repo);
@@ -253,6 +266,9 @@ fn read_with_discovery(
     {
         super::colocate::validate_supported_layout(&cache.config)?;
         return Ok(cache.config);
+    }
+    if !write_cache_on_miss {
+        return read_uncached_for(git, Some(repo));
     }
     read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
@@ -341,6 +357,7 @@ fn probe_uncached_with_binary(
     );
     config.attributes_file_exists = attributes_file_exists;
     config.info_attributes_exists = info_attributes_exists;
+    config.normalization = probe_ref_normalization(git.common_dir(), config.ref_storage);
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
@@ -452,8 +469,16 @@ fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliErr
         .is_some_and(|file| stat_key(&git.work_tree().join(file)).is_ok());
     config.info_attributes_exists =
         stat_key(&git.common_dir().join("info").join("attributes")).is_ok();
+    config.normalization = probe_ref_normalization(git.common_dir(), config.ref_storage);
     super::colocate::validate_supported_layout(&config)?;
     Ok(config)
+}
+
+fn probe_ref_normalization(common_dir: &Path, ref_storage: RefStorage) -> Normalization {
+    if !matches!(ref_storage, RefStorage::Files) {
+        return Normalization::None;
+    }
+    normalization_probe(common_dir).unwrap_or(Normalization::None)
 }
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
@@ -579,9 +604,11 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: Normalization::None,
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         attributes_file_exists: true,
@@ -676,11 +703,10 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         } else if key == b"user.email" {
             config.email = Some(entry.value.clone());
         } else if key == b"core.editor" {
-            if entry.has_value && !entry.value.is_empty() {
-                config.editor = Some(entry.value.clone());
-            } else {
-                config.editor = None;
-            }
+            config.editor =
+                (entry.has_value && !entry.value.is_empty()).then(|| entry.value.clone());
+        } else if key == b"commit.template" {
+            config.commit_template = optional_config_path(entry)?;
         } else if key == b"core.excludesfile" {
             config.excludes_file = optional_config_path(entry)?;
         } else if key == b"core.attributesfile" {
@@ -854,126 +880,6 @@ fn stat_key(path: &Path) -> io::Result<FileKey> {
         size: metadata.len(),
         mtime_ns,
     })
-}
-
-/// Parses one Boolean-valued config entry. A key written without `=` is
-/// true, while an explicitly empty value follows Git's normal false rules.
-fn parse_entry_bool(entry: &ConfigEntry) -> Result<bool, CliError> {
-    if entry.has_value {
-        parse_bool(&entry.value)
-    } else {
-        Ok(true)
-    }
-}
-
-/// Parses Git's Boolean syntax: an explicitly empty value is false, words
-/// are case-insensitive, and a number is true when nonzero.
-#[doc(hidden)]
-pub fn parse_bool(value: &[u8]) -> Result<bool, CliError> {
-    if value.is_empty() {
-        return Ok(false);
-    }
-    let lower = ascii_lower(value);
-    match lower.as_slice() {
-        b"true" | b"yes" | b"on" => Ok(true),
-        b"false" | b"no" | b"off" => Ok(false),
-        _ => std::str::from_utf8(&lower)
-            .ok()
-            .and_then(|text| text.parse::<i64>().ok())
-            .map(|number| number != 0)
-            .ok_or(CliError::GitData("invalid Git boolean setting")),
-    }
-}
-
-/// Parses one `core.autocrlf` entry, including the no-`=` Boolean form.
-#[doc(hidden)]
-pub fn parse_entry_autocrlf(entry: &ConfigEntry) -> Result<AutoCrlf, CliError> {
-    if entry.has_value && ascii_lower(&entry.value) == b"input" {
-        return Ok(AutoCrlf::Input);
-    }
-    match parse_entry_bool(entry)? {
-        true => Ok(AutoCrlf::True),
-        false => Ok(AutoCrlf::False),
-    }
-}
-
-/// Parses `core.eol`.
-fn parse_eol(value: &[u8]) -> Result<Eol, CliError> {
-    match ascii_lower(value).as_slice() {
-        b"native" => Ok(Eol::Native),
-        b"lf" => Ok(Eol::Lf),
-        b"crlf" => Ok(Eol::Crlf),
-        _ => Err(CliError::GitData("invalid core.eol")),
-    }
-}
-
-/// Parses `extensions.objectFormat`.
-fn parse_object_format(value: &[u8]) -> Result<ObjectFormat, CliError> {
-    match ascii_lower(value).as_slice() {
-        b"sha1" => Ok(ObjectFormat::Sha1),
-        b"sha256" => Ok(ObjectFormat::Sha256),
-        _ => Err(CliError::GitData("invalid extensions.objectFormat")),
-    }
-}
-
-/// Parses `extensions.refStorage`.
-fn parse_ref_storage(value: &[u8]) -> Result<RefStorage, CliError> {
-    match ascii_lower(value).as_slice() {
-        b"files" => Ok(RefStorage::Files),
-        b"reftable" => Ok(RefStorage::Reftable),
-        _ => Err(CliError::GitData("invalid extensions.refStorage")),
-    }
-}
-
-/// ASCII-lowercases a key or enum value.
-fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
-}
-
-/// Extracts the case-sensitive `<name>` subsection from a `<section>.<name>.<var>`
-/// key where `<section>` and `<var>` are matched ASCII-case-insensitively.
-fn subsection_key<'a>(key: &'a [u8], prefix: &[u8], suffix: &[u8]) -> Option<&'a [u8]> {
-    let min_len = prefix.len().saturating_add(suffix.len());
-    if key.len() <= min_len {
-        return None;
-    }
-    let (head, rest) = key.split_at_checked(prefix.len())?;
-    if !head.eq_ignore_ascii_case(prefix) {
-        return None;
-    }
-    let name_len = rest.len().checked_sub(suffix.len())?;
-    let (name, tail) = rest.split_at_checked(name_len)?;
-    if name.is_empty() || !tail.eq_ignore_ascii_case(suffix) {
-        return None;
-    }
-    Some(name)
-}
-
-/// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`
-/// command, preserving the case-sensitive `<name>` subsection.
-fn is_filter_command_key(key: &[u8]) -> bool {
-    if key.contains(&b'=') {
-        return false;
-    }
-    let Some(rest) = key.strip_prefix(b"filter.") else {
-        return false;
-    };
-    let name = rest
-        .strip_suffix(b".clean")
-        .or_else(|| rest.strip_suffix(b".smudge"))
-        .or_else(|| rest.strip_suffix(b".process"));
-    name.is_some_and(|name| !name.is_empty())
-}
-
-/// Extracts the case-sensitive `<name>` subsection from a `filter.<name><suffix>`
-/// boolean key.
-fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
-    if key.contains(&b'=') {
-        return None;
-    }
-    let rest = key.strip_prefix(b"filter.")?;
-    let name = rest.strip_suffix(suffix)?;
-    (!name.is_empty()).then_some(name)
 }
 
 /// Verifies that `common_dir` is a real local directory and `common_dir/config`

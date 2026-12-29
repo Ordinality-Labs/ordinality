@@ -10,7 +10,7 @@
 //! lock contention, or malformed ref files) falls back to the existing
 //! `git update-ref --stdin -z` subprocess path.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,18 +24,18 @@ use super::super::binary::Git;
 use super::super::config::{GitConfig, RefStorage};
 use super::txn::head_link_matches;
 use super::{
-    byte_lines, files_ignorecase, loose_ref_path, parse_git_id, valid_head_ref_name, HeadLink,
-    HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
+    byte_lines, files_name_folding, fold_ref_key, loose_ref_path, parse_git_id,
+    valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
 };
-use pqvcs_cli_core::wc::portable::fold_key;
-use pqvcs_cli_core::CliError;
+use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
+use pqvcs_cli_core::{wc::portable::NameFolding, CliError};
 
 mod packed;
 mod reflog;
 
 #[cfg(test)]
 use packed::has_folded_packed_df_conflict;
-use packed::{has_packed_df_conflict, PackedRefsLoader};
+use packed::{has_btree_df_conflict, has_packed_df_conflict, PackedRefsLoader};
 use reflog::{append_reflog_entry, reflog_identity, sanitize_reflog_message, should_write_reflog};
 
 /// Outcome of attempting an in-process `RefStorage::Files` ref transaction.
@@ -87,12 +87,16 @@ pub(super) fn finish_txn_barriers(
 struct LockFile {
     lock_path: PathBuf,
     target_path: PathBuf,
+    prune_root: Option<PathBuf>,
     file: Option<File>,
     armed: bool,
 }
 
 impl LockFile {
-    fn acquire(target_path: PathBuf) -> Result<Result<Self, io::ErrorKind>, CliError> {
+    fn acquire(
+        target_path: PathBuf,
+        prune_root: Option<PathBuf>,
+    ) -> Result<Result<Self, io::ErrorKind>, CliError> {
         let mut lock_os = target_path.as_os_str().to_os_string();
         lock_os.push(".lock");
         let lock_path = PathBuf::from(lock_os);
@@ -104,6 +108,7 @@ impl LockFile {
             Ok(file) => Ok(Ok(Self {
                 lock_path,
                 target_path,
+                prune_root,
                 file: Some(file),
                 armed: true,
             })),
@@ -140,22 +145,25 @@ impl LockFile {
         Ok(())
     }
 
-    fn release(mut self) {
+    fn cleanup(&mut self) {
         drop(self.file.take());
         if self.armed {
             let _ = fs::remove_file(&self.lock_path);
             self.armed = false;
+            if let Some(prune_root) = self.prune_root.as_deref() {
+                prune_empty_ref_dirs(prune_root, &self.target_path);
+            }
         }
+    }
+
+    fn release(mut self) {
+        self.cleanup();
     }
 }
 
 impl Drop for LockFile {
     fn drop(&mut self) {
-        drop(self.file.take());
-        if self.armed {
-            let _ = fs::remove_file(&self.lock_path);
-            self.armed = false;
-        }
+        self.cleanup();
     }
 }
 
@@ -211,43 +219,6 @@ fn read_head_link_raw(git_dir: &Path, format: ObjectFormat) -> Result<Option<Hea
     }
 }
 
-/// Prunes empty parent directories created during Step 1 when a transaction
-/// aborts or falls back before Step 4 commits. Must be declared before lock
-/// guards so locks are removed before directory pruning runs on drop.
-struct CreatedDirGuard<'a> {
-    common_dir: &'a Path,
-    targets: Vec<PathBuf>,
-    armed: bool,
-}
-
-impl<'a> CreatedDirGuard<'a> {
-    fn new(common_dir: &'a Path) -> Self {
-        Self {
-            common_dir,
-            targets: Vec::new(),
-            armed: true,
-        }
-    }
-
-    fn record(&mut self, target_path: PathBuf) {
-        self.targets.push(target_path);
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CreatedDirGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            for target in self.targets.iter().rev() {
-                prune_empty_ref_dirs(self.common_dir, target);
-            }
-        }
-    }
-}
-
 /// Removes empty ancestor directories of `leaf_path` under `base_dir` using
 /// non-recursive `fs::remove_dir`, stopping strictly before the top-level
 /// namespace roots (`base_dir`, `refs`, `refs/heads`, `refs/tags`,
@@ -284,7 +255,7 @@ fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliErro
     let mut cur = common_dir.to_path_buf();
     let components: Vec<&[u8]> = name.split(|&b| b == b'/').collect();
     for (i, comp) in components.iter().enumerate() {
-        let Some(os) = super::os_name(comp) else {
+        let Some(os) = os_str_from_bytes(comp) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         cur.push(os);
@@ -315,14 +286,16 @@ fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 type DirEntry = (Vec<u8>, Vec<u8>);
 
 struct DirListingCache {
+    folding: NameFolding,
     entries: HashMap<PathBuf, Vec<DirEntry>>,
     #[cfg(test)]
     read_dir_calls: usize,
 }
 
 impl DirListingCache {
-    fn new() -> Self {
+    fn new(folding: NameFolding) -> Self {
         Self {
+            folding,
             entries: HashMap::new(),
             #[cfg(test)]
             read_dir_calls: 0,
@@ -340,10 +313,10 @@ impl DirListingCache {
                 Ok(read_dir) => {
                     for entry in read_dir {
                         let entry = entry.map_err(|e| CliError::io(dir, e))?;
-                        let Some(entry_bytes) = super::os_bytes(&entry.file_name()) else {
+                        let Some(entry_bytes) = os_bytes(&entry.file_name()) else {
                             continue;
                         };
-                        let folded = fold_key(&entry_bytes);
+                        let folded = fold_ref_key(self.folding, &entry_bytes);
                         list.push((entry_bytes, folded));
                     }
                 }
@@ -381,8 +354,9 @@ fn inspect_loose_ref_spelling(
     cache: &mut DirListingCache,
 ) -> Result<LooseRefSpelling, CliError> {
     let mut dir = common_dir.to_path_buf();
+    let folding = cache.folding;
     for component in name.split(|&b| b == b'/') {
-        let wanted_folded = fold_key(component);
+        let wanted_folded = fold_ref_key(folding, component);
         let mut exact_exists = false;
         for (entry_bytes, entry_folded) in cache.entries_for(&dir)? {
             if entry_bytes.as_slice() == component {
@@ -394,7 +368,7 @@ fn inspect_loose_ref_spelling(
         if !exact_exists {
             return Ok(LooseRefSpelling::NoCollisionMissing);
         }
-        let Some(os) = super::os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);
@@ -430,7 +404,7 @@ fn exact_loose_ref_spelling_cached(
         if !found {
             return Ok(false);
         }
-        let Some(os) = super::os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);
@@ -455,7 +429,7 @@ pub(super) fn try_apply_files_transaction(
 
     let git_dir = git.git_dir();
     let common_dir = git.common_dir();
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
 
     // Validate HEAD target ref name before acquiring any locks.
     if let Some(h) = head
@@ -467,19 +441,22 @@ pub(super) fn try_apply_files_transaction(
         )));
     }
 
-    // Reject duplicate ref names (or folded duplicates on ignorecase repos)
-    // in a single transaction by falling back.
-    let mut seen_names = HashSet::with_capacity(updates.len());
-    let mut seen_folded = ignorecase.then(|| HashSet::with_capacity(updates.len()));
+    // Reject duplicate ref names and intra-transaction D/F conflicts (both
+    // exact and folded on folding repos) by falling back.
+    let mut seen_names: BTreeMap<Vec<u8>, ()> = BTreeMap::new();
+    let mut seen_folded: Option<BTreeMap<Vec<u8>, ()>> = folding.any().then(BTreeMap::new);
     let mut has_deletions = false;
     for u in updates {
-        if !seen_names.insert(u.name.as_slice()) {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-        if let Some(folded) = seen_folded.as_mut()
-            && !folded.insert(fold_key(&u.name))
+        if has_btree_df_conflict(&seen_names, &u.name)
+            || seen_names.insert(u.name.clone(), ()).is_some()
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
+        }
+        if let Some(folded) = seen_folded.as_mut() {
+            let key = fold_ref_key(folding, &u.name);
+            if has_btree_df_conflict(folded, &key) || folded.insert(key, ()).is_some() {
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            }
         }
         if u.new.is_none() && u.old.is_some() {
             has_deletions = true;
@@ -492,11 +469,8 @@ pub(super) fn try_apply_files_transaction(
 
     // Step 1: Acquire HEAD.lock (if requested), sorted per-ref .lock files,
     // and packed-refs.lock (for deletions), following Git's lock order.
-    // Declared first so Drop prunes newly created empty dirs after locks drop.
-    let mut created_dirs = CreatedDirGuard::new(common_dir);
-
     let mut head_lock = if head.is_some() {
-        match LockFile::acquire(git_dir.join("HEAD")).map_err(RefError::Cli)? {
+        match LockFile::acquire(git_dir.join("HEAD"), None).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
         }
@@ -526,8 +500,9 @@ pub(super) fn try_apply_files_transaction(
                 Err(e) => return Err(RefError::Cli(CliError::io(parent, e))),
             };
             if !parent_exists {
-                if ignorecase {
-                    let cache = missing_parent_dir_cache.get_or_insert_with(DirListingCache::new);
+                if folding.any() {
+                    let cache = missing_parent_dir_cache
+                        .get_or_insert_with(|| DirListingCache::new(folding));
                     if has_case_colliding_loose_ref(common_dir, &update.name, cache)
                         .map_err(RefError::Cli)?
                     {
@@ -535,6 +510,7 @@ pub(super) fn try_apply_files_transaction(
                     }
                 }
                 if let Err(e) = fs::create_dir_all(parent) {
+                    prune_empty_ref_dirs(common_dir, &target_path);
                     if matches!(
                         e.kind(),
                         io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
@@ -543,18 +519,24 @@ pub(super) fn try_apply_files_transaction(
                     }
                     return Err(RefError::Cli(CliError::io(parent, e)));
                 }
-                created_dirs.record(target_path.clone());
                 missing_parent_dir_cache = None;
             }
         }
-        match LockFile::acquire(target_path).map_err(RefError::Cli)? {
-            Ok(lock) => ref_locks.push((update, lock)),
-            Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
+        match LockFile::acquire(target_path.clone(), Some(common_dir.to_path_buf())) {
+            Ok(Ok(lock)) => ref_locks.push((update, lock)),
+            Ok(Err(_)) => {
+                prune_empty_ref_dirs(common_dir, &target_path);
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            }
+            Err(e) => {
+                prune_empty_ref_dirs(common_dir, &target_path);
+                return Err(RefError::Cli(e));
+            }
         }
     }
 
     let packed_lock = if has_deletions {
-        match LockFile::acquire(common_dir.join("packed-refs")).map_err(RefError::Cli)? {
+        match LockFile::acquire(common_dir.join("packed-refs"), None).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
         }
@@ -563,12 +545,12 @@ pub(super) fn try_apply_files_transaction(
     };
 
     // Load packed-refs lazily only after all Step 1 locks are held so CAS,
-    // deletion, ignorecase, D/F, and reflog checks never see a pre-lock view.
-    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format);
+    // deletion, folding, D/F, and reflog checks never see a pre-lock view.
+    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format, folding);
 
-    if ignorecase && !sorted_updates.is_empty() {
+    if folding.any() && !sorted_updates.is_empty() {
         if packed_loader
-            .has_ignorecase_packed_conflict(&sorted_updates)
+            .has_folding_packed_conflict(&sorted_updates)
             .map_err(RefError::Cli)?
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
@@ -603,28 +585,28 @@ pub(super) fn try_apply_files_transaction(
             return Ok(FilesTxnOutcome::FallbackToGit);
         };
         if let Some(h) = head {
-            if !head_link_matches(&link, &h.old, ignorecase) {
+            if !head_link_matches(&link, &h.old, folding) {
                 return Err(RefError::Moved);
             }
-            if ignorecase && !head_link_matches(&link, &h.old, false) {
+            if folding.any() && !head_link_matches(&link, &h.old, NameFolding::default()) {
                 return Ok(FilesTxnOutcome::FallbackToGit);
             }
         }
         Some(link)
     } else {
         let link = read_head_link_raw(git_dir, cfg.object_format).map_err(RefError::Cli)?;
-        if ignorecase
+        if folding.any()
             && let Some(HeadLink::Symbolic(branch)) = link.as_ref()
-            && updates
-                .iter()
-                .any(|u| u.name != *branch && fold_key(&u.name) == fold_key(branch))
+            && updates.iter().any(|u| {
+                u.name != *branch && fold_ref_key(folding, &u.name) == fold_ref_key(folding, branch)
+            })
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
         link
     };
 
-    let mut under_lock_dir_cache = ignorecase.then(DirListingCache::new);
+    let mut under_lock_dir_cache = folding.any().then(|| DirListingCache::new(folding));
     let mut ref_actual_old: Vec<Option<GitId>> = Vec::with_capacity(ref_locks.len());
     for &(update, ref lock) in &ref_locks {
         let spelling = if let Some(dir_cache) = under_lock_dir_cache.as_mut() {
@@ -662,7 +644,7 @@ pub(super) fn try_apply_files_transaction(
     }
 
     let head_needs_write = if let (Some(h), Some(link)) = (head, current_head_link.as_ref()) {
-        !head_link_matches(link, &h.new, false)
+        !head_link_matches(link, &h.new, NameFolding::default())
     } else {
         false
     };
@@ -717,21 +699,18 @@ pub(super) fn try_apply_files_transaction(
     }
 
     // Step 4: Commit all ref updates and HEAD.
-    created_dirs.disarm();
     for (update, lock) in ref_locks {
         match (&update.new, &update.old) {
             (Some(_), _) => {
                 lock.commit().map_err(RefError::Cli)?;
             }
             (None, Some(_)) => {
-                let target = lock.target_path.clone();
-                match fs::remove_file(&target) {
+                match fs::remove_file(&lock.target_path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(RefError::Cli(CliError::io(&target, e))),
+                    Err(e) => return Err(RefError::Cli(CliError::io(&lock.target_path, e))),
                 }
                 lock.release();
-                prune_empty_ref_dirs(common_dir, &target);
             }
             (None, None) => {
                 lock.release();

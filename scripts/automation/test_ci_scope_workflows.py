@@ -35,8 +35,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            7,
-            f"expected seven Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, windows_pr_core_build, and split secondary builds), got: {invocations}",
+            8,
+            f"expected eight Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, PR core + E5 in windows_pr_core_build, and split secondary builds), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -185,7 +185,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
@@ -212,7 +212,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Setup pinned Rust toolchain",
             "Setup CI tools",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore AWS-LC static prefix",
             "Restore target cache",
             "Restore source mtimes from target cache",
@@ -223,6 +222,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Save target cache",
             "Save cargo-deny advisory-db cache",
         )
+        self.assertNotRegex(workflow_text, r"- name: Configure mold|CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold")
         for step_name in rust_guarded_steps:
             with self.subTest(linux_static_step=step_name):
                 step_match = re.search(
@@ -584,6 +584,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 
@@ -773,6 +774,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "rust-toolchain.toml",
             "Cargo.lock",
             ".github/workflows/check.yml",
+            "scripts/build-appliance-binaries.sh",
             "crates/pqvcs-m8-production-service/src/lib.rs",
             "crates/pqvcs-hosted-service/src/main.rs",
             "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs",
@@ -838,15 +840,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "context: .",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "uses: ./actions/cargo-registry-cache",
+            "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
+            "python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance",
+            "bash /src/scripts/build-appliance-binaries.sh",
+            "docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
@@ -856,9 +854,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "license.localEvaluationPilot=true",
             "ERR_LICENSE_MISSING",
             "--local-evaluation-pilot",
+            "actions/cache/save@",
         ):
             self.assertIn(snippet, appliance_body)
-        self.assertNotIn("docker build ", appliance_body)
+        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha"):
+            self.assertNotIn(forbidden, appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

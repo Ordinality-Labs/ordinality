@@ -25,7 +25,15 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             check=False,
         )
 
-    def _make_fake_repo(self, root: Path, bins: list[str], allowlist: list[str]) -> None:
+    def _make_fake_repo(
+        self,
+        root: Path,
+        bins: list[str],
+        allowlist: list[str],
+        *,
+        with_integration_test: bool = True,
+        manifest_extra: str = "",
+    ) -> None:
         (root / ".config").mkdir(parents=True, exist_ok=True)
         (root / ".config" / "nextest-archive-bins.txt").write_text(
             "\n".join(allowlist) + "\n", encoding="utf-8"
@@ -38,10 +46,12 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             for name in bins
         )
         (crate_dir / "Cargo.toml").write_text(
-            f'[package]\nname = "demo-crate"\nversion = "0.1.0"\nedition = "2021"\n{bin_blocks}',
+            f'[package]\nname = "demo-crate"\nversion = "0.1.0"\nedition = "2021"\n{manifest_extra}{bin_blocks}',
             encoding="utf-8",
         )
         (crate_dir / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+        if with_integration_test:
+            (crate_dir / "tests" / "smoke.rs").write_text("#[test]\nfn ok() {}\n", encoding="utf-8")
 
     def test_repo_tree_passes_allowlist_check(self) -> None:
         result = self._run_guard(ROOT)
@@ -133,6 +143,34 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertIn("duplicate allowlist entry `kept-bin`", result.stderr)
             self.assertIn("allowlisted binary `ghost-bin` is not declared", result.stderr)
 
+    def test_allowlisted_bin_without_integration_test_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._make_fake_repo(
+                repo,
+                ["kept-bin"],
+                ["kept-bin"],
+                with_integration_test=False,
+            )
+            result = self._run_guard(repo)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("kept-bin", result.stderr)
+            self.assertIn("no default integration test target", result.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._make_fake_repo(
+                repo,
+                ["kept-bin"],
+                ["kept-bin"],
+                with_integration_test=True,
+                manifest_extra='autotests = false\n\n[[test]]\nname = "gated"\npath = "tests/smoke.rs"\nrequired-features = ["extra"]\n',
+            )
+            result = self._run_guard(repo)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("kept-bin", result.stderr)
+            self.assertIn("no default integration test target", result.stderr)
+
     def test_print_bins_filters_allowlist_to_requested_packages(self) -> None:
         macos_pkgs = [
             "-p", "pqvcs-path-guard", "-p", "pqvcs-kernel", "-p", "pqvcs-keystore",
@@ -162,7 +200,8 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
 
     def test_check_scripts_wire_allowlist_and_static_guard(self) -> None:
         check_sh = CHECK_SH.read_text(encoding="utf-8")
-        self.assertIn(".config/nextest-archive-bins.txt", check_sh)
+        self.assertIn("ci_archive_target_args=(--tests)", check_sh)
+        self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
             'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
@@ -170,7 +209,8 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
 
         check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
-        self.assertIn(".config/nextest-archive-bins.txt", check_ps1)
+        self.assertIn('$archiveTargetArgs = @("--tests")', check_ps1)
+        self.assertNotIn('$archiveTargetArgs = @("--lib", "--tests")', check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
             'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',

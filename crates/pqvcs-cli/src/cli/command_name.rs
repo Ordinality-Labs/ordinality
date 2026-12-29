@@ -6,7 +6,7 @@ use crate::commands::branch::BranchCommand;
 use crate::commands::bundle::BundleCommand;
 use crate::commands::config::ConfigCommand;
 use crate::commands::file::FileCommand;
-use crate::commands::git::GitCommand;
+use crate::commands::git::{GitCommand, RemoteCommand};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::key::KeyCommand;
 use crate::commands::op::OpCommand;
@@ -25,7 +25,9 @@ pub(super) fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Init(_) => "init",
         Command::Clone(_) => "clone",
+        Command::Fetch(_) => "fetch",
         Command::Pull(_) => "pull",
+        Command::Push(_) => "push",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
@@ -104,6 +106,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",
+            Some(AgentCommand::Compare(_)) => "agent compare",
+            Some(AgentCommand::Promote(_)) => "agent promote",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {
@@ -131,6 +135,15 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Fetch(_) => "git fetch",
             GitCommand::Pull(_) => "git pull",
             GitCommand::Push(_) => "git push",
+            GitCommand::Remote(args) => match &args.command {
+                None => "git remote",
+                Some(RemoteCommand::List(_)) => "git remote list",
+                Some(RemoteCommand::Add(_)) => "git remote add",
+                Some(RemoteCommand::Remove(_)) => "git remote remove",
+                Some(RemoteCommand::Rename(_)) => "git remote rename",
+                Some(RemoteCommand::SetUrl(_)) => "git remote set-url",
+                Some(RemoteCommand::Show(_)) => "git remote show",
+            },
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Sparse(args) => match &args.command {
@@ -166,6 +179,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::Diff(_) => "pr diff",
             PrCommand::Status(_) => "pr status",
             PrCommand::Review(_) => "pr review",
+            PrCommand::Reply(_) => "pr reply",
+            PrCommand::ResolveThread(_) => "pr resolve-thread",
             PrCommand::Merge(_) => "pr merge",
         },
         Command::File(cmd) => match cmd {
@@ -182,9 +197,14 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             None | Some(BranchCommand::List(_)) => "branch list",
             Some(BranchCommand::Create(_)) => "branch create",
             Some(BranchCommand::Set(_)) => "branch set",
+            Some(BranchCommand::Rename(_)) => "branch rename",
+            Some(BranchCommand::Track(_)) => "branch track",
+            Some(BranchCommand::Untrack(_)) => "branch untrack",
             Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",
+        Command::Next(_) => "next",
+        Command::Prev(_) => "prev",
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
@@ -197,6 +217,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
             TagCommand::Set(_) => "tag set",
+            TagCommand::Show { .. } => "tag show",
+            TagCommand::Verify { .. } => "tag verify",
             TagCommand::Delete(_) => "tag delete",
         },
         Command::Key(cmd) => match cmd {

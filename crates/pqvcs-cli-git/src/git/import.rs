@@ -559,7 +559,7 @@ use move_checkout::checkout_head_move;
 
 #[doc(hidden)]
 pub mod import_tree;
-use import_tree::flatten_tree;
+use import_tree::prune_stale_special_records;
 
 fn latest_revisions(
     object_store: &dyn ObjectStore,
@@ -786,17 +786,7 @@ pub fn filter_wc_state(
     {
         return Ok(None);
     }
-    let mut flat = BTreeMap::new();
-    flatten_tree(object_store, tree, b"", &mut flat)?;
-    let before = state.records.len();
-    state.records.retain(|path, record| {
-        if is_special_path_state(&record.state) {
-            flat.get(path) == record.state.entry().as_ref()
-        } else {
-            true
-        }
-    });
-    if state.records.len() != before {
+    if prune_stale_special_records(object_store, tree, &mut state)? {
         state.set_base_tree(None, 0);
         return Ok(Some(state));
     }
@@ -1223,13 +1213,16 @@ pub fn prepare_import(
     }
 
     ImportCaches::save_slot_best_effort(&mut caches, repo);
-    let view = View::new_with_workspaces(
-        old_view.default_working_copy().clone(),
-        branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        old_view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
+    let view = super::tag::build_imported_view(
+        repo,
+        cfg.object_format,
+        &old_view,
+        branches,
+        tags,
+        working_copy,
+        state,
+        &mut |id| reader.get_mut()?.read(id),
+    )?;
     Ok(Prepared {
         view,
         commits,
@@ -1378,13 +1371,8 @@ fn stage_import_impl(
         && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)?
     {
         if baseline.is_none() && publish.is_none() {
-            ref_state_cache::refresh_if_needed(
-                repo,
-                idx,
-                git.git_dir(),
-                git.common_dir(),
-                cfg.object_format,
-            );
+            let (gd, cd, fmt) = (git.git_dir(), git.common_dir(), cfg.object_format);
+            ref_state_cache::refresh_if_needed(repo, idx, gd, cd, fmt, &state.raw_tag_oids);
         }
         if let Some(ctx) = ctx.as_deref_mut() {
             set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
@@ -1523,7 +1511,7 @@ pub fn import_with_summary(
 }
 
 use self::staged::import_impl;
-pub(crate) use self::staged::stage_import_with_context_and_policy;
+pub(crate) use self::staged::{import_with_baseline, stage_import_with_context_and_policy};
 
 /// Imports Git-side changes using the command's signer and the requested
 /// unavailability policy, populating `ctx` with any cached Git state.
@@ -1543,27 +1531,6 @@ pub fn import_with_context_and_policy(
         Some(ctx),
         policy,
     )?))
-}
-
-/// Imports against a transient recovery baseline; the baseline only decides
-/// which Git values count as drift while the recorded Sync_Point stays actual.
-pub(crate) fn import_with_baseline(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    baseline: Option<&GitSyncRecord>,
-    ctx: Option<&mut crate::bridge_context::BridgeContext>,
-) -> Result<(), CliError> {
-    import_impl(
-        repo,
-        idx,
-        signer,
-        baseline,
-        None,
-        ctx,
-        GitUnavailablePolicy::WarnAndContinue,
-    )?;
-    Ok(())
 }
 
 /// Imports one export-retry observation. `baseline` is the transient state

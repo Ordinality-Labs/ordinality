@@ -110,6 +110,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
+        self.assertIn(
+            "      - name: Build Windows PR core E5 nextest archive\n"
+            "        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'\n"
+            "        shell: pwsh\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            build_body,
+        )
+        self.assertIn("name: windows-pr-core-e5-archive", build_body)
+        self.assertIn("${{ runner.temp }}/windows-pr-core-e5-archive.tar.zst", build_body)
+        self.assertIn("name: windows-pr-core-e5-test-adapter", build_body)
+        self.assertIn("path: target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
@@ -181,6 +193,29 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             "Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot -runnerThreads $shardRunnerThreads",
             text,
         )
+        self.assertIn(
+            '$isLaneArchiveBuild = ($CiBuild -and ($isArchiveCapableLane -or $CiLane -eq "E5"))',
+            text,
+        )
+        self.assertIn('} elseif ($CiLane -eq "E5") {', text)
+        self.assertIn(
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
+            text,
+        )
+        self.assertIn(
+            'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
+            text,
+        )
+        adapter_src = (ROOT / "crates" / "pqvcs-e5-test-adapter" / "src" / "lib.rs").read_text(encoding="utf-8")
+        adapter_pkgs_match = re.search(r"const PACKAGES: &\[&str\] = &\[(.*?)\];", adapter_src, flags=re.DOTALL)
+        self.assertIsNotNone(adapter_pkgs_match, "missing PACKAGES in pqvcs-e5-test-adapter/src/lib.rs")
+        assert adapter_pkgs_match is not None
+        adapter_pkgs = re.findall(r'"(pqvcs-server-[^"]+)"', adapter_pkgs_match.group(1))
+        e5_line_match = re.search(r"^\s*\$e5Packages = @\(([^\n]+)\)$", text, flags=re.MULTILINE)
+        self.assertIsNotNone(e5_line_match, "missing $e5Packages in scripts/check.ps1")
+        assert e5_line_match is not None
+        ps1_e5_pkgs = re.findall(r'"(pqvcs-server-[^"]+)"', e5_line_match.group(1))
+        self.assertEqual(ps1_e5_pkgs, adapter_pkgs)
         self.assertIn('-LogLabel "PR core shard"', text)
 
     def test_nextest_ci_windows_shard_prioritizes_and_bounds_heavy_non_property_suites(self) -> None:
@@ -239,14 +274,50 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             [],
         )
 
-        # Storage property tests in both pqvcs-kernel and pqvcs-kernel-store receive priority 80.
+        # Stale pqvcs-kernel::prop_store priority is removed; pqvcs-kernel::prop_history_targets
+        # and pqvcs-kernel-store::prop_store retain priority 80.
         self.assertEqual(
             matching_overrides("pqvcs-kernel", "prop_store::case", "priority"),
+            [],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel", "prop_history_targets::case", "priority"),
             [80],
         )
         self.assertEqual(
             matching_overrides("pqvcs-kernel-store", "prop_store::case", "priority"),
             [80],
+        )
+
+        # Slow non-CLI property suites receive priority >= 80 so they start early.
+        for pkg, test_name in (
+            ("pqvcs-sign", "backend_prop_keystore::case"),
+            ("pqvcs-keystore", "backend_prop_keystore::case"),
+            ("pqvcs-kernel", "backend_prop_no_panic::case"),
+            ("pqvcs-kernel", "backend_prop_onramp_verify::case"),
+            ("pqvcs-kernel", "prop_chunking::case"),
+            ("pqvcs-kernel", "backend_prop_signing::case"),
+        ):
+            priorities = matching_overrides(pkg, test_name, "priority")
+            self.assertTrue(
+                priorities and all(isinstance(p, int) and p >= 80 for p in priorities),
+                f"expected priority >= 80 override for {pkg}::{test_name}, got {priorities}",
+            )
+
+        # The 60s slow-timeout override in [profile.ci] covers both pqvcs-cli prop_ tests
+        # and pqvcs-kernel-store::prop_store tests.
+        ci_slow_timeouts = [
+            ov for ov in parsed["profile"]["ci"]["overrides"] if "slow-timeout" in ov
+        ]
+        self.assertTrue(
+            any(
+                "package(=pqvcs-cli)" in ov["filter"]
+                and "package(=pqvcs-kernel-store)" in ov["filter"]
+                and "prop_store::" in ov["filter"]
+                and ov["slow-timeout"]["period"] == "60s"
+                for ov in ci_slow_timeouts
+            ),
+            f"expected 60s slow-timeout override covering pqvcs-cli and pqvcs-kernel-store::prop_store, got {ci_slow_timeouts}",
         )
 
         # Heavy non-property PR-core suites receive positive priority so they start first.
@@ -267,9 +338,13 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "cli_tag::case"),
             ("pqvcs-cli", "cli_git_stale_gating::case"),
             ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
+            ("pqvcs-cli", "m8_protected::case"),
             ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
             ("pqvcs-cli-git", "git_objects_pack::case"),
             ("pqvcs-hosted-service", "m7_protected_journey::case"),
+            ("pqvcs-kernel", "log_file_backend_tests::case"),
+            ("pqvcs-cli-proof", "commands::proof_protect::case"),
+            ("pqvcs-cli-proof", "commands::proof_verify::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
             self.assertTrue(

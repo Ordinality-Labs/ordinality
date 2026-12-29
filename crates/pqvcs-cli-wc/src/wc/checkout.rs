@@ -69,7 +69,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::FsEntryKind;
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -911,18 +911,6 @@ pub(crate) fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
         p.push(os_name(c)?);
     }
     Some(p)
-}
-
-/// A name as Tree bytes, or `None` where the platform's name isn't Unicode.
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 /// Indices of names that lose a case or Unicode-normalization clash in a
@@ -3072,19 +3060,19 @@ fn run_with_coalesced(
         .retain_blobs(|id| ctx.remaining_blob_uses.contains_key(id));
 
     // Persist the parent directories of planned Step 4 mutations before
-    // touching the working copy so recovery flushes only directories that may
-    // have changed, not unchanged search-only ancestors.
-    let planned = ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?;
+    // touching the working copy so recovery flushes only changed directories.
     if let Some(ref mut m) = marker {
         match &m.dirty {
             MarkerDirty::Legacy if mode == Mode::Resume => {}
+            MarkerDirty::Planned(_) if mode == Mode::Normal && !ctx.folding.any() => {}
             MarkerDirty::Legacy | MarkerDirty::Pending => {
+                let planned = ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?;
                 m.dirty = MarkerDirty::Planned(planned);
                 write_marker(repo, m)?;
             }
             MarkerDirty::Planned(existing) => {
                 let mut merged = existing.clone();
-                merged.extend(planned);
+                merged.extend(ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?);
                 if merged.len() > existing.len() {
                     m.dirty = MarkerDirty::Planned(merged);
                     write_marker(repo, m)?;

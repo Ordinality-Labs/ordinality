@@ -30,6 +30,9 @@ M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding
 | `pqvcs/view/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v2` | Object (View with lightweight tags) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v3` | Object (View with secondary workspaces) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/view/v4` | Object (View with annotated/signed Tag object references) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/tag/v1` | Object (native annotated or signed Tag) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/tag-sig/v1` | Signed payload for native Tag signatures | No (signed) | embedded in `pqvcs/tag/v1` |
 | `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/conflict/v2` | Object (multi-sided Conflict) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.ord/runs/<Run_ID hex>/delegation` |
@@ -254,7 +257,18 @@ The repository's state after an Operation. A View holds the `default` workspace'
 | 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
 | 4 | workspaces | `list` of (name `bytes`, Revision Object_ID) | non-empty; names non-empty, not `"default"`, and strictly ascending by unsigned byte comparison, so no repeats |
 
-**Minimal `v1`/`v2`/`v3` encoding rule.** A writer encodes a View as `pqvcs/view/v3` whenever `workspaces` is non-empty, as `pqvcs/view/v2` (omitting field 4) when `workspaces` is empty and `tags` is non-empty, and as `pqvcs/view/v1` (omitting fields 3 and 4) when both `workspaces` and `tags` are empty. A reader (`View::decode`) accepts all three tags: `pqvcs/view/v1` decodes with empty `tags` and `workspaces` lists, `pqvcs/view/v2` decodes field 3 as `tags` with an empty `workspaces` list, and `pqvcs/view/v3` decodes field 3 as `tags` and field 4 as non-empty `workspaces` (checking strict ascending order on `branches`, `tags`, and `workspaces`, and rejecting empty `workspaces`, empty workspace names, or a secondary workspace named `"default"`).
+### `pqvcs/view/v4`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/view/v4"` then `0x00` | |
+| 1 | working-copy Revision | Object_ID | well-formed. The `default` workspace's Working_Copy_Change Revision |
+| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
+| 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
+| 4 | workspaces | `list` of (name `bytes`, Revision Object_ID) | may be empty; names non-empty, not `"default"`, and strictly ascending by unsigned byte comparison |
+| 5 | tag_objects | `list` of (name `bytes`, Tag Object_ID) | non-empty; names strictly ascending by unsigned byte comparison; every name must also appear in `tags` |
+
+**Minimal `v1`/`v2`/`v3`/`v4` encoding rule.** A writer encodes a View as `pqvcs/view/v4` whenever `tag_objects` is non-empty, as `pqvcs/view/v3` (omitting field 5) when `tag_objects` is empty and `workspaces` is non-empty, as `pqvcs/view/v2` (omitting fields 4 and 5) when `tag_objects` and `workspaces` are empty and `tags` is non-empty, and as `pqvcs/view/v1` (omitting fields 3, 4, and 5) when `tag_objects`, `workspaces`, and `tags` are all empty. A reader (`View::decode`) accepts all four tags.
 
 M2 writes only the branch `main` by default, which `ord save` moves, but a reader accepts any number of branches and tags. Equal states have equal View IDs, which is why undo names the undone Operation by its Op_ID (section 8) rather than by a View.
 
@@ -372,6 +386,53 @@ Its SHA-384 Object_ID digest:
 
 ```hex view-v3.txt no-branches-or-tags-one-workspace sha384
 eb6403c776a46d5806a9073bcdd4a69b37109ac532fce620013749e54089cf3a11599ab43a8a54f4feeb5084e084c0fe
+```
+
+Vector `view-v4.txt`, case `annotated-tag-no-workspaces`: `main` and annotated tag `v1.0.0` point at `root`, with zero secondary workspaces and one `tag_objects` entry for `v1.0.0`, so the View encodes as `pqvcs/view/v4`.
+
+```hex view-v4.txt annotated-tag-no-workspaces encoding
+70717663732f766965772f763400   ; domain tag "pqvcs/view/v4", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), with-parent
+00000001                       ; 2 branches: list of 1
+00000004 6d61696e              ;   name enc("main")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {branch_digest}       ;   Revision: enc(digest), root
+00000001                       ; 3 tags: list of 1
+00000006 76312e302e30          ;   name enc("v1.0.0")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest}          ;   Revision: enc(digest), root
+00000000                       ; 4 workspaces: list of 0
+00000001                       ; 5 tag_objects: list of 1
+00000006 76312e302e30          ;   name enc("v1.0.0")
+00000006 736861333834          ;   Tag Object_ID: enc("sha384")
+00000030 {tag_object_digest}   ;   Tag Object_ID: enc(digest)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v4.txt annotated-tag-no-workspaces sha384
+8460c361177e742c8bf14223a8591ac81b7675c2718d2b505215170163d1a9be72ba4a0b4c6ccb290226b8b4e70caa0c
+```
+
+Vector `tag.txt`, case `unsigned-with-git-body`: an unsigned native Tag object (`pqvcs/tag/v1`) referencing `root` with a preserved raw Git tag body.
+
+```hex tag.txt unsigned-with-git-body encoding
+70717663732f7461672f763100     ; domain tag "pqvcs/tag/v1", then 0x00
+00000006 736861333834          ; 1 target: enc("sha384")
+00000030 {target_digest}       ; 1 target: enc(digest), root
+00000019 {tagger}              ; 2 tagger: enc("Alice <alice@example.com>")
+{time}                         ; 3 time: 1700000000000 ms UTC
+0000000f {message}             ; 4 message: enc("Release v1.0.0\n")
+0000000000000000               ; 5 signature flag: 0 (absent)
+0000000000000001               ; 6 git_tag_body flag: 1 (present)
+00000089 {git_tag_body}        ;   raw Git tag body bytes
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex tag.txt unsigned-with-git-body sha384
+96a7ea5413011b9ac6f3453da67b084a604b6ca685d578de5eb92c51207602885ddc5987b89ab6da40d04e281f332dd6
 ```
 
 ## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)
@@ -809,7 +870,7 @@ Size limits, writing, and defensive reading:
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The table below defines the canonical `pqvcs/wcstate/v1` payload implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`); on disk, writers wrap compressible payloads in a self-describing Zstd envelope described in [On-disk Zstd framing (`\0ORDWC\x01`)](#on-disk-zstd-framing-0ordwcx01) below:
 
 | # | Field | Encoding |
 | --- | --- | --- |
@@ -908,6 +969,41 @@ Vector `wc-state.txt`, case `mixed-fingerprints`: two paths (`a.txt` with a pres
 00000000000081a4                    ;   fp[0].mode = 0o100644
 0000000000000000                    ;   fp[1]: absent
 ```
+
+#### On-disk Zstd framing (`\0ORDWC\x01`)
+
+Canonical `pqvcs/wcstate/v1` payloads always begin with the ASCII domain tag `"pqvcs/wcstate/v1\0"` (first byte `0x70`). An on-disk `.ord/wc-state` file therefore uses its leading byte as an unambiguous discriminator between raw canonical bytes and a self-describing Zstd-compressed envelope (implemented in `crates/pqvcs-cli-core/src/wc/state/framing.rs`):
+
+- **Raw canonical file** (first byte is **not** `0x00`, or the file is empty): the file holds the canonical `pqvcs/wcstate/v1` encoding verbatim.
+- **Zstd-framed file** (first byte **is** `0x00`): the file begins with a fixed **12-byte header** (`WC_STATE_HEADER_LEN = 12`) followed immediately by the compressed payload:
+
+```text
+Offset  Size  Field             Value / encoding
+------  ----  ----------------  ------------------------------------------------
+0       7     magic             `\0ORDWC\x01` (hex `00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`)
+7       1     codec             u8 codec identifier (`1` = `WC_STATE_COMP_ZSTD`, Zstandard RFC 8878)
+8       4     uncompressed_len  u32 big-endian canonical byte length
+12      var   payload           non-empty Zstandard-compressed canonical bytes
+```
+
+**Writer rules:** by default, a writer attempts Zstandard compression (codec `1`, fast level 1) and writes the 12-byte `\0ORDWC\x01` header plus compressed payload only when compression strictly reduces total on-disk byte size (`12 + compressed.len() < canonical.len()`, i.e. `framed_len < canonical.len()`). A writer stores the raw canonical bytes verbatim when:
+
+1. `ORD_WC_STATE_COMPRESSION=0` is set in the environment (mirroring `ORD_LOOSE_COMPRESSION=0`);
+2. `canonical.len() <= 12` or `canonical.len() > u32::MAX`; or
+3. compression does not strictly reduce total size (`framed_len >= canonical.len()`), such as tiny snapshots like the `empty` vector case.
+
+**Reader rules and bounds:**
+
+1. If the first byte is not `0x00`, treat the file bytes as raw canonical `pqvcs/wcstate/v1` bytes directly.
+2. If the first byte is `0x00`, the reader MUST validate all of the following and reject the file as corrupt local metadata on any violation (or return an I/O error on out-of-memory):
+   - the file is at least 12 bytes long (`WC_STATE_HEADER_LEN = 12`);
+   - bytes `0..7` equal `\0ORDWC\x01` (`00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`);
+   - byte `7` equals `1` (`WC_STATE_COMP_ZSTD`);
+   - `1 <= uncompressed_len <= MAX_WC_STATE_LEN`, where `MAX_WC_STATE_LEN = 268_435_456` bytes (`256 << 20`, 256 MiB, matching `MAX_OBJECT_LEN`);
+   - the compressed payload (bytes `12..`) is non-empty, decompresses cleanly as a single Zstandard frame with no trailing bytes, and produces exactly `uncompressed_len` bytes;
+   - the decompressed bytes then decode as canonical `pqvcs/wcstate/v1`.
+
+**Sibling `.ord/wc-state.journal` bindings:** when an append-only `.ord/wc-state.journal` accompanies `.ord/wc-state`, both full (`WcState::load_from_optional`, `crates/pqvcs-cli-core/src/wc/state.rs`) and scoped (`WcState::load_scoped_from_optional`, `crates/pqvcs-cli-core/src/wc/state/scoped.rs`) readers unwrap any `\0ORDWC\x01` frame before decoding canonical `pqvcs/wcstate/v1`, while computing the journal header binding fields `base_len` and `base_crc32c` over the **on-disk bytes** of `.ord/wc-state` (the compressed envelope when framed, or raw canonical bytes when unframed), matching `save_base_to` and `resolve_base_crc32c` (`crates/pqvcs-cli-core/src/wc/state/journal.rs`). Journal compaction (`JournalMeta::should_compact`) uses `base_uncompressed_len.max(base_len)` as its size-ratio basis so on-disk compression does not trigger premature compaction.
 
 An independent verifier never needs this file.
 
@@ -1152,4 +1248,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`.

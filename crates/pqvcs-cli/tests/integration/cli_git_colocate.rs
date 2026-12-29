@@ -954,11 +954,12 @@ mod tests {
         let ctx = ord.run_context();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
-            message: None,
+            message: Default::default(),
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
             amend: false,
+            no_rebase: false,
             verbose: false,
             patch: false,
             dry_run: false,

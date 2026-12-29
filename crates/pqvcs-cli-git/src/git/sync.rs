@@ -26,13 +26,13 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefUpdate};
-use super::GitUnavailablePolicy;
+use super::{import::ref_state_cache, GitUnavailablePolicy};
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt, DesiredHead};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 use pqvcs_cli_core::CliError;
@@ -141,12 +141,12 @@ fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
-fn ref_update_collides(del: &[u8], cre: &[u8], ignorecase: bool) -> bool {
-    if !ignorecase {
+fn ref_update_collides(del: &[u8], cre: &[u8], folding: NameFolding) -> bool {
+    if !folding.any() {
         return ref_path_collides(del, cre);
     }
-    let del_folded = fold_key(del);
-    let cre_folded = fold_key(cre);
+    let del_folded = refs::fold_ref_key(folding, del);
+    let cre_folded = refs::fold_ref_key(folding, cre);
     del_folded == cre_folded || ref_path_collides(&del_folded, &cre_folded)
 }
 
@@ -155,13 +155,13 @@ pub fn split_df_swap_deletions(
     cfg: &GitConfig,
     updates: &[RefUpdate],
 ) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
-    let ignorecase = refs::files_ignorecase(cfg);
+    let folding = refs::files_name_folding(cfg);
     let is_blocking_delete = |u: &RefUpdate| {
         u.new.is_none()
             && updates.iter().any(|cre| {
                 cre.new.is_some()
                     && cre.old.is_none()
-                    && ref_update_collides(&u.name, &cre.name, ignorecase)
+                    && ref_update_collides(&u.name, &cre.name, folding)
             })
     };
     if !updates.iter().any(is_blocking_delete) {
@@ -1262,11 +1262,11 @@ fn reimport_and_export(
             if reconciled
                 && published
                     .as_ref()
-                    .and_then(|sync_before| state_from_sync(ws_name, sync_before))
-                    .is_none_or(|state_before| !same_git_state(&state_before, &state))
+                    .and_then(|s| state_from_sync(ws_name, s))
+                    .is_none_or(|before| !same_git_state(&before, &state))
             {
-                record_export_operation(repo, idx, signer, format, state, &[], None)?;
-                super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
+                record_export_operation(repo, idx, signer, format, copy_state(&state), &[], None)?;
+                ref_state_cache::refresh_after_repo_write(repo, idx, &state.raw_tag_oids);
             }
             summary.reimported = reimported;
             Ok(summary)

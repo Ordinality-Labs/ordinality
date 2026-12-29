@@ -6,105 +6,20 @@
 //! Environment variables (including `ORD_AGENT_KEY`) are never written here.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
-use pqvcs_kernel::regular_file::{self, BoundedFile};
+#[cfg(test)]
+pub(super) use pqvcs_cli_engine::commands::run_meta::{decode_run_metadata, encode_run_metadata};
+pub(super) use pqvcs_cli_engine::commands::run_meta::{
+    read_run_metadata, write_run_metadata, RunMetadata, MAX_RUN_MESSAGE_BYTES,
+};
 
 use crate::display::escape;
-use crate::error::CliError;
-use crate::repo::{flush_dir, Repo};
 
 use super::RunStatus;
 
-/// Filename inside `.ord/runs/<run_id>/` holding local run metadata.
-pub(super) const RUN_METADATA_FILE: &str = "metadata";
-
-/// Magic header and version tag for the local run metadata binary format (v1).
-const METADATA_MAGIC: &[u8] = b"ord/run-meta/v1\0";
-
-/// Magic header and version tag for v2 local run metadata (includes timeout status).
-const METADATA_MAGIC_V2: &[u8] = b"ord/run-meta/v2\0";
-
-/// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
-pub(super) const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
-
-/// Maximum number of command arguments stored in local run metadata.
-const MAX_COMMAND_ARGS: usize = 1_024;
-
-/// Maximum file size read from `.ord/runs/<run_id>/metadata` (64 KiB).
-const MAX_METADATA_FILE_BYTES: usize = 65_536;
-
 /// Maximum visible characters shown in the trailing summary column of `ord agent list`.
 const LIST_SUMMARY_MAX_CHARS: usize = 72;
-
-/// Local, unsigned metadata for one agent run.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct RunMetadata {
-    /// Optional task label supplied via `-m` / `--message`.
-    pub(super) description: Option<String>,
-    /// Invoked command arguments passed after `--`.
-    pub(super) command: Option<Vec<String>>,
-    /// Child process exit status (`128 + signal` on Unix signal termination).
-    pub(super) exit_code: Option<i32>,
-    /// Whether the child was terminated due to a wall-clock timeout or delegation deadline.
-    pub(super) timed_out: bool,
-    /// Effective deadline duration in milliseconds when the run timed out.
-    pub(super) timeout_ms: Option<u64>,
-}
-
-/// Path to `.ord/runs/<run_id>/metadata`.
-pub(super) fn metadata_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
-    repo.dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join(RUN_METADATA_FILE)
-}
-
-/// Persists `meta` atomically to `.ord/runs/<run_id>/metadata` via a sibling
-/// temporary file, `sync_all`, `rename_with_retry`, and parent directory flush.
-pub(super) fn write_run_metadata(
-    repo: &Repo,
-    run: &[u8; 16],
-    meta: &RunMetadata,
-) -> Result<(), CliError> {
-    let path = metadata_path(repo, run);
-    let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let bytes = encode_run_metadata(meta);
-    let prefix = format!("{RUN_METADATA_FILE}.tmp");
-
-    atomic_publish_file(
-        &path,
-        &bytes,
-        AtomicPublishOptions::default()
-            .with_temp_prefix(&prefix)
-            .with_sync_parent_dir(false),
-    )
-    .map_err(|err| CliError::Io {
-        path: err.path,
-        source: err.source,
-    })?;
-    flush_dir(run_dir)
-}
-
-/// Safely loads `.ord/runs/<run_id>/metadata` with a bounded read.
-///
-/// Missing, unreadable, oversized, or malformed metadata files return
-/// [`RunMetadata::default`] so historical runs and damaged local metadata
-/// never break `ord agent list` or `ord agent show`.
-pub(super) fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
-    let Ok(run16) = <[u8; 16]>::try_from(run) else {
-        return RunMetadata::default();
-    };
-    let path = metadata_path(repo, &run16);
-    let limit = u64::try_from(MAX_METADATA_FILE_BYTES).unwrap_or(u64::MAX);
-    let Ok(BoundedFile::Bytes(bytes)) = regular_file::read_bounded_following_symlinks(&path, limit)
-    else {
-        return RunMetadata::default();
-    };
-    decode_run_metadata(&bytes).unwrap_or_default()
-}
 
 /// Computes the exit status recorded in local run metadata from a child's
 /// [`ExitStatus`].
@@ -124,213 +39,6 @@ pub(super) fn exit_code_for_metadata(status: ExitStatus) -> i32 {
         }
     }
     1
-}
-
-/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1` binary format.
-///
-/// If a command invocation has very large arguments that would exceed
-/// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
-/// launching a valid command never fails due to metadata size limits.
-pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
-    let is_v2 = meta.timed_out || meta.timeout_ms.is_some();
-    let mut out = Vec::with_capacity(128);
-    out.extend_from_slice(if is_v2 {
-        METADATA_MAGIC_V2
-    } else {
-        METADATA_MAGIC
-    });
-
-    // Reserve space for the trailing exit_code (5 bytes) and optional v2 timeout fields (1 + 1 + 8 bytes).
-    let trailing_reserve: usize = if is_v2 { 15 } else { 5 };
-
-    match meta.description.as_deref() {
-        Some(desc) => {
-            let truncated = truncate_utf8_bytes(desc, MAX_RUN_MESSAGE_BYTES);
-            out.push(1);
-            let len = u32::try_from(truncated.len()).unwrap_or(u32::MAX);
-            out.extend_from_slice(&len.to_be_bytes());
-            out.extend_from_slice(truncated.as_bytes());
-        }
-        None => out.push(0),
-    }
-
-    match meta.command.as_deref() {
-        Some(args) => {
-            out.push(1);
-            let count_pos = out.len();
-            out.extend_from_slice(&0u32.to_be_bytes());
-            let mut written_count: u32 = 0;
-            for arg in args.iter().take(MAX_COMMAND_ARGS) {
-                let remaining = MAX_METADATA_FILE_BYTES
-                    .saturating_sub(out.len())
-                    .saturating_sub(trailing_reserve);
-                if remaining < 4 {
-                    break;
-                }
-                let budget = remaining.saturating_sub(4);
-                let slice = if arg.len() <= budget {
-                    arg.as_str()
-                } else {
-                    truncate_utf8_bytes(arg, budget)
-                };
-                let len = u32::try_from(slice.len()).unwrap_or(u32::MAX);
-                out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(slice.as_bytes());
-                written_count = written_count.saturating_add(1);
-                if slice.len() < arg.len() {
-                    break;
-                }
-            }
-            if let Some(slot) = out.get_mut(count_pos..count_pos.saturating_add(4)) {
-                slot.copy_from_slice(&written_count.to_be_bytes());
-            }
-        }
-        None => out.push(0),
-    }
-
-    match meta.exit_code {
-        Some(code) => {
-            out.push(1);
-            out.extend_from_slice(&code.to_be_bytes());
-        }
-        None => out.push(0),
-    }
-
-    if is_v2 {
-        out.push(u8::from(meta.timed_out));
-        match meta.timeout_ms {
-            Some(ms) => {
-                out.push(1);
-                out.extend_from_slice(&ms.to_be_bytes());
-            }
-            None => out.push(0),
-        }
-    }
-
-    out
-}
-
-/// Decodes bytes produced by [`encode_run_metadata`], rejecting any malformed,
-/// truncated, oversized, or trailing-garbage input.
-pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
-    if bytes.len() > MAX_METADATA_FILE_BYTES {
-        return None;
-    }
-    let (mut rest, is_v2) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V2) {
-        (tail, true)
-    } else {
-        let tail = bytes.strip_prefix(METADATA_MAGIC)?;
-        (tail, false)
-    };
-
-    let desc_tag = take_u8(&mut rest)?;
-    let description = match desc_tag {
-        0 => None,
-        1 => {
-            let len = usize::try_from(take_u32(&mut rest)?).ok()?;
-            if len > MAX_RUN_MESSAGE_BYTES {
-                return None;
-            }
-            let raw = take_bytes(&mut rest, len)?;
-            Some(std::str::from_utf8(raw).ok()?.to_owned())
-        }
-        _ => return None,
-    };
-
-    let cmd_tag = take_u8(&mut rest)?;
-    let command = match cmd_tag {
-        0 => None,
-        1 => {
-            let count = usize::try_from(take_u32(&mut rest)?).ok()?;
-            if count > MAX_COMMAND_ARGS {
-                return None;
-            }
-            let mut args = Vec::with_capacity(count.min(32));
-            for _ in 0..count {
-                let len = usize::try_from(take_u32(&mut rest)?).ok()?;
-                let raw = take_bytes(&mut rest, len)?;
-                args.push(std::str::from_utf8(raw).ok()?.to_owned());
-            }
-            Some(args)
-        }
-        _ => return None,
-    };
-
-    let exit_tag = take_u8(&mut rest)?;
-    let exit_code = match exit_tag {
-        0 => None,
-        1 => Some(take_i32(&mut rest)?),
-        _ => return None,
-    };
-
-    let (timed_out, timeout_ms) = if is_v2 {
-        let timed_out = match take_u8(&mut rest)? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        let timeout_ms = match take_u8(&mut rest)? {
-            0 => None,
-            1 => Some(take_u64(&mut rest)?),
-            _ => return None,
-        };
-        (timed_out, timeout_ms)
-    } else {
-        (false, None)
-    };
-
-    if !rest.is_empty() {
-        return None;
-    }
-
-    Some(RunMetadata {
-        description,
-        command,
-        exit_code,
-        timed_out,
-        timeout_ms,
-    })
-}
-
-fn take_u8(rest: &mut &[u8]) -> Option<u8> {
-    let (&first, tail) = rest.split_first()?;
-    *rest = tail;
-    Some(first)
-}
-
-fn take_u32(rest: &mut &[u8]) -> Option<u32> {
-    let raw = take_bytes(rest, 4)?;
-    let arr: [u8; 4] = raw.try_into().ok()?;
-    Some(u32::from_be_bytes(arr))
-}
-
-fn take_i32(rest: &mut &[u8]) -> Option<i32> {
-    let raw = take_bytes(rest, 4)?;
-    let arr: [u8; 4] = raw.try_into().ok()?;
-    Some(i32::from_be_bytes(arr))
-}
-
-fn take_u64(rest: &mut &[u8]) -> Option<u64> {
-    let raw = take_bytes(rest, 8)?;
-    let arr: [u8; 8] = raw.try_into().ok()?;
-    Some(u64::from_be_bytes(arr))
-}
-
-fn take_bytes<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-    let (head, tail) = rest.split_at_checked(len)?;
-    *rest = tail;
-    Some(head)
-}
-
-fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    text.get(..end).unwrap_or("")
 }
 
 /// Formats the status badge text for `ord agent list` and `ord agent show`.
@@ -472,8 +180,7 @@ mod tests {
                 "hello world".to_owned(),
             ]),
             exit_code: Some(-1_073_741_819),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -487,9 +194,10 @@ mod tests {
             exit_code: Some(143),
             timed_out: true,
             timeout_ms: Some(2_000),
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
-        assert!(encoded.starts_with(METADATA_MAGIC_V2));
+        assert!(encoded.starts_with(b"ord/run-meta/v2\0"));
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
     }
 
@@ -499,8 +207,7 @@ mod tests {
             description: None,
             command: Some(vec!["true".to_owned()]),
             exit_code: Some(0),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -515,8 +222,8 @@ mod tests {
             description: Some("ok".to_owned()),
             command: Some(vec!["echo".to_owned(), "hi".to_owned()]),
             exit_code: Some(1),
-            timed_out: false,
-            timeout_ms: None,
+            workspace_name: Some("ws-a".to_owned()),
+            ..RunMetadata::default()
         });
         // Every strict prefix must fail decoding.
         for len in 0..valid.len() {
@@ -532,25 +239,26 @@ mod tests {
         assert_eq!(decode_run_metadata(&with_trailing), None);
 
         // Oversized buffer must fail decoding.
-        let oversized = vec![0u8; MAX_METADATA_FILE_BYTES + 1];
+        let oversized = vec![0u8; 65_536 + 1];
         assert_eq!(decode_run_metadata(&oversized), None);
     }
 
     #[test]
     fn encode_bounds_oversized_command_arguments() {
-        let huge = "a".repeat(MAX_METADATA_FILE_BYTES * 2);
+        let huge = "a".repeat(65_536 * 2);
         let meta = RunMetadata {
             description: Some("big cmd".to_owned()),
             command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
             exit_code: Some(2),
-            timed_out: false,
-            timeout_ms: None,
+            workspace_name: Some("worker-big".to_owned()),
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
-        assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);
+        assert!(encoded.len() <= 65_536);
         let decoded = decode_run_metadata(&encoded).expect("bounded metadata must decode");
         assert_eq!(decoded.description.as_deref(), Some("big cmd"));
         assert_eq!(decoded.exit_code, Some(2));
+        assert_eq!(decoded.workspace_name.as_deref(), Some("worker-big"));
         assert!(decoded.command.as_ref().is_some_and(|c| c.len() == 3));
     }
 

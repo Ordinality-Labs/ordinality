@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    assert_unmanaged_symbolic_head_resolution, case_folding, commit_file, file_sync_log,
+    files_ref_present, files_state, find_git, fs, git_ok, git_version_at_least, head_link_matches,
+    init_repo, init_scratch, output_text, packed_refs, parse_git_id, read_files_state,
+    read_files_state_with_limits, read_files_state_with_mapping, read_head_and_commit,
+    read_head_fallback, read_state, read_state_fallback, ref_get, test_config, transaction,
+    BTreeMap, BTreeSet, CliError, FastRead, HeadLink, HeadState, LooseRefBudget, Mapping,
+    ObjectFormat, OsStr, OsString, RefStorage, RefUpdate, MAX_LOOSE_REF_DEPTH,
+    MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES,
+};
+#[cfg(unix)]
+use super::{
+    make_fifo, read_files_head_link, ref_exists, Git, HeadUpdate, RefError, SYMREF_TXN_VERSION,
+};
 
 #[test]
 fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() {
@@ -42,7 +55,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         None,
         None,
     )
@@ -87,7 +100,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         Some(&mapping),
         None,
     )
@@ -149,7 +162,8 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
         }
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "deeply nested loose tag dirs must fall back, got {res:?}"
@@ -172,7 +186,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             &scratch.git_dir(),
             &scratch.git_dir(),
             ObjectFormat::Sha1,
-            false,
+            case_folding(false),
             MAX_PACKED_REFS_BYTES,
             None,
             None,
@@ -196,7 +210,7 @@ fn oversized_loose_tag_fails_closed_without_spawning_git() {
     let tag_path = nested_dir.join("huge");
     fs::write(&tag_path, &oversized).unwrap();
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             fast,
@@ -235,7 +249,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 1. Symlinked nested loose tag file
     let sym_tag = nested_dir.join("sym-tag");
     symlink(&target, &sym_tag).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -248,7 +262,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 2. FIFO nested loose tag file
     let fifo_tag = nested_dir.join("fifo-tag");
     make_fifo(&fifo_tag);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -273,7 +287,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     let tags_dir = scratch.git_dir().join("refs/tags");
     fs::remove_dir_all(&tags_dir).unwrap();
     symlink(&target, &tags_dir).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -285,7 +299,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
 
     // 4. FIFO replacing .git/refs/tags itself
     make_fifo(&tags_dir);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -315,7 +329,7 @@ fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case
     // With `ignorecase = true`, loose `refs/heads/Main` replaces packed
     // `refs/heads/main` and `HEAD` resolves to `Attached(refs/heads/Main)`.
     let FastRead::State(state) =
-        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(true)).unwrap()
     else {
         panic!("expected FastRead::State");
     };
@@ -327,7 +341,7 @@ fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case
     // With `ignorecase = false`, exact-byte behavior keeps both entries and
     // treats `refs/heads/MAIN` as unborn.
     let FastRead::State(exact) =
-        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap()
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap()
     else {
         panic!("expected FastRead::State");
     };
@@ -457,18 +471,18 @@ fn files_ref_present_verifies_exact_component_spelling_when_ignorecase() {
     )
     .unwrap();
 
-    assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", true).unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", case_folding(true)).unwrap());
 }
 
 #[test]
 fn head_link_matches_mixed_case_only_when_ignorecase() {
     let link = HeadLink::Symbolic(b"refs/heads/Main".to_vec());
     let state = HeadState::Attached(b"refs/heads/main".to_vec());
-    assert!(head_link_matches(&link, &state, true));
-    assert!(!head_link_matches(&link, &state, false));
+    assert!(head_link_matches(&link, &state, case_folding(true)));
+    assert!(!head_link_matches(&link, &state, case_folding(false)));
 }
 
 #[test]
@@ -906,86 +920,4 @@ fn flush_barriers_falls_back_to_two_phase_parallel_workers_on_unsupported_syncfs
             assert!(flushed.contains(&dir), "missing dir flush {dir:?}");
         }
     }
-}
-
-#[cfg(all(debug_assertions, unix))]
-#[test]
-fn flush_barriers_propagates_phase1_error_with_path_and_skips_phase2() {
-    use pqvcs_cli_git::git::refs::barriers::{barrier_event_log, BarrierEvent};
-    use pqvcs_cli_git::git::refs::flush_barriers;
-    use std::os::unix::fs::PermissionsExt;
-
-    let scratch = init_scratch("flush-barriers-phase1-err");
-    let first = commit_file(&scratch, "x", "first");
-    let hex_id = hex::encode(first.bytes());
-    let ref_names: Vec<String> = (0..6usize)
-        .map(|i| {
-            let name = format!("refs/heads/err{i}");
-            git_ok(&scratch, &["update-ref", &name, &hex_id]);
-            name
-        })
-        .collect();
-    let Some(git) = find_git(&scratch) else {
-        return;
-    };
-    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-    let bad_path = scratch.git_dir().join("refs/heads/err3");
-    let orig_mode = fs::metadata(&bad_path).unwrap().permissions().mode();
-    fs::set_permissions(&bad_path, fs::Permissions::from_mode(0o444)).unwrap();
-
-    #[cfg(target_os = "linux")]
-    pqvcs_cli_git::git::refs::barriers::syncfs_hook::fail_with_errno(
-        rustix::io::Errno::NOSYS.raw_os_error(),
-    );
-    barrier_event_log::take();
-    pqvcs_cli_core::repo::dir_flush_log::take();
-
-    let result = flush_barriers(&cfg, &git, ref_names.iter().map(String::as_bytes), false);
-    fs::set_permissions(&bad_path, fs::Permissions::from_mode(orig_mode)).unwrap();
-    #[cfg(target_os = "linux")]
-    pqvcs_cli_git::git::refs::barriers::syncfs_hook::reset();
-
-    if let Err(err) = result {
-        assert!(matches!(&err, CliError::Io { path, .. } if path == &bad_path));
-        assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
-        assert!(!barrier_event_log::take()
-            .iter()
-            .any(|e| matches!(e, BarrierEvent::DirFlush(_))));
-    }
-}
-
-#[test]
-fn flush_barriers_multi_ref_batch_preserves_packed_refs_snapshot_skipping() {
-    let scratch = init_scratch("flush-packed-refs-multi-batch");
-    let first = commit_file(&scratch, "x", "first");
-    let second = commit_file(&scratch, "x", "second");
-    for i in 0..6usize {
-        git_ok(
-            &scratch,
-            &["branch", &format!("b{i}"), &hex::encode(second.bytes())],
-        );
-    }
-    git_ok(&scratch, &["pack-refs", "--all"]);
-    let packed_path = scratch.git_dir().join("packed-refs");
-    assert!(packed_path.is_file());
-
-    let Some(git) = find_git(&scratch) else {
-        return;
-    };
-    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-    let updates: Vec<RefUpdate> = (0..6usize)
-        .map(|i| RefUpdate {
-            name: format!("refs/heads/b{i}").into_bytes(),
-            new: Some(first.clone()),
-            old: Some(second.clone()),
-        })
-        .collect();
-
-    file_sync_log::take();
-    transaction(&cfg, &git, &updates, None, "multi-ref pure update").unwrap();
-    let synced = file_sync_log::take();
-    for i in 0..6usize {
-        assert!(synced.contains(&scratch.git_dir().join(format!("refs/heads/b{i}"))));
-    }
-    assert!(!synced.contains(&packed_path));
 }

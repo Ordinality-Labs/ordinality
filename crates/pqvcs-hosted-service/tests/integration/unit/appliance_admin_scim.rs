@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, generate_es256_signing_key, load_iam_state,
@@ -292,6 +292,7 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
             "aud": "ordinality-remote",
             "sub": "alice-sub-001",
             "email": "alice@example.com",
+            "email_verified": true,
             "groups": ["engineering"],
             "iat": now_secs,
             "exp": now_secs + 600,
@@ -334,14 +335,99 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
         remote_revoke_user(&token_client, "alice@example.com").expect("remote user-revoke");
     assert_eq!(revoke_res.revoked_leaf_digests_hex.len(), 1);
 
-    // 6. Remote `audit-export` writes chained JSONL to output file.
+    // 6. Remote `audit-export` writes chained JSONL to output file (requests `format=jsonl`).
     let exported_path = dir.join("remote-exported-audit.jsonl");
     let exported_inline =
         remote_export_audit(&mtls_client, Some(&exported_path)).expect("remote audit-export");
     assert!(!exported_inline.trim().is_empty());
+    assert!(
+        exported_inline.ends_with('\n'),
+        "non-empty exported jsonl must preserve trailing newline"
+    );
 
     let exported = fs::read_to_string(&exported_path).expect("read exported audit");
-    assert!(!exported.trim().is_empty());
+    assert_eq!(exported, exported_inline);
+
+    // 7. Verify `format=jsonl`, `format=events`, omitted `format`, `format=both`,
+    // invalid `format`, `since_revision`, and `limit` on `GET /v1/admin/audit`.
+    let query_audit = |qs: &str| -> (u16, Value) {
+        let req = format!(
+            "GET /v1/admin/audit{qs} HTTP/1.1\r\nHost: appliance.ordinality.local\r\nAuthorization: Bearer admin-bearer-secret-42\r\nConnection: close\r\n\r\n"
+        );
+        let (st, body) =
+            tls13_http_request(server.addr(), &ca_der, "appliance.ordinality.local", &req);
+        let val: Value = serde_json::from_str(&body).expect("audit response json");
+        (st, val)
+    };
+
+    let (st, jsonl_only) = query_audit("?format=jsonl");
+    assert_eq!(st, 200);
+    assert_eq!(
+        jsonl_only["schema"].as_str(),
+        Some("pqvcs/admin-audit-export/v1")
+    );
+    assert!(jsonl_only
+        .get("jsonl")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.ends_with('\n')));
+    assert!(
+        jsonl_only.get("events").is_none(),
+        "format=jsonl must omit `events`"
+    );
+    let jsonl_count = jsonl_only["count"].as_u64().expect("count") as usize;
+    assert!(jsonl_count >= 4);
+
+    let (st, events_only) = query_audit("?format=events");
+    assert_eq!(st, 200);
+    assert_eq!(
+        events_only["schema"].as_str(),
+        Some("pqvcs/admin-audit-export/v1")
+    );
+    assert!(
+        events_only.get("jsonl").is_none(),
+        "format=events must omit `jsonl`"
+    );
+    let events_arr = events_only["events"].as_array().expect("events array");
+    assert_eq!(
+        events_arr.len(),
+        events_only["count"].as_u64().expect("count") as usize
+    );
+    assert!(events_arr.len() > jsonl_count);
+
+    let (st, default_both) = query_audit("");
+    assert_eq!(st, 200);
+    assert!(default_both
+        .get("events")
+        .and_then(Value::as_array)
+        .is_some());
+    assert!(default_both.get("jsonl").and_then(Value::as_str).is_some());
+
+    let (st, explicit_both) = query_audit("?format=both");
+    assert_eq!(st, 200);
+    assert!(explicit_both
+        .get("events")
+        .and_then(Value::as_array)
+        .is_some());
+    assert!(explicit_both.get("jsonl").and_then(Value::as_str).is_some());
+
+    let (st, filtered) = query_audit("?format=jsonl&since_revision=2&limit=2");
+    assert_eq!(st, 200);
+    assert_eq!(filtered["count"].as_u64(), Some(2));
+    assert!(filtered.get("events").is_none());
+    let filtered_lines: Vec<Value> = filtered["jsonl"]
+        .as_str()
+        .expect("jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid jsonl line"))
+        .collect();
+    assert_eq!(filtered_lines.len(), 2);
+    assert_eq!(filtered_lines[0]["revision"].as_u64(), Some(3));
+    assert_eq!(filtered_lines[1]["revision"].as_u64(), Some(4));
+
+    let (st, bad_fmt) = query_audit("?format=xml");
+    assert_eq!(st, 400);
+    assert!(bad_fmt.get("error").and_then(Value::as_str).is_some());
+
     let records = read_and_verify_audit_chain(&out.audit_jsonl_path);
     assert!(records
         .iter()
@@ -393,6 +479,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
             "aud": "ordinality-scim",
             "sub": "user-bob",
             "email": "bob@example.com",
+            "email_verified": true,
             "groups": ["engineering"],
             "iat": now_secs,
             "exp": now_secs + 600,
@@ -437,6 +524,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
                 "aud": "ordinality-scim",
                 "sub": "alice",
                 "email": "alice@example.com",
+                "email_verified": true,
                 "groups": ["engineering"],
                 "iat": now_secs,
                 "exp": now_secs + 600,
@@ -561,6 +649,283 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
         })
         .collect();
     assert_eq!(scim_revokes.len(), 2);
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_query_handles_missing_file_and_skips_blank_or_malformed_lines() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-audit-edges-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("audit-edge", "audit-edge-secret")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca");
+
+    let query = |qs: &str| -> (u16, Value) {
+        let req = format!(
+            "GET /v1/admin/audit{qs} HTTP/1.1\r\nHost: appliance.ordinality.local\r\nAuthorization: Bearer audit-edge-secret\r\nConnection: close\r\n\r\n"
+        );
+        let (st, body) =
+            tls13_http_request(server.addr(), &ca_der, "appliance.ordinality.local", &req);
+        (st, serde_json::from_str(&body).expect("json"))
+    };
+
+    // 1. Missing audit file returns empty result with count=0.
+    let _ = fs::remove_file(&out.audit_jsonl_path);
+    let (st, empty_jsonl) = query("?format=jsonl");
+    assert_eq!(st, 200);
+    assert_eq!(empty_jsonl["count"].as_u64(), Some(0));
+    assert_eq!(empty_jsonl["jsonl"].as_str(), Some(""));
+    assert!(empty_jsonl.get("events").is_none());
+
+    // Remove the audit-export event just written so we test missing file for `format=events` too.
+    let _ = fs::remove_file(&out.audit_jsonl_path);
+    let (st, empty_events) = query("?format=events");
+    assert_eq!(st, 200);
+    assert_eq!(empty_events["count"].as_u64(), Some(0));
+    assert_eq!(empty_events["events"].as_array().map(Vec::len), Some(0));
+    assert!(empty_events.get("jsonl").is_none());
+
+    // 2. Blank and malformed lines are skipped consistently across formats.
+    let synthetic = concat!(
+        "\n",
+        "   \n",
+        "{not-valid-json\n",
+        "{\"revision\":1,\"action\":\"first\"}\n",
+        "truncated-line\n",
+        "{\"revision\":2,\"action\":\"second\"}\n",
+        "{\"revision\":3,\"action\":\"third\"}\n",
+    );
+    fs::write(&out.audit_jsonl_path, synthetic).expect("write synthetic audit log");
+
+    let (st, jsonl_res) = query("?format=jsonl&since_revision=1&limit=1");
+    assert_eq!(st, 200);
+    assert_eq!(jsonl_res["count"].as_u64(), Some(1));
+    assert_eq!(
+        jsonl_res["jsonl"].as_str(),
+        Some("{\"revision\":2,\"action\":\"second\"}\n")
+    );
+
+    // Overwrite back to synthetic (since the previous query appended an audit-export line).
+    fs::write(&out.audit_jsonl_path, synthetic).expect("rewrite synthetic audit log");
+    let (st, events_res) = query("?format=events&since_revision=1&limit=1");
+    assert_eq!(st, 200);
+    assert_eq!(events_res["count"].as_u64(), Some(1));
+    assert_eq!(events_res["events"][0]["revision"].as_u64(), Some(2));
+    assert_eq!(events_res["events"][0]["action"].as_str(), Some("second"));
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_query_format_jsonl_reduces_payload_and_limit_stops_early_on_large_log() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-audit-bench-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    // Generate a multi-megabyte (~2.6 MiB) synthetic JSONL audit log.
+    let total_records: u64 = 6_000;
+    let padding = "a".repeat(256);
+    let mut raw_log = String::with_capacity(3 * 1024 * 1024);
+    for rev in 1..=total_records {
+        raw_log.push_str(&format!(
+            "{{\"revision\":{rev},\"timestamp_ms\":1750000000000,\"principal_identity\":\"user-{rev}@example.com\",\"action\":\"oidc-login\",\"outcome\":\"host-accepted\",\"detail\":\"{padding}\"}}\n"
+        ));
+    }
+    assert!(
+        raw_log.len() > 2 * 1024 * 1024,
+        "synthetic log must be multi-megabyte (got {} bytes)",
+        raw_log.len()
+    );
+    fs::write(&out.audit_jsonl_path, &raw_log).expect("write multi-MiB audit log");
+
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("audit-bench", "audit-bench-secret")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca");
+
+    let fetch_raw = |qs: &str| -> (u16, String, std::time::Duration) {
+        let req = format!(
+            "GET /v1/admin/audit{qs} HTTP/1.1\r\nHost: appliance.ordinality.local\r\nAuthorization: Bearer audit-bench-secret\r\nConnection: close\r\n\r\n"
+        );
+        let t0 = Instant::now();
+        let (st, body) =
+            tls13_http_request(server.addr(), &ca_der, "appliance.ordinality.local", &req);
+        (st, body, t0.elapsed())
+    };
+
+    // Baseline: omitted format (`both`) embeds both `events` and `jsonl`.
+    let (st_both, body_both, dur_both) = fetch_raw("");
+    assert_eq!(st_both, 200);
+
+    // Reset log so record counts are identical across measurements.
+    fs::write(&out.audit_jsonl_path, &raw_log).expect("rewrite multi-MiB audit log");
+    let (st_jsonl, body_jsonl, dur_jsonl) = fetch_raw("?format=jsonl");
+    assert_eq!(st_jsonl, 200);
+
+    fs::write(&out.audit_jsonl_path, &raw_log).expect("rewrite multi-MiB audit log");
+    let (st_events, body_events, dur_events) = fetch_raw("?format=events");
+    assert_eq!(st_events, 200);
+
+    fs::write(&out.audit_jsonl_path, &raw_log).expect("rewrite multi-MiB audit log");
+    let (st_limit, body_limit, dur_limit) = fetch_raw("?format=jsonl&limit=5");
+    assert_eq!(st_limit, 200);
+
+    // Verify `format=jsonl` eliminates the duplicate `events` representation (~50% smaller).
+    assert!(
+        body_jsonl.len() < (body_both.len() * 55) / 100,
+        "expected format=jsonl ({} bytes) to be ~half of default both ({} bytes)",
+        body_jsonl.len(),
+        body_both.len()
+    );
+    assert!(
+        body_events.len() * 2 < body_both.len(),
+        "expected format=events ({} bytes) to be less than half of default both ({} bytes)",
+        body_events.len(),
+        body_both.len()
+    );
+
+    let limit_val: Value = serde_json::from_str(&body_limit).expect("limit json");
+    assert_eq!(limit_val["count"].as_u64(), Some(5));
+    assert!(limit_val.get("events").is_none());
+    let limit_lines: Vec<&str> = limit_val["jsonl"]
+        .as_str()
+        .expect("jsonl")
+        .lines()
+        .collect();
+    assert_eq!(limit_lines.len(), 5);
+    assert!(
+        dur_limit < dur_both,
+        "expected limit=5 ({dur_limit:?}) to be faster than full default scan ({dur_both:?})"
+    );
+
+    // Verify `remote_export_audit` (which requests `format=jsonl`) succeeds on the multi-MiB log.
+    fs::write(&out.audit_jsonl_path, &raw_log).expect("rewrite multi-MiB audit log");
+    let token_client = RemoteAdminClientConfig {
+        admin_endpoint: format!("https://{}", server.addr()),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("audit-bench-secret".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let exported = remote_export_audit(&token_client, None).expect("remote export large log");
+    assert_eq!(exported.lines().count(), total_records as usize);
+
+    eprintln!(
+        "audit benchmark (raw={} B): both={} B ({dur_both:?}), jsonl={} B ({dur_jsonl:?}), events={} B ({dur_events:?}), jsonl&limit=5={} B ({dur_limit:?})",
+        raw_log.len(),
+        body_both.len(),
+        body_jsonl.len(),
+        body_events.len(),
+        body_limit.len(),
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_admin_client_rejects_crlf_and_control_chars_before_connecting() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-admin-crlf-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap");
+
+    let auth = AdminAuthConfig::default()
+        .with_admin_token("ops-cli", "admin-bearer-secret-42")
+        .expect("admin token");
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind")
+        .with_admin_auth(auth)
+        .spawn()
+        .expect("spawn");
+    let endpoint = format!("https://{}", server.addr());
+
+    // 1. Embedded CRLF in admin_token is rejected without echoing the secret.
+    let bad_token_client = RemoteAdminClientConfig {
+        admin_endpoint: endpoint.clone(),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("admin-bearer-secret-42\r\nX-Injected-Token: marker-1".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let err = remote_export_audit(&bad_token_client, None)
+        .expect_err("expected CRLF admin_token to be rejected");
+    assert!(!err.contains("admin-bearer-secret-42"));
+    assert!(!err.contains("marker-1"));
+
+    // 2. Embedded CRLF, NUL, or whitespace in admin_endpoint is rejected.
+    for bad_endpoint in [
+        format!("{endpoint}/base\r\nX-Injected-Path: marker-2"),
+        format!("{endpoint}/base\0nul"),
+        format!("{endpoint}/base path"),
+    ] {
+        let bad_endpoint_client = RemoteAdminClientConfig {
+            admin_endpoint: bad_endpoint,
+            ca_cert_file: Some(out.ca_cert_der.clone()),
+            operator_credentials_file: None,
+            admin_token: Some("admin-bearer-secret-42".to_owned()),
+            server_name: Some("appliance.ordinality.local".to_owned()),
+        };
+        assert!(remote_export_audit(&bad_endpoint_client, None).is_err());
+    }
+
+    // 3. Clean endpoint and token with trailing env-file newline still succeed.
+    let clean_client = RemoteAdminClientConfig {
+        admin_endpoint: format!("  {endpoint}/ \n"),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("admin-bearer-secret-42\n".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let _exported = remote_export_audit(&clean_client, None).expect("clean request should succeed");
+    let records = read_and_verify_audit_chain(&out.audit_jsonl_path);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r["action"].as_str() == Some("audit-export"))
+            .count(),
+        1,
+        "only the clean request should have reached the server"
+    );
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
