@@ -15,7 +15,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
-use super::config::{self, GitConfig, RefStorage};
+use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterState};
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
@@ -30,7 +30,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::conflict;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
@@ -1114,9 +1114,9 @@ pub fn plan_refs(
         .cloned()
         .collect();
     let deletions = repository_deletion_intent(repo, idx, mapping, &candidates)?;
-    let ignorecase = matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase;
-    if ignorecase {
-        filter_case_colliding_refs(&mut desired_refs, &deletions, report);
+    let folding = super::refs::files_name_folding(cfg);
+    if folding.any() {
+        filter_case_colliding_refs(&mut desired_refs, &deletions, report, folding);
         for (name, target) in &mut branches {
             if desired_refs.get(name).is_none_or(Option::is_none) {
                 *target = None;
@@ -1161,7 +1161,7 @@ pub fn plan_refs(
                     git,
                     desired_head,
                     local_head.as_ref(),
-                    ignorecase,
+                    folding,
                 )),
                 Some(git.clone()),
             ),

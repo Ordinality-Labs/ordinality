@@ -456,6 +456,7 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
@@ -642,6 +643,9 @@ fn compute_rebase(
 
     auto_resolved_paths.sort();
     auto_resolved_paths.dedup();
+    if !args.dry_run {
+        cache.persist_local_stats(repo);
+    }
     build_rebase_plan(
         repo,
         store,
