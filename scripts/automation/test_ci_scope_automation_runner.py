@@ -557,6 +557,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/bencher.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_bencher_paths",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_required_checks",
@@ -740,6 +741,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_bencher_paths",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
