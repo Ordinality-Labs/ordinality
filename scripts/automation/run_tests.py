@@ -37,6 +37,14 @@ from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
+PARALLEL_RUNNER_ENV_VAR = "ORD_AUTOMATION_PARALLEL_RUNNER"
+CARGO_METADATA_MODULES: frozenset[str] = frozenset(
+    {
+        "test_check_ps1",
+        "test_enterprise_license_manifests",
+        "test_githooks_worker",
+    }
+)
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
 try:
@@ -300,6 +308,15 @@ def _module_name(test_id: str) -> str:
     if len(parts) >= 3:
         return parts[-3]
     return parts[0]
+
+
+def _needs_cargo_metadata(batches: Sequence[Sequence[str]]) -> bool:
+    """Return True if any scheduled test ID belongs to a registered cargo metadata consumer."""
+    return any(
+        _module_name(test_id) in CARGO_METADATA_MODULES
+        for batch in batches
+        for test_id in batch
+    )
 
 
 def _test_weight(test_id: str) -> float:
@@ -612,10 +629,15 @@ def main(argv: list[str] | None = None) -> int:
     has_existing_metadata = bool(
         previous_metadata_env and _is_readable_nonempty_file(Path(previous_metadata_env))
     )
-    if batches and not has_existing_metadata:
+    if batches and not has_existing_metadata and _needs_cargo_metadata(batches):
         shared_metadata_path = _precompute_cargo_metadata(repo_root)
         if shared_metadata_path is not None:
             os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
+
+    previous_parallel_runner_env = os.environ.get(PARALLEL_RUNNER_ENV_VAR)
+    set_parallel_runner_env = effective_workers > 1
+    if set_parallel_runner_env:
+        os.environ[PARALLEL_RUNNER_ENV_VAR] = "1"
 
     try:
         if effective_workers <= 1:
@@ -651,6 +673,11 @@ def main(argv: list[str] | None = None) -> int:
                     expected_failures.extend(payload["expected_failures"])
                     unexpected_successes.extend(payload["unexpected_successes"])
     finally:
+        if set_parallel_runner_env:
+            if previous_parallel_runner_env is None:
+                os.environ.pop(PARALLEL_RUNNER_ENV_VAR, None)
+            else:
+                os.environ[PARALLEL_RUNNER_ENV_VAR] = previous_parallel_runner_env
         if shared_metadata_path is not None:
             if previous_metadata_env is None:
                 os.environ.pop(CARGO_METADATA_ENV_VAR, None)

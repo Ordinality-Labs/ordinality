@@ -41,9 +41,12 @@ jobs:
         if: github.repository == 'Ordinality-Labs/ordinality'
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
           HAS_WIF_SA: ${{ vars.GCP_WIF_SERVICE_ACCOUNT != '' }}
           HAS_SPANNERCG_URL: ${{ secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != '' }}
+          HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}
           HAS_STITCH_KEY: ${{ secrets.STITCH_API_KEY != '' }}
         run: |
           set -euo pipefail
@@ -64,6 +67,9 @@ jobs:
             if [[ "$HAS_SPANNERCG_URL" != "true" ]]; then
               missing+=("SPANNERCG_API_URL")
             fi
+            if [[ "$HAS_SPANNERCG_TOKEN" != "true" ]]; then
+              missing+=("SPANNERCG_ACCESS_TOKEN")
+            fi
           fi
           if [[ "$HAS_STITCH_KEY" != "true" ]]; then
             missing+=("STITCH_API_KEY")
@@ -76,15 +82,37 @@ jobs:
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             missing_csv=$(IFS=', '; echo "${missing[*]}")
+            fail_closed="false"
+            if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+              fail_closed="true"
+            elif [[ "$EVENT_NAME" == "push" && "$ENFORCE_PUSH" == "true" ]]; then
+              fail_closed="true"
+            fi
+            if [[ "$fail_closed" == "true" ]]; then
+              echo "::error::Live SpannerCG / Stitch sync failed closed (event: ${EVENT_NAME}, auth mode: ${auth_mode}); missing required configuration: ${missing_csv}."
+              {
+                echo "## Stitch Loop Sync (FAILED — Missing Credentials)"
+                echo ""
+                echo "- **Event:** \`${EVENT_NAME}\`"
+                echo "- **Auth mode:** \`${auth_mode}\`"
+                echo "- **Offline preflight:** \`scripts/automation/stitch_snapshot.py check\` passed"
+                echo "- **Missing configuration:**"
+                for var_name in "${missing[@]}"; do
+                  echo "  - \`${var_name}\`"
+                done
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
             echo "::warning::Live SpannerCG / Stitch sync skipped (auth mode: ${auth_mode}); missing required configuration: ${missing_csv}."
             {
               echo "## Stitch Loop Sync (SKIPPED)"
               echo ""
-              echo "- **Auth mode:** `${auth_mode}`"
-              echo "- **Offline preflight:** `scripts/automation/stitch_snapshot.py check` passed"
+              echo "- **Event:** \`${EVENT_NAME}\`"
+              echo "- **Auth mode:** \`${auth_mode}\`"
+              echo "- **Offline preflight:** \`scripts/automation/stitch_snapshot.py check\` passed"
               echo "- **Missing configuration:**"
               for var_name in "${missing[@]}"; do
-                echo "  - `${var_name}`"
+                echo "  - \`${var_name}\`"
               done
             } >> "$GITHUB_STEP_SUMMARY"
           fi
