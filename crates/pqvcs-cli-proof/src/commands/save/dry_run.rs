@@ -131,6 +131,8 @@ pub(super) fn save_dry_run(
             &empty_tree,
         )?;
         let target_branch = branch_to_move(&view, Some(&prev_rev), &attached);
+        let res_cache =
+            pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = stage_amend_with_replay(
             &overlay,
             repo.config().hash,
@@ -145,6 +147,7 @@ pub(super) fn save_dry_run(
             &attached,
             args.no_rebase,
             SystemClock.now(),
+            res_cache.as_ref(),
         )?;
         (
             "amend",

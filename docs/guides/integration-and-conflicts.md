@@ -181,7 +181,7 @@ If any inverse merge produces a conflict, `ord revert` records the conflicted tr
 
 Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`, and manages the local conflict resolution cache under `.ord/resolution-cache/`.
 
-Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorded best-effort in `.ord/resolution-cache/` so `ord rebase` can replay identical conflicts automatically unless disabled by `--no-reuse-resolutions` or `merge.reuse_resolutions = false`.
+Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorded best-effort in `.ord/resolution-cache/` so mutating commands (`ord rebase`, `ord rebase -i`, `ord merge`, `ord cherry-pick`, `ord revert`, `ord pull`, `ord resolve`, `ord squash`, `ord absorb`, `ord fix`, `ord abandon`, `ord split`, `ord describe`, `ord duplicate`, `ord switch --carry`, `ord stash apply`/`pop`, `ord apply --3way`, `ord save --amend`, and `ord pr sync`) can replay identical conflicts automatically unless disabled by `--no-reuse-resolutions` (where supported) or `merge.reuse_resolutions = false`. Read-only rehearsal (`ord rehearse`) and rehearsal-wave merges (`ord merge --from-rehearsal`) never consult `.ord/resolution-cache/` so rehearsal verdicts stay deterministic.
 
 Mode flags are optional (at most one mode flag may be passed):
 
