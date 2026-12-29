@@ -498,6 +498,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- df02_storage_performance",
+        "cargo build --locked -p pqvcs-cli --bin ord",
+        "--exec-ord-bin target/debug/ord",
     ):
         test_case.assertIn(token, tier4_body)
     for forbidden in (
@@ -506,6 +508,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
         "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
         "cargo test --workspace",
+        "--release",
+        "target/release/ord",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
 
