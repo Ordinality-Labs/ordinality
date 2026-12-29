@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 from collections.abc import Sequence
@@ -257,6 +258,27 @@ def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
         if _match_single_pattern(rel_path, pattern):
             ignored = not negated
     return ignored
+
+
+def parse_spannercg_json_excludes(text: str) -> list[str]:
+    """Parse and validate ordered exclusion patterns from root spannercg.json."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise ValueError("spannercg.json must contain a top-level JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise ValueError("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return patterns
 
 
 def find_missing_spannercg_patterns(
