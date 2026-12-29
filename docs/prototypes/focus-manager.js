@@ -28,6 +28,11 @@
     'data-toggle-key-trust',
     'data-cli-entry-id',
     'data-cli-action',
+    'data-pr-number',
+    'data-shelf-id',
+    'data-shelf-control',
+    'data-workspace-name',
+    'data-workspace-action',
   ];
 
   var SINGLE_ATTR_PRIORITY = [
@@ -48,6 +53,9 @@
     'data-oplog-id',
     'data-toggle-key-trust',
     'data-cli-entry-id',
+    'data-pr-number',
+    'data-shelf-id',
+    'data-workspace-name',
   ];
 
   function escapeAttrValue(value) {
@@ -388,6 +396,32 @@
       var cliActionMatch = findBestMatch(container, selector, snapshot);
       if (cliActionMatch) {
         return cliActionMatch;
+      }
+    }
+
+    if (attrs['data-shelf-id'] !== undefined && attrs['data-shelf-control'] !== undefined) {
+      selector =
+        '[data-shelf-id="' +
+        escapeAttrValue(attrs['data-shelf-id']) +
+        '"][data-shelf-control="' +
+        escapeAttrValue(attrs['data-shelf-control']) +
+        '"]';
+      var shelfControlMatch = findBestMatch(container, selector, snapshot);
+      if (shelfControlMatch) {
+        return shelfControlMatch;
+      }
+    }
+
+    if (attrs['data-workspace-name'] !== undefined && attrs['data-workspace-action'] !== undefined) {
+      selector =
+        '[data-workspace-name="' +
+        escapeAttrValue(attrs['data-workspace-name']) +
+        '"][data-workspace-action="' +
+        escapeAttrValue(attrs['data-workspace-action']) +
+        '"]';
+      var workspaceActionMatch = findBestMatch(container, selector, snapshot);
+      if (workspaceActionMatch) {
+        return workspaceActionMatch;
       }
     }
 

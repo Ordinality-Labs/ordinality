@@ -82,7 +82,7 @@ In Ordinality, every state change is recorded as a signed operation in
 | `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, and `--dry-run`. |
 | `git push` | `ord git push` | Exports local `ord` revisions to `.git` and pushes (supports `--stack`). |
 | `git worktree add <dir>` | `ord workspace add <dir>` | Creates a linked working copy sharing one `.ord` object store and oplog. |
-| `git sparse-checkout ...` | `ord sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
+| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
 
 ### Everyday editing and inspection
 

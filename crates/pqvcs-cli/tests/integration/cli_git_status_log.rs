@@ -1,12 +1,17 @@
 //! CLI examples for Git-aware status, log and who output.
 
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::process::Command;
 
-    use crate::cli_git_colocate::{git_ok, ok, ord_command};
-    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
-    use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+    use crate::cli_git_colocate::git_ok;
+    use pqvcs_cli_test_support::git::{
+        colocated_repo, colocated_with_save_repo, git, init_git, isolate_git, ok_ord_in_process,
+        run_ord_in_process_with_env,
+    };
+    #[cfg(not(windows))]
+    use pqvcs_cli_test_support::git::{colocated_with_bare_remote, disable_git_maintenance_at};
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
@@ -60,9 +65,14 @@ mod tests {
             "{text}"
         );
 
-        let mut missing = ord_command(&ord, &["status"]);
-        missing.env("ORD_GIT", ord.dir().join("missing-git"));
-        let missing = ok(missing);
+        let missing_git = ord.dir().join("missing-git");
+        let missing = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["status"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
+        assert!(missing.status.success(), "{missing:?}");
         let text = stdout(&missing);
         assert!(
             text.contains(
@@ -100,17 +110,20 @@ mod tests {
         let lock = ord.work().join(".git/index.lock");
         fs::write(&lock, b"held by another Git process\n").unwrap();
         fs::write(ord.work().join("note.txt"), b"second\n").unwrap();
-        let mut save_cmd = ord_command(&ord, &["save", "-m", "second"]);
-        save_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
-        let saved = ok(save_cmd);
+        let retry_env = [(
+            pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV,
+            Some(OsStr::new("0")),
+        )];
+        let saved =
+            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "second"], &retry_env);
+        assert!(saved.status.success(), "{saved:?}");
         assert!(
             stderr(&saved).contains("Git index update is pending"),
             "{saved:?}"
         );
 
-        let mut status_cmd = ord_command(&ord, &["status"]);
-        status_cmd.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
-        let status = ok(status_cmd);
+        let status = run_ord_in_process_with_env(&ord, &ord.work(), ["status"], &retry_env);
+        assert!(status.status.success(), "{status:?}");
         let text = stdout(&status);
         assert!(
             text.contains(
@@ -202,15 +215,20 @@ mod tests {
 
     fn make_drift(ord: &OrdHarness) {
         fs::write(ord.work().join("ord-side.txt"), b"ord side\n").unwrap();
-        let mut save = ord_command(ord, &["save", "-m", "ord side"]);
-        save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(save);
+        let missing_git = ord.dir().join("missing-git");
+        let save = run_ord_in_process_with_env(
+            ord,
+            &ord.work(),
+            ["save", "-m", "ord side"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
+        assert!(save.status.success(), "{save:?}");
         fs::write(ord.work().join("git-side.txt"), b"git side\n").unwrap();
         let add = git(ord, ["add", "git-side.txt"]);
         assert!(add.status.success(), "{add:?}");
         let commit = git(ord, ["commit", "-q", "-m", "losing git commit"]);
         assert!(commit.status.success(), "{commit:?}");
-        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+        ok_ord_in_process(ord, &["git", "sync"]);
     }
 
     #[test]
@@ -241,9 +259,15 @@ mod tests {
         let ord_file = format!("ord-side-{tag}.txt");
         let git_file = format!("git-side-{tag}.txt");
         fs::write(ord.work().join(&ord_file), format!("ord side {tag}\n")).unwrap();
-        let mut save = ord_command(ord, &["save", "-m", &format!("ord side {tag}")]);
-        save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(save);
+        let missing_git = ord.dir().join("missing-git");
+        let msg = format!("ord side {tag}");
+        let save = run_ord_in_process_with_env(
+            ord,
+            &ord.work(),
+            ["save", "-m", &msg],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
+        assert!(save.status.success(), "{save:?}");
         fs::write(ord.work().join(&git_file), format!("git side {tag}\n")).unwrap();
         let add = git(ord, ["add", &git_file]);
         assert!(add.status.success(), "{add:?}");
@@ -252,7 +276,7 @@ mod tests {
             ["commit", "-q", "-m", &format!("losing git commit {tag}")],
         );
         assert!(commit.status.success(), "{commit:?}");
-        ok(ord_command(ord, &["git", "sync"]));
+        ok_ord_in_process(ord, &["git", "sync"]);
     }
 
     #[test]
@@ -282,15 +306,15 @@ mod tests {
         for (tag, branch, _, _) in cases {
             let checkout = git(&ord, ["checkout", "-q", "-b", branch]);
             assert!(checkout.status.success(), "{checkout:?}");
-            ok(ord_command(&ord, &["git", "sync"]));
+            ok_ord_in_process(&ord, &["git", "sync"]);
             make_drift_named(&ord, tag);
         }
 
-        let text_out = ok(ord_command(&ord, &["status"]));
+        let text_out = ok_ord_in_process(&ord, &["status"]);
         let text = stdout(&text_out);
         assert!(!text.contains("(no Git ref yet)"), "{text}");
 
-        let json_out = ok(ord_command(&ord, &["status", "--json"]));
+        let json_out = ok_ord_in_process(&ord, &["status", "--json"]);
         let json = stdout(&json_out);
 
         for (_, _, parked_branch, expected_ref) in cases {
@@ -436,9 +460,13 @@ mod tests {
 
         let log_path = ord.dir().join("init-git-spawns.log");
         let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
-        let mut cmd = ord_command(&ord, &["init", "--git"]);
-        cmd.env("ORD_GIT", &wrapper);
-        ok(cmd);
+        let init_out = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["init", "--git"],
+            &[("ORD_GIT", Some(wrapper.as_os_str()))],
+        );
+        assert!(init_out.status.success(), "{init_out:?}");
 
         let lines: Vec<String> = fs::read_to_string(&log_path)
             .unwrap()
@@ -477,11 +505,12 @@ mod tests {
     #[test]
     fn clean_reftable_status_spawns_at_most_two_git_processes() {
         let ord = OrdHarness::shared("git-reftable-status-spawn-budget");
-        let init_reftable = git(&ord, ["init", "-q", "--ref-format=reftable"]);
+        let init_reftable = git(&ord, ["init", "-q", "--template=", "--ref-format=reftable"]);
         if !init_reftable.status.success() {
             // Git older than 2.45 does not support reftable; skip cleanly.
             return;
         }
+        disable_git_maintenance_at(&ord.work());
         assert!(git(&ord, ["config", "user.name", "Test"]).status.success());
         assert!(git(&ord, ["config", "user.email", "test@ord.invalid"])
             .status
@@ -492,21 +521,20 @@ mod tests {
             .status
             .success());
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--git"]);
+        ok_ord_in_process(&ord, &["init", "--git"]);
 
         let log_path = ord.dir().join("status-reftable-spawns.log");
         let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
+        let wrapper_env = [("ORD_GIT", Some(wrapper.as_os_str()))];
 
         // Warm config-cache with wrapper path once.
-        let mut warm = ord_command(&ord, &["status"]);
-        warm.env("ORD_GIT", &wrapper);
-        ok(warm);
+        let warm = run_ord_in_process_with_env(&ord, &ord.work(), ["status"], &wrapper_env);
+        assert!(warm.status.success(), "{warm:?}");
         fs::write(&log_path, b"").unwrap();
 
         // Clean warm status on Reftable must spawn at most 2 Git processes.
-        let mut status = ord_command(&ord, &["status"]);
-        status.env("ORD_GIT", &wrapper);
-        ok(status);
+        let status = run_ord_in_process_with_env(&ord, &ord.work(), ["status"], &wrapper_env);
+        assert!(status.status.success(), "{status:?}");
 
         let lines: Vec<String> = fs::read_to_string(&log_path)
             .unwrap()
@@ -524,68 +552,16 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_cloned_repo_status_spawns_zero_git_processes() {
-        let ord = OrdHarness::shared("git-cloned-status-zero-spawns");
-        let origin_dir = ord.dir().join("origin.git");
-        fs::create_dir_all(&origin_dir).unwrap();
-        let init_bare = Command::new("git")
-            .args(["init", "-q", "--bare", "--initial-branch=main"])
-            .current_dir(&origin_dir)
-            .output()
-            .expect("git init --bare");
-        assert!(init_bare.status.success());
-
-        // Seed origin with one commit via a temporary working repo.
-        let seed_dir = ord.dir().join("seed");
-        fs::create_dir_all(&seed_dir).unwrap();
-        for args in [
-            &["init", "-q", "--initial-branch=main"][..],
-            &["config", "user.name", "Test"][..],
-            &["config", "user.email", "test@ord.invalid"][..],
-        ] {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(&seed_dir)
-                .output()
-                .expect("git seed");
-            assert!(out.status.success());
-        }
-        fs::write(seed_dir.join("a.txt"), b"hello\n").unwrap();
-        for args in [
-            &["add", "a.txt"][..],
-            &["commit", "-q", "-m", "initial"][..],
-            &["remote", "add", "origin", origin_dir.to_str().unwrap()][..],
-            &["push", "-q", "-u", "origin", "main"][..],
-        ] {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(&seed_dir)
-                .output()
-                .expect("git seed push");
-            assert!(out.status.success());
-        }
-
-        // Clone origin into ord.work() so .git/config has [branch "main"] + merge + remote.origin.fetch.
-        let _ = fs::remove_dir_all(ord.work());
-        let clone = Command::new("git")
-            .args([
-                "clone",
-                "-q",
-                origin_dir.to_str().unwrap(),
-                ord.work().to_str().unwrap(),
-            ])
-            .output()
-            .expect("git clone");
-        assert!(clone.status.success());
-
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--git"]);
+        let (ord, _bare, _peer) = colocated_with_bare_remote("git-cloned-status-zero-spawns");
 
         let log_path = ord.dir().join("status-cloned-spawns.log");
         let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);
+        let wrapper_env = [("ORD_GIT", Some(wrapper.as_os_str()))];
 
         // Warm config-cache with wrapper path once.
-        let mut warm = ord_command(&ord, &["status"]);
-        warm.env("ORD_GIT", &wrapper);
-        let warm_out = String::from_utf8_lossy(&ok(warm).stdout).into_owned();
+        let warm = run_ord_in_process_with_env(&ord, &ord.work(), ["status"], &wrapper_env);
+        assert!(warm.status.success(), "{warm:?}");
+        let warm_out = String::from_utf8_lossy(&warm.stdout).into_owned();
         assert!(
             warm_out.contains("tracking origin/main, up to date"),
             "expected upstream status in warm output:\n{warm_out}"
@@ -593,9 +569,9 @@ mod tests {
         fs::write(&log_path, b"").unwrap();
 
         // Steady-state warm status on cloned repo must spawn 0 Git processes.
-        let mut status = ord_command(&ord, &["status"]);
-        status.env("ORD_GIT", &wrapper);
-        let status_out = String::from_utf8_lossy(&ok(status).stdout).into_owned();
+        let status = run_ord_in_process_with_env(&ord, &ord.work(), ["status"], &wrapper_env);
+        assert!(status.status.success(), "{status:?}");
+        let status_out = String::from_utf8_lossy(&status.stdout).into_owned();
         assert!(
             status_out.contains("tracking origin/main, up to date"),
             "expected upstream status in steady-state output:\n{status_out}"

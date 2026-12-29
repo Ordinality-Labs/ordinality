@@ -1283,7 +1283,7 @@ fn process_proof(
     fs::write(&git_evidence, &facts.receipt).unwrap();
     let src_dir = ord.work().join(".ord/objects/sha384");
     let dst_dir = artifact.join("source-objects");
-    let src_objs = pqvcs_kernel::store::materialize_decoded_sha384_dir(&src_dir, &dst_dir).unwrap();
+    let src_objs = pqvcs_kernel_store::materialize_decoded_sha384_dir(&src_dir, &dst_dir).unwrap();
     run_evidence_helper(
         root,
         &proof_path,
