@@ -25,11 +25,11 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
-use pqvcs_cli_git::git::mapping::{self, Mapping};
+use pqvcs_cli_git::git::mapping::{Mapping, MappingCacheReader};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, ObjectFormat, Origin};
+use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
@@ -59,6 +59,7 @@ use crate::wc::tree::TreeCache;
 
 mod follow;
 mod format;
+mod git_lookup;
 mod stream;
 mod template;
 
@@ -74,9 +75,8 @@ pub(super) use format::{
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
 use format::{
-    collect_html_export_files, ensure_git_sync_record, normalize_op_type, render_local_operation,
-    resolve_git_operation_info, revision_patch_lines, CachedReadStore, ChangeStatus,
-    ObservedIdentity,
+    collect_html_export_files, normalize_op_type, render_local_operation, revision_patch_lines,
+    ChangeStatus, ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -238,9 +238,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let warn = |r: &Repo| warn_unreadable_key(r, ctx);
     let mut listing = Listing::open_with_presentation(&repo, &idx, warn, ctx.presentation())?;
-    super::warn_if_git_stale_for_log(ctx, &repo, &idx, args.ops, |format| {
-        listing.ensure_git_mapping_with_format(Some(format))
-    })?;
+    super::warn_if_git_stale_for_log(ctx, &repo, &idx, args.ops);
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -430,6 +428,12 @@ struct OperationDetails {
     outputs: Vec<ObjectId>,
 }
 
+enum MappingReaderState {
+    Unprobed,
+    Open(Box<MappingCacheReader>),
+    Unavailable,
+}
+
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
@@ -445,18 +449,22 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
     /// for one.
     workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
-    /// Lazily loaded Git correspondence (reusing `.ord/git/mapping-cache`).
+    /// Lazily opened random-access reader for `.ord/git/mapping-cache` (v3).
+    git_mapping_reader: MappingReaderState,
+    /// Lazily loaded full Git correspondence fallback when v3 cache is absent/stale.
     git_mapping: Option<Mapping>,
     /// Decoded `GitSyncRecord` objects cached by `sync_id` for lazy identity lookups.
     git_sync_records: HashMap<ObjectId, GitSyncRecord>,
+    /// Lazily built `revision_id -> commit_record_id` maps per `GitSyncRecord`
+    /// for O(1) fallback identity lookup when v3 cache is absent or stale.
+    git_sync_revision_maps: HashMap<ObjectId, HashMap<ObjectId, ObjectId>>,
     /// Lazily resolved Git author and committer claims per revision.
     observed_identities: HashMap<ObjectId, Option<ObservedIdentity>>,
     /// Lazily collected Operation positions for `GIT_IMPORT` / `GIT_EXPORT`.
     git_sync_positions: Option<Vec<usize>>,
     /// Per-position Git import/export summaries computed on demand.
     git_operations: HashMap<usize, GitOperationInfo>,
-    /// Read-through cache of Git objects read by this listing so cold-cache
-    /// fallbacks and lazy lookups never read the same object twice.
+    /// Read-through cache of Git objects populated only during cold-cache replay.
     git_object_cache: HashMap<ObjectId, Vec<u8>>,
     /// Terminal presentation settings (color, pager, timestamp format).
     presentation: Presentation,
@@ -516,8 +524,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             trust,
             details: HashMap::new(),
             workloads: HashMap::new(),
+            git_mapping_reader: MappingReaderState::Unprobed,
             git_mapping: None,
             git_sync_records: HashMap::new(),
+            git_sync_revision_maps: HashMap::new(),
             observed_identities: HashMap::new(),
             git_sync_positions: None,
             git_operations: HashMap::new(),
@@ -562,141 +572,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Reference timestamp in milliseconds since Unix epoch for relative times.
     pub(crate) fn now_ms(&self) -> u64 {
         self.now_ms
-    }
-
-    fn get_git_object(&mut self, id: &ObjectId) -> Result<Vec<u8>, CliError> {
-        if let Some(bytes) = self.git_object_cache.get(id) {
-            return Ok(bytes.clone());
-        }
-        let bytes = self.store.get(id)?;
-        self.git_object_cache.insert(id.clone(), bytes.clone());
-        Ok(bytes)
-    }
-
-    /// Loads the Git revision-to-commit mapping read-only, reusing
-    /// `.ord/git/mapping-cache` in O(1) when current.
-    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
-        self.ensure_git_mapping_inner(None)
-    }
-
-    /// Like [`Self::ensure_git_mapping`], reusing a pre-read `.ord/git/config`
-    /// [`ObjectFormat`] so `.ord/git/config` is not read again.
-    fn ensure_git_mapping_with_format(
-        &mut self,
-        config_format: Option<ObjectFormat>,
-    ) -> Result<&Mapping, CliError> {
-        self.ensure_git_mapping_inner(Some(config_format))
-    }
-
-    fn ensure_git_mapping_inner(
-        &mut self,
-        config_format: Option<Option<ObjectFormat>>,
-    ) -> Result<&Mapping, CliError> {
-        if self.git_mapping.is_none() {
-            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-            let loaded = match config_format {
-                Some(fmt) => mapping::load_read_only_with_store_and_format(
-                    self.repo,
-                    &cached_store,
-                    self.idx,
-                    fmt,
-                )?,
-                None => mapping::load_read_only_with_store(self.repo, &cached_store, self.idx)?,
-            };
-            self.git_mapping = Some(loaded);
-        }
-        self.git_mapping
-            .as_ref()
-            .ok_or(CliError::GitData("git mapping not loaded"))
-    }
-
-    /// Resolves unverified Git author and committer claims lazily for `id`
-    /// using its creating `GIT_IMPORT` operation and positional `GitCommitRecord`.
-    fn observed_identity(&mut self, id: &ObjectId) -> Result<Option<&ObservedIdentity>, CliError> {
-        if self.observed_identities.contains_key(id) {
-            return Ok(self.observed_identities.get(id).and_then(Option::as_ref));
-        }
-        let Some(op) = self.idx.creator(id) else {
-            self.observed_identities.insert(id.clone(), None);
-            return Ok(None);
-        };
-        if op.op_type != op_type::GIT_IMPORT {
-            self.observed_identities.insert(id.clone(), None);
-            return Ok(None);
-        }
-        let sync_id = self
-            .operation_details(op.position)?
-            .outputs
-            .get(1)
-            .cloned()
-            .ok_or(CliError::GitData(
-                "git sync operation has no Git_Sync_Record output",
-            ))?;
-        self.ensure_git_sync_record(&sync_id)?;
-        let (sync_format, commit_id) = {
-            let sync = self
-                .git_sync_records
-                .get(&sync_id)
-                .ok_or(CliError::GitData("git sync record not loaded"))?;
-            if sync.revisions.len() != sync.commits.len() {
-                return Err(CliError::GitData(
-                    "git import sync record revisions do not match its commits in order",
-                ));
-            }
-            let Some(pos) = sync.revisions.iter().position(|rev| rev == id) else {
-                self.observed_identities.insert(id.clone(), None);
-                return Ok(None);
-            };
-            let commit_id = sync.commits.get(pos).cloned().ok_or(CliError::GitData(
-                "git import sync record revisions do not match its commits in order",
-            ))?;
-            (sync.format, commit_id)
-        };
-        let commit_bytes = self.get_git_object(&commit_id)?;
-        let commit = GitCommitRecord::decode(&commit_bytes).map_err(KernelError::from)?;
-        if &commit.revision != id {
-            return Err(CliError::GitData(
-                "git import sync record revisions do not match its commits in order",
-            ));
-        }
-        let identity = if commit.origin == Origin::Observed {
-            let parsed = parse_commit_body(sync_format, &commit.body).map_err(KernelError::from)?;
-            Some(ObservedIdentity {
-                author: parsed.author.to_vec(),
-                committer: parsed.committer.to_vec(),
-            })
-        } else {
-            None
-        };
-        self.observed_identities.insert(id.clone(), identity);
-        Ok(self.observed_identities.get(id).and_then(Option::as_ref))
-    }
-
-    fn ensure_git_sync_record(&mut self, sync_id: &ObjectId) -> Result<(), CliError> {
-        let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-        ensure_git_sync_record(&cached_store, sync_id, &mut self.git_sync_records)
-    }
-
-    /// Loads operation-level Git import/export summary on demand from adjacent sync records.
-    pub(super) fn git_operation_info(
-        &mut self,
-        op: &IndexedOp,
-    ) -> Result<Option<&GitOperationInfo>, CliError> {
-        if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-            return Ok(None);
-        }
-        if !self.git_operations.contains_key(&op.position) {
-            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-            let info = resolve_git_operation_info(
-                &cached_store,
-                self.idx,
-                op.position,
-                &mut self.git_sync_positions,
-                &mut self.git_sync_records,
-            )?;
-            self.git_operations.insert(op.position, info);
-        }
-        Ok(self.git_operations.get(&op.position))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -837,7 +712,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
         }
         if !query.no_graph || query.format != LogFormat::Text {
-            for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+            for (name, rev) in self.git_remote_branches()? {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
@@ -1130,15 +1005,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             rev_unique_len,
             Style::revision_id_unique,
         );
-        let git = self
-            .ensure_git_mapping()?
-            .git_for_revision(id)
-            .map_or_else(String::new, |git| {
-                format!(
-                    " {}",
-                    style.dim(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX)))
-                )
-            });
+        let git = self.git_for_revision(id)?.map_or_else(String::new, |git| {
+            format!(
+                " {}",
+                style.dim(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX)))
+            )
+        });
         let time_styled = style.timestamp(&format_timestamp(time, time_mode, now_ms));
         let signer_styled = style.signer(&signer);
         let tag_styled = if tag.is_empty() {
