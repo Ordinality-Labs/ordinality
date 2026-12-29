@@ -367,5 +367,73 @@ pub(crate) fn clear_readonly_no_follow(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Converts a signed 64-bit Windows `FILETIME` (100-ns ticks since 1601-01-01
+/// UTC, as stored in `FILE_BASIC_INFO`) into nanoseconds since the Unix epoch
+/// (1970-01-01 UTC), returning `0` for non-positive, pre-epoch, or overflowing
+/// timestamps.
+fn i64_filetime_to_unix_ns(ticks: i64) -> u64 {
+    let Ok(ticks) = u64::try_from(ticks) else {
+        return 0;
+    };
+    let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
+        return 0;
+    };
+    since_unix_100ns.checked_mul(100).unwrap_or(0)
+}
+
+/// Cross-platform `.ord/oplog` provenance captured from an already-open
+/// Windows `File` handle via `GetFileInformationByHandle` and
+/// `GetFileInformationByHandleEx(FileBasicInfo)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowsOplogProvenance {
+    pub(crate) file_len: u64,
+    pub(crate) volume_serial: u64,
+    pub(crate) file_index: u64,
+    pub(crate) mtime_ns: u64,
+    pub(crate) change_time_ns: u64,
+}
+
+/// Queries `.ord/oplog` provenance metadata from an already-open `File` handle
+/// without issuing a separate path-based `stat` call. Returns `Ok(None)` if
+/// the handle is not a non-reparse regular disk file.
+pub(crate) fn oplog_provenance_from_file(
+    file: &File,
+) -> io::Result<Option<WindowsOplogProvenance>> {
+    let Some(info) = query_regular_file_info(file)? else {
+        return Ok(None);
+    };
+    let mut basic = MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: `file` is a live `std::fs::File`, and `FileBasicInfo` writes a
+    // `FILE_BASIC_INFO` struct of exact size `size_of::<FILE_BASIC_INFO>()`.
+    let basic_ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            basic.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    let change_time_ns = if basic_ok != 0 {
+        // SAFETY: `GetFileInformationByHandleEx` returned non-zero and
+        // initialized `basic`.
+        let basic = unsafe { basic.assume_init() };
+        let change_ns = i64_filetime_to_unix_ns(basic.ChangeTime);
+        if change_ns != 0 {
+            change_ns
+        } else {
+            info.creation_time_ns
+        }
+    } else {
+        info.creation_time_ns
+    };
+    Ok(Some(WindowsOplogProvenance {
+        file_len: info.size,
+        volume_serial: u64::from(info.volume_serial),
+        file_index: info.file_index,
+        mtime_ns: info.mtime_ns,
+        change_time_ns,
+    }))
+}
+
 #[cfg(test)]
 mod tests;
