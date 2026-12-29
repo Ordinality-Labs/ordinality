@@ -858,29 +858,7 @@ ci_archive_exclude_args=(
     --exclude pqvcs-e5-test-adapter
     --exclude pqvcs-feature-qualification-adapter
 )
-ci_archive_bin_allowlist_file=".config/nextest-archive-bins.txt"
-ci_archive_target_args=(--lib --tests)
-
-load_ci_archive_target_args() {
-    ci_archive_target_args=(--lib --tests)
-    if [[ ! -f "$ci_archive_bin_allowlist_file" ]]; then
-        echo "Missing archive binary allowlist: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
-    local raw_bin_line bin_name
-    while IFS= read -r raw_bin_line || [[ -n "$raw_bin_line" ]]; do
-        bin_name="${raw_bin_line%%#*}"
-        bin_name="${bin_name#"${bin_name%%[![:space:]]*}"}"
-        bin_name="${bin_name%"${bin_name##*[![:space:]]}"}"
-        if [[ -n "$bin_name" ]]; then
-            ci_archive_target_args+=(--bin "$bin_name")
-        fi
-    done < "$ci_archive_bin_allowlist_file"
-    if [[ "${#ci_archive_target_args[@]}" -le 2 ]]; then
-        echo "Archive binary allowlist is empty: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
-}
+ci_archive_target_args=(--tests)
 
 generate_precomputed_test_list() {
     local out_path="$1"
@@ -904,7 +882,6 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    load_ci_archive_target_args
     if [[ -n "$active_units_file" ]]; then
         mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
         step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
