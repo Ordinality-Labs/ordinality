@@ -61,8 +61,10 @@ except ModuleNotFoundError:
 COMPILE_EMBEDDED_FIXTURE_PATTERNS = _fixture_patterns.COMPILE_EMBEDDED_FIXTURE_PATTERNS
 CRATE_FIXTURE_EXCLUDE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_EXCLUDE_PATTERNS
 CRATE_FIXTURE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_PATTERNS
+CROSS_CRATE_VECTOR_PATTERNS = _fixture_patterns.CROSS_CRATE_VECTOR_PATTERNS
 SINGLE_CRATE_FIXTURE_PATTERNS = _fixture_patterns.SINGLE_CRATE_FIXTURE_PATTERNS
 _is_compile_embedded_fixture = _fixture_patterns._is_compile_embedded_fixture
+_match_cross_crate_vector_consumers = _fixture_patterns._match_cross_crate_vector_consumers
 _match_fixture_crates = _fixture_patterns._match_fixture_crates
 _match_single_crate_fixture = _fixture_patterns._match_single_crate_fixture
 
@@ -896,8 +898,15 @@ def compute_worker_plan(
                 and parts[0] == "crates"
                 and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
             ):
-                changed_crates.add(parts[1])
-                clippy_crates.add(parts[1])
+                scoped_crates = {parts[1], *_match_cross_crate_vector_consumers(path)}
+                if any(
+                    not (resolved_root / "crates" / crate / "Cargo.toml").is_file()
+                    for crate in scoped_crates
+                ):
+                    fail_closed = True
+                    break
+                changed_crates.update(scoped_crates)
+                clippy_crates.update(scoped_crates)
                 compile_paths.append(path)
             else:
                 fail_closed = True
