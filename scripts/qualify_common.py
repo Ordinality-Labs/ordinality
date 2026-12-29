@@ -9,6 +9,7 @@ helpers, secret-detection rules, and coded path errors.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import re
@@ -207,6 +208,7 @@ def _compact_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.lower())
 
 
+@functools.lru_cache(maxsize=4096)
 def _key_is_sensitive(key: str) -> bool:
     compact = _compact_key(key)
     if compact.endswith(("ref", "refs", "reference", "references", "digest", "digests", "hash", "id", "ids")):
@@ -216,27 +218,52 @@ def _key_is_sensitive(key: str) -> bool:
     return any(compact.endswith(suffix) for suffix in SENSITIVE_KEY_SUFFIXES)
 
 
+def _format_scan_path(node: tuple[Any, str | int]) -> str:
+    parts: list[str] = []
+    current: tuple[Any, str | int] | None = node
+    while current is not None:
+        parent, segment = current
+        if parent is None:
+            parts.append(str(segment))
+        elif isinstance(segment, int):
+            parts.append(f"[{segment}]")
+        else:
+            parts.append(f".{segment}")
+        current = parent
+    parts.reverse()
+    return "".join(parts)
+
+
 def scan_for_secrets(value: Any, path: str = "$", *, secret_error_code: str = "ERR_SECRET_IN_OUTPUT") -> None:
     """Fail closed on raw secret-shaped keys or values in harness output."""
-    pending = [(value, path)]
+    pending: list[tuple[Any, tuple[Any, str | int]]] = [(value, (None, path))]
     while pending:
         current, current_path = pending.pop()
         if isinstance(current, dict):
             for key, child in current.items():
-                key_text = str(key)
-                child_path = f"{current_path}.{key_text}"
+                key_text = key if isinstance(key, str) else str(key)
                 if _key_is_sensitive(key_text) and child not in (None, "", [], {}):
-                    fail(secret_error_code, "secret-shaped field must not appear in output", child_path)
-                pending.append((child, child_path))
+                    fail(
+                        secret_error_code,
+                        "secret-shaped field must not appear in output",
+                        _format_scan_path((current_path, key_text)),
+                    )
+                if child and isinstance(child, (dict, list, str)):
+                    pending.append((child, (current_path, key_text)))
             continue
         if isinstance(current, list):
             for index, child in enumerate(current):
-                pending.append((child, f"{current_path}[{index}]"))
+                if child and isinstance(child, (dict, list, str)):
+                    pending.append((child, (current_path, index)))
             continue
         if isinstance(current, str):
             for pattern in SECRET_VALUE_PATTERNS:
                 if pattern.search(current):
-                    fail(secret_error_code, "secret-shaped literal must not appear in output", current_path)
+                    fail(
+                        secret_error_code,
+                        "secret-shaped literal must not appear in output",
+                        _format_scan_path(current_path),
+                    )
 
 
 def safe_error_json(

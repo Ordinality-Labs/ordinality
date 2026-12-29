@@ -26,8 +26,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
@@ -107,7 +107,7 @@ pub(crate) struct IndexData {
     pub(crate) marks_set_by: HashMap<usize, Vec<usize>>,
 }
 
-use crate::ops_checkpoint::HydratedGitSyncs;
+use crate::ops_checkpoint::{ChainDigestState, HydratedGitSyncs};
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
 #[derive(Debug)]
@@ -122,6 +122,8 @@ pub struct OpIndex {
     pub(crate) hydrated: OnceLock<HydratedGitSyncs>,
     /// Byte length of `.ord/oplog` when this index was last synced.
     pub(crate) log_file_len: u64,
+    /// Verified chained per-frame digest covering `0..oplog_offset`.
+    pub(crate) chain_state: Option<ChainDigestState>,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
     pub(crate) git_recovery_interference: bool,
@@ -792,6 +794,7 @@ pub fn record_batch_coalesced_with_op_ids(
         prepared.push((id, op, item.git_sync));
     }
 
+    let pre_append_offset = idx.log.end_offset();
     let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
     let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
         repo,
@@ -804,13 +807,10 @@ pub fn record_batch_coalesced_with_op_ids(
         pre_sync,
         force_syncfs,
     )?;
-    idx.log_file_len = idx.log.end_offset();
     for (id, op, git_sync) in prepared {
         idx.apply(id, op, git_sync);
     }
-    if checkpoint == CheckpointPolicy::Write {
-        crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
-    }
+    idx.finish_append(repo, pre_append_offset, &stored_records, checkpoint);
     Ok((op_ids, syncfs_used))
 }
 
@@ -933,9 +933,9 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "ord-ops-test-{}-{n}-{}",
+                "ot-{}-{n}-{}",
                 std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
+                hex::encode(&ChangeId::random().unwrap().0[..4])
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)

@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -5,6 +6,7 @@ use std::time::Duration;
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
+use pqvcs_cli_test_support::git::git_stdin;
 
 fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -34,9 +36,15 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     assert!(save.status.success(), "{save:?}");
 
     // Create 100 loose refs and sync so `.ord/git/ref-state-cache` is populated.
+    let mut ref_commands = String::with_capacity(100 * 32);
     for i in 0..100 {
-        git_ok(&ord, &["branch", &format!("b-{i:03}")]);
+        writeln!(ref_commands, "create refs/heads/b-{i:03} HEAD").unwrap();
     }
+    let update = git_stdin(&ord, ["update-ref", "--stdin"], ref_commands.as_bytes());
+    assert!(
+        update.status.success(),
+        "git update-ref --stdin failed: {update:?}"
+    );
     let sync = run_ord(&ord, &["git", "sync"]);
     assert!(sync.status.success(), "{sync:?}");
     assert!(

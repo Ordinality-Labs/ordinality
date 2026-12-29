@@ -32,6 +32,7 @@
   }
 
   function getShellRepoId() {
+    if (global.OrdAppBridge && typeof global.OrdAppBridge.getRepoId === 'function' && global.OrdAppBridge.getRepoId()) return global.OrdAppBridge.getRepoId();
     var sel = document.getElementById('repo-selector');
     return sel && sel.value ? sel.value : 'my-team/app-repo@main';
   }
@@ -50,6 +51,14 @@
     if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceStatus === 'function') {
       global.OrdLiveAnnouncer.announceStatus(msg);
     }
+  }
+
+  function preserveFocus(container, renderFn, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+      return global.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    if (typeof renderFn === 'function') renderFn();
+    return null;
   }
 
   function mountPrWorkbenchShell() {
@@ -133,7 +142,7 @@
       '</div>' +
       '<section class="card pr-output-strip" aria-label="Pull request CLI output">' +
         '<div class="card-header"><h2 class="section-label">PR CLI OUTPUT</h2><span class="code-chip" id="pr-cli-output-cmd">ord pr view 1786</span></div>' +
-        '<pre class="pr-output-pre" id="pr-cli-output-pre"></pre>' +
+        '<pre class="pr-output-pre wb-2d-scroll" id="pr-cli-output-pre" tabindex="0" role="region" aria-label="Pull request CLI output log"></pre>' +
       '</section>';
   }
 
@@ -193,6 +202,10 @@
       return state.forge === 'gitlab' ? ' --forge gitlab' : '';
     }
 
+    function getDefaultProof(forge) {
+      var hit = (forge && forge.items || []).find(function (it) { return Boolean(it.proofPath && it.proofFile); });
+      return { file: hit ? hit.proofFile : 'pcc_8f2a9c41.ocp', path: hit ? hit.proofPath : '.ord/proofs/pcc_8f2a9c41.ocp' };
+    }
     function buildCreateCommand() {
       var pr = getSelectedPr();
       var parts = ['ord', 'pr', 'create'];
@@ -200,7 +213,7 @@
       if (state.opts.attachProof) {
         parts.push('--attach-proof');
         parts.push('--proof');
-        parts.push(pr && pr.proofPath ? pr.proofPath : '.ord/proofs/pcc_8f2a9c41.ocp');
+        parts.push(pr && pr.proofPath ? pr.proofPath : getDefaultProof(getForge()).path);
       }
       if (state.opts.draft) parts.push('--draft');
       if (state.forge === 'gitlab') {
@@ -280,50 +293,34 @@
       var listEl = document.getElementById('pr-list-container');
       if (!listEl) return;
       var forge = getForge();
-      listEl.innerHTML = forge.items
-        .map(function (item) {
+      preserveFocus(listEl, function () {
+        listEl.innerHTML = forge.items.map(function (item) {
           var isSelected = item.number === state.selectedNumber;
-          var pillClass =
-            item.stackKind === 'primary'
-              ? 'pr-stack-pill is-primary'
-              : item.stackKind === 'draft'
-                ? 'pr-stack-pill is-draft'
-                : 'pr-stack-pill';
+          var pillClass = item.stackKind === 'primary' ? 'pr-stack-pill is-primary' : item.stackKind === 'draft' ? 'pr-stack-pill is-draft' : 'pr-stack-pill';
           var proofClass = item.proofVerified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
           var proofText = item.proofVerified ? '.ocp verified' : 'No proof';
-          var statusSuffix =
-            item.state === 'merged'
-              ? ' · merged'
-              : item.state === 'closed'
-                ? ' · closed'
-                : item.reviewState === 'approved'
-                  ? ' · approved'
-                  : item.reviewState === 'changes_requested'
-                    ? ' · changes'
-                    : '';
+          var statusSuffix = item.state === 'merged' ? ' · merged' : item.state === 'closed' ? ' · closed' : item.reviewState === 'approved' ? ' · approved' : item.reviewState === 'changes_requested' ? ' · changes' : '';
           return (
-            '<button type="button" class="pr-list-item" data-pr-number="' +
-            item.number +
-            '" aria-pressed="' +
-            (isSelected ? 'true' : 'false') +
-            '">' +
-            '<span class="pr-list-item-head">' +
-            escapeHtml(forge.itemPrefix + item.number + ' · ' + item.branch + statusSuffix) +
-            '</span>' +
-            '<span class="pr-list-item-meta">' +
-            '<span class="' + pillClass + '">' + escapeHtml(item.stackLabel) + '</span>' +
-            '<span class="' + proofClass + '">' + escapeHtml(proofText) + '</span>' +
-            '</span>' +
-            '</button>'
+            '<button type="button" class="pr-list-item" data-pr-number="' + item.number + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '">' +
+            '<span class="pr-list-item-head">' + escapeHtml(forge.itemPrefix + item.number + ' · ' + item.branch + statusSuffix) + '</span>' +
+            '<span class="pr-list-item-meta"><span class="' + pillClass + '">' + escapeHtml(item.stackLabel) + '</span>' +
+            '<span class="' + proofClass + '">' + escapeHtml(proofText) + '</span></span></button>'
           );
-        })
-        .join('');
-
-      listEl.querySelectorAll('.pr-list-item').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var num = parseInt(btn.getAttribute('data-pr-number'), 10);
-          selectPr(num, true);
+        }).join('');
+        listEl.querySelectorAll('.pr-list-item').forEach(function (btn) {
+          btn.addEventListener('click', function () { selectPr(parseInt(btn.getAttribute('data-pr-number'), 10), true); });
         });
+      }, {
+        getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-pr-number') : null; },
+        resolveFallback: function (container) {
+          return [
+            container.querySelector('.pr-list-item[data-pr-number][aria-pressed="true"]'),
+            container.querySelector('.pr-list-item'),
+            document.getElementById(state.forge === 'gitlab' ? 'pr-forge-gitlab-btn' : 'pr-forge-github-btn'),
+            document.getElementById('pr-forge-github-btn'),
+            document.getElementById('pr-forge-gitlab-btn')
+          ];
+        }
       });
     }
 
@@ -407,13 +404,19 @@
               : line.type === 'del'
                 ? 'pr-diff-line is-del'
                 : 'pr-diff-line';
+          var statusLabel =
+            window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+              ? window.OrdAriaState.diffLineStatusLabel(line.type)
+              : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
+          var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
           var isComposerOpen = state.openComposerIdx === idx;
           var lineComments = comments.filter(function (c) { return c.lineIdx === idx; });
           var html =
             '<div class="' + cls + '" data-line-idx="' + idx + '" data-line-num="' + line.num + '">' +
               '<div class="pr-diff-line-main">' +
                 '<span class="pr-diff-num">' + line.num + '</span>' +
-                '<span class="pr-diff-sign">' + escapeHtml(line.sign) + '</span>' +
+                srLabelHtml +
+                '<span class="pr-diff-sign" aria-hidden="true">' + escapeHtml(line.sign) + '</span>' +
                 '<span class="pr-diff-code">' + escapeHtml(line.text) + '</span>' +
               '</div>' +
               '<button type="button" class="pr-line-comment-btn" data-comment-idx="' + idx +
@@ -528,7 +531,7 @@
         }
       }
       if (attachProofText) {
-        attachProofText.textContent = '--attach-proof (' + (pr.proofFile || 'pcc_8f2a9c41.ocp') + ')';
+        attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
       }
       var approveBtnEl = document.getElementById('pr-approve-btn');
       if (approveBtnEl) {
@@ -662,7 +665,6 @@
         });
         announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'merge') {
-        pr.state = 'merged';
         setOutput(cmd, {
           forge: forge.id,
           action: 'merge_dry_run',
@@ -680,7 +682,7 @@
           stack: state.opts.stack,
           draft: state.opts.draft,
           attach_proof: state.opts.attachProof,
-          proof_bundle: state.opts.attachProof ? pr.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp' : null,
+          proof_bundle: state.opts.attachProof ? pr.proofPath || getDefaultProof(forge).path : null,
           planned_requests: state.opts.stack ? [pr.base, pr.branch] : [pr.branch]
         });
         announce('Previewed ' + cmd + ' for ' + forge.label + '.');
@@ -922,14 +924,13 @@
     renderAllPr();
     renderInitialOutput();
 
+    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
+      setRepo: setRepository,
       setRepository: setRepository,
       getRepository: function () { return state.repoId; },
-      reset: function () {
-        state = createState(global.ORD_PR_FIXTURES.defaultRepo);
-        renderAllPr();
-        renderInitialOutput();
-      }
+      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
+      reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo); renderAllPr(); renderInitialOutput(); }
     };
   }
 

@@ -12,18 +12,18 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, load_view, FsEntryKind};
+use pqvcs_cli_core::helpers::{
+    classify_metadata, classify_metadata_at, load_view, remove_dir_tree_no_follow,
+    remove_non_dir_no_follow, FsEntryKind,
+};
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, NameFolding};
-use pqvcs_cli_core::wc::state::WcState;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs};
+use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
+use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::load_change;
@@ -150,8 +150,9 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .collect::<Result<_, CliError>>()?;
 
-    let protected = load_protected_paths(&repo, &idx, folding)?;
     let git_rules = pqvcs_cli_git::git_wc_rules_read_only(&repo)?;
+    let protected =
+        load_protected_paths(&repo, &idx, &filters, folding, git_rules.sparse.is_empty())?;
     let ignore_case = git_rules.ignore_case || repo.config().case_insensitive;
     let mut rules = IgnoreRules::with_ignore_case(ignore_case);
     let excludes = git_rules
@@ -188,17 +189,9 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !dry_run {
         for cand in &walker.candidates {
             if cand.is_dir {
-                match fs::remove_dir_all(&cand.disk_path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(CliError::io(&cand.disk_path, e)),
-                }
+                remove_dir_tree_no_follow(&cand.disk_path)?;
             } else {
-                match fs::remove_file(&cand.disk_path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(CliError::io(&cand.disk_path, e)),
-                }
+                remove_non_dir_no_follow(&cand.disk_path)?;
             }
         }
     }
@@ -261,19 +254,11 @@ impl CleanWalker {
                     }
                 }
                 Ok(BoundedFile::NotFound | BoundedFile::NotRegular) => {}
-                Ok(BoundedFile::TooLarge) => {
-                    return Err(CliError::io(
-                        &gi_path,
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!(
-                                ".gitignore exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"
-                            ),
-                        ),
-                    ));
+                Ok(BoundedFile::TooLarge) | Err(_) => {
+                    // Fail closed: skip this directory to avoid memory
+                    // exhaustion or silently dropping negation rules.
+                    return Ok(());
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(CliError::io(&gi_path, e)),
             }
         }
 
@@ -302,7 +287,7 @@ impl CleanWalker {
                     break;
                 }
             };
-            let kind = classify_metadata(&meta);
+            let kind = classify_metadata_at(&child_abs, &meta);
             match kind {
                 FsEntryKind::RealDir => {
                     let is_ignored_dir = ignored
@@ -402,7 +387,9 @@ enum FilterState {
 fn load_protected_paths(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
+    filters: &[Vec<u8>],
     folding: NameFolding,
+    sparse_empty: bool,
 ) -> Result<ProtectedPaths, CliError> {
     let mut protected = ProtectedPaths::new(folding);
     let view_id = idx
@@ -414,17 +401,34 @@ fn load_protected_paths(
     let view = load_view(repo.store(), &view_id)?;
     let wc = repo.workspace_working_copy(&view)?;
     let change = load_change(repo.store(), wc)?;
-    let tree_bytes = repo.store().get(&change.tree)?;
-    let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
-    let mut entries = std::collections::BTreeMap::new();
-    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
-    for path in entries.into_keys() {
-        protected.insert(path);
-    }
 
-    if let Some(wc_state) = WcState::load_optional(repo)? {
-        for (path, _) in wc_state.records.iter() {
+    let wc_state = WcState::load_scoped_optional(repo, filters, folding)?;
+    if sparse_empty
+        && let Some(ref state) = wc_state
+        && state.can_derive_flat_entries(&change.tree)
+    {
+        for (path, _) in state.records.iter() {
             protected.insert(path.to_vec());
+        }
+    } else {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let mut entries = FlatEntries::new();
+        tree_cache.flatten_entries_scoped(
+            &change.tree,
+            filters,
+            folding,
+            &mut entries,
+            None,
+            EmptyDirs::Omit,
+        )?;
+        for path in entries.keys() {
+            protected.insert(path.to_vec());
+        }
+
+        if let Some(wc_state) = wc_state {
+            for (path, _) in wc_state.records.iter() {
+                protected.insert(path.to_vec());
+            }
         }
     }
 
@@ -445,10 +449,23 @@ fn contains_nested_repo(dir: &Path) -> bool {
         {
             return true;
         }
-        if let Ok(meta) = fs::symlink_metadata(entry.path())
-            && classify_metadata(&meta) == FsEntryKind::RealDir
-            && contains_nested_repo(&entry.path())
-        {
+        let is_real_dir = match entry.file_type() {
+            Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
+            Ok(_) => {
+                #[cfg(windows)]
+                {
+                    fs::symlink_metadata(entry.path())
+                        .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
+                }
+                #[cfg(not(windows))]
+                {
+                    true
+                }
+            }
+            Err(_) => fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+        };
+        if is_real_dir && contains_nested_repo(&entry.path()) {
             return true;
         }
     }
