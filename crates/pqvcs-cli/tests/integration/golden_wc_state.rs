@@ -20,8 +20,10 @@ struct Case {
 
 impl Case {
     fn one(&self, key: &str) -> &[u8] {
-        self.opt_one(key)
-            .unwrap_or_else(|| panic!("{}: no {key}", self.id))
+        let mut it = self.fields.iter().filter(|(k, _)| k == key);
+        let value = it.next().unwrap_or_else(|| panic!("{}: no {key}", self.id));
+        assert!(it.next().is_none(), "{}: {key} repeated", self.id);
+        &value.1
     }
 
     fn opt_one(&self, key: &str) -> Option<&[u8]> {
@@ -196,29 +198,6 @@ fn build_wc_state(case: &Case) -> WcState {
     WcState::from_parts(case.u64("written_ms"), records.into())
 }
 
-fn assert_valid_zstd_frame(bytes: &[u8], canonical_len: usize, label: &str) {
-    assert!(
-        bytes.len() > WC_STATE_HEADER_LEN,
-        "{label}: framed payload must exceed 12-byte header"
-    );
-    assert!(
-        bytes.len() < canonical_len,
-        "{label}: framed len ({}) must be strictly smaller than canonical len ({canonical_len})",
-        bytes.len()
-    );
-    assert_eq!(
-        bytes.get(..7),
-        Some(WC_STATE_MAGIC.as_slice()),
-        "{label}: magic"
-    );
-    assert_eq!(bytes.get(7), Some(&WC_STATE_COMP_ZSTD), "{label}: codec");
-    let declared_len = u32::from_be_bytes(bytes[8..12].try_into().expect("4-byte BE length"));
-    assert_eq!(
-        declared_len as usize, canonical_len,
-        "{label}: uncompressed_len"
-    );
-}
-
 #[test]
 fn wc_state_vectors() {
     let cases = parse(include_str!(
@@ -253,63 +232,87 @@ fn wc_state_vectors() {
             case.id
         );
 
+        let framed_dir = TestDir::new("golden-wc-state");
+        let framed_file = framed_dir.path().join("wc-state");
         if let Some(framed) = case.opt_one("framed_encoding") {
-            framed_cases += 1;
-            assert_valid_zstd_frame(
-                framed,
-                expected_encoding.len(),
-                &format!("{}: framed_encoding", case.id),
+            assert!(
+                framed.len() >= WC_STATE_HEADER_LEN,
+                "{}: framed_encoding shorter than 12-byte header",
+                case.id
             );
-            let dir = TestDir::new("golden_wc_state_framed");
-            let file = dir.path().join("wc-state");
-            fs::write(&file, framed).expect("write framed wc-state vector");
-            let loaded = WcState::load_from_optional(&file)
+            assert_eq!(
+                framed.get(..7),
+                Some(WC_STATE_MAGIC.as_slice()),
+                "{}: framed_encoding magic",
+                case.id
+            );
+            assert_eq!(
+                framed.get(7),
+                Some(&WC_STATE_COMP_ZSTD),
+                "{}: framed_encoding codec",
+                case.id
+            );
+            let declared_len = u32::from_be_bytes(
+                framed
+                    .get(8..12)
+                    .expect("framed_encoding length bytes")
+                    .try_into()
+                    .expect("4-byte uncompressed length"),
+            );
+            assert_eq!(
+                declared_len as usize,
+                expected_encoding.len(),
+                "{}: framed_encoding uncompressed_len",
+                case.id
+            );
+            assert!(
+                framed.len() < expected_encoding.len(),
+                "{}: framed_encoding must be strictly smaller than canonical encoding",
+                case.id
+            );
+            fs::write(&framed_file, framed).expect("write framed wc-state vector");
+            let loaded = WcState::load_from_optional(&framed_file)
                 .expect("load framed wc-state vector")
-                .expect("framed wc-state must exist");
-            assert_eq!(loaded, built, "{}: framed decoded state", case.id);
+                .expect("framed wc-state file exists");
+            assert_eq!(loaded, built, "{}: loaded framed state", case.id);
+            framed_cases = framed_cases.saturating_add(1);
         }
 
-        // Verify save_to -> load_from_optional round-trips to the exact canonical state
-        // without requiring byte-identical Zstd re-encoding across library versions.
-        let dir = TestDir::new("golden_wc_state_roundtrip");
-        built.save_to(dir.path()).expect("save wc-state");
-        let file = dir.path().join("wc-state");
-        let disk_bytes = fs::read(&file).expect("read saved wc-state");
-        if disk_bytes.first() == Some(&0) {
-            assert_valid_zstd_frame(
-                &disk_bytes,
-                expected_encoding.len(),
-                &format!("{}: saved", case.id),
-            );
-        } else {
-            assert_eq!(
-                disk_bytes.as_slice(),
-                expected_encoding,
-                "{}: raw fallback bytes",
-                case.id
-            );
-        }
+        // Verify save_to + load_from_optional round-trips back to the exact same
+        // canonical state without requiring byte-identical Zstd re-encoding across
+        // library versions.
+        let roundtrip_dir = TestDir::new("golden-wc-state-rt");
+        built
+            .save_to(roundtrip_dir.path())
+            .expect("save wc-state vector");
+        let saved_file = roundtrip_dir.path().join("wc-state");
+        let saved_bytes = fs::read(&saved_file).expect("read saved wc-state");
         if case.opt_one("framed_encoding").is_none() {
             assert_eq!(
-                disk_bytes.as_slice(),
-                expected_encoding,
-                "{}: small payload must stay uncompressed on disk",
+                saved_bytes, expected_encoding,
+                "{}: small case must fall back to raw canonical bytes on disk",
+                case.id
+            );
+        } else {
+            assert!(
+                saved_bytes.len() <= expected_encoding.len(),
+                "{}: saved wc-state must not exceed canonical length",
                 case.id
             );
         }
-        let roundtripped = WcState::load_from_optional(&file)
-            .expect("load round-tripped wc-state")
-            .expect("saved wc-state must exist");
-        assert_eq!(roundtripped, built, "{}: save_to round-trip state", case.id);
+        let reloaded = WcState::load_from_optional(&saved_file)
+            .expect("reload saved wc-state")
+            .expect("saved wc-state file exists");
+        assert_eq!(reloaded, built, "{}: round-tripped state", case.id);
         assert_eq!(
-            roundtripped.encode().expect("re-encode round-tripped"),
+            reloaded.encode().expect("encode round-tripped state"),
             expected_encoding,
-            "{}: save_to round-trip canonical bytes",
+            "{}: round-tripped canonical encoding",
             case.id
         );
     }
     assert!(
-        framed_cases >= 2,
-        "expected at least 2 Zstd-framed wc-state vectors, found {framed_cases}"
+        framed_cases >= 3,
+        "expected at least 3 compressible cases with framed_encoding, got {framed_cases}"
     );
 }

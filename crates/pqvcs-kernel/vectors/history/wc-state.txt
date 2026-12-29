@@ -9,10 +9,13 @@
 # (u64), fp_mode (u64, u32 value; all four empty when fp_present is 0).
 # Format: `key = lowercasehex`; each case starts with tcId. Text fields are their ASCII bytes.
 # Integers are 8-byte big-endian. `encoding` is the canonical bytes; `sha384` and `sha512`
-# are SHA-384 and SHA-512 of `encoding`. Optional `framed_encoding` is the on-disk
-# `\0ORDWC\x01` Zstd-framed envelope (12-byte header + Zstd level-1 checksummed payload)
-# present on cases where compression strictly shrinks the file below `encoding`; small
-# payloads such as `empty` omit `framed_encoding` because writers fall back to raw bytes.
+# are SHA-384 and SHA-512 of `encoding`.
+# Optional `framed_encoding` is the on-disk `\0ORDWC\x01` Zstd-framed representation
+# (`[0x00]["ORDWC\x01"][codec=1][uncompressed_len: u32 BE][Zstd payload]`) for compressible
+# cases where `framed_encoding.len() < encoding.len()`. Small cases (such as `empty`) stay
+# uncompressed on disk and omit `framed_encoding`. Readers MUST decode `framed_encoding` to
+# the same `WC_State` as `encoding`; writers need not reproduce identical Zstd bytes across
+# encoder library versions.
 
 tcId = empty
 written_ms = 0000019af0f55000
