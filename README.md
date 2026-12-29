@@ -152,18 +152,18 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 53 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
-| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key`, `ord hosted` |
-| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
+| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
-> **Self-hosted governance controls (visible in default `ord --help`):**
-> `ord hosted` is listed visibly under **Agent control, proofs, and verification** in default `ord --help`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md). Run `ord hosted --help` to inspect its subcommands.
+> **Self-hosted governance controls (hidden from default `ord --help`):**
+> `ord hosted` is hidden from default `ord --help` unless built with `--features hosted-client`, and remains accessible via `ord hosted --help` and `ord help --all`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` makes it visible in `ord --help` and adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md).
 
 ## Important limitations
 

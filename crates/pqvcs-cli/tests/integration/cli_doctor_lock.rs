@@ -763,3 +763,131 @@ fn doctor_help_describes_read_only_default_with_fix_flag() {
         "ord doctor --help must state doctor is read-only by default and supports --fix:\n{sub_stdout}"
     );
 }
+
+#[test]
+fn linked_worktree_stale_packed_refs_and_index_locks_detected_and_handled() {
+    let ord = OrdHarness::new("linked-wt-git-locks");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
+    );
+    fs::write(ord.work().join("base.txt"), b"hello\n").unwrap();
+    let add = std::process::Command::new("git")
+        .args(["add", "base.txt"])
+        .current_dir(ord.work())
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{add:?}");
+    let commit = std::process::Command::new("git")
+        .args(["commit", "-q", "-m", "initial"])
+        .current_dir(ord.work())
+        .output()
+        .unwrap();
+    assert!(commit.status.success(), "{commit:?}");
+
+    let wt_root = ord.work().parent().unwrap().join("linked-wt");
+    let wt_add = std::process::Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "wt-lock-branch",
+            wt_root.to_str().unwrap(),
+            "HEAD",
+        ])
+        .current_dir(ord.work())
+        .output()
+        .unwrap();
+    assert!(wt_add.status.success(), "{wt_add:?}");
+
+    let run_wt = |args: &[&str]| ord.command_in(&wt_root, args).output().unwrap();
+
+    assert_ok(&run_wt(&["init"]), "init colocated worktree");
+    fs::write(wt_root.join("wt.txt"), b"worktree\n").unwrap();
+    assert_ok(&run_wt(&["save", "-m", "wt save"]), "wt save");
+
+    let git_dirs = pqvcs_cli_core::git_dirs::resolve_git_dirs(&wt_root).unwrap();
+    assert!(git_dirs.is_linked_worktree);
+    assert_ne!(git_dirs.git_dir, git_dirs.common_dir);
+
+    // 1. Stale `common_dir/packed-refs.lock` must be detected by `ord orphan`,
+    //    block `ord gc`, and be detected (and skipped as foreign) by `ord doctor --fix`.
+    let packed_refs_lock = git_dirs.packed_refs_lock_path();
+    fs::write(&packed_refs_lock, b"# pack-refs with: peeled\n").unwrap();
+
+    let orphan_out = run_wt(&["doctor", "--json"]);
+    assert_ok(
+        &orphan_out,
+        "doctor --json with common_dir/packed-refs.lock",
+    );
+    let orphan_stdout = String::from_utf8(orphan_out.stdout).unwrap();
+    assert!(
+        orphan_stdout.contains(".git/packed-refs.lock"),
+        "ord doctor must report common_dir/packed-refs.lock in linked worktree:\n{orphan_stdout}"
+    );
+
+    let gc_out = run_wt(&["gc"]);
+    assert!(
+        !gc_out.status.success(),
+        "ord gc must refuse to run when common_dir/packed-refs.lock is present:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&gc_out.stdout),
+        String::from_utf8_lossy(&gc_out.stderr),
+    );
+    let gc_stderr = String::from_utf8_lossy(&gc_out.stderr);
+    assert!(
+        gc_stderr.contains(".git/packed-refs.lock"),
+        "ord gc refusal must cite .git/packed-refs.lock:\n{gc_stderr}"
+    );
+
+    let doctor_out = run_wt(&["doctor", "--fix", "--yes", "--json"]);
+    assert_ok(
+        &doctor_out,
+        "doctor --fix --yes --json with common_dir/packed-refs.lock",
+    );
+    let doctor_stdout = String::from_utf8(doctor_out.stdout).unwrap();
+    assert!(
+        doctor_stdout.contains("\"id\":\".git/packed-refs.lock\"")
+            && doctor_stdout.contains("foreign Git lock file is not owned by Ordinality"),
+        "ord doctor --fix must detect common_dir/packed-refs.lock and refuse auto-removal as foreign:\n{doctor_stdout}"
+    );
+    assert!(
+        packed_refs_lock.is_file(),
+        "foreign common_dir/packed-refs.lock must not be auto-removed"
+    );
+    fs::remove_file(&packed_refs_lock).unwrap();
+
+    // 2. Stale Bridge-owned `git_dir/index.lock` in the linked worktree must be
+    //    detected by `ord orphan`, block `ord gc`, and be removed by `ord doctor --fix`.
+    let index_lock = git_dirs.index_lock_path();
+    fs::write(&index_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
+
+    let orphan_idx = run_wt(&["doctor", "--json"]);
+    assert_ok(&orphan_idx, "doctor --json with git_dir/index.lock");
+    let orphan_idx_stdout = String::from_utf8(orphan_idx.stdout).unwrap();
+    assert!(
+        orphan_idx_stdout.contains(".git/index.lock"),
+        "ord doctor must report git_dir/index.lock in linked worktree:\n{orphan_idx_stdout}"
+    );
+
+    let gc_idx = run_wt(&["gc"]);
+    assert!(
+        !gc_idx.status.success(),
+        "ord gc must refuse to run when git_dir/index.lock is present"
+    );
+
+    let doctor_idx = run_wt(&["doctor", "--fix", "--yes", "--json"]);
+    assert_ok(
+        &doctor_idx,
+        "doctor --fix --yes --json with Bridge-owned git_dir/index.lock",
+    );
+    let doctor_idx_stdout = String::from_utf8(doctor_idx.stdout).unwrap();
+    assert!(
+        doctor_idx_stdout.contains("\"repaired\":[{\"id\":\".git/index.lock\""),
+        "ord doctor --fix must repair Bridge-owned git_dir/index.lock:\n{doctor_idx_stdout}"
+    );
+    assert!(
+        !index_lock.exists(),
+        "Bridge-owned git_dir/index.lock must be removed after doctor --fix"
+    );
+}

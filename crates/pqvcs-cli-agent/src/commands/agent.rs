@@ -226,12 +226,8 @@ fn run_agent(
     let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
-    let now = SystemClock.now();
-    let length = u64::try_from(policy.ttl.as_millis())
-        .map_err(|_| CliError::BadAgentArgs("the delegation length overflows"))?;
-    let expiry = now
-        .checked_add(length)
-        .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
+    let budget = crate::signal::DelegationBudget::start(policy.ttl)?;
+    let (now, expiry) = (budget.not_before(), budget.expiry());
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(policy.name.as_bytes());
     let deny_paths = policy.deny_paths();
@@ -321,7 +317,7 @@ fn run_agent(
         None
     };
     let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, policy.ttl, policy.timeout, program)?;
+        crate::signal::wait_for_agent_child(&mut child, budget, policy.timeout, program)?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }

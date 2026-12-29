@@ -15,7 +15,7 @@ use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeCache, TreePatch};
+use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeCache, TreePatch, TreeStatsIndex};
 use pqvcs_cli_wc::wc::checkout::{self, CheckoutTx};
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -88,7 +88,10 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
         .map(|p| (p.clone(), TreePatch::Remove))
         .collect();
     let mut tree_cache = TreeCache::new(&batch);
+    tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
+    let dirty_stats = tree_cache.take_dirty_stats();
+    drop(tree_cache);
 
     let next_change = Change {
         id: current.id,
@@ -141,6 +144,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
+    TreeStatsIndex::persist_entries(&repo, &dirty_stats);
     let op = tx_res.op;
 
     // Update WcState after the oplog is durable so subsequent scans see the

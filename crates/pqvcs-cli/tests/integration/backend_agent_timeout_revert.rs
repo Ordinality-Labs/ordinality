@@ -211,19 +211,15 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(
-        &ord,
-        "sleep-30s",
-        &["--name", "ttl-budget", "--ttl", "800ms"],
-    )
-    .env(AGENT_MIN_DURATION_ENV, "100")
-    .output()
-    .unwrap();
+    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "4s"])
+        .env(AGENT_MIN_DURATION_ENV, "100")
+        .output()
+        .unwrap();
     let elapsed = start.elapsed();
 
     assert!(
         elapsed < Duration::from_secs(15),
-        "expected agent to terminate before 800ms delegation expiry, took {elapsed:?}"
+        "expected agent to terminate before 4s delegation expiry, took {elapsed:?}"
     );
     assert_ne!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
