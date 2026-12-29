@@ -588,6 +588,21 @@ class LogSchema(unittest.TestCase):
         self.assertEqual(self.errors(log_revisions([])), [])
         self.assertEqual(self.errors(log_revisions([log_revision()])), [])
         self.assertEqual(self.errors(log_revisions([log_revision(with_stat=True)])), [])
+        renamed = {
+            **log_revision(),
+            "files": [
+                {
+                    "path": "d.rs",
+                    "old_path": "c.rs",
+                    "status": "renamed",
+                    "code": "R",
+                    "binary": None,
+                    "insertions": None,
+                    "deletions": None,
+                }
+            ],
+        }
+        self.assertEqual(self.errors(log_revisions([renamed])), [])
         self.assertEqual(self.errors(log_operations([])), [])
         self.assertEqual(self.errors(log_operations([log_operation()])), [])
         self.assertEqual(
@@ -611,9 +626,17 @@ class LogSchema(unittest.TestCase):
         bad["data"]["mode"] = "graph"
         self.assertTrue(self.errors(bad))
 
-        bad_file = log_revisions([log_revision(with_stat=True)])
-        bad_file["data"]["revisions"][0]["files"][0]["status"] = "renamed"
-        self.assertTrue(self.errors(bad_file))
+        for field, value in (
+            ("status", "copied"),
+            ("code", "X"),
+            ("old_path", None),
+            ("old_path", 123),
+            ("extra", True),
+        ):
+            with self.subTest(field=field, value=value):
+                bad_file = log_revisions([log_revision(with_stat=True)])
+                bad_file["data"]["revisions"][0]["files"][0][field] = value
+                self.assertTrue(self.errors(bad_file))
 
         extra = log_revisions([log_revision()])
         extra["data"]["revisions"][0]["extra"] = 1
