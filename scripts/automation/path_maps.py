@@ -63,6 +63,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/stitch-loop-sync.yml": (
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
         "test_workflow_concurrency",
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
@@ -230,6 +231,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
+    ".config/macos-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     ".config/nextest.toml": ("test_macos_weighted_shard", "test_windows_pr_core_sharding"),
     ".config/nextest-archive-bins.txt": (
@@ -356,8 +358,16 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_gha_events_cancelled_test.py": ("test_ci_scope_gha_events",),
     "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
-    "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
-    "scripts/automation/stitch_loop_sync_support.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
+    "scripts/stitch_loop_sync.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
+    "scripts/automation/stitch_loop_sync_support.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
