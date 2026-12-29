@@ -1115,6 +1115,8 @@ jobs:
           echo "ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
       - name: Run agent workflows doc smoke test
         run: bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"
+      - name: Run tutorial doc smoke test
+        run: bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"
       - name: Run live prototype CLI audit
         run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
 

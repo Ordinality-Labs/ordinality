@@ -576,7 +576,19 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
         self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
+
+        for tutorial_path in ("docs/guides/tutorial.md", "scripts/tutorial-doc-smoke.sh"):
+            with self.subTest(path=tutorial_path):
+                tutorial_scope = self.run_classify_stdin(
+                    f"{tutorial_path}\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(tutorial_scope["cli_smoke"], "true")
+                self.assertEqual(tutorial_scope["rust"], "false")
+                self.assertEqual(tutorial_scope["linux_rust"], "false")
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
