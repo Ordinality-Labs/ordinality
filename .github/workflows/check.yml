@@ -3191,7 +3191,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3419,7 +3419,7 @@ jobs:
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3572,7 +3572,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3747,7 +3747,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3968,7 +3968,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4031,7 +4031,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4253,7 +4253,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4318,7 +4318,7 @@ jobs:
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4389,7 +4389,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4526,7 +4526,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4690,7 +4690,7 @@ jobs:
       PROPTEST_CASES: 32
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
