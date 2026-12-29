@@ -1,12 +1,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import {
+  createMockUriApi,
+  MockEventEmitter,
+  MockRelativePattern,
+  MockThemeColor,
+  MockThemeIcon,
+  MockTreeItem,
+  TreeItemCollapsibleState,
+  type MockUri,
+} from "./vscodeTestHelpers";
 
-export interface MockUri {
-  scheme: string;
-  path: string;
-  fsPath: string;
-  query: string;
-}
+export type { MockUri } from "./vscodeTestHelpers";
 
 export type CommandHandler = (...args: unknown[]) => unknown;
 export type QuickPickSelector = (items: Array<Record<string, unknown>>) => unknown;
@@ -132,54 +137,6 @@ export function createVscodeHarness({
     (event: { affectsConfiguration: (section: string) => boolean }) => void
   > = [];
 
-  class EventEmitter<T = unknown> {
-    private _listeners: Array<(data: T) => void> = [];
-    readonly event = (listener: (data: T) => void) => {
-      this._listeners.push(listener);
-      return { dispose() {} };
-    };
-    fire(data: T) {
-      for (const listener of [...this._listeners]) {
-        listener(data);
-      }
-    }
-    dispose() {
-      this._listeners.length = 0;
-    }
-  }
-
-  class TreeItem {
-    label: string;
-    collapsibleState: number;
-    constructor(label: string, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class ThemeColor {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    base: unknown;
-    pattern: string;
-    constructor(base: unknown, pattern: string) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
-
   class Range {
     start: { line: number; character: number };
     end: { line: number; character: number };
@@ -226,30 +183,17 @@ export function createVscodeHarness({
   };
 
   const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    EventEmitter: MockEventEmitter,
+    TreeItem: MockTreeItem,
+    TreeItemCollapsibleState,
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
-    ThemeIcon,
-    ThemeColor,
-    RelativePattern,
+    ThemeIcon: MockThemeIcon,
+    ThemeColor: MockThemeColor,
+    RelativePattern: MockRelativePattern,
     Range,
     MarkdownString,
     Hover,
-    Uri: {
-      file: (fsPath: string): MockUri => ({
-        scheme: "file",
-        path: fsPath,
-        fsPath,
-        query: "",
-      }),
-      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
+    Uri: createMockUriApi(),
     languages: {
       registerHoverProvider: (selector: unknown, provider: unknown) => {
         hoverProviders.push({ selector, provider });

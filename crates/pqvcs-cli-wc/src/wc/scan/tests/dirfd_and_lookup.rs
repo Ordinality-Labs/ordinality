@@ -1,7 +1,26 @@
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::parallel::{last_scan_bg_threads, last_scan_lookup_searches};
+use crate::wc::scan::parallel::{
+    last_scan_bg_threads, last_scan_lookup_searches, last_scan_preread_fallbacks,
+    last_scan_preread_files, set_preread_budget_override,
+};
+use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 
 use super::*;
+
+struct PrereadBudgetGuard;
+
+impl PrereadBudgetGuard {
+    fn set(limit: usize) -> Self {
+        set_preread_budget_override(Some(limit));
+        Self
+    }
+}
+
+impl Drop for PrereadBudgetGuard {
+    fn drop(&mut self) {
+        set_preread_budget_override(None);
+    }
+}
 
 const FIXED_CHANGE_TIME: u64 = 1_700_000_000_000;
 
@@ -238,4 +257,112 @@ fn execute_only_nested_repo_matches_between_serial_and_parallel_scans() {
             .is_some(),
         "tracked file inside execute-only nested repo must be preserved"
     );
+}
+
+#[test]
+fn dirty_parallel_scan_runs_one_binary_search_per_entry_across_preread_and_fallback() {
+    let mut f = setup();
+    let mut total_entries = 0usize;
+    for d in 0..4usize {
+        for i in 0..5usize {
+            write(
+                &f,
+                &format!("sub_{d}/f_{i}.txt"),
+                format!("orig-{d}-{i}").as_bytes(),
+            );
+            total_entries = total_entries.saturating_add(1);
+        }
+    }
+    // Track a large file (>= CHUNK_THRESHOLD) so modifying it exercises DirtyFile fallback.
+    let large_orig = vec![b'A'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 1024];
+    write(&f, "sub_0/large.bin", &large_orig);
+    total_entries = total_entries.saturating_add(1);
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("f_0.txt", root(&f).join("sub_1/link_a")).unwrap();
+        total_entries = total_entries.saturating_add(1);
+    }
+
+    let r = snap_with(&mut f, &["sub_0/large.bin"]);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(r.too_large.is_empty(), "{:?}", r.too_large);
+
+    // Dirty small files, the large file, the symlink, and add untracked files.
+    for d in 0..4usize {
+        for i in 0..5usize {
+            write(
+                &f,
+                &format!("sub_{d}/f_{i}.txt"),
+                format!("dirty-{d}-{i}-updated").as_bytes(),
+            );
+        }
+    }
+    let large_dirty = vec![b'B'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 2048];
+    write(&f, "sub_0/large.bin", &large_dirty);
+    write(&f, "sub_2/untracked_new.txt", b"brand-new-file");
+    total_entries = total_entries.saturating_add(1);
+
+    #[cfg(unix)]
+    {
+        let link = root(&f).join("sub_1/link_a");
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("f_1.txt", &link).unwrap();
+    }
+
+    // 1. Serial baseline on synchronized OldTree::State.
+    reset_file_open_count();
+    let serial = run_scan(&f, 1, 0, None);
+    let serial_opens = file_open_count();
+    assert_eq!(last_scan_lookup_searches(), total_entries);
+
+    // 2. Parallel scan with default budget: small dirty files pre-read in workers,
+    // large file falls back to DirtyFile, still exactly 1 binary search per entry.
+    reset_file_open_count();
+    let par = run_scan(&f, 4, 0, None);
+    let par_opens = file_open_count();
+    let par_searches = last_scan_lookup_searches();
+    assert!(last_scan_bg_threads() > 0);
+    assert_eq!(last_scan_preread_files(), 21);
+    assert_eq!(last_scan_preread_fallbacks(), 1);
+    assert_eq!(par_opens, serial_opens);
+    assert_eq!(
+        par_searches, total_entries,
+        "parallel dirty OldTree::State scan must run 1 binary search per entry"
+    );
+    assert_eq!(par.changed, serial.changed);
+    assert_eq!(par.report.warnings, serial.report.warnings);
+    assert_eq!(par.state.records, serial.state.records);
+
+    // 3. Parallel scan with zero pre-read budget: every dirty entry falls back to
+    // DirtyFile / DirtySymlink and reconstructs EntryLookup via lookup_from_indices
+    // with still exactly 1 binary search per entry.
+    {
+        let _guard = PrereadBudgetGuard::set(0);
+        reset_file_open_count();
+        let par_fb = run_scan(&f, 4, 0, None);
+        let par_fb_opens = file_open_count();
+        let par_fb_searches = last_scan_lookup_searches();
+        assert_eq!(last_scan_preread_files(), 0);
+        assert_eq!(last_scan_preread_fallbacks(), 22);
+        assert_eq!(par_fb_opens, serial_opens);
+        assert_eq!(
+            par_fb_searches, total_entries,
+            "deferred DirtyFile/DirtySymlink fallback must not repeat binary searches"
+        );
+        assert_eq!(par_fb.changed, serial.changed);
+        assert_eq!(par_fb.report.warnings, serial.report.warnings);
+        assert_eq!(par_fb.state.records, serial.state.records);
+    }
+
+    // 4. Parallel dirty scan on OldTree::Flattened fallback: 2 binary searches per entry
+    // (one lookup_entry in worker, zero in apply_dir_result).
+    let (_, cur_change) = current_change(&f);
+    let par_flat = run_scan(&f, 4, 0, Some(&cur_change.tree));
+    assert_eq!(
+        last_scan_lookup_searches(),
+        total_entries.saturating_mul(2),
+        "parallel dirty OldTree::Flattened scan must not repeat binary searches on coordinator"
+    );
+    assert_eq!(par_flat.changed, serial.changed);
 }
