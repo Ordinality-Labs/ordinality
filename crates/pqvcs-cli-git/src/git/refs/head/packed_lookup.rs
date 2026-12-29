@@ -1,10 +1,10 @@
 use std::cmp::Ordering;
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 
 use super::super::{
-    byte_lines, is_managed_ref_name, is_valid_hex_id, parse_git_id, valid_ref_name,
+    byte_lines, fold_ref_key, is_managed_ref_name, is_valid_hex_id, parse_git_id, valid_ref_name,
 };
 
 struct PackedHeader {
@@ -145,9 +145,9 @@ fn scan_packed_ref(
     data: &[u8],
     format: ObjectFormat,
     target: &[u8],
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> Result<Option<(Vec<u8>, GitId)>, ()> {
-    let wanted_folded = ignorecase.then(|| fold_key(target));
+    let wanted_folded = folding.any().then(|| fold_ref_key(folding, target));
     let mut has_peeled_header = false;
     let mut exact_match: Option<(Vec<u8>, GitId)> = None;
     let mut folded_match: Option<(Vec<u8>, GitId)> = None;
@@ -212,7 +212,7 @@ fn scan_packed_ref(
                 exact_match = Some((name.to_vec(), id));
                 last_ref = Some(LastScanRef::Exact { is_tag });
             } else if let Some(wanted) = wanted_folded.as_deref()
-                && fold_key(name) == wanted
+                && fold_ref_key(folding, name) == wanted
             {
                 if folded_match
                     .as_ref()
@@ -245,16 +245,16 @@ pub(super) fn lookup_packed_ref(
     data: &[u8],
     format: ObjectFormat,
     target: &[u8],
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> Result<Option<(Vec<u8>, GitId)>, ()> {
     let header = parse_packed_header(data);
     if header.is_sorted && header.has_peeled {
         let body = data.get(header.body_start..).unwrap_or_default();
         match binary_search_packed_ref(body, format, target)? {
             PackedSearch::Found(name, id) => return Ok(Some((name, id))),
-            PackedSearch::NotFound if !ignorecase => return Ok(None),
+            PackedSearch::NotFound if !folding.any() => return Ok(None),
             PackedSearch::NotFound | PackedSearch::FallbackLinear => {}
         }
     }
-    scan_packed_ref(data, format, target, ignorecase)
+    scan_packed_ref(data, format, target, folding)
 }
