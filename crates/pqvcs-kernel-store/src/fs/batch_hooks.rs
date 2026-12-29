@@ -160,7 +160,8 @@ pub mod syncfs_hook {
         });
     }
 
-    /// Fails the `call_index`-th `syncfs` invocation with a specific OS errno.
+    /// Fails the `call_index`-th `syncfs` invocation with `errno`
+    /// (for example `ENOSYS` or `EPERM`).
     pub fn fail_on_call_errno(call_index: usize, errno: i32) {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
