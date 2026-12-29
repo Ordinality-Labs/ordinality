@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "docs/prototypes/tokens.css"
       - "README.md"
       - "docs/format-spec/README.md"
       - "docs/index.md"
@@ -14,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "docs/prototypes/tokens.css"
       - "README.md"
       - "docs/format-spec/README.md"
       - "docs/index.md"
@@ -47,3 +49,5 @@ jobs:
           python3 site/site_audit.py
           python3 site/site_audit.py --json > /dev/null
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
+          python3 docs/prototypes/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_site_audit.py
