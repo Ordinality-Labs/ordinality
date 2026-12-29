@@ -1,0 +1,167 @@
+"""Zero-clutter, offline-asset, and shared-token audit gate for the public site/ directory."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SITE_DIR = REPO_ROOT / "site"
+TOKENS_CSS = Path(__file__).resolve().parent / "tokens.css"
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
+_CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+
+SITE_CSS_CLUTTER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("site_css_gradient", re.compile(r"(?:linear|radial|conic)-gradient\s*\(", re.IGNORECASE)),
+    ("site_css_box_shadow", re.compile(r"\bbox-shadow\s*:", re.IGNORECASE)),
+    ("site_css_text_shadow", re.compile(r"\btext-shadow\s*:", re.IGNORECASE)),
+    ("site_css_drop_shadow", re.compile(r"\bdrop-shadow\s*\(", re.IGNORECASE)),
+    ("site_css_backdrop_filter", re.compile(r"\bbackdrop-filter\s*:", re.IGNORECASE)),
+    ("site_css_keyframes", re.compile(r"@keyframes\b", re.IGNORECASE)),
+    ("site_css_animation", re.compile(r"\banimation(?:-name)?\s*:", re.IGNORECASE)),
+    ("site_css_transition", re.compile(r"\btransition\s*:", re.IGNORECASE)),
+)
+
+SITE_JS_CLUTTER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("site_js_animate", re.compile(r"\.animate\s*\(")),
+    ("site_js_raf_loop", re.compile(r"\brequestAnimationFrame\s*\(")),
+    ("site_js_canvas_gradient", re.compile(r"\bcreate(?:Radial|Linear)Gradient\s*\(")),
+    ("site_js_limit_ref", re.compile(r"\blimit\.js\b", re.IGNORECASE)),
+)
+
+SITE_HTML_CLUTTER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("site_html_canvas", re.compile(r"<canvas\b", re.IGNORECASE)),
+    ("site_html_limit_ref", re.compile(r"\blimit\.js\b", re.IGNORECASE)),
+)
+
+SITE_EXTERNAL_CDN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "external_cdn_url",
+        re.compile(
+            r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "external_script_tag",
+        re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']https?://", re.IGNORECASE),
+    ),
+    (
+        "external_link_asset",
+        re.compile(r"<link\b[^>]*\bhref\s*=\s*[\"']https?://", re.IGNORECASE),
+    ),
+)
+
+
+def _parse_root_token_names(css_text: str) -> set[str]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    names: set[str] = set()
+    for block in _ROOT_BLOCK_RE.findall(cleaned):
+        for name, _ in _CUSTOM_PROP_RE.findall(block):
+            names.add(name.strip())
+    return names
+
+
+def _collect_site_source_files(site_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    for path in sorted(site_dir.rglob("*"), key=lambda p: p.relative_to(site_dir).as_posix()):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(site_dir).parts
+        if "dist" in rel_parts or "__pycache__" in rel_parts:
+            continue
+        if path.suffix.lower() in {".html", ".css", ".js", ".mjs"}:
+            files.append(path)
+    return files
+
+
+def audit_site_assets(
+    site_dir: Path = SITE_DIR,
+    tokens_path: Path = TOKENS_CSS,
+    external_cdn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = SITE_EXTERNAL_CDN_PATTERNS,
+) -> dict[str, object]:
+    """Audit public site/ HTML, CSS, and JS for zero clutter, zero CDN loads, and shared tokens.css."""
+    errors: list[str] = []
+    hits: list[dict[str, object]] = []
+
+    if not site_dir.is_dir():
+        return {
+            "passed": False,
+            "files_checked": 0,
+            "error_count": 1,
+            "errors": [f"missing site directory: {site_dir}"],
+            "hits": [],
+        }
+
+    files = _collect_site_source_files(site_dir)
+    for asset_path in files:
+        rel_name = asset_path.relative_to(site_dir).as_posix()
+        suffix = asset_path.suffix.lower()
+        text = asset_path.read_text(encoding="utf-8")
+
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in external_cdn_patterns:
+                if pattern.search(line):
+                    hits.append({"file": f"site/{rel_name}", "line": line_no, "rule": rule})
+                    errors.append(f"site/{rel_name}:{line_no}: {rule}")
+            if suffix in {".css", ".html"}:
+                for rule, pattern in SITE_CSS_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        hits.append({"file": f"site/{rel_name}", "line": line_no, "rule": rule})
+                        errors.append(f"site/{rel_name}:{line_no}: {rule}")
+            if suffix == ".html":
+                for rule, pattern in SITE_HTML_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        hits.append({"file": f"site/{rel_name}", "line": line_no, "rule": rule})
+                        errors.append(f"site/{rel_name}:{line_no}: {rule}")
+            if suffix in {".js", ".mjs"}:
+                for rule, pattern in SITE_JS_CLUTTER_PATTERNS:
+                    if pattern.search(line):
+                        hits.append({"file": f"site/{rel_name}", "line": line_no, "rule": rule})
+                        errors.append(f"site/{rel_name}:{line_no}: {rule}")
+
+    # Shared tokens.css bundling and ordering checks
+    build_mjs = site_dir / "build.mjs"
+    if not build_mjs.is_file():
+        errors.append("site/build.mjs: missing build script")
+    else:
+        build_text = build_mjs.read_text(encoding="utf-8")
+        if "../docs/prototypes/tokens.css" not in build_text or "/assets/tokens.css" not in build_text:
+            errors.append(
+                "site/build.mjs: must bundle ../docs/prototypes/tokens.css as /assets/tokens.css"
+            )
+
+    layout_html = site_dir / "layout.html"
+    if not layout_html.is_file():
+        errors.append("site/layout.html: missing layout template")
+    else:
+        layout_text = layout_html.read_text(encoding="utf-8")
+        tokens_pos = layout_text.find('href="/assets/tokens.css"')
+        site_pos = layout_text.find('href="/assets/site.css"')
+        if tokens_pos == -1:
+            errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/tokens.css">')
+        elif site_pos == -1:
+            errors.append('site/layout.html: missing <link rel="stylesheet" href="/assets/site.css">')
+        elif tokens_pos > site_pos:
+            errors.append("site/layout.html: /assets/tokens.css must be loaded before /assets/site.css")
+
+    site_css = site_dir / "site.css"
+    if site_css.is_file() and tokens_path.is_file():
+        canonical_tokens = _parse_root_token_names(tokens_path.read_text(encoding="utf-8"))
+        site_tokens = _parse_root_token_names(site_css.read_text(encoding="utf-8"))
+        duplicated = sorted(canonical_tokens & site_tokens)
+        if duplicated:
+            errors.append(
+                "site/site.css: duplicates canonical docs/prototypes/tokens.css token(s): "
+                + ", ".join(duplicated)
+            )
+
+    return {
+        "passed": len(errors) == 0,
+        "files_checked": len(files),
+        "error_count": len(errors),
+        "errors": errors,
+        "hits": hits,
+    }
