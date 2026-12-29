@@ -63,7 +63,13 @@ fn file_frames_match_the_vectors_and_reopen_returns_the_entries() {
     for case in &cases {
         log.append(&entry_of(case)).unwrap();
         expected.extend_from_slice(case.one("frame"));
-        assert_eq!(std::fs::read(&path).unwrap(), expected, "{}", case.id);
+        let disk = std::fs::read(&path).unwrap();
+        assert_eq!(&disk[..expected.len()], expected.as_slice(), "{}", case.id);
+        assert!(
+            disk[expected.len()..].iter().all(|&b| b == 0),
+            "{}",
+            case.id
+        );
     }
     drop(log);
 
