@@ -227,6 +227,7 @@ fn resume_export_with_policy(
             git.git_dir(),
             git.common_dir(),
             cfg.object_format,
+            None,
         );
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
@@ -245,6 +246,7 @@ fn resume_export_with_policy(
     }
     let interference_previous =
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref(), &planned)?;
+    let mut final_raw_tag_oids = None;
     let interference = if !recorded {
         if let Some(operation) = index::in_progress(git.git_dir())? {
             print_warning(&format!(
@@ -286,7 +288,7 @@ fn resume_export_with_policy(
         }
     } else {
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
-        if interference_previous.reconciled {
+        let interference = if interference_previous.reconciled {
             if let Some(baseline) = interference_previous.sync.as_ref() {
                 planned_interference(ws_name, baseline, &current)
             } else {
@@ -300,7 +302,9 @@ fn resume_export_with_policy(
                 &marker,
                 &planned,
             )
-        }
+        };
+        final_raw_tag_oids = Some(current.raw_tag_oids);
+        interference
     };
 
     let old_commit = if let Some(commit) = &marker.before_head_commit {
@@ -335,6 +339,7 @@ fn resume_export_with_policy(
 
     if !recorded {
         let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
+        final_raw_tag_oids = Some(actual_state.raw_tag_oids.clone());
         marker.exported = Some(record_export_operation(
             repo,
             idx,
@@ -371,6 +376,7 @@ fn resume_export_with_policy(
             &current,
             &interference,
         )?;
+        final_raw_tag_oids = Some(current.raw_tag_oids);
     }
     if pending {
         write_marker(repo, &marker)?;
@@ -382,6 +388,7 @@ fn resume_export_with_policy(
             git.git_dir(),
             git.common_dir(),
             cfg.object_format,
+            final_raw_tag_oids.as_ref(),
         );
     }
     if let Some(ctx) = ctx {

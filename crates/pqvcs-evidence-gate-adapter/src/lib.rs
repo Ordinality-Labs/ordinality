@@ -258,6 +258,26 @@ fn read_json(dir: &Path, platform: HostPlatform) -> Result<Value, AdapterError> 
     read_json_file(&path)
 }
 
+/// Validate already-parsed Linux and Windows platform evidence values against
+/// the exact externally supplied freeze object IDs.
+pub fn verify_artifact_values(
+    linux: &Value,
+    windows: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<GateVerification, AdapterError> {
+    let linux_parts = parse_parts(linux)?;
+    let windows_parts = parse_parts(windows)?;
+    let linux = linux_parts.evidence();
+    let windows = windows_parts.evidence();
+    evaluate_gate(
+        GATE_SCHEMA_VERSION,
+        FreezeTree { commit, tree },
+        &[linux, windows],
+    )
+    .map_err(AdapterError::Gate)
+}
+
 /// Validate `linux.json` and `windows.json` in an artifact directory against
 /// the exact externally supplied freeze object IDs.
 pub fn verify_artifact_dir(
@@ -267,16 +287,7 @@ pub fn verify_artifact_dir(
 ) -> Result<GateVerification, AdapterError> {
     let linux_json = read_json(dir, HostPlatform::Linux)?;
     let windows_json = read_json(dir, HostPlatform::Windows)?;
-    let linux_parts = parse_parts(&linux_json)?;
-    let windows_parts = parse_parts(&windows_json)?;
-    let linux = linux_parts.evidence();
-    let windows = windows_parts.evidence();
-    evaluate_gate(
-        GATE_SCHEMA_VERSION,
-        FreezeTree { commit, tree },
-        &[linux, windows],
-    )
-    .map_err(AdapterError::Gate)
+    verify_artifact_values(&linux_json, &windows_json, commit, tree)
 }
 
 #[cfg(test)]

@@ -65,6 +65,8 @@ pub(crate) struct TopLevelComment {
 /// One comment inside an inline diff review thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InlineComment {
+    /// Stable forge comment/note identifier (when provided by the forge).
+    pub id: Option<String>,
     /// Comment author handle.
     pub author: String,
     /// Comment body text.
@@ -76,8 +78,8 @@ pub(crate) struct InlineComment {
 /// One inline diff review thread anchored to a file path and optional line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InlineThread {
-    /// Stable forge-assigned thread identifier for reply/resolve actions (empty if unavailable).
-    pub id: String,
+    /// Stable forge thread/discussion identifier (when provided by the forge).
+    pub id: Option<String>,
     /// Repository-relative file path.
     pub path: String,
     /// 1-based line number in the diff (when available).

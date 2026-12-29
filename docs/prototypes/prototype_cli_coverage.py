@@ -29,16 +29,19 @@ except ModuleNotFoundError:
     )
 
 # Static walkthrough/docs and fixture files that must not satisfy interactive CLI coverage alone.
-STATIC_DOC_FILENAMES: frozenset[str] = frozenset({"TryIt.html", "HowItWorks.html", "README.md"})
+STATIC_DOC_FILENAMES: frozenset[str] = frozenset({"TryIt.html", "HowItWorks.html", "Home.html", "README.md"})
 
 
 def is_static_or_fixture_file(rel_path: str) -> bool:
     """Return True if a prototype file is static documentation prose or a fixture data module."""
     name = Path(rel_path).name
-    if name in STATIC_DOC_FILENAMES:
-        return True
     lower = name.lower()
-    return lower == "fixtures.js" or lower.endswith("-fixtures.js") or lower.startswith("repo-fixtures")
+    if name in STATIC_DOC_FILENAMES or lower.endswith(".md"):
+        return True
+    return lower.endswith(".js") and "fixtures" in lower
+
+
+is_static_prototype_doc = is_static_or_fixture_file
 
 
 # Explicit, documented exclusion list for multi-subcommand CLI families that are
@@ -89,6 +92,8 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
+    "pr reply": "Inline PR review thread reply mutation; terminal-first review response primitive.",
+    "pr resolve-thread": "Inline PR review thread resolve/unresolve mutation; terminal-first review response primitive.",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
@@ -142,6 +147,8 @@ def audit_cli_family_prototype_coverage(
     covered: list[str] = []
     covered_sources: dict[str, list[str]] = {}
     static_only_commands: dict[str, list[str]] = {}
+    doc_only_commands: list[str] = []
+    doc_only_sources: dict[str, list[str]] = {}
     excluded: dict[str, str] = {}
     uncategorized: list[str] = []
 
@@ -163,16 +170,20 @@ def audit_cli_family_prototype_coverage(
                 family_covered.append(cmd)
             else:
                 single_verb_covered.append(cmd)
-        elif cmd in exclusion_map:
-            excluded[cmd] = exclusion_map[cmd]
-            if not is_family:
-                single_verb_excluded[cmd] = exclusion_map[cmd]
         else:
             if static_hits:
-                static_only_commands[cmd] = static_hits
-            uncategorized.append(cmd)
-            if not is_family:
-                single_verb_uncategorized.append(cmd)
+                doc_only_commands.append(cmd)
+                doc_only_sources[cmd] = static_hits
+            if cmd in exclusion_map:
+                excluded[cmd] = exclusion_map[cmd]
+                if not is_family:
+                    single_verb_excluded[cmd] = exclusion_map[cmd]
+            else:
+                if static_hits:
+                    static_only_commands[cmd] = static_hits
+                uncategorized.append(cmd)
+                if not is_family:
+                    single_verb_uncategorized.append(cmd)
 
     covered_set = set(covered)
     stale_family_exclusions = sorted(
@@ -187,6 +198,8 @@ def audit_cli_family_prototype_coverage(
     subcommand_excluded: dict[str, str] = {}
     subcommand_uncategorized: list[str] = []
     static_only_subcommands: dict[str, list[str]] = {}
+    doc_only_subcommands: list[str] = []
+    doc_only_subcommand_sources: dict[str, list[str]] = {}
     live_covered_subcommands: set[str] = set()
     family_covered_set = set(family_covered)
 
@@ -199,13 +212,17 @@ def audit_cli_family_prototype_coverage(
             sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
             if any(sub_pattern.search(text) for _, text in interactive_texts):
                 covered_subs.append(sub)
-            elif key in sub_exclusion_map:
-                subcommand_excluded[key] = sub_exclusion_map[key]
             else:
                 static_sub_hits = [rel for rel, text in static_texts if sub_pattern.search(text)]
                 if static_sub_hits:
-                    static_only_subcommands[key] = static_sub_hits
-                subcommand_uncategorized.append(key)
+                    doc_only_subcommands.append(key)
+                    doc_only_subcommand_sources[key] = static_sub_hits
+                if key in sub_exclusion_map:
+                    subcommand_excluded[key] = sub_exclusion_map[key]
+                else:
+                    if static_sub_hits:
+                        static_only_subcommands[key] = static_sub_hits
+                    subcommand_uncategorized.append(key)
         subcommand_covered[family] = covered_subs
 
     covered_sub_keys = {
@@ -287,6 +304,10 @@ def audit_cli_family_prototype_coverage(
         "single_verb_excluded": single_verb_excluded,
         "single_verb_uncategorized": single_verb_uncategorized,
         "single_verb_stale_exclusions": stale_single_verb_exclusions,
+        "doc_only_commands": doc_only_commands,
+        "doc_only_sources": doc_only_sources,
+        "doc_only_subcommands": doc_only_subcommands,
+        "doc_only_subcommand_sources": doc_only_subcommand_sources,
     }
 
 
