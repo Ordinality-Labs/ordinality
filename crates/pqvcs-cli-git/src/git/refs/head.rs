@@ -10,7 +10,7 @@ mod packed_lookup;
 
 use super::txn::{head_link_matches, VerifiedHead};
 use super::{
-    byte_lines, cli_git_status, files_ignorecase, find_folded_ref, head_ref_exists,
+    byte_lines, cli_git_status, files_name_folding, find_folded_ref, fold_ref_key, head_ref_exists,
     is_managed_ref_name, loose_ref_path, os_bytes, parse_git_id, parse_git_id_any, read_bounded,
     read_single_ref, read_state, valid_head_ref_name, valid_ref_name, BoundedFile, HeadLink,
     HeadUpdate, RefError, RefMaps, RefUpdate, MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES,
@@ -19,7 +19,7 @@ use crate::git::binary::Git;
 use crate::git::config::{GitConfig, RefStorage};
 use packed_lookup::lookup_packed_ref;
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 
 #[doc(hidden)]
 pub fn parse_symbolic_ref(data: &[u8]) -> Result<Vec<u8>, CliError> {
@@ -341,10 +341,11 @@ pub(super) fn resolve_head_from_for_each_ref(
                 return read_head_fallback(git_dir, cfg, git, refs);
             }
             if is_managed_ref_name(&target) {
+                let folding = files_name_folding(cfg);
                 if refs.contains_key(target.as_slice()) {
                     Ok((HeadState::Attached(target), None))
-                } else if files_ignorecase(cfg) {
-                    if let Some(canonical) = find_folded_ref(refs, &target) {
+                } else if folding.any() {
+                    if let Some(canonical) = find_folded_ref(refs, &target, folding) {
                         Ok((HeadState::Attached(canonical.clone()), None))
                     } else {
                         Ok((HeadState::Unborn(target), None))
@@ -361,9 +362,10 @@ pub(super) fn resolve_head_from_for_each_ref(
         }
         None => match read_head_link(git_dir, cfg, git)? {
             HeadLink::Symbolic(target) => {
+                let folding = files_name_folding(cfg);
                 if is_managed_ref_name(&target)
-                    && files_ignorecase(cfg)
-                    && let Some(canonical) = find_folded_ref(refs, &target)
+                    && folding.any()
+                    && let Some(canonical) = find_folded_ref(refs, &target, folding)
                 {
                     return Ok((HeadState::Attached(canonical.clone()), None));
                 }
@@ -382,7 +384,7 @@ pub(super) fn verify_head_link(
     git: &Git,
     expected: &HeadState,
 ) -> Result<HeadLink, RefError> {
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
     let link = match &cfg.ref_storage {
         RefStorage::Files => read_files_head_link(git.git_dir()).map_err(RefError::Cli)?,
         RefStorage::Reftable => match expected {
@@ -402,7 +404,7 @@ pub(super) fn verify_head_link(
             }
         },
     };
-    if !head_link_matches(&link, expected, ignorecase) {
+    if !head_link_matches(&link, expected, folding) {
         return Err(RefError::Moved);
     }
     Ok(link)
@@ -416,11 +418,11 @@ pub(super) fn verify_head_for_detach(
     git: &Git,
     expected: &HeadState,
 ) -> Result<VerifiedHead, RefError> {
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
     match &cfg.ref_storage {
         RefStorage::Files => {
             let link = read_files_head_link(git.git_dir()).map_err(RefError::Cli)?;
-            if !head_link_matches(&link, expected, ignorecase) {
+            if !head_link_matches(&link, expected, folding) {
                 return Err(RefError::Moved);
             }
             let old_commit = match (&link, expected) {
@@ -449,7 +451,7 @@ pub(super) fn verify_head_for_detach(
             HeadState::Attached(_) => {
                 match read_reftable_head_and_oid(git, cfg.object_format).map_err(RefError::Cli)? {
                     Some((link, oid)) => {
-                        if head_link_matches(&link, expected, false) {
+                        if head_link_matches(&link, expected, NameFolding::default()) {
                             return Ok(VerifiedHead {
                                 link,
                                 old_commit: Some(oid),
@@ -510,9 +512,11 @@ pub(super) fn verify_head_for_split(
             })
         }
         HeadState::Attached(old_name) | HeadState::Unborn(old_name) => {
-            let ignorecase = files_ignorecase(cfg);
+            let folding = files_name_folding(cfg);
             let touched = updates.iter().find(|u| {
-                u.name == *old_name || (ignorecase && fold_key(&u.name) == fold_key(old_name))
+                u.name == *old_name
+                    || (folding.any()
+                        && fold_ref_key(folding, &u.name) == fold_ref_key(folding, old_name))
             });
             if let Some(u) = touched {
                 let link = verify_head_link(cfg, git, &update.old)?;
@@ -562,10 +566,11 @@ pub fn read_head_fallback(
     match read_head_link(git_dir, cfg, git)? {
         HeadLink::Symbolic(target) => {
             if is_managed_ref_name(&target) {
+                let folding = files_name_folding(cfg);
                 if refs.contains_key(target.as_slice()) {
                     Ok((HeadState::Attached(target), None))
-                } else if files_ignorecase(cfg) {
-                    if let Some(canonical) = find_folded_ref(refs, &target) {
+                } else if folding.any() {
+                    if let Some(canonical) = find_folded_ref(refs, &target, folding) {
                         Ok((HeadState::Attached(canonical.clone()), None))
                     } else {
                         Ok((HeadState::Unborn(target), None))
@@ -593,9 +598,13 @@ enum FoldedLooseRef {
 }
 
 // Walks `/`-separated components of `name` under `git_dir` matching each
-// component by `fold_key`, returning the canonical on-disk spelling and path
-// when a unique loose ref entry matches.
-fn resolve_folded_loose_ref(git_dir: &Path, name: &[u8]) -> Result<FoldedLooseRef, CliError> {
+// component by `fold_ref_key`, returning the canonical on-disk spelling and
+// path when a unique loose ref entry matches.
+fn resolve_folded_loose_ref(
+    git_dir: &Path,
+    name: &[u8],
+    folding: NameFolding,
+) -> Result<FoldedLooseRef, CliError> {
     let mut path = git_dir.to_path_buf();
     let mut canonical = Vec::with_capacity(name.len());
     for component in name.split(|&b| b == b'/') {
@@ -611,7 +620,7 @@ fn resolve_folded_loose_ref(git_dir: &Path, name: &[u8]) -> Result<FoldedLooseRe
             }
             Err(e) => return Err(CliError::io(path.as_path(), e)),
         };
-        let wanted = fold_key(component);
+        let wanted = fold_ref_key(folding, component);
         let mut matched: Option<(OsString, Vec<u8>)> = None;
         for entry in entries {
             let entry = entry.map_err(|e| CliError::io(path.as_path(), e))?;
@@ -619,7 +628,7 @@ fn resolve_folded_loose_ref(git_dir: &Path, name: &[u8]) -> Result<FoldedLooseRe
             let Some(bytes) = os_bytes(&os) else {
                 continue;
             };
-            if fold_key(&bytes) == wanted {
+            if fold_ref_key(folding, &bytes) == wanted {
                 if matched.is_some() {
                     return Ok(FoldedLooseRef::Ambiguous);
                 }
@@ -648,12 +657,15 @@ fn read_folded_ref_via_state(
     if let Some(id) = state.refs.get(name) {
         return Ok(Some((name.to_vec(), id.clone())));
     }
-    Ok(find_folded_ref(&state.refs, name).and_then(|canonical| {
-        state
-            .refs
-            .get(canonical)
-            .map(|id| (canonical.clone(), id.clone()))
-    }))
+    let folding = files_name_folding(cfg);
+    Ok(
+        find_folded_ref(&state.refs, name, folding).and_then(|canonical| {
+            state
+                .refs
+                .get(canonical)
+                .map(|id| (canonical.clone(), id.clone()))
+        }),
+    )
 }
 
 fn canonical_loose_ref_name(common_dir: &Path, path: &Path) -> Option<Vec<u8>> {
@@ -681,10 +693,10 @@ fn read_packed_managed_ref(
     git: &Git,
     name: &[u8],
 ) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
     let packed_path = common_dir.join("packed-refs");
     let fallback = || {
-        if ignorecase {
+        if folding.any() {
             read_folded_ref_via_state(git_dir, cfg, git, name)
         } else {
             Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
@@ -692,7 +704,7 @@ fn read_packed_managed_ref(
     };
     match read_bounded(&packed_path, MAX_PACKED_REFS_BYTES) {
         Ok(BoundedFile::Bytes(data)) => {
-            match lookup_packed_ref(&data, cfg.object_format, name, ignorecase) {
+            match lookup_packed_ref(&data, cfg.object_format, name, folding) {
                 Ok(found) => Ok(found),
                 Err(()) => fallback(),
             }
@@ -724,8 +736,9 @@ pub(super) fn read_files_managed_ref(
     git: &Git,
     name: &[u8],
 ) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
+    let folding = files_name_folding(cfg);
     let path = loose_ref_path(common_dir, name)?;
-    if !files_ignorecase(cfg) {
+    if !folding.any() {
         return match read_bounded(&path, MAX_REF_FILE_BYTES) {
             Ok(BoundedFile::Bytes(data)) => {
                 if let Some(id) = parse_loose_ref_oid(&data, cfg.object_format) {
@@ -766,7 +779,7 @@ pub(super) fn read_files_managed_ref(
         Err(e) => return Err(CliError::io(path.as_path(), e)),
     }
 
-    match resolve_folded_loose_ref(common_dir, name)? {
+    match resolve_folded_loose_ref(common_dir, name, folding)? {
         FoldedLooseRef::Found { path, canonical } => {
             match read_bounded(&path, MAX_REF_FILE_BYTES) {
                 Ok(BoundedFile::Bytes(data)) => {
