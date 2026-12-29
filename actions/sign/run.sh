@@ -119,6 +119,7 @@ overwrite="${INPUT_OVERWRITE:-false}"
 dry_run="${INPUT_DRY_RUN:-false}"
 cache_mode="${INPUT_CACHE:-false}"
 build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+build_profile="${INPUT_BUILD_PROFILE:-release}"
 verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 timestamp_url="${INPUT_TIMESTAMP_URL-}"
@@ -129,6 +130,7 @@ case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, 
 case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
 case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$build_profile" in release | release-dist) ;; *) fail "build-profile must be release or release-dist, not '$build_profile'" ;; esac
 case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 # Every gh call: no signing key or OIDC bearer token in its environment.
