@@ -4,14 +4,20 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
 
 MORE_VIEW_LABELS = [
     ("rehearsal-matrix", "More Views: Rehearsal Matrix"),
@@ -30,21 +36,6 @@ PRIMARY_VIEWS = [
 ]
 
 ALL_VIEWS = PRIMARY_VIEWS + [v for v, _ in MORE_VIEW_LABELS]
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def _assert_no_horizontal_overflow(page, label: str) -> None:
-    metrics = page.evaluate(
-        """() => {
-            const doc = document.documentElement;
-            return { docOverflow: doc.scrollWidth - doc.clientWidth };
-        }"""
-    )
-    assert metrics["docOverflow"] <= 1, f"{label}: document horizontal overflow: {metrics}"
 
 
 def _header_row_heights(page) -> list[int]:
@@ -82,16 +73,10 @@ def _navigate_to_view(page, view_name: str) -> None:
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -101,7 +86,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.goto(f"http://127.0.0.1:{port}/index.html#action-log", wait_until="load")
             assert page.locator("#view-action-log").is_visible()
             baseline_heights = _header_row_heights(page)
-            _assert_no_horizontal_overflow(page, "initial-action-log")
+            assert_no_horizontal_overflow(page, "initial-action-log", max_overflow_px=1)
 
             # 1. Secondary view menu label & aria-current across all 5 secondary views
             more_menu = page.locator("#more-views-menu")
@@ -144,7 +129,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             }
             for view_name in ALL_VIEWS:
                 _navigate_to_view(page, view_name)
-                _assert_no_horizontal_overflow(page, f"core-sdk-{view_name}")
+                assert_no_horizontal_overflow(page, f"core-sdk-{view_name}", max_overflow_px=1)
                 section_text = page.locator(f"#view-{view_name}").text_content() or ""
                 assert "4090" not in section_text, f"Leaked #4090 in core-sdk {view_name}"
                 for token in expected_tokens[view_name]:
@@ -162,7 +147,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             cli_log_text = page.locator("#cli-log-entries").text_content() or ""
             for expected in ("ord log", "my-team/core-sdk", "#2203", "signer-mldsa", "#2204", "pr-42-verify", "#2205", "pr-48-digest"):
                 assert expected in cli_log_text, f"Missing {expected!r} in CLI log: {cli_log_text}"
-            _assert_no_horizontal_overflow(page, "core-sdk-rehearsal-cli-open")
+            assert_no_horizontal_overflow(page, "core-sdk-rehearsal-cli-open", max_overflow_px=1)
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -212,9 +197,6 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "ord proof verify" in (page.locator("#cli-log-entries").text_content() or "")
 
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
     assert not console_errors, f"Unexpected console errors: {console_errors}"
     assert not page_errors, f"Unexpected page errors: {page_errors}"
