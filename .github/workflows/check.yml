@@ -5457,7 +5457,7 @@ jobs:
         run: |
           python3 scripts/automation/macos_weighted_shard.py \
             --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
-            --weights-file .config/linux-shard-weights.json \
+            --weights-file .config/macos-shard-weights.json \
             --shard "${{ matrix.shard }}" \
             --shard-count 4 \
             --base-config .config/nextest.toml \
@@ -5469,6 +5469,14 @@ jobs:
             --workspace-remap . \
             --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
             --profile ci-weighted-shard
+      - name: Upload macOS shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-shard-junit-${{ matrix.shard }}
+          path: target/nextest/ci-weighted-shard/junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   macos:
     name: check (macos apple silicon)

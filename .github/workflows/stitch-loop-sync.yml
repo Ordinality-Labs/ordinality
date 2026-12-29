@@ -175,6 +175,7 @@ jobs:
             --compact \
             --skip-doc-drift-check \
             --wait-for-index-seconds 120 \
+            --initial-poll-interval-seconds 0.5 \
             --poll-interval-seconds 5 \
             --commit-sha "$GITHUB_SHA" \
             --telemetry-out "${RUNNER_TEMP}/stitch-loop-telemetry.json" \
