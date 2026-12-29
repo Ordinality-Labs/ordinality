@@ -86,6 +86,16 @@ pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
     checkout_probe::note_blob_cache_peak(bytes);
 }
 
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_plan_run() {
+    checkout_probe::note_plan_run();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_plan_run() {}
+
 #[cfg(all(test, target_os = "linux"))]
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {

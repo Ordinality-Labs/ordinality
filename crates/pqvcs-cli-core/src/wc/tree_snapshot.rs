@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -118,12 +119,13 @@ impl<V> BoundedLruMap<V> {
     }
 }
 
-/// Owned, LRU-bounded decoded [`Tree`], [`TreeStats`], and conflict-summary
-/// cache exported from [`super::tree::TreeCache`] for reuse across phases of a
-/// single command invocation.
+/// Owned, LRU-bounded decoded [`Tree`], object-kind probe, [`TreeStats`], and
+/// conflict-summary cache exported from [`super::tree::TreeCache`] for reuse
+/// across phases of a single command invocation.
 #[derive(Clone)]
 pub struct CachedTrees {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
+    pub(super) kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
     pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
@@ -134,6 +136,7 @@ impl CachedTrees {
     pub fn empty() -> Self {
         Self {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
             stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
@@ -161,6 +164,7 @@ impl std::fmt::Debug for CachedTrees {
         f.debug_struct("CachedTrees")
             .field("len", &self.trees.len())
             .field("max_entries", &self.trees.max_entries)
+            .field("kinds_len", &self.kinds.len())
             .field("stats_len", &self.stats.len())
             .field("stats_dirty", &self.stats_dirty)
             .field("conflict_summaries_len", &self.conflict_summaries.len())
@@ -181,6 +185,7 @@ fn lru_maps_eq<V: PartialEq>(a: &BoundedLruMap<V>, b: &BoundedLruMap<V>) -> bool
 impl PartialEq for CachedTrees {
     fn eq(&self, other: &Self) -> bool {
         lru_maps_eq(&self.trees, &other.trees)
+            && lru_maps_eq(&self.kinds, &other.kinds)
             && lru_maps_eq(&self.stats, &other.stats)
             && self.stats_dirty == other.stats_dirty
             && lru_maps_eq(&self.conflict_summaries, &other.conflict_summaries)
@@ -188,6 +193,58 @@ impl PartialEq for CachedTrees {
 }
 
 impl Eq for CachedTrees {}
+
+/// Transaction-scoped decoded [`pqvcs_kernel::object::Blob`] payload cache
+/// exported from [`super::tree::TreeCache`] for handoff across checkout
+/// transaction barriers without retaining blob payloads in [`CachedTrees`].
+#[derive(Clone, Default)]
+pub struct CachedBlobs {
+    pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
+    pub(super) blob_bytes: usize,
+    pub(super) peak_blob_bytes: usize,
+}
+
+impl CachedBlobs {
+    /// Creates an empty [`CachedBlobs`] cache.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Returns a cloned handle to a cached decoded blob payload, if present.
+    pub fn get(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        self.blobs.get(id).cloned()
+    }
+
+    /// Number of cached decoded blob payloads currently retained.
+    pub fn len(&self) -> usize {
+        self.blobs.len()
+    }
+
+    /// Whether no decoded blob payloads are currently retained.
+    pub fn is_empty(&self) -> bool {
+        self.blobs.is_empty()
+    }
+
+    /// Current total decoded blob bytes retained.
+    pub fn blob_bytes(&self) -> usize {
+        self.blob_bytes
+    }
+
+    /// Peak total decoded blob bytes observed when this cache was populated.
+    pub fn peak_blob_bytes(&self) -> usize {
+        self.peak_blob_bytes
+    }
+}
+
+impl std::fmt::Debug for CachedBlobs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedBlobs")
+            .field("len", &self.blobs.len())
+            .field("blob_bytes", &self.blob_bytes)
+            .field("peak_blob_bytes", &self.peak_blob_bytes)
+            .finish()
+    }
+}
 
 /// Precomputed root-level tree budget counts and `.gitattributes` entries
 /// derived from a flat working-copy entry map without decoding unchanged
@@ -306,9 +363,9 @@ impl<'a> TreeCache<'a> {
     }
 
     /// Creates a [`TreeCache`] backed by `store` with explicit decoded-blob
-    /// budgets, seeded with decoded trees, subtree stats, and conflict
-    /// summaries previously exported via [`Self::into_cached_trees`] while
-    /// preserving their LRU bounds.
+    /// budgets, seeded with decoded trees, object-kind probes, subtree stats,
+    /// and conflict summaries previously exported via [`Self::into_cached_trees`]
+    /// while preserving their LRU bounds.
     pub fn with_cached_trees_and_blob_budget(
         store: &'a dyn ObjectStore,
         cached: CachedTrees,
@@ -317,21 +374,66 @@ impl<'a> TreeCache<'a> {
     ) -> Self {
         let mut cache = Self::with_blob_budget(store, blob_budget, max_blob_bytes);
         cache.trees = cached.trees;
+        cache.kinds = cached.kinds;
         cache.stats = cached.stats;
         cache.stats_dirty = cached.stats_dirty;
         cache.conflict_summaries = cached.conflict_summaries;
         cache
     }
 
-    /// Exports the bounded decoded [`Tree`], [`TreeStats`], and conflict
-    /// summary caches for reuse in a later phase of the same command invocation.
+    /// Creates a [`TreeCache`] backed by `store` with explicit decoded-blob
+    /// budgets, seeded with both [`CachedTrees`] and transaction-scoped
+    /// [`CachedBlobs`] previously exported via
+    /// [`Self::into_cached_trees_and_blobs`].
+    pub fn with_cached_trees_and_blobs(
+        store: &'a dyn ObjectStore,
+        cached_trees: CachedTrees,
+        cached_blobs: CachedBlobs,
+        blob_budget: usize,
+        max_blob_bytes: usize,
+    ) -> Self {
+        let mut cache = Self::with_cached_trees_and_blob_budget(
+            store,
+            cached_trees,
+            blob_budget,
+            max_blob_bytes,
+        );
+        cache.blobs = cached_blobs.blobs;
+        cache.blob_bytes = cached_blobs.blob_bytes;
+        cache.peak_blob_bytes = cached_blobs.peak_blob_bytes;
+        cache
+    }
+
+    /// Exports the bounded decoded [`Tree`], object-kind probe, [`TreeStats`],
+    /// and conflict summary caches for reuse in a later phase of the same
+    /// command invocation, dropping decoded blob payloads.
     pub fn into_cached_trees(self) -> CachedTrees {
         CachedTrees {
             trees: self.trees,
+            kinds: self.kinds,
             stats: self.stats,
             stats_dirty: self.stats_dirty,
             conflict_summaries: self.conflict_summaries,
         }
+    }
+
+    /// Exports both [`CachedTrees`] and the transaction-scoped [`CachedBlobs`]
+    /// handoff cache for reuse across checkout transaction barriers.
+    pub fn into_cached_trees_and_blobs(self) -> (CachedTrees, CachedBlobs) {
+        (
+            CachedTrees {
+                trees: self.trees,
+                kinds: self.kinds,
+                stats: self.stats,
+                stats_dirty: self.stats_dirty,
+                conflict_summaries: self.conflict_summaries,
+            },
+            CachedBlobs {
+                blobs: self.blobs,
+                blob_bytes: self.blob_bytes,
+                peak_blob_bytes: self.peak_blob_bytes,
+            },
+        )
     }
 
     /// Returns a cached [`Tree`] without reading from the underlying store,
