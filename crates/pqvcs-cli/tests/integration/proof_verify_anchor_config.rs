@@ -1,8 +1,9 @@
 //! Verifier trust-anchor, config refusal, JSON I/O exit-1, and human-mode exit-74 contract integration tests.
 
+use std::ffi::OsStr;
 use std::fs;
 
-use pqvcs_cli_test_support::{binary, TestDir};
+use pqvcs_cli_test_support::{run_in_process_in, run_in_process_with_env, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -75,24 +76,19 @@ fn assert_structured_refusal(
 
 fn run_verify_both_modes(
     dir: &std::path::Path,
-    args: &[&std::ffi::OsStr],
+    args: &[&OsStr],
 ) -> (std::process::Output, std::process::Output) {
-    let default_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .args(args)
-        .arg("--json")
-        .env_remove("ORD_LEGACY_PROOF_JSON")
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let legacy_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .args(args)
-        .arg("--json")
-        .env("ORD_LEGACY_PROOF_JSON", "1")
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let mut full_args = Vec::with_capacity(args.len() + 3);
+    full_args.push(OsStr::new("proof"));
+    full_args.push(OsStr::new("verify"));
+    full_args.extend_from_slice(args);
+    full_args.push(OsStr::new("--json"));
+    let default_out = run_in_process_with_env(dir, &full_args, &[("ORD_LEGACY_PROOF_JSON", None)]);
+    let legacy_out = run_in_process_with_env(
+        dir,
+        &full_args,
+        &[("ORD_LEGACY_PROOF_JSON", Some(OsStr::new("1")))],
+    );
     (default_out, legacy_out)
 }
 
@@ -599,12 +595,14 @@ fn proof_verify_missing_bundle_in_human_mode_exits_74_with_plain_stderr() {
     let dir = TestDir::new("proof-verify-io-exit-74-human");
     let missing_bundle = dir.path().join("missing.ocp");
 
-    let out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&missing_bundle)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let out = run_in_process_in(
+        dir.path(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            missing_bundle.as_os_str(),
+        ],
+    );
 
     assert_eq!(
         out.status.code(),

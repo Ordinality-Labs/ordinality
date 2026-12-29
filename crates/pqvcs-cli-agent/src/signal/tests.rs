@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use super::{compute_supervision_plan, DelegationBudget};
+use pqvcs_cli_core::test_env::EnvGuard;
+
+use super::{compute_supervision_plan, resolve_finalization_reserve, DelegationBudget};
+use crate::prefs::AGENT_FINALIZATION_RESERVE_ENV;
 
 #[test]
 fn supervision_plan_subtracts_startup_elapsed_from_delegation_budget() {
@@ -63,4 +66,75 @@ fn delegation_budget_remaining_respects_wall_clock_expiry() {
     };
     assert_eq!(budget.remaining(12_500), Duration::from_millis(1500));
     assert_eq!(budget.remaining(15_000), Duration::ZERO);
+}
+
+#[test]
+fn resolve_finalization_reserve_falls_back_on_unset_invalid_zero_or_out_of_range() {
+    let ttl = Duration::from_secs(2);
+    let default_reserve = Duration::from_millis(500);
+
+    assert_eq!(resolve_finalization_reserve(ttl, None), default_reserve);
+    assert_eq!(resolve_finalization_reserve(ttl, Some("")), default_reserve);
+    assert_eq!(
+        resolve_finalization_reserve(ttl, Some("abc")),
+        default_reserve
+    );
+    assert_eq!(
+        resolve_finalization_reserve(ttl, Some("-100")),
+        default_reserve
+    );
+    assert_eq!(
+        resolve_finalization_reserve(ttl, Some("0")),
+        default_reserve
+    );
+    assert_eq!(
+        resolve_finalization_reserve(ttl, Some("2001")),
+        default_reserve
+    );
+    assert_eq!(
+        resolve_finalization_reserve(ttl, Some("999999")),
+        default_reserve
+    );
+}
+
+#[test]
+fn resolve_finalization_reserve_accepts_valid_override_and_clamps_below_ttl() {
+    assert_eq!(
+        resolve_finalization_reserve(Duration::from_secs(2), Some("1800")),
+        Duration::from_millis(1800)
+    );
+    // Clamps strictly below ttl when override >= ttl.
+    assert_eq!(
+        resolve_finalization_reserve(Duration::from_secs(2), Some("2000")),
+        Duration::from_millis(1999)
+    );
+    assert_eq!(
+        resolve_finalization_reserve(Duration::from_millis(500), Some("1800")),
+        Duration::from_millis(499)
+    );
+}
+
+#[test]
+fn supervision_plan_honors_test_finalization_reserve_env_override() {
+    let ttl = Duration::from_secs(2);
+    let remaining = Duration::from_millis(1950);
+
+    {
+        let mut guard = EnvGuard::new();
+        guard.set(AGENT_FINALIZATION_RESERVE_ENV, "1800");
+        let (budget, limit, reason, grace) = compute_supervision_plan(ttl, remaining, None);
+        assert_eq!(budget, Duration::from_millis(150));
+        assert_eq!(limit, ttl);
+        assert_eq!(reason, "delegation ttl");
+        assert_eq!(grace, Duration::from_millis(900));
+        assert!(budget + grace < remaining);
+    }
+
+    // Outside the EnvGuard, default formula min(2s, ttl / 4) = 500ms applies.
+    let (budget, limit, reason, grace) = compute_supervision_plan(ttl, remaining, None);
+    assert_eq!(budget, Duration::from_millis(1450));
+    assert_eq!(limit, ttl);
+    assert_eq!(reason, "delegation ttl");
+    assert_eq!(grace, Duration::from_millis(250));
+    assert!(budget + grace < remaining);
 }
