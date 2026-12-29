@@ -602,3 +602,105 @@ fn bugreport_completes_nonblocking_under_active_writer_lock_with_redacted_doctor
     assert!(!js.contains(&repo_abs), "leaked repo path in json:\n{js}");
     assert!(!js.contains(&key_dir_abs), "leaked key dir in json:\n{js}");
 }
+
+#[test]
+fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
+    let ord = OrdHarness::new("bugreport-ord-key-dir");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
+    let key_dir = ord.key_dir();
+    let key_dir_abs = key_dir.to_string_lossy().to_string();
+    let key_dir_escaped = key_dir_abs.replace('\\', "\\\\");
+
+    // 1. In-process with ORD_KEY_DIR set and PQVCS_KEY_DIR unset.
+    let ord_key_dir_env = [
+        ("PQVCS_KEY_DIR", None),
+        ("ORD_KEY_DIR", Some(key_dir.as_os_str())),
+    ];
+    let md = ok(
+        ord.run_in_process_with_env(&ord.work(), ["bugreport"], &ord_key_dir_env),
+        "bugreport markdown with ORD_KEY_DIR",
+    );
+    assert!(md.contains("- `ORD_KEY_DIR` set: yes"), "{md}");
+    assert!(!md.contains(&key_dir_abs), "leaked ORD_KEY_DIR in:\n{md}");
+    assert!(
+        !md.contains(&key_dir_escaped),
+        "leaked escaped ORD_KEY_DIR in:\n{md}"
+    );
+    assert!(md.contains("<KEY_DIR>"), "{md}");
+
+    let js = ok(
+        ord.run_in_process_with_env(&ord.work(), ["bugreport", "--json"], &ord_key_dir_env),
+        "bugreport json with ORD_KEY_DIR",
+    );
+    assert!(js.contains("\"ord_key_dir_set\":true"), "{js}");
+    assert!(js.contains("\"pqvcs_key_dir_set\":false"), "{js}");
+    assert!(
+        !js.contains(&key_dir_abs),
+        "leaked ORD_KEY_DIR in json:\n{js}"
+    );
+    assert!(
+        !js.contains(&key_dir_escaped),
+        "leaked escaped ORD_KEY_DIR in json:\n{js}"
+    );
+    assert!(js.contains("<KEY_DIR>"), "{js}");
+
+    // 2. In-process with explicit RunContext::with_key_store_dir and env vars unset.
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+
+    let md_out = pqvcs_cli_runtime::OutputBuffer::new();
+    let md_err = pqvcs_cli_runtime::OutputBuffer::new();
+    let md_ctx = ord
+        .run_context()
+        .with_output_buffers(md_out.clone(), md_err);
+    pqvcs_cli::commands::bugreport::bugreport(
+        &pqvcs_cli::commands::bugreport::BugreportArgs { output: None },
+        &md_ctx,
+    )
+    .unwrap();
+    let override_md = String::from_utf8(md_out.take_bytes()).unwrap();
+    assert!(
+        override_md.contains("- `ORD_KEY_DIR` set: no"),
+        "{override_md}"
+    );
+    assert!(
+        !override_md.contains(&key_dir_abs),
+        "leaked key_store_dir override in:\n{override_md}"
+    );
+    assert!(
+        !override_md.contains(&key_dir_escaped),
+        "leaked escaped key_store_dir override in:\n{override_md}"
+    );
+    assert!(override_md.contains("<KEY_DIR>"), "{override_md}");
+
+    let js_out = pqvcs_cli_runtime::OutputBuffer::new();
+    let js_err = pqvcs_cli_runtime::OutputBuffer::new();
+    let js_ctx = ord
+        .run_context()
+        .with_json(true)
+        .with_output_buffers(js_out.clone(), js_err);
+    pqvcs_cli::commands::bugreport::bugreport(
+        &pqvcs_cli::commands::bugreport::BugreportArgs { output: None },
+        &js_ctx,
+    )
+    .unwrap();
+    let override_js = String::from_utf8(js_out.take_bytes()).unwrap();
+    assert!(
+        override_js.contains("\"ord_key_dir_set\":false"),
+        "{override_js}"
+    );
+    assert!(
+        override_js.contains("\"pqvcs_key_dir_set\":false"),
+        "{override_js}"
+    );
+    assert!(
+        !override_js.contains(&key_dir_abs),
+        "leaked key_store_dir override in json:\n{override_js}"
+    );
+    assert!(
+        !override_js.contains(&key_dir_escaped),
+        "leaked escaped key_store_dir override in json:\n{override_js}"
+    );
+    assert!(override_js.contains("<KEY_DIR>"), "{override_js}");
+}
