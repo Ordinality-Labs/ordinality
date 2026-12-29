@@ -3,51 +3,19 @@
 before saving it to GitHub Actions cache.
 
 Supports three phases:
-
-1. Optional `--restore-mtimes` phase (run right after `actions/cache/restore`
-   and before the Cargo build):
-   - Reads `target/.ci-source-mtimes.json` (saved with the target cache).
-   - Hashes each clean tracked Cargo input file from `git ls-files -z -- <pathspecs>`
-     and restores its exact `st_mtime_ns` via `os.utime(path, ns=(mtime_ns, mtime_ns))`
-     only when its SHA-256 digest matches the manifest entry.
-   - Fails open with exit code `0` and a warning if `git` is unavailable or
-     the manifest is missing, unreadable, or has an unrecognized version.
-
-2. Optional `--prepare` phase (run right after `actions/cache/restore` and
-   before the Cargo build):
-   - Probes whether the filesystem updates `atime` on file reads.
-   - When `atime` is supported, rewinds `atime` of restored files in `target/`
-     without modifying `mtime` so `relatime` filesystems record reads on reused
-     fingerprints. Skips rewinding when `atime` is unsupported (e.g., Windows
-     NTFS with last-access updates disabled).
-   - Writes a JSON marker file (`--marker`) containing `build_start` and
-     `atime_supported`.
-
-3. Default prune phase (run after the Cargo build and before
-   `actions/cache/save`):
-   - Always removes non-reusable directories (`target/doc`, `target/tmp`,
-     `target/nextest`, `target/package`, `target/criterion`,
-     `target/llvm-cov-target`, and `<profile>/incremental`).
-   - If one or more `--active-units` files yield a non-empty set of active
-     Cargo unit hashes (from Cargo JSON `compiler-artifact` /
-     `build-script-executed` streams or newline-delimited unit manifests),
-     retains all active unit hashes (plus units modified at or after
-     `build_start`) and removes all other stale modern and classic build units
-     regardless of `atime_supported`.
-   - Otherwise, if `--marker` reports `atime_supported: true`, removes Cargo
-     build units (both Cargo 1.100+ `<profile>/build/<pkg>/<16hex>/` units and
-     classic `<profile>/.fingerprint/<pkg>-<16hex>/` + matching `deps/` and
-     `build/` entries) that were completely untouched during the current build
-     (`max(atime, mtime) < build_start`), while keeping rebuilt and warm-reused
-     units intact.
-   - Otherwise, safely falls back to pruning build units and stale files whose
-     newest `mtime` is older than `--max-age-days` (default: 7).
-   - Removes empty subdirectories bottom-up.
-   - Writes/preserves `target/.ci-source-mtimes.json` mapping each clean
-     tracked POSIX relative path to its SHA-256 hex digest and `st_mtime_ns`.
+1. `--restore-mtimes`: restores `st_mtime_ns` for clean tracked Cargo inputs
+   from `target/.ci-source-mtimes.json` by matching `(blob_oid, size)` (with
+   SHA-256 fallback for legacy manifests); fails open with exit code `0`.
+2. `--prepare`: optionally probes/rewinds `atime` (skipped with
+   `--skip-atime-rewind`) and writes the `--marker` JSON (`build_start`,
+   `atime_supported`). May be combined with `--restore-mtimes`.
+3. Default prune phase: removes non-reusable dirs and `<profile>/incremental`,
+   retains active Cargo build units (via `--active-units`, `atime`, or
+   `--max-age-days` fallback), removes empty dirs, and writes
+   `target/.ci-source-mtimes.json`.
 
 Usage:
-    python3 scripts/prune-target-cache.py --restore-mtimes [--target PATH] [--repo PATH]
+    python3 scripts/prune-target-cache.py --restore-mtimes [--prepare --marker PATH] [--target PATH] [--repo PATH]
     python3 scripts/prune-target-cache.py --prepare [--skip-atime-rewind] [--target PATH] --marker PATH
     python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--active-units PATH ...] [--max-age-days N] [--repo PATH] [--dry-run]
 """
@@ -533,38 +501,31 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None
         return None
 
 
-def discover_clean_tracked_files(
+def _discover_clean_tracked_entries(
     repo: Path,
     pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
-) -> tuple[Path, list[str], int, int] | None:
-    """Return (repo_root, sorted_clean_posix_paths, total_tracked, dirty_count) or None."""
+) -> tuple[Path, dict[str, str], int, int] | None:
+    """Return (repo_root, clean_posix_path_to_blob_oid, total_tracked, dirty_count) or None."""
     top_proc = run_git(repo, "rev-parse", "--show-toplevel")
     if top_proc is None:
         return None
     if top_proc.returncode != 0:
         err = top_proc.stderr.decode("utf-8", errors="replace").strip()
-        print(
-            f"prune-target-cache: warning: not a git repository ({err}); skipping source mtime manifest.",
-            file=sys.stderr,
-        )
+        print(f"prune-target-cache: warning: not a git repository ({err}); skipping source mtime manifest.", file=sys.stderr)
         return None
 
     repo_root = Path(os.fsdecode(top_proc.stdout.rstrip(b"\r\n")))
-
     if pathspecs is None:
-        ls_proc = run_git(repo_root, "ls-files", "-z")
+        ls_proc = run_git(repo_root, "ls-files", "-s", "-z")
     elif not pathspecs:
-        return repo_root, [], 0, 0
+        return repo_root, {}, 0, 0
     else:
-        ls_proc = run_git(repo_root, "ls-files", "-z", "--", *pathspecs)
+        ls_proc = run_git(repo_root, "ls-files", "-s", "-z", "--", *pathspecs)
     if ls_proc is None:
         return None
     if ls_proc.returncode != 0:
         err = ls_proc.stderr.decode("utf-8", errors="replace").strip()
-        print(
-            f"prune-target-cache: warning: git ls-files failed ({err}); skipping source mtime manifest.",
-            file=sys.stderr,
-        )
+        print(f"prune-target-cache: warning: git ls-files failed ({err}); skipping source mtime manifest.", file=sys.stderr)
         return None
 
     tracked_raw = [entry for entry in ls_proc.stdout.split(b"\x00") if entry]
@@ -575,20 +536,39 @@ def discover_clean_tracked_files(
     if diff_proc is not None and diff_proc.returncode == 0:
         dirty = {entry for entry in diff_proc.stdout.split(b"\x00") if entry}
 
-    clean_paths: list[str] = []
+    clean_entries: dict[str, str] = {}
     dirty_count = 0
     for raw in tracked_raw:
-        if raw in dirty:
+        meta, sep, path_bytes = raw.partition(b"\t")
+        if not sep:
+            continue
+        if path_bytes in dirty:
+            dirty_count += 1
+            continue
+        meta_parts = meta.split(b" ")
+        if len(meta_parts) < 3 or meta_parts[2] != b"0":
             dirty_count += 1
             continue
         try:
-            rel_str = raw.decode("utf-8")
+            rel_str = path_bytes.decode("utf-8")
+            blob_oid = meta_parts[1].decode("ascii")
         except UnicodeDecodeError:
             continue
-        clean_paths.append(rel_str)
+        clean_entries[rel_str] = blob_oid
 
-    clean_paths.sort()
-    return repo_root, clean_paths, total_tracked, dirty_count
+    return repo_root, dict(sorted(clean_entries.items())), total_tracked, dirty_count
+
+
+def discover_clean_tracked_files(
+    repo: Path,
+    pathspecs: Sequence[str] | None = CARGO_INPUT_PATHSPECS,
+) -> tuple[Path, list[str], int, int] | None:
+    """Return (repo_root, sorted_clean_posix_paths, total_tracked, dirty_count) or None."""
+    discovered = _discover_clean_tracked_entries(repo, pathspecs=pathspecs)
+    if discovered is None:
+        return None
+    repo_root, clean_entries, total_tracked, dirty_count = discovered
+    return repo_root, list(clean_entries.keys()), total_tracked, dirty_count
 
 
 def _hash_worker_count(file_count: int) -> int:
@@ -621,15 +601,16 @@ def write_source_mtimes_manifest(
 ) -> int:
     """Write `target/.ci-source-mtimes.json` for clean tracked regular files matching `pathspecs`."""
     start = time.monotonic()
-    discovered = discover_clean_tracked_files(repo, pathspecs=pathspecs)
+    discovered = _discover_clean_tracked_entries(repo, pathspecs=pathspecs)
     if discovered is None:
         return 0
 
-    repo_root, clean_paths, total_tracked, dirty_count = discovered
+    repo_root, clean_entries, total_tracked, dirty_count = discovered
     entries: dict[str, dict[str, object]] = {}
     skipped = dirty_count
 
-    def _hash_entry(rel_str: str) -> tuple[str, dict[str, object] | None]:
+    def _hash_entry(item: tuple[str, str]) -> tuple[str, dict[str, object] | None]:
+        rel_str, blob_oid = item
         path = repo_root.joinpath(*rel_str.split("/"))
         try:
             st = os.lstat(path)
@@ -638,9 +619,14 @@ def write_source_mtimes_manifest(
             digest = sha256_file(path)
         except OSError:
             return rel_str, None
-        return rel_str, {"sha256": digest, "mtime_ns": int(st.st_mtime_ns)}
+        return rel_str, {
+            "sha256": digest,
+            "mtime_ns": int(st.st_mtime_ns),
+            "blob_oid": blob_oid,
+            "size": int(st.st_size),
+        }
 
-    for rel_str, item in _map_bounded(_hash_entry, clean_paths):
+    for rel_str, item in _map_bounded(_hash_entry, list(clean_entries.items())):
         if item is None:
             skipped += 1
         else:
@@ -722,15 +708,15 @@ def restore_source_mtimes(
     if not isinstance(manifest_files, dict):
         return _warn_skip(f"malformed files map in {manifest_path}")
 
-    discovered = discover_clean_tracked_files(repo, pathspecs=pathspecs)
+    discovered = _discover_clean_tracked_entries(repo, pathspecs=pathspecs)
     if discovered is None:
         return 0
 
-    repo_root, clean_paths, total_tracked, dirty_count = discovered
+    repo_root, clean_entries, total_tracked, dirty_count = discovered
     uncached = 0
     counts = {"restored": 0, "mismatched": 0, "skipped": dirty_count, "error": 0}
-    work_items: list[tuple[str, str, int]] = []
-    for rel_str in clean_paths:
+    work_items: list[tuple[str, str, str, int, str | None, int | None]] = []
+    for rel_str, actual_blob_oid in clean_entries.items():
         entry = manifest_files.get(rel_str)
         if entry is None:
             uncached += 1
@@ -742,16 +728,22 @@ def restore_source_mtimes(
         if not isinstance(expected_sha256, str) or type(mtime_ns) is not int or mtime_ns < 0:
             counts["skipped"] += 1
             continue
-        work_items.append((rel_str, expected_sha256, mtime_ns))
+        raw_oid, raw_size = entry.get("blob_oid"), entry.get("size")
+        expected_oid = raw_oid if isinstance(raw_oid, str) and raw_oid else None
+        expected_size = raw_size if type(raw_size) is int and raw_size >= 0 else None
+        work_items.append((rel_str, actual_blob_oid, expected_sha256, mtime_ns, expected_oid, expected_size))
 
-    def _restore_one(item: tuple[str, str, int]) -> tuple[str, str, str | None]:
-        rel_str, expected_sha256, mtime_ns = item
+    def _restore_one(item: tuple[str, str, str, int, str | None, int | None]) -> tuple[str, str, str | None]:
+        rel_str, actual_oid, expected_sha256, mtime_ns, expected_oid, expected_size = item
         path = repo_root.joinpath(*rel_str.split("/"))
         try:
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
                 return "skipped", rel_str, None
-            if sha256_file(path) != expected_sha256:
+            if expected_oid is not None and expected_size is not None:
+                if actual_oid != expected_oid or st.st_size != expected_size:
+                    return "mismatched", rel_str, None
+            elif sha256_file(path) != expected_sha256:
                 return "mismatched", rel_str, None
             os.utime(path, ns=(mtime_ns, mtime_ns))
             return "restored", rel_str, None
@@ -961,21 +953,21 @@ def main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.prepare and args.restore_mtimes:
-        parser.error("--prepare and --restore-mtimes cannot be combined")
     if args.skip_atime_rewind and not args.prepare:
         parser.error("--skip-atime-rewind requires --prepare")
     if args.dry_run and (args.prepare or args.restore_mtimes):
         parser.error("--dry-run cannot be combined with --prepare or --restore-mtimes")
+    if args.prepare and args.marker is None:
+        parser.error("--prepare requires --marker PATH")
 
-    if args.restore_mtimes:
-        repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
-        return restore_source_mtimes(args.target, repo_dir)
-
-    if args.prepare:
-        if args.marker is None:
-            parser.error("--prepare requires --marker PATH")
-        return prepare(args.target, args.marker, skip_atime_rewind=args.skip_atime_rewind)
+    if args.restore_mtimes or args.prepare:
+        rc = 0
+        if args.restore_mtimes:
+            repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
+            rc = restore_source_mtimes(args.target, repo_dir)
+        if rc == 0 and args.prepare:
+            rc = prepare(args.target, args.marker, skip_atime_rewind=args.skip_atime_rewind)
+        return rc
 
     return prune(
         args.target,
