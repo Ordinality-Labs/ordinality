@@ -204,7 +204,14 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             "show" | "diff" | "review" | "close" => {
                 with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
             }
-            "watch" => with_arg_completer(nested, "runs", ArgValueCompleter::new(complete_runs)),
+            "compare" | "watch" => {
+                with_arg_completer(nested, "runs", ArgValueCompleter::new(complete_runs))
+            }
+            "promote" => with_args_completer(
+                nested,
+                &["run", "discard"],
+                ArgValueCompleter::new(complete_runs),
+            ),
             "rollback" => {
                 let nested =
                     with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs));
