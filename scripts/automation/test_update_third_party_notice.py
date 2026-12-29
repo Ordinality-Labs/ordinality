@@ -144,18 +144,65 @@ class UpdateThirdPartyNoticeTests(unittest.TestCase):
                 self.assertEqual(rc_stale, 1)
                 self.assertIn("NOTICE is stale; run scripts/update-third-party-notice.py", stderr.getvalue())
 
-    def test_check_honors_ord_cargo_metadata_path_env_var(self) -> None:
+    def test_default_load_ignores_ord_cargo_metadata_path_and_prefers_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, metadata_path, notice_path = _write_fixture_workspace(Path(tmp))
+            fixture_json = metadata_path.read_text(encoding="utf-8")
+            bogus_all_features = root / "all-features-metadata.json"
+            bogus_all_features.write_text('{"workspace_members": [], "packages": [], "resolve": {"nodes": []}}', encoding="utf-8")
+
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> mock.Mock:
+                calls.append(cmd)
+                return mock.Mock(returncode=0, stdout=fixture_json, stderr="")
+
             with (
                 mock.patch.object(NOTICE_GEN, "ROOT", root),
                 mock.patch.object(NOTICE_GEN, "NOTICE", notice_path),
-                mock.patch.dict(os.environ, {"ORD_CARGO_METADATA_PATH": str(metadata_path)}),
-                mock.patch.object(NOTICE_GEN.subprocess, "run", side_effect=AssertionError("cargo must not be invoked")),
+                mock.patch.dict(os.environ, {"ORD_CARGO_METADATA_PATH": str(bogus_all_features)}),
+                mock.patch.object(NOTICE_GEN.subprocess, "run", side_effect=fake_run),
             ):
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(NOTICE_GEN.main([]), 0)
                     self.assertEqual(NOTICE_GEN.main(["--check"]), 0)
+            self.assertEqual(
+                calls,
+                [
+                    ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+                    ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+                ],
+            )
+
+    def test_default_load_falls_back_to_fetch_when_offline_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, metadata_path, notice_path = _write_fixture_workspace(Path(tmp))
+            fixture_json = metadata_path.read_text(encoding="utf-8")
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> mock.Mock:
+                calls.append(cmd)
+                if "--offline" in cmd:
+                    return mock.Mock(returncode=101, stdout="", stderr="offline cache miss")
+                if cmd[:2] == ["cargo", "fetch"]:
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                return mock.Mock(returncode=0, stdout=fixture_json, stderr="")
+
+            with (
+                mock.patch.object(NOTICE_GEN, "ROOT", root),
+                mock.patch.object(NOTICE_GEN, "NOTICE", notice_path),
+                mock.patch.object(NOTICE_GEN.subprocess, "run", side_effect=fake_run),
+            ):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(NOTICE_GEN.main([]), 0)
+            self.assertEqual(
+                calls,
+                [
+                    ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+                    ["cargo", "fetch", "--locked"],
+                    ["cargo", "metadata", "--locked", "--format-version", "1"],
+                ],
+            )
 
 
 if __name__ == "__main__":

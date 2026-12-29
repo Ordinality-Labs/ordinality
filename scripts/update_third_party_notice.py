@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -183,13 +182,22 @@ def generate(metadata: dict) -> str:
 
 
 def load_metadata(metadata_path: str | None) -> dict:
-    resolved_path = metadata_path or os.environ.get("ORD_CARGO_METADATA_PATH", "").strip() or None
-    if resolved_path is not None:
-        path = Path(resolved_path)
+    if metadata_path is not None:
+        path = Path(metadata_path)
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise SystemExit(f"failed to load cargo metadata from {path}: {exc}") from exc
+
+    offline = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if offline.returncode == 0:
+        return json.loads(offline.stdout)
 
     subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, check=True)
     return cargo_json("metadata", "--locked", "--format-version", "1")
@@ -201,10 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--metadata-path",
         default=None,
-        help=(
-            "optional path to precomputed `cargo metadata --locked --format-version 1` JSON "
-            "(also read from ORD_CARGO_METADATA_PATH when set)"
-        ),
+        help="optional path to precomputed default-feature `cargo metadata --locked --format-version 1` JSON",
     )
     args = parser.parse_args(argv)
 
