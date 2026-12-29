@@ -80,6 +80,11 @@ impl App {
                 self.latest_rehearse_req = Some(rehearse_id);
                 self.latest_tab_req[Tab::ProofAndWaves.index()] = Some(verify_id);
             }
+            Tab::PullRequests => {
+                // Strictly opt-in: switching to Tab::PullRequests never triggers forge network
+                // calls automatically. Users press `r` to fetch from forge or `K` for offline check.
+                self.tab_states[Tab::PullRequests.index()] = TabLoadState::Loaded;
+            }
         }
     }
 
@@ -484,6 +489,21 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
+            payload @ (WorkerPayload::GitFetch(_)
+            | WorkerPayload::Pull { .. }
+            | WorkerPayload::GitPush { .. }
+            | WorkerPayload::GitSync(_)
+            | WorkerPayload::PrStatus(_)
+            | WorkerPayload::PrStackStatus(_)
+            | WorkerPayload::PrList(_)
+            | WorkerPayload::PrView(_)
+            | WorkerPayload::PrChecks(_)
+            | WorkerPayload::PrComments(_)
+            | WorkerPayload::PrCheck(_)
+            | WorkerPayload::PrCreate { .. }
+            | WorkerPayload::PrSync { .. }
+            | WorkerPayload::PrCheckout { .. }
+            | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
         }
     }
