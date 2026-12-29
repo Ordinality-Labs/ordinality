@@ -198,6 +198,7 @@ impl App {
     /// Non-blocking drain of due debounce timers and completed worker responses.
     /// Returns `true` if at least one timer fired or response was processed.
     pub fn poll_worker(&mut self) -> bool {
+        self.spinner_tick = self.spinner_tick.wrapping_add(1);
         let mut processed = self.flush_due_debounces(Instant::now());
         while let Ok(resp) = self.worker.try_recv() {
             self.apply_worker_response(resp);
@@ -235,7 +236,21 @@ impl App {
         self.in_flight.remove(&id);
 
         match resp.payload {
-            WorkerPayload::Skipped => {}
+            WorkerPayload::Skipped => {
+                if self.latest_modal_read_req == Some(id) {
+                    self.latest_modal_read_req = None;
+                }
+                if self.latest_undo_dry_run_req == Some(id) {
+                    self.latest_undo_dry_run_req = None;
+                }
+                if self.active_write_mutation == Some(id) {
+                    self.active_write_mutation = None;
+                }
+                if self.latest_undo_confirm_req == Some(id) {
+                    self.latest_undo_confirm_req = None;
+                }
+                self.clear_loading_modal_if_matches(id);
+            }
             WorkerPayload::Status(result) => {
                 if self.latest_tab_req[Tab::Status.index()] != Some(id) {
                     return;
@@ -422,6 +437,11 @@ impl App {
                 if self.latest_undo_dry_run_req != Some(id) {
                     return;
                 }
+                self.latest_undo_dry_run_req = None;
+                if self.latest_modal_read_req == Some(id) {
+                    self.latest_modal_read_req = None;
+                }
+                self.clear_loading_modal_if_matches(id);
                 match result {
                     Ok(plan) => {
                         let mut lines = Vec::new();
@@ -451,6 +471,11 @@ impl App {
                 if self.latest_undo_confirm_req != Some(id) {
                     return;
                 }
+                self.latest_undo_confirm_req = None;
+                if self.active_write_mutation == Some(id) {
+                    self.active_write_mutation = None;
+                }
+                self.clear_loading_modal_if_matches(id);
                 match result {
                     Ok(undo_result) => {
                         let op = undo_result.op_id.as_deref().unwrap_or("-");
@@ -464,7 +489,22 @@ impl App {
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
-            other => self.apply_remote_worker_payload(id, other),
+            payload @ (WorkerPayload::GitFetch(_)
+            | WorkerPayload::Pull { .. }
+            | WorkerPayload::GitPush { .. }
+            | WorkerPayload::GitSync(_)
+            | WorkerPayload::PrStatus(_)
+            | WorkerPayload::PrStackStatus(_)
+            | WorkerPayload::PrList(_)
+            | WorkerPayload::PrView(_)
+            | WorkerPayload::PrChecks(_)
+            | WorkerPayload::PrComments(_)
+            | WorkerPayload::PrCheck(_)
+            | WorkerPayload::PrCreate { .. }
+            | WorkerPayload::PrSync { .. }
+            | WorkerPayload::PrCheckout { .. }
+            | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
+            other => self.apply_modal_worker_payload(id, other),
         }
     }
 

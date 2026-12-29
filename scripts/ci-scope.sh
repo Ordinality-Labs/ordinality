@@ -145,7 +145,7 @@ classify_paths() {
         esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*)
+            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/macos-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*)
                 automation=true
                 path_automation=true
                 ;;
@@ -227,6 +227,8 @@ classify_paths() {
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
                     windows_rust=true; path_rust=true; rust_compile=true ;;
+                .config/macos-shard-weights.json)
+                    macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
                 .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
                 sidecars/sentry-telemetry/*)
@@ -766,18 +768,19 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
-    check_workflow_scoped=false
+    check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
     if [[ -z "$changed" ]]; then
         set_fail_closed_scope_defaults
     else
         classify_input="$changed"
-        if [[ "$mode" == "check" && "$can_diff" == true && -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]] && printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
-            if wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" --repo-root "$PWD" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --event-name "${EVENT_NAME:-}" 2>/dev/null)"; then
+        if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+            check_workflow_changed=true
+            if [[ "$mode" == "check" && "$can_diff" == true && -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]] && wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" --repo-root "$PWD" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --event-name "${EVENT_NAME:-}" 2>/dev/null)"; then
                 wf_fail_closed=true
                 while IFS='=' read -r k v; do
                     v="${v%$'\r'}"
                     if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                    elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "force_${k}" '%s' true; fi
+                    elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
                 done <<< "$wf_out"
                 if [[ "$wf_fail_closed" == "false" ]]; then
                     check_workflow_scoped=true
@@ -795,8 +798,8 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
             sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
             pulumi appliance_container; do
-            _force_var="force_${_flag}"
-            [[ "${!_force_var}" == true ]] && printf -v "$_flag" '%s' true
+            _force_var="force_${_flag}"; _wf_var="wf_scope_${_flag}"
+            [[ "${!_force_var}" == true || ( "$check_workflow_scoped" == true && "${!_wf_var:-}" == true ) ]] && printf -v "$_flag" '%s' true
         done
         if [[ "$linux_rust" == true || "$windows_rust" == true || "$macos_rust" == true ]]; then
             rust=true
@@ -822,12 +825,12 @@ fi
 if [[ "$mode" == "check" ]]; then
     script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
     py_bin="${py_bin:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)}"
-    check_workflow_scoped="${check_workflow_scoped:-false}"
+    check_workflow_scoped="${check_workflow_scoped:-false}"; check_workflow_changed="${check_workflow_changed:-false}"; wf_scope_automation_all="${wf_scope_automation_all:-false}"
     if [[ "$automation" != "true" ]]; then
         automation_modules=""
     else
         automation_modules="all"
-        if [[ "$can_scope_secondary" == true && "$force_automation" != true && -n "$changed" ]]; then
+        if [[ "$can_scope_secondary" == true && "$force_automation" != true && "$wf_scope_automation_all" != true && ( "$check_workflow_changed" != true || "$check_workflow_scoped" == true ) && -n "$changed" ]]; then
             automation_runner="${script_dir}/automation/run_tests.py"
             if [[ -n "$py_bin" && -f "$automation_runner" ]]; then
                 if parsed_auto="$(printf '%s\n' "$changed" | "$py_bin" "$automation_runner" --paths-stdin --print-modules 2>/dev/null)"; then
@@ -896,8 +899,8 @@ if [[ "$mode" == "check" ]]; then
             ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
-    [[ "$force_e5" == true ]] && e5=true
-    [[ "$force_doctest" == true ]] && doctest=true
+    [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
+    [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
 
     linux_fault=false; linux_no_default=false
     windows_fault=false; windows_no_default=false
@@ -905,12 +908,12 @@ if [[ "$mode" == "check" ]]; then
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    [[ "$force_linux_fault" == true ]] && linux_fault=true
-    [[ "$force_linux_no_default" == true ]] && linux_no_default=true
-    [[ "$force_windows_fault" == true ]] && windows_fault=true
-    [[ "$force_windows_no_default" == true ]] && windows_no_default=true
-    [[ "$force_macos_fault" == true ]] && macos_fault=true
-    [[ "$force_macos_no_default" == true ]] && macos_no_default=true
+    [[ "$force_linux_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_fault:-}" == true ) ]] && linux_fault=true
+    [[ "$force_linux_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_no_default:-}" == true ) ]] && linux_no_default=true
+    [[ "$force_windows_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_fault:-}" == true ) ]] && windows_fault=true
+    [[ "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_no_default:-}" == true ) ]] && windows_no_default=true
+    [[ "$force_macos_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_fault:-}" == true ) ]] && macos_fault=true
+    [[ "$force_macos_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_no_default:-}" == true ) ]] && macos_no_default=true
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 

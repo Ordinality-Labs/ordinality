@@ -336,14 +336,14 @@ impl App {
                     "stack-draft" => (true, true),
                     _ => (false, false),
                 };
-                self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
-                    title: " Create Pull Request Title ".to_owned(),
-                    prompt: "Optional PR title (leave blank to use revision description):"
-                        .to_owned(),
-                    input: String::new(),
-                    hint: "Enter: Preview `--dry-run` | Esc: Cancel".to_owned(),
-                    action: PromptAction::PrCreateTitle { stack, draft },
-                }));
+                self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+                    " Create Pull Request Title ",
+                    "Optional PR title (leave blank to use revision description):",
+                    String::new(),
+                    "Enter: Preview `--dry-run` | Esc: Cancel",
+                    PromptAction::PrCreateTitle { stack, draft },
+                    false,
+                )));
             }
             _ => {}
         }

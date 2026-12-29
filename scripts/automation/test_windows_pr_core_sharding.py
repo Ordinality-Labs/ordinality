@@ -239,6 +239,16 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             [],
         )
 
+        # Storage property tests in both pqvcs-kernel and pqvcs-kernel-store receive priority 80.
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel", "prop_store::case", "priority"),
+            [80],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel-store", "prop_store::case", "priority"),
+            [80],
+        )
+
         # Heavy non-property PR-core suites receive positive priority so they start first.
         for pkg, test_name in (
             ("pqvcs-cli-git", "git_sync::part_2::case"),
@@ -367,9 +377,11 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("--lib", invocations[0])
         self.assertIn("--tests", invocations[0])
         self.assertIn("ord", invocations[0])
+        self.assertIn("pqvcs-kernel-store", invocations[0])
         self.assertIn("pqvcs-sign", invocations[0])
         self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
+        self.assertIn("pqvcs-kernel-store", invocations[1])
         self.assertIn("not test(/prop_/)", invocations[1])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")

@@ -687,9 +687,15 @@ fn assert_fsck_and_commits_preserved(
         assert_commits_preserved(ord, seed, before_recovery, recovered_mapping);
         return;
     }
+    // These repositories never get a commit-graph or multi-pack index, so
+    // skip the two verify processes fsck would start for them.
     let out = git(
         ord,
         [
+            "-c",
+            "core.commitGraph=false",
+            "-c",
+            "core.multiPackIndex=false",
             "fsck",
             "--strict",
             "--unreachable",
