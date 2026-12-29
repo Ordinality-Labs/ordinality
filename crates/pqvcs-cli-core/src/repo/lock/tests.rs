@@ -367,10 +367,10 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
     let ws2_repo = Repo::init_secondary_workspace(&ws2.0, "ws2", &primary_ord, &dummy_rev).unwrap();
     drop(ws2_repo);
 
-    // Foreign-owned `.ord/lock` must be refused by discovery (except primary
-    // workspace on Windows, where `discover_dir` intentionally checks only
-    // `.ord` as verified by `discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner`)
-    // and always refused by `open`.
+    // Foreign-owned `.ord/lock` is refused during secondary-workspace
+    // discovery and always refused by `open` (primary-workspace discovery
+    // intentionally skips `.ord/lock` because `open_or_create_lock_file`
+    // verifies `.ord/lock` on every open).
     for (is_primary, root) in [(true, &dir.0), (false, &ws2.0)] {
         let lock_path = root.join(".ord").join("lock");
         let reject_lock = |path: &std::path::Path, _: &crate::repo::OwnerCheckSubject| {
@@ -383,7 +383,7 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
                 Ok(())
             }
         };
-        if cfg!(not(windows)) || !is_primary {
+        if !is_primary {
             assert!(
                 Repo::discover_dir_checked(root, reject_lock).is_err(),
                 "discover_dir must refuse foreign-owned lock at {}",
@@ -399,18 +399,20 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
 
     // Symlinked `.ord/lock` (both live and dangling) must be refused on Unix.
     #[cfg(unix)]
-    for root in [&dir.0, &ws2.0] {
+    for (is_primary, root) in [(true, &dir.0), (false, &ws2.0)] {
         let lock_path = root.join(".ord/lock");
         let target = root.join("outside-target");
         fs::write(&target, b"not-a-lock").unwrap();
         fs::remove_file(&lock_path).unwrap();
         std::os::unix::fs::symlink(&target, &lock_path).unwrap();
 
-        assert!(
-            Repo::discover_dir(root).is_err(),
-            "discover_dir must refuse symlink lock at {}",
-            lock_path.display()
-        );
+        if !is_primary {
+            assert!(
+                Repo::discover_dir(root).is_err(),
+                "discover_dir must refuse symlink lock at {}",
+                lock_path.display()
+            );
+        }
         assert!(
             Repo::open(root, LockMode::Read).is_err(),
             "open must refuse symlink lock at {}",
@@ -419,11 +421,13 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
 
         // Dangling symlink must also be refused (never treated as NotFound).
         fs::remove_file(&target).unwrap();
-        assert!(
-            Repo::discover_dir(root).is_err(),
-            "discover_dir must refuse dangling symlink lock at {}",
-            lock_path.display()
-        );
+        if !is_primary {
+            assert!(
+                Repo::discover_dir(root).is_err(),
+                "discover_dir must refuse dangling symlink lock at {}",
+                lock_path.display()
+            );
+        }
         assert!(
             Repo::open(root, LockMode::Write).is_err(),
             "open must refuse dangling symlink lock at {}",

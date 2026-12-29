@@ -401,13 +401,23 @@ pub fn resolve_grants_for_groups(
     groups: &[String],
     requested_repo_id: Option<&str>,
 ) -> Result<(BTreeSet<HostedGrant>, Vec<String>), String> {
-    const NO_SCOPE_ERR: &str = "host-deny-scope: OIDC groups do not grant access to this scope";
+    resolve_grants_for_bindings(&config.group_bindings, groups, requested_repo_id)
+}
+
+/// Resolves the union of `HostedGrant`s granted to a user's group list against
+/// explicit group-to-grant bindings (shared by OIDC and SAML).
+pub(super) fn resolve_grants_for_bindings(
+    group_bindings: &[OidcGroupBinding],
+    groups: &[String],
+    requested_repo_id: Option<&str>,
+) -> Result<(BTreeSet<HostedGrant>, Vec<String>), String> {
+    const NO_SCOPE_ERR: &str = "host-deny-scope: user groups do not grant access to this scope";
     let mut grants = BTreeSet::new();
     let mut allowed_repos = BTreeSet::new();
     let mut unrestricted = false;
 
     if let Some(req_repo) = requested_repo_id {
-        for binding in &config.group_bindings {
+        for binding in group_bindings {
             if !groups.iter().any(|g| g == &binding.group) {
                 continue;
             }
@@ -434,7 +444,7 @@ pub fn resolve_grants_for_groups(
         }
     } else {
         let mut matched: Vec<(BTreeSet<String>, BTreeSet<HostedGrant>)> = Vec::new();
-        for binding in &config.group_bindings {
+        for binding in group_bindings {
             if !groups.iter().any(|g| g == &binding.group) {
                 continue;
             }
@@ -459,7 +469,7 @@ pub fn resolve_grants_for_groups(
         let same_grants = matched.iter().all(|(_, g)| g == first_grants);
         if !same_scope && !same_grants {
             return Err(
-                "host-deny-scope: OIDC groups span incompatible repository scopes; specify repository_id"
+                "host-deny-scope: user groups span incompatible repository scopes; specify repository_id"
                     .to_owned(),
             );
         }
