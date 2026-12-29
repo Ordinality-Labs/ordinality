@@ -588,19 +588,20 @@ class LogSchema(unittest.TestCase):
         self.assertEqual(self.errors(log_revisions([])), [])
         self.assertEqual(self.errors(log_revisions([log_revision()])), [])
         self.assertEqual(self.errors(log_revisions([log_revision(with_stat=True)])), [])
-        renamed = log_revision(with_stat=True)
-        renamed["files"] = [
-            {
-                "path": "d.rs",
-                "old_path": "c.rs",
-                "status": "renamed",
-                "code": "R",
-                "binary": None,
-                "insertions": None,
-                "deletions": None,
-            }
-        ]
-        renamed["stat"] = None
+        renamed = {
+            **log_revision(),
+            "files": [
+                {
+                    "path": "d.rs",
+                    "old_path": "c.rs",
+                    "status": "renamed",
+                    "code": "R",
+                    "binary": None,
+                    "insertions": None,
+                    "deletions": None,
+                }
+            ],
+        }
         self.assertEqual(self.errors(log_revisions([renamed])), [])
         self.assertEqual(self.errors(log_operations([])), [])
         self.assertEqual(self.errors(log_operations([log_operation()])), [])
@@ -625,23 +626,17 @@ class LogSchema(unittest.TestCase):
         bad["data"]["mode"] = "graph"
         self.assertTrue(self.errors(bad))
 
-        bad_file = log_revisions([log_revision(with_stat=True)])
-        bad_file["data"]["revisions"][0]["files"][0]["status"] = "copied"
-        self.assertTrue(self.errors(bad_file))
-
-        bad_code = log_revisions([log_revision(with_stat=True)])
-        bad_code["data"]["revisions"][0]["files"][0]["code"] = "X"
-        self.assertTrue(self.errors(bad_code))
-
-        for bad_old_path in (None, 123):
-            with self.subTest(old_path=bad_old_path):
-                bad_old = log_revisions([log_revision(with_stat=True)])
-                bad_old["data"]["revisions"][0]["files"][0]["old_path"] = bad_old_path
-                self.assertTrue(self.errors(bad_old))
-
-        extra_file_prop = log_revisions([log_revision(with_stat=True)])
-        extra_file_prop["data"]["revisions"][0]["files"][0]["extra"] = True
-        self.assertTrue(self.errors(extra_file_prop))
+        for field, value in (
+            ("status", "copied"),
+            ("code", "X"),
+            ("old_path", None),
+            ("old_path", 123),
+            ("extra", True),
+        ):
+            with self.subTest(field=field, value=value):
+                bad_file = log_revisions([log_revision(with_stat=True)])
+                bad_file["data"]["revisions"][0]["files"][0][field] = value
+                self.assertTrue(self.errors(bad_file))
 
         extra = log_revisions([log_revision()])
         extra["data"]["revisions"][0]["extra"] = 1
