@@ -271,16 +271,17 @@ pub(crate) fn scan_repo(
         }
     }
 
-    // Shared read-only Git context for Classes 3 and 6 (if colocated).
+    // Shared read-only Git context for Classes 3 and 6 (if colocated with a valid bridge config).
     report_orphan_class(&mut progress, "scanning unpublished revisions...", 2);
-    let git_ctx = if colocated {
+    let git_bridge_valid = colocated && matches!(colocate::read_config(repo), Ok(Some(_)));
+    let git_ctx = if git_bridge_valid {
         load_git_read_only(repo, idx)?
     } else {
         None
     };
 
     // Class 3: Unpublished revisions.
-    scan_unpublished_revisions(repo, idx, colocated, git_ctx.as_ref(), &mut items)?;
+    scan_unpublished_revisions(repo, idx, git_bridge_valid, git_ctx.as_ref(), &mut items)?;
 
     // Class 4: Interrupted checkouts.
     report_orphan_class(&mut progress, "scanning interrupted checkouts...", 3);
