@@ -264,6 +264,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Resolve Python version for Playwright cache key
+        id: python_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          py_ver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+          echo "version=${py_ver}" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright virtual environment cache
+        id: playwright_venv_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/playwright-venv
+          key: playwright-venv-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python_version.outputs.version }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Restore Playwright Chromium browser binaries cache
         id: playwright_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -277,14 +290,30 @@ jobs:
           PLAYWRIGHT_VENV: ${{ runner.temp }}/playwright-venv
         run: |
           set -euo pipefail
-          python3 -m venv "${PLAYWRIGHT_VENV}"
-          "${PLAYWRIGHT_VENV}/bin/python3" -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
+          if [[ "${{ steps.playwright_venv_cache.outputs.cache-hit }}" == "true" ]] \
+            && "${PLAYWRIGHT_VENV}/bin/python3" -c "import playwright" >/dev/null 2>&1; then
+            echo "Reusing cached Playwright virtual environment at ${PLAYWRIGHT_VENV}"
+          else
+            rm -rf "${PLAYWRIGHT_VENV}"
+            python3 -m venv "${PLAYWRIGHT_VENV}"
+            "${PLAYWRIGHT_VENV}/bin/python3" -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
+          fi
           if [[ "${{ steps.playwright_cache.outputs.cache-hit }}" != "true" ]]; then
             "${PLAYWRIGHT_VENV}/bin/python3" -m playwright install --with-deps chromium
+          elif "${PLAYWRIGHT_VENV}/bin/python3" -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); b = p.chromium.launch(headless=True); b.close(); p.stop()" >/dev/null 2>&1; then
+            echo "Cached Chromium launch probe succeeded; skipping playwright install-deps chromium"
           else
+            echo "Cached Chromium launch probe failed; installing system dependencies"
             "${PLAYWRIGHT_VENV}/bin/python3" -m playwright install-deps chromium
           fi
           printf '%s\n' "${PLAYWRIGHT_VENV}/bin" >> "$GITHUB_PATH"
+      - name: Save Playwright virtual environment cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.playwright_venv_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/playwright-venv
+          key: ${{ steps.playwright_venv_cache.outputs.cache-primary-key }}
       - name: Save Playwright Chromium browser binaries cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.playwright_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
