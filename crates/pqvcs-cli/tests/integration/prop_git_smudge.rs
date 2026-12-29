@@ -792,12 +792,13 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let ord_template_repo = OrdHarness::new("git-smudge-template");
-    init_git(&ord_template_repo, "false");
-    init_default_in_process(&ord_template_repo);
+    let ord_template_repo = RepoTemplate::cached("prop-git-smudge-ord", |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+    });
     let ord_template = ord_template_repo.work().join(".ord");
     let git_template =
-        RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
+        RepoTemplate::cached_sharing_keys("prop-git-smudge-git", &ord_template_repo, |ord| {
             init_git_on_branch(ord, "main");
         });
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {

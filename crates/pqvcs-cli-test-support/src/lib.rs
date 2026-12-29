@@ -117,6 +117,17 @@ impl OrdHarness {
         }
     }
 
+    /// Wraps an existing directory (whose lifetime is managed externally) as an
+    /// isolated [`OrdHarness`], creating `device-keys`, `sign-keys`, and `work`.
+    pub(crate) fn in_existing_dir(path: PathBuf) -> Self {
+        Self::with_dir(TestDir::borrowed(path))
+    }
+
+    /// A fresh environment that uses the given read-only key directories.
+    pub(crate) fn with_key_dirs(name: &str, key_dir: PathBuf, sign_key_dir: PathBuf) -> Self {
+        Self::with_shared_keys(TestDir::new(name), (key_dir, sign_key_dir))
+    }
+
     /// A fresh environment with a Device_Key already created in it, for
     /// property tests to share through [`OrdHarness::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
