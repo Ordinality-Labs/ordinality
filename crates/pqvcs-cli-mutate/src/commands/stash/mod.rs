@@ -40,7 +40,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutTx};
@@ -337,9 +336,8 @@ fn push_with_terminal_and_input(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
     if let Some(name) = args.name.as_deref()
@@ -376,7 +374,9 @@ fn push_with_terminal_and_input(
         None => empty_tree,
     };
 
-    let (stashed_tree, new_wc_tree) = if let Some((selection, expected_wc_tree)) = interactive {
+    let (stashed_tree, new_wc_tree, dirty_stats) = if let Some((selection, expected_wc_tree)) =
+        interactive
+    {
         if current.tree != expected_wc_tree {
             return Err(CliError::Integrate(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
@@ -399,7 +399,7 @@ fn push_with_terminal_and_input(
             &selection,
         )?;
         cache.persist_local_stats(&repo);
-        (stashed_tree, new_wc_tree)
+        (stashed_tree, new_wc_tree, Vec::new())
     } else {
         plan_push_trees(&repo, &batch, &current, &parent_tree, &paths)?
     };
@@ -469,6 +469,7 @@ fn push_with_terminal_and_input(
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
+    crate::wc::tree::TreeStatsIndex::persist_entries(&repo, &dirty_stats);
     let op = tx_res.op;
 
     if ctx.is_json() {
@@ -523,21 +524,28 @@ fn push_with_terminal_and_input(
         })
 }
 
+type PlannedPushTrees = (
+    ObjectId,
+    ObjectId,
+    Vec<(ObjectId, crate::wc::tree::TreeStats)>,
+);
+
 fn plan_push_trees(
     repo: &Repo,
     store: &dyn ObjectStore,
     current: &Change,
     parent_tree: &ObjectId,
     paths: &[Vec<u8>],
-) -> Result<(ObjectId, ObjectId), CliError> {
+) -> Result<PlannedPushTrees, CliError> {
     if paths.is_empty() {
         if current.tree == *parent_tree {
             return Err(CliError::Stash("no local changes to stash".to_owned()));
         }
-        return Ok((current.tree.clone(), parent_tree.clone()));
+        return Ok((current.tree.clone(), parent_tree.clone(), Vec::new()));
     }
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let folding = repo.config().name_folding();
     let mut resolved_paths = Vec::with_capacity(paths.len());
     for path in paths {
@@ -556,7 +564,7 @@ fn plan_push_trees(
         return Err(CliError::Stash("no local changes to stash".to_owned()));
     }
     let new_wc_tree = apply_restore_paths(&mut cache, &current.tree, parent_tree, &resolved_paths)?;
-    Ok((stashed_tree, new_wc_tree))
+    Ok((stashed_tree, new_wc_tree, cache.take_dirty_stats()))
 }
 
 fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -577,7 +585,7 @@ fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> 
             Some(parent) => load_change(state.overlay, parent)?.tree,
             None => empty_tree,
         };
-        let (_stashed_tree, new_wc_tree) =
+        let (_stashed_tree, new_wc_tree, _dirty_stats) =
             plan_push_trees(state.repo, state.overlay, &current, &parent_tree, &paths)?;
         if ctx.is_json() {
             let mut fields = vec![("dry_run", Json::Bool(true))];
@@ -668,9 +676,8 @@ pub(crate) fn apply_or_pop(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
     let batch = repo.store().batch();

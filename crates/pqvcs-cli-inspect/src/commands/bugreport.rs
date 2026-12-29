@@ -5,7 +5,8 @@
 //! version, `ord doctor` checks, lock probe status, non-secret `.ord/config`,
 //! recent operation metadata, `ord verify` status, and `orphan::scan_repo`
 //! results while automatically redacting home directories, repository absolute
-//! paths, `PQVCS_KEY_DIR`, environment tokens, and all key material. Opens
+//! paths, `ORD_KEY_DIR` / `PQVCS_KEY_DIR` / resolved key-store paths,
+//! environment tokens, and all key material. Opens
 //! repositories via [`Repo::open_read_only_nonblocking`] so it never blocks
 //! behind an active writer, never reads private key files or working-copy file
 //! contents, and never mutates `.ord/`.
@@ -20,6 +21,7 @@ use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, LocalOperationRecord};
+use pqvcs_keystore::{DeviceKeyDirEnvStatus, KeyStore, DEVICE_KEY_DIR_VAR};
 
 #[cfg(test)]
 pub(crate) use self::redact::redact_text;
@@ -92,24 +94,24 @@ struct RedactedOrphanItem {
 }
 
 impl RedactedOrphanItem {
-    fn from_item(item: &OrphanItem, extra_paths: &[PathBuf]) -> Self {
+    fn from_item(item: &OrphanItem, extra_paths: &[PathBuf], key_dir: Option<&Path>) -> Self {
         Self {
             class: item.class.as_str(),
             class_label: item.class.label(),
-            id: redact_text(&item.id, extra_paths),
-            summary: redact_text(&item.summary, extra_paths),
+            id: redact_text(&item.id, extra_paths, key_dir),
+            summary: redact_text(&item.summary, extra_paths, key_dir),
             reachable_elsewhere: item.reachable_elsewhere,
             reachability_locations: item
                 .reachability_locations
                 .iter()
-                .map(|loc| redact_text(loc, extra_paths))
+                .map(|loc| redact_text(loc, extra_paths, key_dir))
                 .collect(),
             recovery_command: item
                 .recovery
                 .command
                 .as_deref()
-                .map(|cmd| redact_text(cmd, extra_paths)),
-            recovery_guidance: redact_text(&item.recovery.guidance, extra_paths),
+                .map(|cmd| redact_text(cmd, extra_paths, key_dir)),
+            recovery_guidance: redact_text(&item.recovery.guidance, extra_paths, key_dir),
             blocks_gc: item.blocks_gc,
         }
     }
@@ -143,7 +145,7 @@ struct OrphanDiagnostic {
 }
 
 impl OrphanDiagnostic {
-    fn from_report(report: &OrphanReport, extra_paths: &[PathBuf]) -> Self {
+    fn from_report(report: &OrphanReport, extra_paths: &[PathBuf], key_dir: Option<&Path>) -> Self {
         Self {
             clean: report.is_clean(),
             blocking_gc: report.has_blocking_items(),
@@ -151,7 +153,7 @@ impl OrphanDiagnostic {
             items: report
                 .items
                 .iter()
-                .map(|item| RedactedOrphanItem::from_item(item, extra_paths))
+                .map(|item| RedactedOrphanItem::from_item(item, extra_paths, key_dir))
                 .collect(),
         }
     }
@@ -171,7 +173,8 @@ impl OrphanDiagnostic {
 
 #[derive(Debug, Clone)]
 struct EnvDiagnostic {
-    key_dir_env_set: bool,
+    ord_key_dir_set: bool,
+    pqvcs_key_dir_set: bool,
     git_version: Option<String>,
     git_unavailable: Option<&'static str>,
     doctor_checks: Vec<RedactedDoctorCheck>,
@@ -204,7 +207,7 @@ struct ConfigDiagnostic {
 }
 
 impl ConfigDiagnostic {
-    fn from_config(cfg: &Config, extra_paths: &[PathBuf]) -> Self {
+    fn from_config(cfg: &Config, extra_paths: &[PathBuf], key_dir: Option<&Path>) -> Self {
         let profile = match cfg.profile {
             Profile::Default => "default",
             Profile::Strict => "strict",
@@ -212,7 +215,7 @@ impl ConfigDiagnostic {
         let mergetool = cfg
             .mergetool
             .as_deref()
-            .map(|value| redact_text(value, extra_paths));
+            .map(|value| redact_text(value, extra_paths, key_dir));
         Self {
             format: cfg.format,
             hash: cfg.hash.name().to_owned(),
@@ -240,13 +243,14 @@ const fn lock_status_str(status: LockProbeStatus) -> &'static str {
 fn redact_doctor_checks(
     checks: &[DoctorCheck],
     extra_paths: &[PathBuf],
+    key_dir: Option<&Path>,
 ) -> Vec<RedactedDoctorCheck> {
     checks
         .iter()
         .map(|c| RedactedDoctorCheck {
             name: c.name,
             status: c.status.as_str(),
-            message: redact_text(&c.message, extra_paths),
+            message: redact_text(&c.message, extra_paths, key_dir),
         })
         .collect()
 }
@@ -261,19 +265,23 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
         extra_paths.push(repo.dir().to_path_buf());
         extra_paths.push(repo.workspace_dir().to_path_buf());
     }
+    let key_dir = ctx.key_store().ok().map(|store| store.dir().to_path_buf());
+    let key_dir_env: DeviceKeyDirEnvStatus =
+        KeyStore::device_env_status(pqvcs_cli_core::env::var_os);
 
     let env_diag = EnvDiagnostic {
-        key_dir_env_set: pqvcs_cli_core::env::var_os("PQVCS_KEY_DIR").is_some(),
+        ord_key_dir_set: key_dir_env.ord_key_dir_set,
+        pqvcs_key_dir_set: key_dir_env.pqvcs_key_dir_set,
         git_version: snapshot.git_version.clone(),
         git_unavailable: snapshot.git_unavailable,
-        doctor_checks: redact_doctor_checks(&snapshot.checks, &extra_paths),
+        doctor_checks: redact_doctor_checks(&snapshot.checks, &extra_paths, key_dir.as_deref()),
     };
 
     if snapshot.opened_repo.is_none()
         && let Some(err_reason) = snapshot.repo_open_error.as_deref()
     {
-        let reason = redact_text(err_reason, &extra_paths);
-        return emit_open_error_report(args, ctx, &env_diag, &reason);
+        let reason = redact_text(err_reason, &extra_paths, key_dir.as_deref());
+        return emit_open_error_report(args, ctx, &env_diag, &reason, key_dir.as_deref());
     }
 
     let repo_diag = snapshot.opened_repo.as_ref().map(|repo| {
@@ -283,6 +291,7 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
             lock_status,
             snapshot.orphan_report.as_ref(),
             &extra_paths,
+            key_dir.as_deref(),
         )
     });
 
@@ -291,7 +300,7 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
     } else {
         render_markdown(repo_diag.as_ref(), &env_diag)
     };
-    let sanitized = redact_text(&output_text, &extra_paths);
+    let sanitized = redact_text(&output_text, &extra_paths, key_dir.as_deref());
     write_output(args.output.as_deref(), ctx, &sanitized)
 }
 
@@ -300,6 +309,7 @@ fn emit_open_error_report(
     ctx: &RunContext,
     env_diag: &EnvDiagnostic,
     error_reason: &str,
+    key_dir: Option<&Path>,
 ) -> Result<(), CliError> {
     let text = if ctx.is_json() {
         json::success(
@@ -316,7 +326,8 @@ fn emit_open_error_report(
                 ("os", Json::text(std::env::consts::OS)),
                 ("arch", Json::text(std::env::consts::ARCH)),
                 ("family", Json::text(std::env::consts::FAMILY)),
-                ("pqvcs_key_dir_set", Json::Bool(env_diag.key_dir_env_set)),
+                ("ord_key_dir_set", Json::Bool(env_diag.ord_key_dir_set)),
+                ("pqvcs_key_dir_set", Json::Bool(env_diag.pqvcs_key_dir_set)),
                 ("doctor_checks", doctor_checks_json(&env_diag.doctor_checks)),
                 ("repository_found", Json::Bool(false)),
                 ("repository_open_error", Json::text(error_reason)),
@@ -330,7 +341,7 @@ fn emit_open_error_report(
         let _ = writeln!(out, "- Status: failed to open repository ({error_reason})");
         out
     };
-    let sanitized = redact_text(&text, &[]);
+    let sanitized = redact_text(&text, &[], key_dir);
     write_output(args.output.as_deref(), ctx, &sanitized)
 }
 
@@ -339,8 +350,9 @@ fn collect_repo_diagnostic(
     lock_status: LockProbeStatus,
     orphan_report: Option<&OrphanReport>,
     extra_paths: &[PathBuf],
+    key_dir: Option<&Path>,
 ) -> RepoDiagnostic {
-    let config = ConfigDiagnostic::from_config(repo.config(), extra_paths);
+    let config = ConfigDiagnostic::from_config(repo.config(), extra_paths, key_dir);
     let git_colocated = colocate::is_colocated(repo);
     let (recent_ops, oplog_corruption_index) = collect_recent_ops(repo);
     let verify = match verify_repo(repo) {
@@ -352,14 +364,15 @@ fn collect_repo_diagnostic(
         },
         Err(CliError::Verify { position, reason }) => VerifyDiagnostic::Failed {
             position: Some(position),
-            reason: redact_text(&reason, extra_paths),
+            reason: redact_text(&reason, extra_paths, key_dir),
         },
         Err(err) => VerifyDiagnostic::Failed {
             position: None,
-            reason: redact_text(&err.to_string(), extra_paths),
+            reason: redact_text(&err.to_string(), extra_paths, key_dir),
         },
     };
-    let orphans = orphan_report.map(|report| OrphanDiagnostic::from_report(report, extra_paths));
+    let orphans =
+        orphan_report.map(|report| OrphanDiagnostic::from_report(report, extra_paths, key_dir));
     RepoDiagnostic {
         config,
         git_colocated,
@@ -432,8 +445,8 @@ fn write_env_markdown(out: &mut String, env_diag: &EnvDiagnostic) {
     );
     let _ = writeln!(
         out,
-        "- `PQVCS_KEY_DIR` set: {}",
-        if env_diag.key_dir_env_set {
+        "- `{DEVICE_KEY_DIR_VAR}` set: {}",
+        if env_diag.ord_key_dir_set {
             "yes"
         } else {
             "no"
@@ -711,7 +724,8 @@ fn render_json(repo: Option<&RepoDiagnostic>, env_diag: &EnvDiagnostic) -> Strin
             ("os", Json::text(std::env::consts::OS)),
             ("arch", Json::text(std::env::consts::ARCH)),
             ("family", Json::text(std::env::consts::FAMILY)),
-            ("pqvcs_key_dir_set", Json::Bool(env_diag.key_dir_env_set)),
+            ("ord_key_dir_set", Json::Bool(env_diag.ord_key_dir_set)),
+            ("pqvcs_key_dir_set", Json::Bool(env_diag.pqvcs_key_dir_set)),
             ("doctor_checks", doctor_checks_json(&env_diag.doctor_checks)),
             ("repository_found", Json::Bool(repo.is_some())),
             ("repository", repo_json),
