@@ -177,9 +177,9 @@
             </div>
             <div class="ord-delegation-tree">
               <div class="ord-text-muted" style="font-size:11px;font-weight:600;">DELEGATION TREE</div>
-              <div>Repo Root</div>
-              <div class="ord-tree-lvl1">Human: dan</div>
-              <div class="ord-tree-lvl2">Agent: claude (#8f2a)</div>
+              <button class="delegation-filter-btn ord-tree-btn is-active" data-filter="all" type="button" aria-pressed="true">Repo Root</button>
+              <button class="delegation-filter-btn ord-tree-btn ord-tree-lvl1" data-filter="human" type="button" aria-pressed="false">Human: dan</button>
+              <button class="delegation-filter-btn ord-tree-btn ord-tree-lvl2" data-filter="agent" type="button" aria-pressed="false">Agent: claude (#8f2a)</button>
             </div>
           </aside>
 
@@ -203,7 +203,12 @@
                 <div class="ord-text-del">- auth.ts: bypass legacy token check</div>
               </div>
               <div class="ord-row-wrap">
-                <span class="ord-badge-chip ord-text-cobalt">ord undo --run 8f2a (Keep #4092)</span>
+                <a class="ord-btn ord-btn-sm ord-text-cobalt" href="index.html#action-log">
+                  <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M5.5 6.5L2.5 4l3-2.5M3 4h6.5a3.5 3.5 0 1 1 0 7H6"></path>
+                  </svg>
+                  <span>ord undo --run 8f2a (Keep #4092)</span>
+                </a>
                 <a class="ord-btn ord-btn-sm" href="index.html#action-log">Open Full Action Log Inspector</a>
               </div>
             </article>
@@ -315,32 +320,48 @@
       });
     });
     var filterBtns = document.querySelectorAll('.filter-btn');
+    var treeFilterBtns = document.querySelectorAll('.ord-delegation-tree button[data-filter]');
+    function applyActionFilter(f, filterLabel) {
+      var isMatch = function (el) { return el.getAttribute('data-filter') === f; };
+      if (ariaState) {
+        ariaState.syncPressedGroup(filterBtns, isMatch, { activeClass: 'is-active' });
+        ariaState.syncPressedGroup(treeFilterBtns, isMatch, { activeClass: 'is-active' });
+      } else {
+        [filterBtns, treeFilterBtns].forEach(function (group) {
+          group.forEach(function (b) {
+            var active = isMatch(b);
+            b.classList.toggle('is-active', active);
+            b.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+        });
+      }
+      var visibleCount = 0;
+      document.querySelectorAll('.action-card').forEach(function (c) {
+        var hide = f !== 'all' && c.getAttribute('data-type') !== f;
+        c.classList.toggle('hidden', hide);
+        if (!hide) {
+          visibleCount += 1;
+        }
+      });
+      if (window.OrdLiveAnnouncer) {
+        window.OrdLiveAnnouncer.announceStatus(
+          'Showing ' + visibleCount + ' action' + (visibleCount === 1 ? '' : 's') + ' for ' + filterLabel + '.'
+        );
+      }
+    }
     filterBtns.forEach(function (btn) {
       btn.addEventListener('click', function () {
         var f = btn.getAttribute('data-filter');
-        if (ariaState) {
-          ariaState.syncPressedGroup(filterBtns, btn, { activeClass: 'is-active' });
-        } else {
-          filterBtns.forEach(function (b) {
-            b.classList.toggle('is-active', b === btn);
-            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
-          });
-        }
-        var visibleCount = 0;
-        document.querySelectorAll('.action-card').forEach(function (c) {
-          var hide = f !== 'all' && c.getAttribute('data-type') !== f;
-          c.classList.toggle('hidden', hide);
-          if (!hide) {
-            visibleCount += 1;
-          }
-        });
-        if (window.OrdLiveAnnouncer) {
-          var filterLabelEl = btn.querySelector('span:first-child');
-          var filterLabel = filterLabelEl ? filterLabelEl.textContent.trim() : f;
-          window.OrdLiveAnnouncer.announceStatus(
-            'Showing ' + visibleCount + ' action' + (visibleCount === 1 ? '' : 's') + ' for ' + filterLabel + '.'
-          );
-        }
+        var filterLabelEl = btn.querySelector('span:first-child');
+        var filterLabel = filterLabelEl ? filterLabelEl.textContent.trim() : f;
+        applyActionFilter(f, filterLabel);
+      });
+    });
+    treeFilterBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var f = btn.getAttribute('data-filter');
+        var filterLabel = btn.textContent.replace(/\s+/g, ' ').trim() || f;
+        applyActionFilter(f, filterLabel);
       });
     });
     var verifyBtn = document.getElementById('verify-offline-btn');

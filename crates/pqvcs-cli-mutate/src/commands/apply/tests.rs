@@ -405,7 +405,6 @@ fn render_apply_human_preserves_plain_and_colored_parity_across_modes() {
 
 #[test]
 fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_siblings() {
-    use std::cell::RefCell;
     use std::collections::HashSet;
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
@@ -413,44 +412,11 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
     use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
     use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-    use pqvcs_kernel::KernelError;
 
     use super::plan::plan_apply;
     use crate::wc::state::FlatEntries;
     use crate::wc::tree::{EmptyDirs, TreeCache};
-
-    struct CountingStore<'a> {
-        inner: &'a MemoryStore,
-        reads: RefCell<Vec<ObjectId>>,
-    }
-
-    impl<'a> CountingStore<'a> {
-        fn new(inner: &'a MemoryStore) -> Self {
-            Self {
-                inner,
-                reads: RefCell::new(Vec::new()),
-            }
-        }
-
-        fn read_ids(&self) -> Vec<ObjectId> {
-            self.reads.borrow().clone()
-        }
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.reads.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-
-        fn put(&self, bytes: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(bytes)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let put_tree = |entries: Vec<TreeEntry>| -> ObjectId {
@@ -542,6 +508,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_direct_store = CountingStore::new(&store);
     let cold_direct = plan_apply(
+        None,
         &cold_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -552,7 +519,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     .unwrap();
     assert!(
         cold_direct_store
-            .read_ids()
+            .get_ids()
             .iter()
             .any(|id| sibling_tree_ids.contains(id)),
         "cold direct plan_apply should walk unchanged sibling directories"
@@ -560,6 +527,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_direct_store = CountingStore::new(&store);
     let warm_direct = plan_apply(
+        None,
         &warm_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -572,7 +540,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     assert_eq!(warm_direct.conflicts, cold_direct.conflicts);
     assert!(
         warm_direct_store
-            .read_ids()
+            .get_ids()
             .iter()
             .all(|id| !sibling_tree_ids.contains(id)),
         "warm direct plan_apply must not read unchanged sibling directories"
@@ -596,6 +564,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_3w_store = CountingStore::new(&store);
     let cold_3w = plan_apply(
+        None,
         &cold_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -608,6 +577,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_3w_store = CountingStore::new(&store);
     let warm_3w = plan_apply(
+        None,
         &warm_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -620,7 +590,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     assert_eq!(warm_3w.conflicts, cold_3w.conflicts);
     assert!(
         warm_3w_store
-            .read_ids()
+            .get_ids()
             .iter()
             .all(|id| !sibling_tree_ids.contains(id)),
         "warm 3-way plan_apply must not read unchanged sibling directories"

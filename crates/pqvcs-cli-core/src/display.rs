@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Returns `true` when `ch` must be byte-escaped in terminal output:
 /// ASCII C0 controls (`U+0000..=U+001F`), DEL (`U+007F`), C1 controls
@@ -90,6 +90,44 @@ pub fn pad_right_display_width(text: &str, target_width: usize) -> String {
         out.push(' ');
     }
     out
+}
+
+/// Truncates `text` so its terminal display width does not exceed `max_width`
+/// columns, returning the truncated prefix and its display width.
+///
+/// Zero-width combining marks following an accepted character stay attached
+/// while the overall display width remains within `max_width`; wide characters
+/// (such as CJK ideographs or emoji) that would exceed `max_width` stop
+/// truncation before that character.
+pub fn truncate_display_width(text: &str, max_width: usize) -> (&str, usize) {
+    if max_width == 0 {
+        return ("", 0);
+    }
+    let full_width = display_width(text);
+    if full_width <= max_width {
+        return (text, full_width);
+    }
+    let mut width = 0usize;
+    let mut end = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        let next = width.saturating_add(ch_w);
+        if next > max_width {
+            break;
+        }
+        width = next;
+        end = idx.saturating_add(ch.len_utf8());
+    }
+    let mut slice = text.get(..end).unwrap_or("");
+    let mut actual_width = display_width(slice);
+    while actual_width > max_width {
+        let Some((last_idx, _)) = slice.char_indices().next_back() else {
+            return ("", 0);
+        };
+        slice = slice.get(..last_idx).unwrap_or("");
+        actual_width = display_width(slice);
+    }
+    (slice, actual_width)
 }
 
 /// Borrowing fast path for [`escape`]: returns [`Cow::Borrowed`] when `bytes`

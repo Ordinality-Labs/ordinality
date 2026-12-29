@@ -31,7 +31,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
     let ord = OrdHarness::shared("hook-disabled-candidates");
     init_repo(&ord);
     write(&ord, "f.txt", b"v0\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let hooks_dir = ord.work().join(".ord").join("hooks");
     fs::create_dir_all(&hooks_dir).unwrap();
@@ -47,7 +47,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
         let patch_path = ord.dir().join(format!("{ver_to}.patch"));
         let patch = format!("--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-{ver_from}\n+{ver_to}\n");
         fs::write(&patch_path, patch).unwrap();
-        ord.run(["apply", "--save", "-m", msg, patch_path.to_str().unwrap()])
+        ord.run_in_process(["apply", "--save", "-m", msg, patch_path.to_str().unwrap()])
     };
 
     // 1. Disabled executable hooks warn without running on save and apply --save.
@@ -59,7 +59,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
         );
     }
     write(&ord, "f.txt", b"v1\n");
-    let out = ok(ord.run(["save", "-m", "exec disabled"]));
+    let out = ok(ord.run_in_process(["save", "-m", "exec disabled"]));
     let err = stderr(&out);
     assert!(
         err.contains("skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)"),
@@ -86,9 +86,9 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
     let cfg_cmd = "echo cfg-ok > cfg.txt";
     #[cfg(windows)]
     let cfg_cmd = "echo cfg-ok> cfg.txt";
-    ok(ord.run(["config", "set", "pre_save_hook", cfg_cmd]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", cfg_cmd]));
     write(&ord, "f.txt", b"v3\n");
-    let out = ok(ord.run(["save", "-m", "coexist"]));
+    let out = ok(ord.run_in_process(["save", "-m", "coexist"]));
     let err = stderr(&out);
     assert_eq!(
         err.matches("skipping .ord/hooks/pre-save").count(),
@@ -101,7 +101,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
         "{err}"
     );
     assert!(ord.work().join("cfg.txt").is_file());
-    ok(ord.run(["config", "unset", "pre_save_hook"]));
+    ok(ord.run_in_process(["config", "unset", "pre_save_hook"]));
 
     // 2. Disabled directory entries warn without aborting save or apply --save.
     for path in [&pre_save, &commit_msg, &post_save] {
@@ -109,7 +109,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
         fs::create_dir(path).unwrap();
     }
     write(&ord, "f.txt", b"v4\n");
-    let out = ok(ord.run(["save", "-m", "dir disabled"]));
+    let out = ok(ord.run_in_process(["save", "-m", "dir disabled"]));
     let err = stderr(&out);
     assert!(err.contains("skipping .ord/hooks/pre-save"), "{err}");
     assert!(err.contains("skipping .ord/hooks/commit-msg"), "{err}");
@@ -118,16 +118,18 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
     assert!(stderr(&out).contains("skipping .ord/hooks/pre-save"));
 
     // Enabling allow_tracked_pre_save_hook now rejects the directory on save and apply --save.
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     assert_eq!(
-        ord.run(["save", "-m", "dir enabled"]).status.code(),
+        ord.run_in_process(["save", "-m", "dir enabled"])
+            .status
+            .code(),
         Some(1)
     );
     assert_eq!(
         apply_patch("v5", "v6", "apply dir enabled").status.code(),
         Some(1)
     );
-    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "false"]));
+    ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "false"]));
     for path in [&pre_save, &commit_msg, &post_save] {
         fs::remove_dir(path).unwrap();
     }
@@ -158,7 +160,7 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
             }
             let next_save = format!("s{i}");
             write(&ord, "f.txt", format!("{next_save}\n").as_bytes());
-            let out = ok(ord.run(["save", "-m", kind]));
+            let out = ok(ord.run_in_process(["save", "-m", kind]));
             assert!(
                 stderr(&out).contains("skipping .ord/hooks/pre-save"),
                 "{kind}: {}",
@@ -172,13 +174,15 @@ fn disabled_tracked_hooks_warn_without_aborting_save_or_apply() {
                 stderr(&out)
             );
             if *kind != "non-exec" {
-                ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
+                ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"]));
                 assert_eq!(
-                    ord.run(["save", "-m", "enabled-fail"]).status.code(),
+                    ord.run_in_process(["save", "-m", "enabled-fail"])
+                        .status
+                        .code(),
                     Some(1),
                     "{kind} should fail save when enabled"
                 );
-                ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "false"]));
+                ok(ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "false"]));
             }
             fs::remove_file(&pre_save).unwrap();
         }

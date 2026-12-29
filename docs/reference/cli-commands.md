@@ -9,7 +9,7 @@
 > offered.
 
 For installation, quickstart examples, and overview, see the
-[repository README](../../README.md) or the [documentation hub](../README.md).
+[repository README](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md) or the [documentation hub](../README.md).
 For detailed flags and examples for each command, see the
 [Local CLI user guide](../m2/README.md),
 [Agent workflows and parallel workspaces guide](../guides/agent-workflows.md),
@@ -19,7 +19,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 52 local commands covering everyday version control,
+The `ord` CLI ships 51 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -68,19 +68,19 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
+| `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
 | `ord resolve` | Inspect and resolve working-copy conflicts. |
 
 ### Agent control, proofs, and verification
 
 | Command | Description |
 | --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `review`, `checkpoint`, `rollback`). |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
 | `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
-| `ord hosted` | Manage local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, `login`, `policy-pull`, `proof-push`, `sync-status`). |
 
 ### Inspection and Git colocation
 
@@ -94,7 +94,12 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
-| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, `setup-signing`, and drift handling). |
-| `ord sparse` | Manage Git sparse-checkout patterns in a colocated repository (`init`, `set`, `add`, `list`, `disable`) while preserving skip-worktree index tracking. |
-| `ord pr` | Check readiness offline, or list, view, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks, manage daily lifecycle, review (including inline comments), or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
-| `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling). |
+| `ord pr` | Check readiness offline, or list, view, inspect review comments/threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status, review (including inline comments), or merge single or stacked pull/merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `comments`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
+| `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`). |
+
+### Hidden and compatibility commands (`ord help --all`)
+
+- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
+- `ord sparse` — deprecated hidden compatibility shim forwarding to `ord git sparse <init|set|add|list|disable>`.
+- `ord rehearse pr` — deprecated hidden compatibility shim forwarding to `ord pr view`.

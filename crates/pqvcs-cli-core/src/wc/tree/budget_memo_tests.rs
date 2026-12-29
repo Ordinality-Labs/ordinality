@@ -265,12 +265,12 @@ fn has_conflict_and_leaf_count_memoize_shared_subtrees_and_match_oracle() {
     let mut cache = TreeCache::new(&counting);
     assert!(!cache.has_conflict(&clean_dag).unwrap());
     // Each unique object (11 DAG trees + empty_dir + opaque blob = 13) read at most once.
-    assert_eq!(counting.read_ids().len(), 13);
+    assert_eq!(counting.get_ids().len(), 13);
 
     let counting2 = CountingStore::new(&store);
     let mut cache2 = TreeCache::new(&counting2);
     assert_eq!(cache2.leaf_count(&clean_dag).unwrap(), flat.len());
-    assert_eq!(counting2.read_ids().len(), 13);
+    assert_eq!(counting2.get_ids().len(), 13);
 
     // Add a conflict inside a shared subtree and verify has_conflict detects it in O(unique nodes).
     let conflict_leaf = put_tree(
@@ -285,6 +285,6 @@ fn has_conflict_and_leaf_count_memoize_shared_subtrees_and_match_oracle() {
     let counting3 = CountingStore::new(&store);
     let mut cache3 = TreeCache::new(&counting3);
     assert!(cache3.has_conflict(&conflicted_dag).unwrap());
-    assert_eq!(counting3.read_ids().len(), 11);
+    assert_eq!(counting3.get_ids().len(), 11);
     assert_eq!(cache3.leaf_count(&conflicted_dag).unwrap(), 1usize << 10);
 }

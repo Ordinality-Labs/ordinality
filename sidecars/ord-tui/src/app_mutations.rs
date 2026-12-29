@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{App, Tab};
+use crate::app::{App, Tab, TabLoadState};
 use crate::client::SwitchOptions;
 use crate::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, PickerAction, PickerItem, PickerModal, PromptAction,
@@ -51,45 +51,31 @@ impl App {
                     self.modal = Some(ActiveModal::Picker(picker));
                 }
             },
-            ActiveModal::Confirm(confirm) => match key.code {
+            ActiveModal::Confirm(mut confirm) => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.execute_confirm_modal(confirm),
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     self.set_info("canceled (no repository changes made)");
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    confirm.scroll_down(1);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    confirm.scroll_up(1);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::PageDown => {
+                    confirm.scroll_down(10);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
+                }
+                KeyCode::PageUp => {
+                    confirm.scroll_up(10);
+                    self.modal = Some(ActiveModal::Confirm(confirm));
                 }
                 _ => {
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
             },
-        }
-    }
-
-    /// Triggers a read-only dry-run preview for `ord undo --run <selected>`.
-    pub fn preview_undo_selected_run(&mut self) {
-        let Some(run) = self.agents.runs.get(self.agent_selected) else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        match self.client.undo_run_dry_run(&run_id) {
-            Ok(plan) => {
-                let mut lines = Vec::new();
-                if plan.noop || plan.plans.is_empty() {
-                    lines.push("Nothing to undo for this run.".to_owned());
-                } else {
-                    lines.push("Planned file actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.plans);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Selective Agent Run Undo ".to_owned(),
-                    header: format!("Dry-Run Preview: ord undo --run {run_id}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    action: ConfirmAction::AgentUndo { run_id, plan },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -104,9 +90,9 @@ impl App {
     }
 
     pub(crate) fn open_describe_prompt(&mut self) {
-        let (revision, prompt) = match self.active_tab {
+        let (revision, prompt, existing_description) = match self.active_tab {
             Tab::Log => {
-                let Some(rev) = self.log.revisions.get(self.log_selected) else {
+                let Some(rev) = self.selected_log_revision() else {
                     self.set_info("no revision selected");
                     return;
                 };
@@ -114,14 +100,43 @@ impl App {
                 (
                     Some(rev.revision.clone()),
                     format!("New description for revision {short}:"),
+                    rev.description.trim_end_matches(['\r', '\n']).to_owned(),
                 )
             }
-            _ => (None, "New description for working copy (@):".to_owned()),
+            _ => {
+                let cached = || {
+                    self.log
+                        .revisions
+                        .iter()
+                        .find(|r| r.working_copy)
+                        .map(|r| r.description.trim_end_matches(['\r', '\n']).to_owned())
+                };
+                let description = if self.tab_states[Tab::Log.index()] == TabLoadState::Loaded {
+                    cached().unwrap_or_default()
+                } else {
+                    self.client
+                        .log_revset(Some("@"), 1)
+                        .ok()
+                        .and_then(|data| {
+                            data.revisions
+                                .into_iter()
+                                .next()
+                                .map(|r| r.description.trim_end_matches(['\r', '\n']).to_owned())
+                        })
+                        .or_else(cached)
+                        .unwrap_or_default()
+                };
+                (
+                    None,
+                    "New description for working copy (@):".to_owned(),
+                    description,
+                )
+            }
         };
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
             title: " Describe Revision ".to_owned(),
             prompt,
-            input: String::new(),
+            input: existing_description,
             hint: "Enter: Apply `ord describe` | Esc: Cancel".to_owned(),
             action: PromptAction::Describe { revision },
         }));
@@ -129,7 +144,7 @@ impl App {
 
     pub(crate) fn open_branch_create_prompt(&mut self) {
         let (revision, prompt) = if self.active_tab == Tab::Log {
-            if let Some(rev) = self.log.revisions.get(self.log_selected) {
+            if let Some(rev) = self.selected_log_revision() {
                 let short = short_id(&rev.revision, 12);
                 (
                     Some(rev.revision.clone()),
@@ -231,7 +246,7 @@ impl App {
     }
 
     pub(crate) fn open_squash_prompt(&mut self) {
-        let Some(rev) = self.log.revisions.get(self.log_selected) else {
+        let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to squash");
             return;
         };
@@ -248,7 +263,7 @@ impl App {
     }
 
     pub(crate) fn open_rebase_prompt(&mut self) {
-        let Some(rev) = self.log.revisions.get(self.log_selected) else {
+        let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to rebase");
             return;
         };
@@ -265,7 +280,7 @@ impl App {
     }
 
     pub(crate) fn preview_restore_selected_status(&mut self) {
-        let Some(change) = self.status.changes.get(self.status_selected) else {
+        let Some(change) = self.selected_status_change() else {
             self.set_info("no modified file selected to restore");
             return;
         };
@@ -286,6 +301,7 @@ impl App {
                     confirm_prompt:
                         "Press [y] to execute `ord restore --json`, or [n]/[Esc] to cancel."
                             .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Restore { path },
                 }));
             }
@@ -294,7 +310,7 @@ impl App {
     }
 
     pub(crate) fn open_resolve_take_picker(&mut self) {
-        let Some(conflict) = self.conflicts.conflicts.get(self.conflict_selected) else {
+        let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
         };
@@ -326,7 +342,7 @@ impl App {
     }
 
     pub(crate) fn preview_resolve_mark_resolved(&mut self) {
-        let Some(conflict) = self.conflicts.conflicts.get(self.conflict_selected) else {
+        let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
         };
@@ -357,6 +373,7 @@ impl App {
                     confirm_prompt:
                         "Press [y] to execute `ord resolve --mark-resolved --json`, or [n]/[Esc] to cancel."
                             .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::ResolveMarkResolved { path },
                 }));
             }
@@ -388,6 +405,7 @@ impl App {
                     lines,
                     confirm_prompt:
                         "Press [y] to execute `ord undo --json`, or [n]/[Esc] to cancel.".to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Undo,
                 }));
             }
@@ -419,6 +437,7 @@ impl App {
                     lines,
                     confirm_prompt:
                         "Press [y] to execute `ord redo --json`, or [n]/[Esc] to cancel.".to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Redo,
                 }));
             }
@@ -465,6 +484,7 @@ impl App {
                     confirm_prompt:
                         "Press [y] to execute `ord switch --non-interactive --json`, or [n]/[Esc] to cancel."
                             .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Switch {
                         target,
                         carry,
@@ -502,6 +522,7 @@ impl App {
                     confirm_prompt:
                         "Press [y] to execute `ord squash --json`, or [n]/[Esc] to cancel."
                             .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Squash { source, into },
                 }));
             }
@@ -539,6 +560,7 @@ impl App {
                     confirm_prompt:
                         "Press [y] to execute `ord rebase --json`, or [n]/[Esc] to cancel."
                             .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::Rebase {
                         revision,
                         destination,
@@ -559,7 +581,7 @@ impl App {
                 }
                 match self.client.save(&trimmed, false) {
                     Ok(res) => {
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "saved change {} (+{}/~{}/-{})",
                             short_id(&res.change_id, 8),
@@ -572,9 +594,13 @@ impl App {
                 }
             }
             PromptAction::Describe { revision } => {
+                if trimmed.is_empty() {
+                    self.set_info("describe canceled: description cannot be empty");
+                    return;
+                }
                 match self.client.describe(revision.as_deref(), &trimmed, false) {
                     Ok(res) => {
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "described {} ({})",
                             res.change_prefix, res.revision_prefix
@@ -590,7 +616,7 @@ impl App {
                 }
                 match self.client.branch_create(&trimmed, revision.as_deref()) {
                     Ok(res) => {
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "created branch {} at {}",
                             res.name,
@@ -613,6 +639,9 @@ impl App {
                             crate::graph::render_graph_prefixes(&data.revisions);
                         self.log = data;
                         self.log_selected = 0;
+                        self.log_scroll = 0;
+                        self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
+                        self.loaded_tabs[Tab::Log.index()] = true;
                         match next_filter {
                             Some(expr) => self.set_info(format!("log filtered by revset: {expr}")),
                             None => self.set_info("cleared log revset filter (showing --all)"),
@@ -645,6 +674,9 @@ impl App {
         };
         match picker.action {
             PickerAction::SwitchBranch => {
+                if !self.ensure_status_loaded_sync() {
+                    return;
+                }
                 if !self.status.changes.is_empty() {
                     self.modal = Some(ActiveModal::Picker(PickerModal {
                         title: " Working Copy Has Changes ".to_owned(),
@@ -688,20 +720,44 @@ impl App {
                     ],
                     confirm_prompt: "Press [y] to delete branch, or [n]/[Esc] to cancel."
                         .to_owned(),
+                    scroll: 0,
                     action: ConfirmAction::BranchDelete { name },
                 }));
             }
             PickerAction::ResolveTakeSide { path } => {
-                match self.client.resolve_take(&path, &item.value, false) {
-                    Ok(res) => {
-                        self.refresh_all();
-                        let op = res.op_id.as_deref().unwrap_or("-");
-                        self.set_info(format!(
-                            "resolved {} via --take {} (op {})",
-                            path,
-                            item.value,
-                            short_id(op, 12)
-                        ));
+                let side = item.value;
+                match self.client.resolve_take(&path, &side, true) {
+                    Ok(plan) => {
+                        let mut lines = Vec::new();
+                        for resolved_item in &plan.resolved {
+                            lines.push(format!(
+                                "  - [{}] {}",
+                                resolved_item.action, resolved_item.path
+                            ));
+                        }
+                        if plan.replayed_descendants > 0 {
+                            lines.push(format!(
+                                "Replayed descendants: {}",
+                                plan.replayed_descendants
+                            ));
+                        }
+                        if !plan.working_copy_changes.is_empty() {
+                            lines.push("Working-copy actions:".to_owned());
+                            append_file_plan_lines(&mut lines, &plan.working_copy_changes);
+                        }
+                        if lines.is_empty() {
+                            lines.push(format!("Resolve `{path}` by taking `{side}`."));
+                        }
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Resolve (--take) ".to_owned(),
+                            header: format!("Dry-Run Preview: ord resolve --take {side} -- {path}"),
+                            lines,
+                            confirm_prompt:
+                                "Press [y] to execute `ord resolve --take --json`, or [n]/[Esc] to cancel."
+                                    .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::ResolveTake { path, side },
+                        }));
                     }
                     Err(err) => self.set_active_error(&err),
                 }
@@ -716,23 +772,13 @@ impl App {
                     self.set_info(format!("nothing to undo for run {run_id}"));
                     return;
                 }
-                match self.client.undo_run_confirm(&run_id) {
-                    Ok(result) => {
-                        let op = result.op_id.as_deref().unwrap_or("-");
-                        self.refresh_all();
-                        self.set_info(format!(
-                            "undid agent run {run_id} (op {})",
-                            short_id(op, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                self.dispatch_undo_run_confirm(run_id);
             }
             ConfirmAction::Restore { path } => {
                 match self.client.restore(Some(&path), None, false) {
                     Ok(res) => {
                         let op = res.op_id.as_deref().unwrap_or("-");
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!("restored {path} (op {})", short_id(op, 12)));
                     }
                     Err(err) => self.set_active_error(&err),
@@ -752,7 +798,7 @@ impl App {
                 };
                 match self.client.switch(&target, options) {
                     Ok(res) => {
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "switched to {} ({})",
                             target,
@@ -765,7 +811,7 @@ impl App {
             ConfirmAction::BranchDelete { name } => match self.client.branch_delete(&name) {
                 Ok(res) => {
                     let op = res.op_id.as_deref().unwrap_or("-");
-                    self.refresh_all();
+                    self.invalidate_and_refresh_active();
                     self.set_info(format!(
                         "deleted branch {} (op {})",
                         res.name,
@@ -780,7 +826,7 @@ impl App {
                     .squash(Some(&source), Some(&into), None, None, false)
                 {
                     Ok(res) => {
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "squashed {} into {} ({})",
                             res.source_change_prefix,
@@ -796,7 +842,7 @@ impl App {
                 destination,
             } => match self.client.rebase(&destination, Some(&revision), false) {
                 Ok(res) => {
-                    self.refresh_all();
+                    self.invalidate_and_refresh_active();
                     if res.noop {
                         self.set_info("nothing to rebase");
                     } else {
@@ -808,10 +854,23 @@ impl App {
                 }
                 Err(err) => self.set_active_error(&err),
             },
+            ConfirmAction::Abandon { revision } => match self.client.abandon(&revision, false) {
+                Ok(res) => {
+                    let op = res.op_id.as_deref().unwrap_or("-");
+                    self.invalidate_and_refresh_active();
+                    self.set_info(format!(
+                        "abandoned {} revision(s), replayed {} descendant(s) (op {})",
+                        res.abandoned_count,
+                        res.replayed_descendants,
+                        short_id(op, 12)
+                    ));
+                }
+                Err(err) => self.set_active_error(&err),
+            },
             ConfirmAction::Undo => match self.client.undo(false) {
                 Ok(res) => {
                     let op = res.op_id.as_deref().unwrap_or("-");
-                    self.refresh_all();
+                    self.invalidate_and_refresh_active();
                     self.set_info(format!(
                         "undid {} (op {})",
                         res.target_op_type,
@@ -823,7 +882,7 @@ impl App {
             ConfirmAction::Redo => match self.client.redo(false) {
                 Ok(res) => {
                     let op = res.op_id.as_deref().unwrap_or("-");
-                    self.refresh_all();
+                    self.invalidate_and_refresh_active();
                     self.set_info(format!(
                         "redid {} (op {})",
                         res.target_op_type,
@@ -832,16 +891,69 @@ impl App {
                 }
                 Err(err) => self.set_active_error(&err),
             },
+            ConfirmAction::ResolveTake { path, side } => {
+                match self.client.resolve_take(&path, &side, false) {
+                    Ok(res) => {
+                        let op = res.op_id.as_deref().unwrap_or("-");
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "resolved {} via --take {} (op {})",
+                            path,
+                            side,
+                            short_id(op, 12)
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
             ConfirmAction::ResolveMarkResolved { path } => {
                 match self.client.resolve_mark_resolved(&path, false) {
                     Ok(res) => {
                         let op = res.op_id.as_deref().unwrap_or("-");
-                        self.refresh_all();
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!("marked {path} resolved (op {})", short_id(op, 12)));
                     }
                     Err(err) => self.set_active_error(&err),
                 }
             }
+        }
+    }
+
+    /// Runs `ord abandon --dry-run --json` for the selected Log revision and opens confirmation modal.
+    pub(crate) fn preview_abandon_selected(&mut self) {
+        let Some(rev) = self.selected_log_revision() else {
+            self.set_info("no revision selected to abandon");
+            return;
+        };
+        let revision = rev.revision.clone();
+        let short = short_id(&rev.change_id, 8).to_owned();
+        match self.client.abandon(&revision, true) {
+            Ok(plan) => {
+                let mut lines = vec![
+                    format!(
+                        "Would abandon {} revision(s) (change {short}).",
+                        plan.abandoned_count
+                    ),
+                    format!("Would replay {} descendant(s).", plan.replayed_descendants),
+                ];
+                if !plan.conflicts.is_empty() {
+                    lines.push(format!(
+                        "Warning: {} replayed revision(s) would introduce conflicts.",
+                        plan.conflicts.len()
+                    ));
+                }
+                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                    title: " Confirm Abandon Revision ".to_owned(),
+                    header: format!("Dry-Run Preview: ord abandon {short}"),
+                    lines,
+                    confirm_prompt:
+                        "Press [y] to execute `ord abandon --json`, or [n]/[Esc] to cancel."
+                            .to_owned(),
+                    scroll: 0,
+                    action: ConfirmAction::Abandon { revision },
+                }));
+            }
+            Err(err) => self.set_active_error(&err),
         }
     }
 }

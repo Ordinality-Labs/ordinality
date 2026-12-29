@@ -46,6 +46,26 @@ def _assert_no_horizontal_overflow(page, label: str) -> None:
     )
 
 
+def _assert_fits_desktop_viewport(page, label: str) -> None:
+    metrics = page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                scrollHeight: doc.scrollHeight,
+                clientHeight: doc.clientHeight,
+            };
+        }"""
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"Horizontal overflow at 1280x800 in {label}: {metrics}"
+    )
+    assert metrics["scrollHeight"] <= 800, (
+        f"Vertical overflow (>800px) at 1280x800 in {label}: {metrics}"
+    )
+
+
 def _count_passive_rows(page, panel_selector: str) -> dict[str, int]:
     return page.evaluate(
         """(selector) => {
@@ -203,6 +223,63 @@ def _verify_agent_guardrails_menu_flow(page, screenshots_dir: Path | None) -> No
     page.locator("#agent-mode-diff-btn").click()
     assert "UNIFIED DIFF" in page.locator("#agent-pane-label").inner_text().upper()
 
+    # Verify screen-reader-only line status labels and aria-hidden signs in Agent Guardrails unified diff
+    agent_add_rows = page.locator("#agent-pane-body .udiff-line.udiff-add")
+    agent_del_rows = page.locator("#agent-pane-body .udiff-line.udiff-del")
+    agent_meta_rows = page.locator("#agent-pane-body .udiff-line.udiff-meta")
+    agent_hunk_rows = page.locator("#agent-pane-body .udiff-line.udiff-hunk")
+    agent_ctx_rows = page.locator(
+        "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk)"
+    )
+    assert agent_add_rows.count() > 0, "Expected at least one added Agent Guardrails diff row"
+    assert agent_del_rows.count() > 0, "Expected at least one removed Agent Guardrails diff row"
+    assert agent_meta_rows.count() > 0, "Expected at least one meta Agent Guardrails diff row"
+    assert agent_hunk_rows.count() > 0, "Expected at least one hunk Agent Guardrails diff row"
+    assert agent_ctx_rows.count() > 0, "Expected at least one context Agent Guardrails diff row"
+
+    agent_add_sr = page.locator("#agent-pane-body .udiff-line.udiff-add .sr-only").all_text_contents()
+    assert len(agent_add_sr) == agent_add_rows.count(), (
+        f"Expected one .sr-only label per added row, got {agent_add_sr}"
+    )
+    assert all(label == "Added line " for label in agent_add_sr), (
+        f"Unexpected added-row .sr-only labels: {agent_add_sr}"
+    )
+
+    agent_del_sr = page.locator("#agent-pane-body .udiff-line.udiff-del .sr-only").all_text_contents()
+    assert len(agent_del_sr) == agent_del_rows.count(), (
+        f"Expected one .sr-only label per removed row, got {agent_del_sr}"
+    )
+    assert all(label == "Removed line " for label in agent_del_sr), (
+        f"Unexpected removed-row .sr-only labels: {agent_del_sr}"
+    )
+
+    assert page.locator("#agent-pane-body .udiff-line.udiff-meta .sr-only").count() == 0, (
+        "Meta unified diff rows must omit .sr-only labels"
+    )
+    assert page.locator("#agent-pane-body .udiff-line.udiff-hunk .sr-only").count() == 0, (
+        "Hunk unified diff rows must omit .sr-only labels"
+    )
+    assert (
+        page.locator(
+            "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk) .sr-only"
+        ).count()
+        == 0
+    ), "Context unified diff rows must omit .sr-only labels"
+
+    agent_signs_missing_aria_hidden = page.evaluate(
+        """() => {
+            const signs = Array.from(document.querySelectorAll('#agent-pane-body .udiff-sign'));
+            return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+        }"""
+    )
+    assert page.locator("#agent-pane-body .udiff-sign").count() == (
+        agent_add_rows.count() + agent_del_rows.count()
+    ), "Expected one .udiff-sign per added/removed Agent Guardrails diff row"
+    assert agent_signs_missing_aria_hidden == 0, (
+        f"Expected all #agent-pane-body .udiff-sign elements to have aria-hidden='true', missing on {agent_signs_missing_aria_hidden}"
+    )
+    _assert_no_horizontal_overflow(page, "agent-guardrails unified diff labels")
+
     # 3. Switch guardrail profile
     page.locator("#agent-profile-select").select_option("strict-auth")
     cmds = _get_cli_commands(page)
@@ -315,7 +392,64 @@ def _verify_key_trust_blame_menu_flow(page, screenshots_dir: Path | None) -> Non
         f"Expected ord provenance HEAD~3..@ command in CLI drawer, got {cmds}"
     )
 
-    _assert_no_horizontal_overflow(page, "key-trust-blame interactions")
+    # 4. Inline & lower-bar key lifecycle: label, export, rotate, revoke, export-manifest, import (dry-run + apply)
+    _assert_fits_desktop_viewport(page, "key-trust-blame initial layout")
+
+    page.locator('#key-trust-list [data-select-key-btn="8f2a9c8f2a30"]').click()
+    page.locator("#key-label-input").fill("ci-signer-prod")
+    page.locator("#key-label-save-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key label 8f2a9c8f2a30 ci-signer-prod" in c for c in cmds), (
+        f"Expected ord key label command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-export-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key export 8f2a9c8f2a30" in c for c in cmds), (
+        f"Expected ord key export command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-label-input").fill("workstation-rotated")
+    page.locator('#key-trust-list [data-key-rotate]').first.click()
+    assert "archived" in page.locator("#key-trust-list").inner_text().lower(), (
+        "Expected archived key badge after key rotation"
+    )
+    cmds = _get_cli_commands(page)
+    assert any("ord key rotate --label workstation-rotated" in c for c in cmds), (
+        f"Expected ord key rotate command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-revoke-reason-input").fill("lost-laptop")
+    page.locator('#key-trust-list [data-key-revoke="9c3f11d05a62"]').click()
+    assert "revoked" in page.locator("#key-trust-list").inner_text().lower(), (
+        "Expected revoked badge after revoking teammate-laptop"
+    )
+    cmds = _get_cli_commands(page)
+    assert any("ord key revoke 9c3f11d05a62 --reason lost-laptop" in c for c in cmds), (
+        f"Expected ord key revoke command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-export-manifest-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key export-manifest --all --output team-signers.manifest" in c for c in cmds), (
+        f"Expected ord key export-manifest command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-import-dryrun-btn").click()
+    assert "secops-auditor" in page.locator("#key-manifest-preview").inner_text()
+    cmds = _get_cli_commands(page)
+    assert any("ord key import team-signers.manifest --dry-run" in c for c in cmds), (
+        f"Expected ord key import --dry-run command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-import-apply-btn").click()
+    assert "secops-auditor" in page.locator("#key-trust-list").inner_text()
+    cmds = _get_cli_commands(page)
+    assert any("ord key import team-signers.manifest --yes" in c for c in cmds), (
+        f"Expected ord key import --yes command in CLI drawer, got {cmds}"
+    )
+
+    _assert_fits_desktop_viewport(page, "key-trust-blame interactions")
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-key-trust-blame.png"), full_page=False)
 
@@ -360,15 +494,82 @@ def _verify_hosted_policy_gates_menu_flow(page, screenshots_dir: Path | None) ->
         f"Expected ord hosted policy-import --dry-run command in CLI drawer, got {cmds}"
     )
 
-    # 4. Open CLI drawer and confirm emitted commands are visible without overflow
+    # 4. Offline enrollment controls (enroll, trust-publisher, unenroll) and opt-in hosted-client TLS strip
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates initial layout")
+
+    # TLS sync buttons must be disabled by default until hosted-client toggle is enabled
+    assert not page.locator("#hosted-client-mode-checkbox").is_checked(), (
+        "Expected --features hosted-client toggle to be unchecked by default"
+    )
+    for tls_btn_id in ("#hosted-login-btn", "#hosted-policy-pull-btn", "#hosted-proof-push-btn", "#hosted-sync-status-btn"):
+        assert page.locator(tls_btn_id).is_disabled(), (
+            f"Expected {tls_btn_id} to be disabled by default in offline mode"
+        )
+
+    page.locator("#hosted-use-preview-digest-btn").click()
+    page.locator("#hosted-enroll-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted enroll --approve-digest" in c and "--from-preview" in c for c in cmds), (
+        f"Expected ord hosted enroll command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#hosted-trust-publisher-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted trust-publisher" in c for c in cmds), (
+        f"Expected ord hosted trust-publisher command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#hosted-unenroll-btn").click()
+    assert "unenrolled" in page.locator("#hosted-sync-badge").inner_text().lower()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted unenroll --yes" in c for c in cmds), (
+        f"Expected ord hosted unenroll command in CLI drawer, got {cmds}"
+    )
+
+    # Re-enroll before exercising opt-in TLS sync commands
+    page.locator("#hosted-use-preview-digest-btn").click()
+    page.locator("#hosted-enroll-btn").click()
+
+    page.locator("#hosted-client-mode-checkbox").check()
+    for tls_btn_id in ("#hosted-login-btn", "#hosted-policy-pull-btn", "#hosted-proof-push-btn", "#hosted-sync-status-btn"):
+        assert not page.locator(tls_btn_id).is_disabled(), (
+            f"Expected {tls_btn_id} to be enabled after enabling hosted-client mode"
+        )
+
+    page.locator("#hosted-login-btn").click()
+    page.locator("#hosted-policy-pull-btn").click()
+    page.locator("#hosted-proof-push-btn").click()
+    page.locator("#hosted-sync-status-btn").click()
+    cmds = _get_cli_commands(page)
+    for expected_sub in ("ord hosted login", "ord hosted policy-pull", "ord hosted proof-push", "ord hosted sync-status"):
+        assert any(expected_sub in c for c in cmds), (
+            f"Expected {expected_sub} command in CLI drawer, got {cmds}"
+        )
+
+    # 5. Open CLI drawer and confirm emitted commands are visible without overflow
     page.locator("#toggle-cli-btn").click()
     assert "is-open" in (page.locator("#cli-drawer").get_attribute("class") or "")
-    assert len(_get_cli_commands(page)) >= 12
+    assert len(_get_cli_commands(page)) >= 18
     page.locator("#close-cli-btn").click()
 
-    _assert_no_horizontal_overflow(page, "hosted-policy-gates interactions")
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates interactions")
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-hosted-policy-gates.png"), full_page=False)
+
+    # 6. Verify switching repositories updates both trust & hosted views cleanly
+    page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+    assert not page.locator("#hosted-client-mode-checkbox").is_checked()
+    assert "refs/heads/feat/auth-v2" in page.locator("#hosted-pin-summary").inner_text()
+    _navigate_via_more_views_menu(page, "key-trust-blame")
+    assert "maya-workstation" in page.locator("#key-trust-list").inner_text()
+    _assert_fits_desktop_viewport(page, "key-trust-blame after repo switch to auth-v2")
+
+    page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+    assert "elena-workstation" in page.locator("#key-trust-list").inner_text()
+    _navigate_via_more_views_menu(page, "hosted-policy-gates")
+    assert "refs/heads/main" in page.locator("#hosted-pin-summary").inner_text()
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates after repo switch to core-sdk")
+    page.locator("#repo-selector").select_option("my-team/app-repo@main")
 
 
 def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir: Path | None) -> None:
@@ -452,12 +653,41 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
     page.locator("#rehearsal-inspector-base-select").select_option("release/1.4")
     assert page.locator("#rehearsal-base-select").input_value() == "release/1.4"
 
-    # Clicking conflict file row opens Conflict Resolver
-    page.locator('#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]').click()
+    # Clicking conflict file row opens Conflict Resolver (and satisfies WCAG 2.5.3 Label in Name)
+    conflict_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]'
+    )
+    conflict_visible = " ".join(
+        (conflict_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    conflict_aria = conflict_file_btn.get_attribute("aria-label") or ""
+    assert conflict_visible == "src/auth/token.rs line 15", (
+        f"Unexpected conflict file button visible text: {conflict_visible!r}"
+    )
+    assert conflict_aria.lower().startswith(conflict_visible.lower()), (
+        f"Conflict file button aria-label {conflict_aria!r} does not start with visible label {conflict_visible!r}"
+    )
+    conflict_file_btn.click()
     assert page.locator("#view-conflict-resolver.is-active").count() == 1
 
-    # Clicking Mutations written jump button opens Action Log
+    # Verify clean_overlap affected-file button Label in Name, then jump to Action Log
     page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+    page.locator(
+        '#rehearsal-matrix-table .matrix-cell-btn[data-rehearse-cell="#4093|#4094"]'
+    ).click()
+    clean_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/audit/events.rs"]'
+    )
+    clean_visible = " ".join(
+        (clean_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    clean_aria = clean_file_btn.get_attribute("aria-label") or ""
+    assert clean_visible == "src/audit/events.rs clean", (
+        f"Unexpected clean_overlap button visible text: {clean_visible!r}"
+    )
+    assert clean_aria.lower().startswith(clean_visible.lower()), (
+        f"Clean overlap button aria-label {clean_aria!r} does not start with visible label {clean_visible!r}"
+    )
     page.locator("#rehearsal-view-audit-log-btn").click()
     assert page.locator("#view-action-log.is-active").count() == 1
 

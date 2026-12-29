@@ -846,7 +846,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
         let raw = fs::read(&store_path).unwrap_or_else(|error| {
             panic!("read closure object {}: {error}", store_path.display())
         });
-        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(&object_id, raw).unwrap();
+        let bytes = pqvcs_kernel_store::decode_loose_sha384_bytes(&object_id, raw).unwrap();
         assert_eq!(sha384(&bytes), object_id);
         objects.push((object_id, bytes));
     }
@@ -913,31 +913,31 @@ fn object_root_resolves_flat_and_sharded_layouts() {
 }
 
 #[test]
-fn object_root_resolves_nested_fallback_layout() {
+fn object_root_does_not_walk_noncanonical_nested_dirs() {
     let fixture = create_object_root_fixture("proof-object-root-fallback");
     let dir = TestDir::new("proof-object-root-fallback-store");
     let root = dir.path().join("objects");
     let nested = root.join("archive").join("deep");
     fs::create_dir_all(&nested).unwrap();
 
-    for (index, (object_id, bytes)) in fixture.objects.iter().enumerate() {
-        let hex = if index == 0 {
-            hex_bytes(object_id).to_ascii_uppercase()
-        } else {
-            hex_bytes(object_id)
-        };
-        fs::write(nested.join(&hex), bytes).unwrap();
+    for (object_id, bytes) in &fixture.objects {
+        fs::write(nested.join(hex_bytes(object_id)), bytes).unwrap();
     }
 
     let output = verify_with_object_roots(&fixture, &[&root]);
-    assert!(
-        output.status.success(),
-        "nested fallback verify failed: stdout={} stderr={}",
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "non-canonical nested layout should report incomplete: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"accepted\":true"), "{stdout}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -1034,20 +1034,20 @@ fn object_root_rejects_oversized_required_file() {
     let output = verify_with_object_roots(&fixture, &[&root]);
     assert_eq!(
         output.status.code(),
-        Some(74),
-        "oversized required file in --json mode should fail with exit 74: stdout={} stderr={}",
+        Some(1),
+        "oversized required file in --json mode should fail with exit 1: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !stderr.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
-        "stderr: {stderr}"
-    );
-    assert!(!stderr.trim().is_empty(), "stderr: {stderr}");
-    assert!(
-        stderr.contains("exceeds per-file limit"),
+        stderr.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof verify\",\"ok\":false,"
+        ) && stderr.contains("\"kind\":\"io\"")
+            && stderr.contains("exceeds per-file limit")
+            && stderr.ends_with('\n')
+            && !stderr.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
         "stderr: {stderr}"
     );
 }
@@ -1143,7 +1143,7 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
             .join(&hex[..2])
             .join(&hex[2..]);
         let raw = fs::read(&store_path).unwrap();
-        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(object_id, raw).unwrap();
+        let bytes = pqvcs_kernel_store::decode_loose_sha384_bytes(object_id, raw).unwrap();
         assert_eq!(sha384(&bytes), *object_id);
     }
     let objects_root = ord.work().join(".ord/objects");

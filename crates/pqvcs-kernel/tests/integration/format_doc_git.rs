@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::encoding::DomainTag;
+
 use crate::vector_file::{self, Case};
 
 const OBJECT_IDS_FILE: &str = "object-ids.txt";
@@ -18,6 +20,17 @@ const KNOWN_ANSWER_HEADER: &str = "| Case (`tcId`) | `format` | `type` | `body` 
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn section<'a>(doc: &'a str, heading_prefix: &str, next_heading_prefix: &str) -> &'a str {
+    let start = doc
+        .find(heading_prefix)
+        .unwrap_or_else(|| panic!("docs/m3/format.md missing section `{heading_prefix}`"));
+    let tail = &doc[start..];
+    let end = tail
+        .find(next_heading_prefix)
+        .unwrap_or_else(|| panic!("docs/m3/format.md missing section `{next_heading_prefix}`"));
+    &tail[..end]
 }
 
 fn load_git_vectors() -> BTreeMap<String, Vec<Case>> {
@@ -283,4 +296,38 @@ fn m3_format_doc_detects_uncovered_vector_case() {
         err.contains("links.txt:synthetic-uncovered-case"),
         "expected diagnostic naming uncovered file and tcId, got: {err}"
     );
+}
+
+#[test]
+fn every_m3_domain_tag_is_documented() {
+    let doc_path = repo_root().join("docs/m3/format.md");
+    let doc = std::fs::read_to_string(&doc_path)
+        .unwrap_or_else(|e| panic!("{}: {e}", doc_path.display()));
+    let sec2 = section(&doc, "## 2. Domain tags", "## 3. ");
+
+    // Explicit M3 domain tags plus any future version under an M3 tag family.
+    let m3_prefixes = ["pqvcs/gitcommit/", "pqvcs/gitsync/", "pqvcs/gitlink/"];
+    let mut m3_tags: BTreeSet<&'static str> = [
+        DomainTag::GIT_COMMIT.name(),
+        DomainTag::GIT_SYNC.name(),
+        DomainTag::GIT_SYNC_V2.name(),
+        DomainTag::GIT_LINK.name(),
+    ]
+    .into_iter()
+    .collect();
+
+    for tag in DomainTag::ALL {
+        let name = tag.name();
+        if m3_prefixes.iter().any(|p| name.starts_with(p)) {
+            m3_tags.insert(name);
+        }
+    }
+
+    for tag in m3_tags {
+        let row_marker = format!("| `{tag}` |");
+        assert!(
+            sec2.contains(&row_marker),
+            "docs/m3/format.md Section 2 domain tag table is missing `{tag}`"
+        );
+    }
 }

@@ -1,6 +1,16 @@
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 import {
+  validateDescribeData,
+  validateRebaseData,
+  validateSquashData,
+  validateSwitchData,
+} from "./payloadValidation";
+import {
+  AbandonData,
   AgentListData,
   BlameData,
   BranchCreateData,
@@ -19,10 +29,16 @@ import {
   RebaseData,
   RedoData,
   ResolveApplyData,
+  ResolveExtractData,
   ResolveListData,
   RestoreData,
   SaveData,
+  ShowData,
   SquashData,
+  StashApplyData,
+  StashDropData,
+  StashListData,
+  StashPushData,
   StatusData,
   SwitchData,
   UndoOpData,
@@ -51,6 +67,11 @@ export class OrdClientError extends Error {
       : `ord ${this.command} [${this.kind}]: ${this.message}`;
   }
 }
+
+const protocolValidationError = (
+  command: string,
+  message: string
+): OrdClientError => new OrdClientError(command, "protocol_error", message);
 
 export function parseEnvelope<T>(
   command: string,
@@ -286,7 +307,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<DescribeData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateDescribeData(data, protocolValidationError)
+    );
   }
 
   public branchList(): Promise<BranchListData> {
@@ -336,7 +359,9 @@ export class OrdClient {
       args.push("--dry-run");
     }
     args.push("--", target);
-    return this.callJson<SwitchData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateSwitchData(data, protocolValidationError)
+    );
   }
 
   public squash(options?: {
@@ -362,7 +387,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<SquashData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateSquashData(data, protocolValidationError)
+    );
   }
 
   public rebase(
@@ -386,26 +413,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<RebaseData>(args);
-  }
-
-  public undo(options?: { op?: string; dryRun?: boolean }): Promise<UndoOpData> {
-    const args = ["undo"];
-    if (options?.op) {
-      args.push("--op", options.op);
-    }
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    return this.callJson<UndoOpData>(args);
-  }
-
-  public redo(options?: { dryRun?: boolean }): Promise<RedoData> {
-    const args = ["redo"];
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    return this.callJson<RedoData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateRebaseData(data, protocolValidationError)
+    );
   }
 
   public restore(
@@ -425,11 +435,131 @@ export class OrdClient {
     return this.callJson<RestoreData>(args);
   }
 
+  public undo(options?: { op?: string; dryRun?: boolean }): Promise<UndoOpData> {
+    const args = ["undo"];
+    if (options?.op) {
+      args.push("--op", options.op);
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<UndoOpData>(args);
+  }
+
+  public undoOp(options?: {
+    op?: string;
+    dryRun?: boolean;
+  }): Promise<UndoOpData> {
+    return this.undo(options);
+  }
+
+  public redo(options?: { dryRun?: boolean }): Promise<RedoData> {
+    const args = ["redo"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<RedoData>(args);
+  }
+
+  public stashPush(options?: {
+    message?: string;
+    name?: string;
+    paths?: string[];
+    dryRun?: boolean;
+  }): Promise<StashPushData> {
+    const args = ["stash", "push"];
+    if (options?.name) {
+      args.push("--name", options.name);
+    }
+    if (options?.message) {
+      args.push("-m", options.message);
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options?.paths && options.paths.length > 0) {
+      args.push("--", ...options.paths);
+    }
+    return this.callJson<StashPushData>(args);
+  }
+
+  public stashList(): Promise<StashListData> {
+    return this.callJson<StashListData>(["stash", "list"]);
+  }
+
+  public stashPop(
+    selector?: string,
+    options?: { dryRun?: boolean }
+  ): Promise<StashApplyData> {
+    const args = ["stash", "pop"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (selector) {
+      args.push("--", selector);
+    }
+    return this.callJson<StashApplyData>(args);
+  }
+
+  public stashApply(
+    selector?: string,
+    options?: { dryRun?: boolean }
+  ): Promise<StashApplyData> {
+    const args = ["stash", "apply"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (selector) {
+      args.push("--", selector);
+    }
+    return this.callJson<StashApplyData>(args);
+  }
+
+  public stashDrop(
+    selector?: string,
+    options?: { dryRun?: boolean }
+  ): Promise<StashDropData> {
+    const args = ["stash", "drop"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (selector) {
+      args.push("--", selector);
+    }
+    return this.callJson<StashDropData>(args);
+  }
+
+  public abandon(
+    revisions: string[],
+    options?: { dryRun?: boolean }
+  ): Promise<AbandonData> {
+    const args = ["abandon"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (revisions.length > 0) {
+      args.push("--", ...revisions);
+    }
+    return this.callJson<AbandonData>(args);
+  }
+
   public resolveTake(
     side: string,
     paths: string[],
     options?: { revision?: string; dryRun?: boolean }
+  ): Promise<ResolveApplyData>;
+  public resolveTake(
+    paths: string[],
+    side: string,
+    options?: { revision?: string; dryRun?: boolean }
+  ): Promise<ResolveApplyData>;
+  public resolveTake(
+    first: string | string[],
+    second: string[] | string,
+    options?: { revision?: string; dryRun?: boolean }
   ): Promise<ResolveApplyData> {
+    const side = Array.isArray(first) ? (second as string) : first;
+    const paths = Array.isArray(first) ? first : (second as string[]);
     const args = ["resolve"];
     if (options?.revision) {
       args.push("-r", options.revision);
@@ -459,6 +589,52 @@ export class OrdClient {
     }
     args.push("--", ...paths);
     return this.callJson<ResolveApplyData>(args);
+  }
+
+  public resolveExtract(
+    relPath: string,
+    side: string,
+    destPath: string,
+    options?: { revision?: string }
+  ): Promise<ResolveExtractData> {
+    const args = ["resolve"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("--extract", destPath, "--side", side, "--", relPath);
+    return this.callJson<ResolveExtractData>(args);
+  }
+
+  public async resolveExtractContent(
+    relPath: string,
+    side: string,
+    options?: { revision?: string }
+  ): Promise<string> {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ord-conflict-"));
+    const destPath = path.join(tmpDir, "side.txt");
+    try {
+      await this.resolveExtract(relPath, side, destPath, options);
+      if (fs.existsSync(destPath) && fs.statSync(destPath).isFile()) {
+        return fs.readFileSync(destPath, "utf8");
+      }
+      return "";
+    } catch {
+      return "";
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  public show(
+    revision: string,
+    options?: { stat?: boolean }
+  ): Promise<ShowData> {
+    const args = ["show"];
+    if (options?.stat) {
+      args.push("--stat");
+    }
+    args.push("--", revision);
+    return this.callJson<ShowData>(args);
   }
 
   public opLog(limit = 50): Promise<OpLogData> {

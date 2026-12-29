@@ -339,7 +339,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Cold source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -396,7 +396,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
-          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]
       - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
         id: prepare
         shell: bash
@@ -481,3 +481,14 @@ jobs:
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
+
+  automation:
+    name: nightly (automation suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run full unscoped automation suite
+        run: python3 scripts/automation/run_tests.py

@@ -14,8 +14,11 @@ use pqvcs_hosted_store::transaction::{
     ImmutableWriteReceipt, OperationIntent, TransactionCoverage,
 };
 use pqvcs_hosted_store::{
-    HostedAuditReplay, HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution,
-    StateCommit, StateSnapshot,
+    HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
+    StateSnapshot,
+};
+use pqvcs_hosted_store_test_support::{
+    unavailable_error, FailureMode, InMemoryHostedStateStore, InMemoryStoreConfig,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
@@ -75,8 +78,6 @@ type IntentRow = (OperationIntent, Option<FencedCommitReceipt>);
 
 #[derive(Default, Debug)]
 struct CursorStoreInner {
-    states: BTreeMap<Vec<u8>, (u64, u64, Vec<u8>)>,
-    journal: BTreeMap<Vec<u8>, BTreeMap<u64, Vec<u8>>>,
     archive: SimArchiveStore,
     intents: BTreeMap<IntentKey, IntentRow>,
     /// Realistic non-contiguous `(subject, audit_id, payload)` rows simulating
@@ -88,9 +89,23 @@ struct CursorStoreInner {
     next_incremental_fault: Option<NextIncrementalFault>,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 struct CursorTrackingStore {
     inner: Arc<Mutex<CursorStoreInner>>,
+    state_store: InMemoryHostedStateStore,
+}
+
+impl Default for CursorTrackingStore {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(CursorStoreInner::default())),
+            state_store: InMemoryHostedStateStore::with_config(
+                InMemoryStoreConfig::default()
+                    .with_append_journal_failure(FailureMode::Always(unavailable_error()))
+                    .with_pending_noop(true),
+            ),
+        }
+    }
 }
 
 impl CursorTrackingStore {
@@ -181,15 +196,7 @@ impl HostedAuditReplay for CursorTrackingStore {
 
 impl HostedStateStore for CursorTrackingStore {
     fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        let inner = self.inner.lock().map_err(|_| unavailable())?;
-        Ok(inner
-            .states
-            .get(subject)
-            .map(|(revision, fence, bytes)| StateSnapshot {
-                revision: *revision,
-                fence: FenceToken::new(*fence),
-                bytes: bytes.clone(),
-            }))
+        self.state_store.load(subject)
     }
 
     fn commit(
@@ -200,45 +207,30 @@ impl HostedStateStore for CursorTrackingStore {
         next_fence: FenceToken,
         state: &[u8],
         audit: &[u8],
-        _outbox: &[Vec<u8>],
+        outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure> {
-        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        let (rev, fence) = inner
-            .states
-            .get(subject)
-            .map_or((0, 0), |(r, f, _)| (*r, *f));
-        if rev != expected_revision {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: rev,
-            });
-        }
-        if fence != expected_fence.get() {
-            return Err(StorageFailure::FenceMismatch {
-                expected: expected_fence.get(),
-                actual: fence,
-            });
-        }
-        let next_rev = rev + 1;
-        inner.states.insert(
-            subject.to_vec(),
-            (next_rev, next_fence.get(), state.to_vec()),
-        );
+        let commit = self.state_store.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            state,
+            audit,
+            outbox,
+        )?;
         if !audit.is_empty() {
+            let mut inner = self.inner.lock().map_err(|_| unavailable())?;
             inner.next_audit_id += AUDIT_ID_STRIDE;
             let audit_id = inner.next_audit_id;
             inner
                 .audits
                 .push((subject.to_vec(), audit_id, audit.to_vec()));
         }
-        Ok(StateCommit {
-            revision: next_rev,
-            fence: next_fence,
-        })
+        Ok(commit)
     }
 
     fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
-        self.load_journal_from(subject, 1)
+        self.state_store.load_journal_from(subject, 1)
     }
 
     fn load_journal_from(
@@ -246,69 +238,68 @@ impl HostedStateStore for CursorTrackingStore {
         subject: &[u8],
         min_sequence: u64,
     ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-        let entries = {
-            let inner = self.inner.lock().map_err(|_| unavailable())?;
-            inner
-                .journal
-                .get(subject)
-                .map(|entries| {
-                    entries
-                        .range(min_sequence..)
-                        .map(|(sequence, payload)| JournalEntry {
-                            sequence: *sequence,
-                            payload: payload.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Ok(self
-            .load(subject)?
-            .map(|head| JournalSnapshot { head, entries }))
+        self.state_store.load_journal_from(subject, min_sequence)
     }
 
     fn append_journal(
         &mut self,
-        _subject: &[u8],
-        _expected_revision: u64,
-        _expected_fence: FenceToken,
-        _next_fence: FenceToken,
-        _head: &[u8],
-        _event: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure> {
-        Err(unavailable())
+        self.state_store.append_journal(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            event,
+            audit,
+            outbox,
+        )
     }
 
     fn resolve(
         &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
+        operation: &[u8],
+        request_id: &[u8],
     ) -> Result<PendingResolution, StorageFailure> {
-        Ok(PendingResolution::Absent)
+        self.state_store.resolve(operation, request_id)
     }
 
     fn reserve_pending(
         &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
-        _subject: &[u8],
-        _request_digest: [u8; 48],
+        operation: &[u8],
+        request_id: &[u8],
+        subject: &[u8],
+        request_digest: [u8; 48],
     ) -> Result<(), StorageFailure> {
-        Ok(())
+        self.state_store
+            .reserve_pending(operation, request_id, subject, request_digest)
     }
 
     fn complete_pending(
         &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
-        _request_digest: [u8; 48],
-        _result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
+        operation: &[u8],
+        request_id: &[u8],
+        request_digest: [u8; 48],
+        result: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
     ) -> Result<(), StorageFailure> {
-        Ok(())
+        self.state_store.complete_pending(
+            operation,
+            request_id,
+            request_digest,
+            result,
+            audit,
+            outbox,
+        )
     }
 }
 
@@ -469,10 +460,10 @@ impl FencedTransactionStore for CursorTrackingStore {
             }
             return Ok(());
         }
-        let (rev, fence) = inner
-            .states
-            .get(&intent.subject)
-            .map_or((0, 0), |(r, f, _)| (*r, *f));
+        let (rev, fence) = self
+            .state_store
+            .state(&intent.subject)
+            .map_or((0, 0), |s| (s.revision, s.fence.get()));
         if rev != commit.expected_revision {
             return Err(StorageFailure::GenerationMismatch {
                 expected: commit.expected_revision,
@@ -532,10 +523,10 @@ impl FencedTransactionStore for CursorTrackingStore {
             Some((existing, None)) if existing == intent => {}
             _ => return Err(StorageFailure::AlreadyExists),
         }
-        let (rev, fence) = inner
-            .states
-            .get(&intent.subject)
-            .map_or((0, 0), |(r, f, _)| (*r, *f));
+        let (rev, fence) = self
+            .state_store
+            .state(&intent.subject)
+            .map_or((0, 0), |s| (s.revision, s.fence.get()));
         if rev != commit.expected_revision {
             return Err(StorageFailure::GenerationMismatch {
                 expected: commit.expected_revision,
@@ -550,16 +541,21 @@ impl FencedTransactionStore for CursorTrackingStore {
         }
         let next_rev = rev + 1;
         let next_fence = fence + 1;
-        inner.states.insert(
-            intent.subject.clone(),
-            (next_rev, next_fence, commit.state.clone()),
+        self.state_store.set_state(
+            &intent.subject,
+            Some(StateSnapshot {
+                revision: next_rev,
+                fence: FenceToken::new(next_fence),
+                bytes: commit.state.clone(),
+            }),
         );
-        let subject_journal = inner.journal.entry(intent.subject.clone()).or_default();
         for (idx, entry) in commit.journal_backfill.iter().enumerate() {
-            subject_journal.insert((idx as u64) + 1, entry.clone());
+            self.state_store
+                .insert_journal_entry(&intent.subject, (idx as u64) + 1, entry.clone());
         }
         if let Some(entry) = commit.journal_entry.as_ref() {
-            subject_journal.insert(next_rev, entry.clone());
+            self.state_store
+                .insert_journal_entry(&intent.subject, next_rev, entry.clone());
         }
         inner.next_audit_id += AUDIT_ID_STRIDE;
         let audit_id = inner.next_audit_id;

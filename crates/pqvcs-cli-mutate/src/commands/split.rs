@@ -4,7 +4,7 @@
 //! new `ChangeId` with the remaining changes.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -73,7 +73,13 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    split_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    split_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -257,9 +263,7 @@ fn compute_split(
                     .to_owned(),
             ));
         }
-        let tree = materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?;
-        cache.persist_local_stats(repo);
-        tree
+        materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());
@@ -358,6 +362,10 @@ fn compute_split(
         second_change_prefix: change_prefix(&second_change_id),
         second_rev_prefix: rev_prefix(&second_id),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

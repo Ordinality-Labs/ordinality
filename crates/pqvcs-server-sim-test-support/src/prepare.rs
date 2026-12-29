@@ -4,7 +4,7 @@
 
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::id::Digest48;
-use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::storage::{FenceToken, StorageObjectMetadata, StoragePath};
 use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch, PrepareInput, PreparePrestate};
 use pqvcs_server_ops::cas::CasNonce;

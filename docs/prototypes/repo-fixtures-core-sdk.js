@@ -619,9 +619,19 @@
     },
     keyTrustBlame: {
       keys: [
-        { key_id: '2202a7f491e0bc44d21877b38810ab34cd56ef78901234567890abcdef123456', short_id: '2202a7f491e0', label: 'elena-workstation', trusted: true, scope: 'global', active_device: true, in_repository: true },
-        { key_id: '2203c9e14a7b8012d9e055a111223344556677889900aabbccddeeff11223344', short_id: '2203c9e14a7b', label: 'agent-sdk-01', trusted: true, scope: 'local', active_device: false, in_repository: true }
+        { key_id: '2202a7f491e0bc44d21877b38810ab34cd56ef78901234567890abcdef123456', short_id: '2202a7f491e0', label: 'elena-workstation', trusted: true, scope: 'global', active_device: true, in_repository: true, revoked: false, revocation_reason: null, archived: false },
+        { key_id: '2203c9e14a7b8012d9e055a111223344556677889900aabbccddeeff11223344', short_id: '2203c9e14a7b', label: 'agent-sdk-01', trusted: true, scope: 'local', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false }
       ],
+      archivedKeys: [],
+      manifest: {
+        file: 'team-signers.manifest',
+        last_exported: null,
+        pending_import: [
+          { key_id: '2209d3e8b1a4f7c609182736455463728190aabbccddeeff0011223344556677', short_id: '2209d3e8b1a4', label: 'sdk-release-auditor', trusted: true, scope: 'local', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false }
+        ],
+        imported_count: 0,
+        dry_run_summary: null
+      },
       blameFiles: {
         'crates/sdk/src/signer.rs': [
           { line: 24, rev: '2202a7f4', signer: 'elena-workstation', key_short: '2202a7f491e0', code: 'pub fn sign_composite(payload: &[u8]) -> Result<CompositeSig> {' },
@@ -653,6 +663,23 @@
         trusted_policy_publisher: '2203e2d3c4b5a69788796a5b4c3d2e1f',
         witness_roster_digest: '22037c6d5e4f3a2b1c0d9e8f7a6b5c4d',
         active_policy_version: 2
+      },
+      enrollment: {
+        preview_file: 'enrollment-preview.bin',
+        publisher_key_file: 'policy-publisher-core-sdk.pub',
+        pin_digest: '220391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765',
+        publisher_trusted: true,
+        enrolled_at: '2026-12-23T15:30:00Z'
+      },
+      tlsSession: {
+        endpoint: 'https://appliance.local:8448/v1/oidc/exchange',
+        credentials_file: '.ord/hosted-credentials.conf',
+        proof_file: '.ord/proofs/pcc_2203c9e1.ocp',
+        authenticated: false,
+        subject: null,
+        remote_policy_version: 3,
+        last_sync: 'not synced (offline default)',
+        pushed_proofs: 0
       },
       previewPresets: {
         'strict-evidence': {

@@ -357,7 +357,7 @@ fn status_without_changes_reports_none() {
 
 #[test]
 fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key() {
-    let ord = OrdHarness::new("status-keystore-inside-wc");
+    let ord = OrdHarness::shared("status-keystore-inside-wc");
     init(&ord);
     let inside = ord.work().join(".keys");
     fs::create_dir_all(&inside).unwrap();
@@ -367,11 +367,11 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     )
     .unwrap();
 
-    let out = ord
-        .command_in(&ord.work(), ["status"])
-        .env("PQVCS_KEY_DIR", &inside)
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["status"],
+        &[("PQVCS_KEY_DIR", Some(inside.as_os_str()))],
+    );
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
     assert!(stderr.contains("ORD_KEY_DIR"), "{stderr}");
@@ -392,18 +392,18 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
 
 #[test]
 fn clean_status_does_not_create_or_load_device_key() {
-    let ord = OrdHarness::new("status-lazy-signer");
+    let ord = OrdHarness::shared("status-lazy-signer");
     init(&ord);
     save_fixture(&ord);
 
-    let fresh_key_dir = ord.key_dir().parent().unwrap().join("unused-keys");
+    let fresh_key_dir = ord.dir().join("unused-keys");
     assert!(!fresh_key_dir.exists());
 
-    let out = ord
-        .command_in(&ord.work(), ["status"])
-        .env("PQVCS_KEY_DIR", &fresh_key_dir)
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["status"],
+        &[("PQVCS_KEY_DIR", Some(fresh_key_dir.as_os_str()))],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
         text(&out.stdout).contains("changes: none"),
@@ -417,11 +417,11 @@ fn clean_status_does_not_create_or_load_device_key() {
 
     // Making the working copy dirty requires snapshotting and therefore signing.
     fs::write(ord.work().join("dirty.txt"), b"hello").unwrap();
-    let dirty = ord
-        .command_in(&ord.work(), ["status"])
-        .env("PQVCS_KEY_DIR", &fresh_key_dir)
-        .output()
-        .unwrap();
+    let dirty = ord.run_in_process_with_env(
+        &ord.work(),
+        ["status"],
+        &[("PQVCS_KEY_DIR", Some(fresh_key_dir.as_os_str()))],
+    );
     assert_eq!(dirty.status.code(), Some(0), "{}", text(&dirty.stderr));
     assert!(
         fresh_key_dir.exists(),
@@ -491,7 +491,7 @@ fn status_within_one_second_after_save_skips_rehash_and_delayed_wc_state_rewrite
 
     // Settle past the 1 ms fingerprint margin (well inside 1s), then save.
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let save_out = ord.run(["save", "-m", "add big file"]);
+    let save_out = ord.run_in_process(["save", "-m", "add big file"]);
     assert_eq!(
         save_out.status.code(),
         Some(0),
@@ -601,7 +601,7 @@ fn status_no_snapshot_reports_dirty_changes_without_mutating_ord() {
     };
     let ord_tree_before = snapshot_dir_tree(&ord.work().join(".ord"));
 
-    let out = ord.run(["status", "--no-snapshot"]);
+    let out = ord.run_in_process(["status", "--no-snapshot"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("working copy: "), "{stdout}");
@@ -618,7 +618,7 @@ fn status_no_snapshot_reports_dirty_changes_without_mutating_ord() {
         "{stdout}"
     );
 
-    let json_out = ord.run(["status", "--no-snapshot", "--json"]);
+    let json_out = ord.run_in_process(["status", "--no-snapshot", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(0),
@@ -684,7 +684,7 @@ fn status_no_snapshot_succeeds_under_concurrent_read_lock() {
 
     let _held_read_lock = open_repo(&ord, LockMode::Read);
 
-    let out = ord.run(["status", "--no-snapshot"]);
+    let out = ord.run_in_process(["status", "--no-snapshot"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("  modified file.txt"), "{stdout}");
@@ -692,20 +692,20 @@ fn status_no_snapshot_succeeds_under_concurrent_read_lock() {
 
 #[test]
 fn status_no_snapshot_succeeds_without_device_key_store() {
-    let ord = OrdHarness::new("status-no-snapshot-no-key");
+    let ord = OrdHarness::shared("status-no-snapshot-no-key");
     fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
     init(&ord);
     save_fixture(&ord);
     fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
 
-    let missing_key_dir = ord.key_dir().parent().unwrap().join("missing-keys");
+    let missing_key_dir = ord.dir().join("missing-keys");
     assert!(!missing_key_dir.exists());
 
-    let out = ord
-        .command_in(&ord.work(), ["status", "--no-snapshot", "--json"])
-        .env("PQVCS_KEY_DIR", &missing_key_dir)
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["status", "--no-snapshot", "--json"],
+        &[("PQVCS_KEY_DIR", Some(missing_key_dir.as_os_str()))],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
@@ -720,8 +720,8 @@ fn status_no_snapshot_succeeds_without_device_key_store() {
 
 #[test]
 fn status_no_snapshot_colocated_git_writes_zero_files() {
-    let ord = OrdHarness::new("status-no-snapshot-colocated");
-    let init_out = ord.run(["init"]);
+    let ord = OrdHarness::shared("status-no-snapshot-colocated");
+    let init_out = ord.run_in_process(["init"]);
     assert_eq!(
         init_out.status.code(),
         Some(0),
@@ -733,7 +733,7 @@ fn status_no_snapshot_colocated_git_writes_zero_files() {
     }
 
     fs::write(ord.work().join("tracked.txt"), b"hello\n").unwrap();
-    let save_out = ord.run(["save", "-m", "initial"]);
+    let save_out = ord.run_in_process(["save", "-m", "initial"]);
     assert_eq!(
         save_out.status.code(),
         Some(0),
@@ -751,7 +751,7 @@ fn status_no_snapshot_colocated_git_writes_zero_files() {
     let ord_tree_before = snapshot_dir_tree(&ord.work().join(".ord"));
     let git_tree_before = snapshot_dir_tree(&ord.work().join(".git"));
 
-    let out = ord.run(["status", "--no-snapshot", "--json"]);
+    let out = ord.run_in_process(["status", "--no-snapshot", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
@@ -778,7 +778,7 @@ fn status_no_snapshot_colocated_git_writes_zero_files() {
 
 #[test]
 fn clean_status_populates_and_refreshes_extended_summary_flags() {
-    let ord = OrdHarness::new("status-clean-summary-flags");
+    let ord = OrdHarness::shared("status-clean-summary-flags");
     init(&ord);
     fs::write(ord.work().join("alpha.txt"), b"alpha\n").unwrap();
     let out = ord.run_in_process(["status"]);
@@ -826,4 +826,71 @@ fn clean_status_populates_and_refreshes_extended_summary_flags() {
     assert_eq!(text(&refresh_out.stdout), clean_text);
     let repo = open_repo(&ord, LockMode::Read);
     assert!(WcState::load(&repo).unwrap().has_extended_summary());
+}
+
+#[test]
+fn status_recovers_incomplete_uncheckpointed_trailing_snapshot() {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, Tree, View};
+    use pqvcs_kernel::store::ObjectStore;
+
+    for zero_length in [false, true] {
+        let ord = OrdHarness::new(&format!("status-crash-recover-zero-{zero_length}"));
+        init(&ord);
+        fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+        let out = ord.run_in_process(["status"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+        let cache_path = ord.work().join(".ord").join("opindex.cache");
+        let prev_cache = fs::read(&cache_path).unwrap();
+
+        fs::write(ord.work().join("dirty.txt"), b"edited-before-crash\n").unwrap();
+        let out = ord.run_in_process(["status"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+        let repo = open_repo(&ord, LockMode::Read);
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
+        let blob_id = tree
+            .entries()
+            .iter()
+            .find(|e| e.name == b"dirty.txt")
+            .unwrap()
+            .target
+            .clone();
+        let blob_path = repo.store().object_path(&blob_id);
+        drop(idx);
+        drop(repo);
+
+        if zero_length {
+            fs::write(&blob_path, b"").unwrap();
+        } else {
+            fs::remove_file(&blob_path).unwrap();
+        }
+        fs::write(&cache_path, &prev_cache).unwrap();
+
+        let recovered = ord.run_in_process(["status"]);
+        assert_eq!(
+            recovered.status.code(),
+            Some(0),
+            "zero_length={zero_length} stderr={}",
+            text(&recovered.stderr)
+        );
+        let stdout = text(&recovered.stdout);
+        assert!(stdout.contains("dirty.txt"), "stdout={stdout}");
+        let sidecar_exists = fs::read_dir(ord.work().join(".ord"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("oplog.discarded-")
+            });
+        assert!(sidecar_exists, "expected oplog.discarded-* sidecar");
+
+        let verify = ord.run_in_process(["verify"]);
+        assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+    }
 }

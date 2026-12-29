@@ -36,14 +36,20 @@
   Install only the explicit `ordinality` command, not `ord`.
 
 .PARAMETER Upgrade
-  Replace existing files only when they positively identify as Ordinality's ord
-  or pqvcs-sign. Never replaces an unrelated or unidentified file.
+  Replace existing files only when they positively identify as Ordinality's ord,
+  pqvcs-sign, or ord-tui. Never replaces an unrelated or unidentified file.
 
 .PARAMETER WithSign
   Also install `pqvcs-sign` alongside `ord`/`ordinality`.
 
 .PARAMETER SignBin
   Install this already-built pqvcs-sign binary instead of building (implies -WithSign).
+
+.PARAMETER WithTui
+  Also install `ord-tui` alongside `ord`/`ordinality`.
+
+.PARAMETER TuiBin
+  Install this already-built ord-tui binary instead of building (implies -WithTui).
 
 .PARAMETER NoAssets
   Install binaries only; skip bundled shell completions and man pages.
@@ -65,6 +71,8 @@ param(
     [switch]$Upgrade,
     [switch]$WithSign,
     [string]$SignBin = "",
+    [switch]$WithTui,
+    [string]$TuiBin = "",
     [switch]$NoAssets,
     [switch]$SkipAttestation,
     [Alias('h')]
@@ -77,20 +85,23 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     @"
-Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-NoAssets] [-SkipAttestation] [-Help]
+Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-WithTui] [-TuiBin PATH] [-NoAssets] [-SkipAttestation] [-Help]
 
 Options:
   -Bin PATH         Install this already-built ord binary instead of downloading.
-  -FromSource       Compile pqvcs-cli from the local repository instead of
+  -FromSource       Compile pqvcs-cli (plus pqvcs-sign with -WithSign and ord-tui
+                    with -WithTui) from the local repository instead of
                     downloading a prebuilt GitHub Release archive.
   -Version TAG      Release tag to download (default: latest).
   -Prefix DIR       Installation directory (default: %LOCALAPPDATA%\Ordinality\bin on Windows, ~/.local/bin on POSIX).
   -AliasOnly        Install only the explicit ``ordinality`` command, not ``ord``.
   -Upgrade          Replace existing files only when they positively identify as
-                    Ordinality's ord or pqvcs-sign. Never replaces an unrelated or
-                    unidentified file.
+                    Ordinality's ord, pqvcs-sign, or ord-tui. Never replaces an
+                    unrelated or unidentified file.
   -WithSign         Also install ``pqvcs-sign`` alongside ``ord``/``ordinality``.
   -SignBin PATH     Install this already-built pqvcs-sign binary (implies -WithSign).
+  -WithTui          Also install ``ord-tui`` alongside ``ord``/``ordinality``.
+  -TuiBin PATH      Install this already-built ord-tui binary (implies -WithTui).
   -NoAssets         Install binaries only; skip bundled shell completions and man pages.
   -SkipAttestation  Bypass ``gh attestation verify`` build provenance checks for
                     prebuilt downloads (SHA-256 verification still applies).
@@ -136,6 +147,10 @@ if ($PSBoundParameters.ContainsKey('SignBin') -and [string]::IsNullOrWhiteSpace(
     Exit-UsageError '-SignBin needs a path'
 }
 
+if ($PSBoundParameters.ContainsKey('TuiBin') -and [string]::IsNullOrWhiteSpace($TuiBin)) {
+    Exit-UsageError '-TuiBin needs a path'
+}
+
 if ($FromSource -and -not [string]::IsNullOrWhiteSpace($Bin)) {
     Exit-UsageError '-Bin and -FromSource cannot be used together'
 }
@@ -150,6 +165,7 @@ if ($prefixExplicit -and [string]::IsNullOrWhiteSpace($Prefix)) {
 }
 
 $installSign = [bool]$WithSign -or (-not [string]::IsNullOrWhiteSpace($SignBin))
+$installTui = [bool]$WithTui -or (-not [string]::IsNullOrWhiteSpace($TuiBin))
 
 function Resolve-ExistingFile([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -247,10 +263,53 @@ function Test-SignBinary([string]$Candidate) {
     }
 }
 
+function Test-TuiJsonIsOrdinality([string]$JsonText) {
+    if ([string]::IsNullOrWhiteSpace($JsonText)) {
+        return $false
+    }
+    try {
+        $parsed = $JsonText | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return $false
+    }
+    if ($null -eq $parsed -or $null -eq $parsed.data) {
+        return $false
+    }
+    return (
+        ($parsed.schema -ceq 'ordinality.tui.v1') -and
+        ($parsed.command -ceq 'version') -and
+        ($parsed.ok -is [bool] -and $parsed.ok -eq $true) -and
+        ($parsed.data.product -ceq 'ord-tui')
+    )
+}
+
+function Test-TuiBinary([string]$Candidate) {
+    if ([string]::IsNullOrWhiteSpace($Candidate)) {
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $Candidate -PathType Leaf)) {
+        return $false
+    }
+    try {
+        $output = & {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $Candidate --version --json 2>$null
+        }
+        if ($LASTEXITCODE -ne 0) {
+            return $false
+        }
+        $joined = ($output -join "`n").Trim()
+        return (Test-TuiJsonIsOrdinality $joined)
+    } catch {
+        return $false
+    }
+}
+
 function Test-BinaryMatchesKind([string]$Kind, [string]$Candidate) {
     switch ($Kind) {
         'ord' { return (Test-OrdBinary $Candidate) }
         'pqvcs-sign' { return (Test-SignBinary $Candidate) }
+        'ord-tui' { return (Test-TuiBinary $Candidate) }
         default { return $false }
     }
 }
@@ -540,8 +599,32 @@ function Invoke-CargoBuild([string[]]$Packages, [string[]]$Features = @()) {
     }
 }
 
+function Invoke-TuiCargoBuild {
+    $hadBuildJobs = Test-Path Env:CARGO_BUILD_JOBS
+    $originalBuildJobs = $env:CARGO_BUILD_JOBS
+    Push-Location $repoRoot
+    try {
+        if (-not $hadBuildJobs -or [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) {
+            $env:CARGO_BUILD_JOBS = '3'
+        }
+        $manifestPath = Join-Path (Join-Path (Join-Path $repoRoot 'sidecars') 'ord-tui') 'Cargo.toml'
+        & cargo build --release --locked --manifest-path $manifestPath
+        if ($LASTEXITCODE -ne 0) {
+            Exit-InstallFailure "cargo build (ord-tui) failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+        if ($hadBuildJobs) {
+            $env:CARGO_BUILD_JOBS = $originalBuildJobs
+        } else {
+            Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 $sourceBin = $Bin
 $sourceSignBin = $SignBin
+$sourceTuiBin = $TuiBin
 if ($FromSource) {
     $buildPkgs = @('pqvcs-cli')
     $buildFeatures = @()
@@ -573,10 +656,27 @@ if ($FromSource) {
             Exit-InstallFailure "built pqvcs-sign binary not found under $releaseDir"
         }
     }
+
+    if ($installTui -and [string]::IsNullOrWhiteSpace($sourceTuiBin)) {
+        Invoke-TuiCargoBuild
+        $tuiReleaseDir = Join-Path (Join-Path (Join-Path (Join-Path $repoRoot 'sidecars') 'ord-tui') 'target') 'release'
+        $tuiExe = Join-Path $tuiReleaseDir 'ord-tui.exe'
+        $tuiPlain = Join-Path $tuiReleaseDir 'ord-tui'
+        if (Test-Path -LiteralPath $tuiExe -PathType Leaf) {
+            $sourceTuiBin = $tuiExe
+        } elseif (Test-Path -LiteralPath $tuiPlain -PathType Leaf) {
+            $sourceTuiBin = $tuiPlain
+        } else {
+            Exit-InstallFailure "built ord-tui binary not found under $tuiReleaseDir"
+        }
+    }
 } elseif ([string]::IsNullOrWhiteSpace($sourceBin)) {
     $sourceBin = Get-PrebuiltReleaseBinary 'ord' $Version
     if ($installSign -and [string]::IsNullOrWhiteSpace($sourceSignBin)) {
         $sourceSignBin = Get-PrebuiltReleaseBinary 'pqvcs-sign' $Version
+    }
+    if ($installTui -and [string]::IsNullOrWhiteSpace($sourceTuiBin)) {
+        $sourceTuiBin = Get-PrebuiltReleaseBinary 'ord-tui' $Version
     }
 }
 
@@ -607,11 +707,35 @@ if ($installSign) {
     $sourceSignBin = $resolvedSignSource
 }
 
+if ($installTui -and [string]::IsNullOrWhiteSpace($sourceTuiBin)) {
+    $siblingDir = Split-Path -Parent $sourceBin
+    $siblingExe = Join-Path $siblingDir 'ord-tui.exe'
+    $siblingPlain = Join-Path $siblingDir 'ord-tui'
+    if (Test-Path -LiteralPath $siblingExe -PathType Leaf) {
+        $sourceTuiBin = $siblingExe
+    } elseif (Test-Path -LiteralPath $siblingPlain -PathType Leaf) {
+        $sourceTuiBin = $siblingPlain
+    } else {
+        $sourceTuiBin = Get-PrebuiltReleaseBinary 'ord-tui' $Version
+    }
+}
+
+if ($installTui) {
+    $resolvedTuiSource = Resolve-ExistingFile $sourceTuiBin
+    if (-not $resolvedTuiSource) {
+        Exit-InstallFailure "ord-tui binary does not exist or is not a file: $sourceTuiBin"
+    }
+    $sourceTuiBin = $resolvedTuiSource
+}
+
 if (-not (Test-OrdBinary $sourceBin)) {
     Exit-InstallFailure "the selected binary does not identify as Ordinality's ord: $sourceBin"
 }
 if ($installSign -and -not (Test-SignBinary $sourceSignBin)) {
     Exit-InstallFailure "the selected binary does not identify as Ordinality's pqvcs-sign: $sourceSignBin"
+}
+if ($installTui -and -not (Test-TuiBinary $sourceTuiBin)) {
+    Exit-InstallFailure "the selected binary does not identify as Ordinality's ord-tui: $sourceTuiBin"
 }
 
 $exeExt = if ([IO.Path]::GetExtension($sourceBin).Equals('.exe', [StringComparison]::OrdinalIgnoreCase)) { '.exe' } else { '' }
@@ -621,6 +745,11 @@ $signTargetName = ""
 if ($installSign) {
     $signExeExt = if ([IO.Path]::GetExtension($sourceSignBin).Equals('.exe', [StringComparison]::OrdinalIgnoreCase)) { '.exe' } else { '' }
     $signTargetName = "pqvcs-sign$signExeExt"
+}
+$tuiTargetName = ""
+if ($installTui) {
+    $tuiExeExt = if ([IO.Path]::GetExtension($sourceTuiBin).Equals('.exe', [StringComparison]::OrdinalIgnoreCase)) { '.exe' } else { '' }
+    $tuiTargetName = "ord-tui$tuiExeExt"
 }
 
 try {
@@ -639,6 +768,7 @@ $resolvedPrefix = (Resolve-Path -LiteralPath $Prefix).ProviderPath
 $ordTarget = Join-Path $resolvedPrefix $ordTargetName
 $aliasTarget = Join-Path $resolvedPrefix $aliasTargetName
 $signTarget = if ($installSign) { Join-Path $resolvedPrefix $signTargetName } else { "" }
+$tuiTarget = if ($installTui) { Join-Path $resolvedPrefix $tuiTargetName } else { "" }
 
 $pathOrdCmd = Get-Command ord -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
 $pathCollision = ""
@@ -743,6 +873,9 @@ Test-InstallTarget $sourceBin $aliasTarget 'ord'
 if ($installSign) {
     Test-InstallTarget $sourceSignBin $signTarget 'pqvcs-sign'
 }
+if ($installTui) {
+    Test-InstallTarget $sourceTuiBin $tuiTarget 'ord-tui'
+}
 
 if (-not $AliasOnly) {
     Install-TargetBinary $sourceBin $ordTarget 'ord'
@@ -750,6 +883,9 @@ if (-not $AliasOnly) {
 Install-TargetBinary $sourceBin $aliasTarget 'ord'
 if ($installSign) {
     Install-TargetBinary $sourceSignBin $signTarget 'pqvcs-sign'
+}
+if ($installTui) {
+    Install-TargetBinary $sourceTuiBin $tuiTarget 'ord-tui'
 }
 
 function Resolve-ShareDir {

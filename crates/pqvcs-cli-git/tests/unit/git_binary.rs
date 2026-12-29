@@ -398,8 +398,7 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
     let git = Git::find(&root).unwrap();
 
     env.set("ORD_TEST_CAPTURE", &capture_tty);
-    git.run_interactive_with_tty(&[OsStr::new("fetch")], true)
-        .unwrap();
+    git.run_interactive(&[OsStr::new("fetch")], true).unwrap();
     let tty_out = fs::read_to_string(&capture_tty).unwrap();
     assert!(
         tty_out.contains(&format!("-c {HOOKS_OVERRIDE}")),
@@ -419,21 +418,20 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
     );
     assert!(
         tty_out.contains("GIT_TERMINAL_PROMPT=<unset>\n"),
-        "expected GIT_TERMINAL_PROMPT not forced to 0 on TTY:\n{tty_out}"
+        "expected GIT_TERMINAL_PROMPT not forced to 0 when prompts allowed:\n{tty_out}"
     );
 
     env.set("ORD_TEST_CAPTURE", &capture_pipe);
-    git.run_interactive_with_tty(&[OsStr::new("fetch")], false)
-        .unwrap();
+    git.run_interactive(&[OsStr::new("fetch")], false).unwrap();
     let pipe_out = fs::read_to_string(&capture_pipe).unwrap();
     assert!(
         pipe_out.contains("GIT_TERMINAL_PROMPT=0\n"),
-        "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{pipe_out}"
+        "expected GIT_TERMINAL_PROMPT=0 when prompts disallowed:\n{pipe_out}"
     );
 
     let capture_hooks = dir.path().join("capture-hooks.txt");
     env.set("ORD_TEST_CAPTURE", &capture_hooks);
-    git.run_interactive_with_hooks_and_tty(&[OsStr::new("push")], false)
+    git.run_interactive_with_hooks(&[OsStr::new("push")], false)
         .unwrap();
     let hooks_out = fs::read_to_string(&capture_hooks).unwrap();
     assert!(
@@ -450,7 +448,27 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
     );
     assert!(
         hooks_out.contains("GIT_TERMINAL_PROMPT=0\n"),
-        "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{hooks_out}"
+        "expected GIT_TERMINAL_PROMPT=0 when prompts disallowed:\n{hooks_out}"
+    );
+
+    let capture_clone_allowed = dir.path().join("capture-clone-allowed.txt");
+    env.set("ORD_TEST_CAPTURE", &capture_clone_allowed);
+    git.run_clone_interactive(&root, &[OsStr::new("clone")], true)
+        .unwrap();
+    let clone_allowed_out = fs::read_to_string(&capture_clone_allowed).unwrap();
+    assert!(
+        clone_allowed_out.contains("GIT_TERMINAL_PROMPT=<unset>\n"),
+        "expected GIT_TERMINAL_PROMPT unset for clone when prompts allowed:\n{clone_allowed_out}"
+    );
+
+    let capture_clone_blocked = dir.path().join("capture-clone-blocked.txt");
+    env.set("ORD_TEST_CAPTURE", &capture_clone_blocked);
+    git.run_clone_interactive(&root, &[OsStr::new("clone")], false)
+        .unwrap();
+    let clone_blocked_out = fs::read_to_string(&capture_clone_blocked).unwrap();
+    assert!(
+        clone_blocked_out.contains("GIT_TERMINAL_PROMPT=0\n"),
+        "expected GIT_TERMINAL_PROMPT=0 for clone when prompts disallowed:\n{clone_blocked_out}"
     );
 }
 

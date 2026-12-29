@@ -11,8 +11,8 @@ use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
     parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentDuration,
-    AgentProfileField, LayeredPreferences, PrefKey, ScopeViolationAction, DEFAULT_AGENT_NAME,
-    DEFAULT_AGENT_SCOPE,
+    AgentProfileField, LayeredPreferences, PrefKey, RemoteActionsPolicy, ScopeViolationAction,
+    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use crate::repo::Repo;
 
@@ -126,6 +126,8 @@ pub(super) struct ResolvedAgentPolicy {
     pub(super) timeout_source: PolicySource,
     pub(super) on_scope_violation: ScopeViolationAction,
     pub(super) on_scope_violation_source: PolicySource,
+    pub(super) remote_actions: RemoteActionsPolicy,
+    pub(super) remote_actions_source: PolicySource,
     pub(super) scope: Vec<String>,
     pub(super) scope_source: PolicySource,
     pub(super) deny_rules: Vec<ResolvedDenyRule>,
@@ -338,6 +340,33 @@ pub(super) fn resolve_agent_policy(
         on_scope_violation_source = PolicySource::Cli;
     }
 
+    // 4b. Resolve remote_actions: default (prompt) < global < local < global profile < local profile.
+    let mut remote_actions = RemoteActionsPolicy::DEFAULT;
+    let mut remote_actions_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
+        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
+        remote_actions_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
+        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
+        remote_actions_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::RemoteActions,
+        };
+        let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.global().get(&prof_key) {
+            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
+            remote_actions_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
+            remote_actions_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+
     // 5. Resolve scope: default < global < local < global profile < local profile < CLI.
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
     let mut scope_source = PolicySource::Default;
@@ -435,6 +464,8 @@ pub(super) fn resolve_agent_policy(
         timeout_source,
         on_scope_violation,
         on_scope_violation_source,
+        remote_actions,
+        remote_actions_source,
         scope,
         scope_source,
         deny_rules,
@@ -480,6 +511,11 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                 obj.field_str(
                     "on_scope_violation_source",
                     &policy.on_scope_violation_source.label(),
+                );
+                obj.field_str("remote_actions", policy.remote_actions.as_str());
+                obj.field_str(
+                    "remote_actions_source",
+                    &policy.remote_actions_source.label(),
                 );
                 obj.field_array("scope", |arr| {
                     for p in &policy.scope {
@@ -555,6 +591,13 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         style.header("on_scope_violation:"),
         policy.on_scope_violation.as_str(),
         style.dim(&format!("({})", policy.on_scope_violation_source.label())),
+    );
+    let _ = writeln!(
+        out,
+        "{}  {}  {}",
+        style.header("remote_actions:"),
+        policy.remote_actions.as_str(),
+        style.dim(&format!("({})", policy.remote_actions_source.label())),
     );
     let scope_text = policy
         .scope

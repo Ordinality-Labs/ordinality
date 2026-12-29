@@ -1,6 +1,7 @@
 //! Integration tests for top-level `ord diff`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
@@ -400,31 +401,31 @@ fn diff_cannot_be_shadowed_by_user_alias() {
 
     let set_alias = ord.run_in_process(["config", "set", "alias.diff", "status"]);
     assert_ne!(set_alias.status.code(), Some(0));
-    let set_show_alias = ord.run(["config", "set", "alias.show", "status"]);
+    let set_show_alias = ord.run_in_process(["config", "set", "alias.show", "status"]);
     assert_ne!(set_show_alias.status.code(), Some(0));
 }
 
 #[test]
 fn show_displays_metadata_provenance_and_diff_options() {
-    let ord = OrdHarness::new("show-e2e");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("show-e2e");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::write(ord.work().join("alpha.txt"), b"hello old world\nline2\n").unwrap();
     fs::write(ord.work().join("beta.txt"), b"beta1\n").unwrap();
-    let s1 = ord.run(["save", "-m", "first commit"]);
+    let s1 = ord.run_in_process(["save", "-m", "first commit"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
 
     fs::write(ord.work().join("alpha.txt"), b"hello new world\nline2\n").unwrap();
     fs::write(ord.work().join("beta.txt"), b"beta1\nbeta2\n").unwrap();
-    let s2 = ord.run(["save", "-m", "second commit"]);
+    let s2 = ord.run_in_process(["save", "-m", "second commit"]);
     assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
 
     // Unsaved working-copy edit visible on default `ord show` (`@`).
     fs::write(ord.work().join("alpha.txt"), b"hello latest world\nline2\n").unwrap();
     let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
 
-    let show_wc = ord.run(["--color=never", "show"]);
+    let show_wc = ord.run_in_process(["--color=never", "show"]);
     assert_eq!(show_wc.status.code(), Some(0), "{}", stderr(&show_wc));
     let wc_text = stdout(&show_wc);
     assert!(wc_text.contains("Change:"), "{wc_text}");
@@ -437,7 +438,7 @@ fn show_displays_metadata_provenance_and_diff_options() {
     assert!(wc_text.contains("+hello latest world"), "{wc_text}");
 
     // `ord show @-` shows the saved commit with description, stat, word-diff, and path filter.
-    let show_prev = ord.run(["--color=never", "show", "@-", "--word-diff", "alpha.txt"]);
+    let show_prev = ord.run_in_process(["--color=never", "show", "@-", "--word-diff", "alpha.txt"]);
     assert_eq!(show_prev.status.code(), Some(0), "{}", stderr(&show_prev));
     let prev_text = stdout(&show_prev);
     assert!(prev_text.contains("second commit"), "{prev_text}");
@@ -445,7 +446,7 @@ fn show_displays_metadata_provenance_and_diff_options() {
     assert!(!prev_text.contains("beta.txt"), "{prev_text}");
 
     // `ord show @- --stat` omits full patch body.
-    let show_stat = ord.run(["--color=never", "show", "@-", "--stat"]);
+    let show_stat = ord.run_in_process(["--color=never", "show", "@-", "--stat"]);
     assert_eq!(show_stat.status.code(), Some(0), "{}", stderr(&show_stat));
     let stat_text = stdout(&show_stat);
     assert!(stat_text.contains("M alpha.txt"), "{stat_text}");
@@ -453,7 +454,7 @@ fn show_displays_metadata_provenance_and_diff_options() {
     assert!(!stat_text.contains("diff --ord"), "{stat_text}");
 
     // `ord show @- --json` emits valid CLI v1 envelope.
-    let show_json = ord.run(["show", "@-", "--json"]);
+    let show_json = ord.run_in_process(["show", "@-", "--json"]);
     assert_eq!(show_json.status.code(), Some(0), "{}", stderr(&show_json));
     let json_text = stdout(&show_json);
     assert!(json_text.contains("\"command\":\"show\""), "{json_text}");
@@ -474,15 +475,15 @@ fn show_displays_metadata_provenance_and_diff_options() {
 
 #[test]
 fn diff_word_diff_renames_and_copies() {
-    let ord = OrdHarness::new("diff-word-rename-copy");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("diff-word-rename-copy");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let base_body = b"line one\nline two\nline three\nline four\nline five\n";
     let keep_body = b"keep alpha\nkeep beta\nkeep gamma\n";
     fs::write(ord.work().join("orig.txt"), base_body).unwrap();
     fs::write(ord.work().join("keep.txt"), keep_body).unwrap();
-    let s1 = ord.run(["save", "-m", "base"]);
+    let s1 = ord.run_in_process(["save", "-m", "base"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
 
     // Rename orig.txt -> moved.txt with a small edit, and copy keep.txt -> cloned.txt.
@@ -495,7 +496,7 @@ fn diff_word_diff_renames_and_copies() {
     fs::write(ord.work().join("cloned.txt"), keep_body).unwrap();
 
     // Word diff on a modified file.
-    let wd = ord.run(["--color=never", "diff", "-M", "--word-diff"]);
+    let wd = ord.run_in_process(["--color=never", "diff", "-M", "--word-diff"]);
     assert_eq!(wd.status.code(), Some(0), "{}", stderr(&wd));
     let wd_text = stdout(&wd);
     assert!(wd_text.contains("rename from orig.txt"), "{wd_text}");
@@ -504,7 +505,7 @@ fn diff_word_diff_renames_and_copies() {
     assert!(wd_text.contains("[-two-]{+TWO+}"), "{wd_text}");
 
     // Copy detection with `-c` / `--find-copies`.
-    let cp = ord.run(["--color=never", "diff", "-M", "--find-copies"]);
+    let cp = ord.run_in_process(["--color=never", "diff", "-M", "--find-copies"]);
     assert_eq!(cp.status.code(), Some(0), "{}", stderr(&cp));
     let cp_text = stdout(&cp);
     assert!(cp_text.contains("copy from keep.txt"), "{cp_text}");
@@ -512,7 +513,7 @@ fn diff_word_diff_renames_and_copies() {
     assert!(cp_text.contains("similarity index 100%"), "{cp_text}");
 
     // JSON output includes `old_path` and `similarity` for renamed/copied entries.
-    let js = ord.run(["diff", "-M", "-c", "--json"]);
+    let js = ord.run_in_process(["diff", "-M", "-c", "--json"]);
     assert_eq!(js.status.code(), Some(0), "{}", stderr(&js));
     let js_text = stdout(&js);
     assert!(js_text.contains("\"change\":\"renamed\""), "{js_text}");
@@ -526,12 +527,12 @@ fn diff_word_diff_renames_and_copies() {
 fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("diff-ext-tool");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared_executable("diff-ext-tool");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::write(ord.work().join("notes.txt"), b"before\n").unwrap();
-    let s1 = ord.run(["save", "-m", "v1"]);
+    let s1 = ord.run_in_process(["save", "-m", "v1"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
     fs::write(ord.work().join("notes.txt"), b"after\n").unwrap();
 
@@ -546,7 +547,7 @@ fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
     fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
 
     let tool_spec = format!("{} $LOCAL $REMOTE", script_path.display());
-    let out = ord.run(["diff", "--tool", &tool_spec]);
+    let out = ord.run_in_process(["diff", "--tool", &tool_spec]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 
     let report = fs::read_to_string(&report_path).unwrap();
@@ -568,11 +569,11 @@ fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
 
     // Verify `$ORD_DIFFTOOL` env var works when `--tool` is not explicitly passed.
     fs::remove_file(&report_path).unwrap();
-    let env_out = ord
-        .command(["diff"])
-        .env("ORD_DIFFTOOL", &tool_spec)
-        .output()
-        .unwrap();
+    let env_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["diff"],
+        &[("ORD_DIFFTOOL", Some(OsStr::new(&tool_spec)))],
+    );
     assert_eq!(env_out.status.code(), Some(0), "{}", stderr(&env_out));
     let env_report = fs::read_to_string(&report_path).unwrap();
     assert!(env_report.contains("LEFT_CONTENT=before"), "{env_report}");
@@ -581,13 +582,13 @@ fn diff_external_tool_creates_private_temp_files_and_cleans_up() {
 
 #[test]
 fn diff_name_only_name_status_and_mutual_exclusion() {
-    let ord = OrdHarness::new("diff-summary-modes");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("diff-summary-modes");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::write(ord.work().join("keep.txt"), b"one\n").unwrap();
     fs::write(ord.work().join("drop.txt"), b"gone\n").unwrap();
-    let save = ord.run(["save", "-m", "base"]);
+    let save = ord.run_in_process(["save", "-m", "base"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
     fs::write(ord.work().join("keep.txt"), b"two\n").unwrap();
@@ -595,13 +596,13 @@ fn diff_name_only_name_status_and_mutual_exclusion() {
     fs::write(ord.work().join("add.txt"), b"new\n").unwrap();
 
     // --name-only lists escaped paths without patches.
-    let name_only = ord.run(["diff", "--name-only"]);
+    let name_only = ord.run_in_process(["diff", "--name-only"]);
     assert_eq!(name_only.status.code(), Some(0), "{}", stderr(&name_only));
     assert_eq!(stdout(&name_only), "add.txt\ndrop.txt\nkeep.txt\n");
     assert!(!name_only.stdout.contains(&0x1b));
 
     // --name-status lists status codes and paths, with color parity.
-    let name_status_plain = ord.run(["--color=never", "diff", "--name-status"]);
+    let name_status_plain = ord.run_in_process(["--color=never", "diff", "--name-status"]);
     assert_eq!(
         name_status_plain.status.code(),
         Some(0),
@@ -611,7 +612,7 @@ fn diff_name_only_name_status_and_mutual_exclusion() {
     let plain_text = stdout(&name_status_plain);
     assert_eq!(plain_text, "A add.txt\nD drop.txt\nM keep.txt\n");
 
-    let name_status_colored = ord.run(["--color=always", "diff", "--name-status"]);
+    let name_status_colored = ord.run_in_process(["--color=always", "diff", "--name-status"]);
     assert_eq!(
         name_status_colored.status.code(),
         Some(0),
@@ -623,7 +624,7 @@ fn diff_name_only_name_status_and_mutual_exclusion() {
 
     // --json with summary modes keeps schema intact and omits `patch`.
     for flag in ["--name-only", "--name-status"] {
-        let json_out = ord.run(["diff", flag, "--json"]);
+        let json_out = ord.run_in_process(["diff", flag, "--json"]);
         assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
         let body = stdout(&json_out);
         assert!(body.contains("\"command\":\"diff\""), "{body}");
@@ -637,15 +638,15 @@ fn diff_name_only_name_status_and_mutual_exclusion() {
         ["diff", "--stat", "--name-status"],
         ["diff", "--name-only", "--name-status"],
     ] {
-        let conflict = ord.run(pair);
+        let conflict = ord.run_in_process(pair);
         assert_eq!(conflict.status.code(), Some(2), "{pair:?}");
     }
 }
 
 #[test]
 fn diff_intraline_hunk_context_no_color_and_apply_roundtrip() {
-    let ord = OrdHarness::new("diff-intraline-apply");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("diff-intraline-apply");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let v1 = "\
@@ -669,13 +670,13 @@ pub fn calculate(input: i32) -> i32 {
 }
 ";
     fs::write(ord.work().join("calc.rs"), v1).unwrap();
-    let s1 = ord.run(["save", "-m", "v1"]);
+    let s1 = ord.run_in_process(["save", "-m", "v1"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
 
     fs::write(ord.work().join("calc.rs"), v2).unwrap();
 
     // Plain output includes enclosing hunk context and zero ANSI bytes.
-    let plain = ord.run(["diff", "-U", "1"]);
+    let plain = ord.run_in_process(["diff", "-U", "1"]);
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     assert!(!plain.stdout.contains(&0x1b));
     let plain_text = stdout(&plain);
@@ -685,29 +686,33 @@ pub fn calculate(input: i32) -> i32 {
     );
 
     // NO_COLOR=1 keeps diff plain even with CLICOLOR_FORCE=1.
-    let no_color = ord
-        .command_in(&ord.work(), ["diff", "-U", "1"])
-        .env("NO_COLOR", "1")
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let no_color = ord.run_in_process_with_env(
+        &ord.work(),
+        ["diff", "-U", "1"],
+        &[
+            ("NO_COLOR", Some(OsStr::new("1"))),
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+        ],
+    );
     assert_eq!(no_color.status.code(), Some(0), "{}", stderr(&no_color));
     assert!(!no_color.stdout.contains(&0x1b));
     assert_eq!(stdout(&no_color), plain_text);
 
     // TERM=dumb also keeps diff plain even with CLICOLOR_FORCE=1.
-    let dumb_term = ord
-        .command_in(&ord.work(), ["diff", "-U", "1"])
-        .env("TERM", "dumb")
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let dumb_term = ord.run_in_process_with_env(
+        &ord.work(),
+        ["diff", "-U", "1"],
+        &[
+            ("TERM", Some(OsStr::new("dumb"))),
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+        ],
+    );
     assert_eq!(dumb_term.status.code(), Some(0), "{}", stderr(&dumb_term));
     assert!(!dumb_term.stdout.contains(&0x1b));
     assert_eq!(stdout(&dumb_term), plain_text);
 
     // Colored output highlights only the changed tokens and strips back to plain.
-    let colored = ord.run(["--color=always", "diff", "-U", "1"]);
+    let colored = ord.run_in_process(["--color=always", "diff", "-U", "1"]);
     assert_eq!(colored.status.code(), Some(0), "{}", stderr(&colored));
     let colored_text = stdout(&colored);
     assert!(
@@ -725,38 +730,50 @@ pub fn calculate(input: i32) -> i32 {
     fs::write(&patch_path, &plain.stdout).unwrap();
     fs::write(ord.work().join("calc.rs"), v1).unwrap();
 
-    let applied = ord.run(["apply", patch_path.to_str().unwrap()]);
+    let applied = ord.run_in_process(["apply", patch_path.to_str().unwrap()]);
     assert_eq!(applied.status.code(), Some(0), "{}", stderr(&applied));
     assert_eq!(fs::read_to_string(ord.work().join("calc.rs")).unwrap(), v2);
 }
 
 #[test]
 fn diff_historical_at_revsets_scoped_wc_and_renames() {
-    let ord = OrdHarness::new("diff-lazy-scan-scoped");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("diff-lazy-scan-scoped");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::create_dir_all(ord.work().join("a")).unwrap();
     fs::create_dir_all(ord.work().join("b")).unwrap();
     fs::write(ord.work().join("a/file.txt"), b"v1\n").unwrap();
     fs::write(ord.work().join("b/other.txt"), b"b1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c1"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c1"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("a/file.txt"), b"v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c2"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c2"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("a/file.txt"), b"v3\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c3"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c3"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("b/other.txt"), b"b2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c4"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c4"]).status.code(),
+        Some(0)
+    );
 
     // Create unsaved working-copy edits in both directories.
     fs::write(ord.work().join("a/file.txt"), b"unsaved-a\n").unwrap();
     fs::write(ord.work().join("b/other.txt"), b"unsaved-b\n").unwrap();
 
     // Historical `-r @~1` shows c4 (`b1 -> b2`) without seeing unsaved WC edits.
-    let hist_single = ord.run(["diff", "-r", "@~1"]);
+    let hist_single = ord.run_in_process(["diff", "-r", "@~1"]);
     assert_eq!(
         hist_single.status.code(),
         Some(0),
@@ -768,7 +785,7 @@ fn diff_historical_at_revsets_scoped_wc_and_renames() {
     assert!(!hist_single_out.contains("unsaved"), "{hist_single_out}");
 
     // Historical `--from @~3 --to @~1` shows c2 -> c4 (`v2 -> v3` and `b1 -> b2`).
-    let hist_range = ord.run(["diff", "--from", "@~3", "--to", "@~1"]);
+    let hist_range = ord.run_in_process(["diff", "--from", "@~3", "--to", "@~1"]);
     assert_eq!(hist_range.status.code(), Some(0), "{}", stderr(&hist_range));
     let hist_range_out = stdout(&hist_range);
     assert!(hist_range_out.contains("-v2\n+v3\n"), "{hist_range_out}");
@@ -776,18 +793,18 @@ fn diff_historical_at_revsets_scoped_wc_and_renames() {
     assert!(!hist_range_out.contains("unsaved"), "{hist_range_out}");
 
     // Single-path working-copy diff shows only `a/file.txt` live edit.
-    let scoped = ord.run(["diff", "a/file.txt"]);
+    let scoped = ord.run_in_process(["diff", "a/file.txt"]);
     assert_eq!(scoped.status.code(), Some(0), "{}", stderr(&scoped));
     let scoped_out = stdout(&scoped);
     assert!(scoped_out.contains("-v3\n+unsaved-a\n"), "{scoped_out}");
     assert!(!scoped_out.contains("b/other.txt"), "{scoped_out}");
 
     // `--name-only` and `--name-status` on working copy match expected output.
-    let name_only = ord.run(["diff", "--name-only"]);
+    let name_only = ord.run_in_process(["diff", "--name-only"]);
     assert_eq!(name_only.status.code(), Some(0), "{}", stderr(&name_only));
     assert_eq!(stdout(&name_only), "a/file.txt\nb/other.txt\n");
 
-    let name_status = ord.run(["--color=never", "diff", "--name-status"]);
+    let name_status = ord.run_in_process(["--color=never", "diff", "--name-status"]);
     assert_eq!(
         name_status.status.code(),
         Some(0),
@@ -797,7 +814,7 @@ fn diff_historical_at_revsets_scoped_wc_and_renames() {
     assert_eq!(stdout(&name_status), "M a/file.txt\nM b/other.txt\n");
 
     // `--json` with `--name-only` preserves `binary`, `insertions`, `deletions`, and `summary`.
-    let json_name_only = ord.run(["diff", "--name-only", "--json"]);
+    let json_name_only = ord.run_in_process(["diff", "--name-only", "--json"]);
     assert_eq!(
         json_name_only.status.code(),
         Some(0),
@@ -814,17 +831,20 @@ fn diff_historical_at_revsets_scoped_wc_and_renames() {
     // Cross-directory rename with `-M` still works when path-filtered.
     let rename_content = "line1\nline2\nline3\nline4\n";
     fs::write(ord.work().join("a/move_me.txt"), rename_content).unwrap();
-    assert_eq!(ord.run(["save", "-m", "add-move"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "add-move"]).status.code(),
+        Some(0)
+    );
     fs::remove_file(ord.work().join("a/move_me.txt")).unwrap();
     fs::write(ord.work().join("b/moved.txt"), rename_content).unwrap();
 
-    let rename_ns = ord.run(["--color=never", "diff", "-M", "--name-status"]);
+    let rename_ns = ord.run_in_process(["--color=never", "diff", "-M", "--name-status"]);
     assert_eq!(rename_ns.status.code(), Some(0), "{}", stderr(&rename_ns));
     assert_eq!(stdout(&rename_ns), "R a/move_me.txt -> b/moved.txt\n");
 
     // Copy detection with `-c` works with `--name-status`.
     fs::write(ord.work().join("a/move_me.txt"), rename_content).unwrap();
-    let copy_ns = ord.run(["--color=never", "diff", "-c", "--name-status"]);
+    let copy_ns = ord.run_in_process(["--color=never", "diff", "-c", "--name-status"]);
     assert_eq!(copy_ns.status.code(), Some(0), "{}", stderr(&copy_ns));
     assert_eq!(stdout(&copy_ns), "C a/move_me.txt -> b/moved.txt\n");
 }

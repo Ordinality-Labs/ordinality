@@ -75,6 +75,9 @@
         selectedRevIndex: defaultIdx,
         selectedFile: (defaultRev && defaultRev.defaultFile) || raw.fileOrder[0] || '',
         nextSnapshotNumber: raw.nextSnapshotNumber || 4093,
+        absorbTargets: {},
+        rebasePreview: null,
+        rangeDiffPreview: null,
       }, extraState);
     });
 
@@ -391,8 +394,8 @@
           }
           statusPill.textContent = hunk.status.toUpperCase();
 
-          headerLeft.appendChild(rangeSpan);
-          headerLeft.appendChild(statusPill);
+          headerLeft.appendChild(rangeSpan); headerLeft.appendChild(statusPill);
+          if (global.OrdHunkSelection && global.OrdHunkSelection.appendAbsorbTargetBadge) global.OrdHunkSelection.appendAbsorbTargetBadge(headerLeft, ws, hunk);
 
           const actions = document.createElement('div');
           actions.className = 'hunk-actions';
@@ -545,17 +548,9 @@
 
     // 1. Connector edges
     for (let i = 0; i < count - 1; i += 1) {
-      dagSvg.appendChild(
-        createSvgElement('line', {
-          stroke: 'var(--graph-edge, #64748B)',
-          'stroke-width': 2,
-          x1: positions[i],
-          x2: positions[i + 1],
-          y1: 45,
-          y2: 45,
-        })
-      );
+      dagSvg.appendChild(createSvgElement('line', { stroke: 'var(--graph-edge, #64748B)', 'stroke-width': 2, x1: positions[i], x2: positions[i + 1], y1: 45, y2: 45 }));
     }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.appendGraphPreviewEdge) global.OrdHunkSelection.appendGraphPreviewEdge(dagSvg, createSvgElement, ws, rev, idx, positions);
 
     // 2. Selected revision cobalt ring
     dagSvg.appendChild(
@@ -579,7 +574,7 @@
       const nodeX = positions[nodeIdx];
       const isSelected = nodeIdx === idx;
       const bisectState = controls ? controls.getBisectNodeState(ws, nodeRev.id) : null;
-      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '') + (bisectState ? ' (' + bisectState + ')' : '');
+      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '') + (bisectState ? ' ' + bisectState : '');
 
       const g = createSvgElement('g', {
         class: 'dag-node' + (isSelected ? ' is-selected' : '') + (nodeRev.reverted ? ' is-reverted' : '') + (bisectState ? ' is-bisect-' + bisectState : ''),
@@ -677,7 +672,7 @@
       });
       labelEl.textContent = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '');
       g.appendChild(labelEl);
-      if (controls) controls.appendBisectNodeBadge(g, nodeX, bisectState, createSvgElement);
+      if (controls) { if (bisectState) g.appendChild(document.createTextNode(' ')); controls.appendBisectNodeBadge(g, nodeX, bisectState, createSvgElement); }
 
       g.addEventListener('click', function () {
         selectRevision(nodeIdx);
@@ -727,9 +722,8 @@
     });
     const statusWord = rev.reverted ? 'reverted' : rev.tooltipStatus;
     const isBisectMidpoint = ws.bisect && ws.bisect.active && ws.bisect.midpointId === rev.id;
-    tooltipTextEl.textContent = isBisectMidpoint
-      ? 'Bisect midpoint · testing ' + rev.id
-      : rev.changedFilesLabel + ' · ' + statusWord;
+    const defaultTooltip = isBisectMidpoint ? 'Bisect midpoint · testing ' + rev.id : rev.changedFilesLabel + ' · ' + statusWord;
+    tooltipTextEl.textContent = global.OrdHunkSelection && global.OrdHunkSelection.formatGraphTooltip ? global.OrdHunkSelection.formatGraphTooltip(ws, rev, defaultTooltip) : defaultTooltip;
     tooltipGroup.appendChild(tooltipTextEl);
     dagSvg.appendChild(tooltipGroup);
 
@@ -799,6 +793,9 @@
     const ws = getActiveWorkspace();
     if (index < 0 || index >= ws.revisions.length) return;
     ws.selectedRevIndex = index;
+    ws.absorbTargets = {};
+    ws.rebasePreview = null;
+    ws.rangeDiffPreview = null;
     const rev = getCurrentRevision();
     ws.selectedFile = rev.defaultFile || ws.fileOrder[0] || '';
     renderDagAndScrubber();
@@ -938,6 +935,8 @@
       setCommandOutput(renderLiveDiffText(), 0, diffSummary);
       return;
     }
+
+    if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunHistoryCommand && global.OrdHunkSelection.tryRunHistoryCommand(cleaned, { ws: ws, rev: rev, renderDiffPane: renderDiffPane, renderDagAndScrubber: renderDagAndScrubber, setCommandOutput: setCommandOutput })) return;
 
     const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
     if (patchMatch && global.OrdHunkSelection) {
@@ -1143,10 +1142,11 @@
     });
   });
   document.querySelectorAll('.btn-patch-cmd').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      executeCommand(btn.dataset.patchCmd || '');
-    });
+    btn.addEventListener('click', function () { executeCommand(btn.dataset.patchCmd || ''); });
   });
+  if (global.OrdHunkSelection && global.OrdHunkSelection.bindGraphActionButtons) {
+    global.OrdHunkSelection.bindGraphActionButtons(getActiveWorkspace, getCurrentRevision, executeCommand);
+  }
   if (scrubber) {
     scrubber.addEventListener('input', function (e) {
       selectRevision(parseInt(e.target.value, 10));

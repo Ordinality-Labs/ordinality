@@ -140,6 +140,7 @@ pub enum WcStateDelta {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct JournalMeta {
     pub(super) base_len: u64,
+    pub(super) base_uncompressed_len: u64,
     pub(super) base_written_ms: u64,
     pub(super) base_crc32c: Option<u32>,
     pub(super) journal_exists: bool,
@@ -172,8 +173,9 @@ impl JournalMeta {
         } else {
             1
         };
+        let compaction_basis = self.base_uncompressed_len.max(self.base_len);
         new_frames > JOURNAL_MAX_FRAMES
-            || new_len.saturating_mul(JOURNAL_MAX_SIZE_RATIO_DENOM) > self.base_len
+            || new_len.saturating_mul(JOURNAL_MAX_SIZE_RATIO_DENOM) > compaction_basis
     }
 }
 

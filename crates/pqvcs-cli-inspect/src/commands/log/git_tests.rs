@@ -220,38 +220,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
     assert!(by_signer.contains("imported revision"), "{by_signer}");
 }
 
-struct CountingStore<'a, S> {
-    inner: &'a S,
-    reads: std::cell::RefCell<HashMap<ObjectId, usize>>,
-}
-
-impl<'a, S: ObjectStore> CountingStore<'a, S> {
-    fn new(inner: &'a S) -> Self {
-        Self {
-            inner,
-            reads: std::cell::RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn count(&self, id: &ObjectId) -> usize {
-        self.reads.borrow().get(id).copied().unwrap_or(0)
-    }
-}
-
-impl<S: ObjectStore> ObjectStore for CountingStore<'_, S> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        *self.reads.borrow_mut().entry(id.clone()).or_insert(0) += 1;
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 fn store_tree_with_file(repo: &Repo, name: &[u8], content: &[u8]) -> ObjectId {
     let blob_id = repo
@@ -333,8 +302,8 @@ fn file_annotate_performs_zero_git_record_reads() {
     .unwrap();
     assert!(out.contains("hello"), "{out}");
     assert!(out.contains("world"), "{out}");
-    assert_eq!(counted.count(&sync_id), 0);
-    assert_eq!(counted.count(&commit_id), 0);
+    assert_eq!(counted.get_count_for(&sync_id), 0);
+    assert_eq!(counted.get_count_for(&commit_id), 0);
 }
 
 #[test]
@@ -396,7 +365,11 @@ fn log_and_who_read_each_git_record_at_most_once() {
     let counted = CountingStore::new(f.repo.store());
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     for id in git_ids {
-        assert_eq!(counted.count(id), 0, "Listing::open must not read Git data");
+        assert_eq!(
+            counted.get_count_for(id),
+            0,
+            "Listing::open must not read Git data"
+        );
     }
     let log_out = listing
         .revisions(&RevisionQuery {
@@ -407,7 +380,11 @@ fn log_and_who_read_each_git_record_at_most_once() {
     assert!(log_out.contains("(unverified)"), "{log_out}");
     assert!(log_out.contains("imported note"), "{log_out}");
     for id in git_ids {
-        assert_eq!(counted.count(id), 1, "log read git object more than once");
+        assert_eq!(
+            counted.get_count_for(id),
+            1,
+            "log read git object more than once"
+        );
     }
 
     // 2. `ord log --ops` reads displayed GitSyncRecords once and zero GitCommitRecords.
@@ -426,10 +403,18 @@ fn log_and_who_read_each_git_record_at_most_once() {
     assert!(ops_out.contains("git import"), "{ops_out}");
     assert!(ops_out.contains("git export"), "{ops_out}");
     for id in [&import_sync_id, &export_sync_id] {
-        assert_eq!(counted.count(id), 1, "log --ops should read sync once");
+        assert_eq!(
+            counted.get_count_for(id),
+            1,
+            "log --ops should read sync once"
+        );
     }
     for id in [&old_commit, &new_commit] {
-        assert_eq!(counted.count(id), 0, "log --ops must not read commits");
+        assert_eq!(
+            counted.get_count_for(id),
+            0,
+            "log --ops must not read commits"
+        );
     }
 
     // 3. `ord who` reads each Git record at most once.
@@ -447,7 +432,11 @@ fn log_and_who_read_each_git_record_at_most_once() {
     assert!(who_out.contains("added "), "{who_out}");
     assert!(who_out.contains("(unverified)"), "{who_out}");
     for id in git_ids {
-        assert_eq!(counted.count(id), 1, "who read git object more than once");
+        assert_eq!(
+            counted.get_count_for(id),
+            1,
+            "who read git object more than once"
+        );
     }
 }
 
@@ -523,7 +512,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert!(lines[4].contains("rev-095"), "{out}");
     let mut decoded_changes = 0usize;
     for rev in &chain {
-        let c = counted.count(rev);
+        let c = counted.get_count_for(rev);
         assert!(c <= 1, "Change decoded {c} times");
         decoded_changes += c;
     }
@@ -541,7 +530,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert_eq!(all_out.lines().count(), 5, "{all_out}");
     let mut decoded_changes = 0usize;
     for rev in &chain {
-        let c = counted.count(rev);
+        let c = counted.get_count_for(rev);
         assert!(c <= 1, "Change decoded {c} times");
         decoded_changes += c;
     }
@@ -561,7 +550,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert!(grep_out.contains("rev-090 milestone"), "{grep_out}");
     let mut decoded_changes = 0usize;
     for rev in &chain {
-        let c = counted.count(rev);
+        let c = counted.get_count_for(rev);
         assert!(c <= 1, "Change decoded {c} times");
         decoded_changes += c;
     }
@@ -583,7 +572,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert!(path_out.contains("rev-095"), "{path_out}");
     let mut decoded_changes = 0usize;
     for rev in &chain {
-        let c = counted.count(rev);
+        let c = counted.get_count_for(rev);
         assert!(c <= 1, "Change decoded {c} times");
         decoded_changes += c;
     }
@@ -604,7 +593,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert_eq!(revset_out.lines().count(), 10, "{revset_out}");
     assert!(revset_out.contains("rev-099"), "{revset_out}");
     for rev in &chain {
-        let c = counted.count(rev);
+        let c = counted.get_count_for(rev);
         assert!(c <= 1, "custom revset decoded Change {c} times");
     }
 
@@ -621,7 +610,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert_eq!(pickaxe_out.lines().count(), 2, "{pickaxe_out}");
     assert!(pickaxe_out.contains("rev-099"), "{pickaxe_out}");
     assert!(pickaxe_out.contains("rev-095"), "{pickaxe_out}");
-    let decoded_pickaxe: usize = chain.iter().map(|rev| counted.count(rev)).sum();
+    let decoded_pickaxe: usize = chain.iter().map(|rev| counted.get_count_for(rev)).sum();
     assert!(
         decoded_pickaxe <= 6,
         "expected <= 6 Change reads for bounded -S, got {decoded_pickaxe}"
@@ -640,7 +629,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
     assert_eq!(regex_out.lines().count(), 2, "{regex_out}");
     assert!(regex_out.contains("rev-099"), "{regex_out}");
     assert!(regex_out.contains("rev-095"), "{regex_out}");
-    let decoded_regex: usize = chain.iter().map(|rev| counted.count(rev)).sum();
+    let decoded_regex: usize = chain.iter().map(|rev| counted.get_count_for(rev)).sum();
     assert!(
         decoded_regex <= 6,
         "expected <= 6 Change reads for bounded -G, got {decoded_regex}"
@@ -817,23 +806,23 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
         // Zero store reads for older historical GitSyncRecord and GitCommitRecord objects.
         for old_sync in &import_sync_ids[..import_sync_ids.len() - 1] {
             assert_eq!(
-                counted.count(old_sync),
+                counted.get_count_for(old_sync),
                 0,
                 "must not read historical GitSyncRecord"
             );
         }
         for old_commit in &import_commit_ids[..import_commit_ids.len() - 1] {
             assert_eq!(
-                counted.count(old_commit),
+                counted.get_count_for(old_commit),
                 0,
                 "must not read historical GitCommitRecord"
             );
         }
         // Zero store reads for the GIT_EXPORT sync/commit; 1 each for displayed import sync/commit.
-        assert_eq!(counted.count(&export_sync_id), 0);
-        assert_eq!(counted.count(&reexport_commit_id), 0);
-        assert_eq!(counted.count(last_import_sync_id), 1);
-        assert_eq!(counted.count(last_import_commit_id), 1);
+        assert_eq!(counted.get_count_for(&export_sync_id), 0);
+        assert_eq!(counted.get_count_for(&reexport_commit_id), 0);
+        assert_eq!(counted.get_count_for(last_import_sync_id), 1);
+        assert_eq!(counted.get_count_for(last_import_commit_id), 1);
     }
 
     assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);

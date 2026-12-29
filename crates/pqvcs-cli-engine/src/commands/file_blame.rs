@@ -2,6 +2,7 @@
 //! and `ord absorb`.
 
 pub mod blob_cache;
+mod matching;
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -17,10 +18,11 @@ use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
 use crate::tree_path::{self, TreeEntry};
-use crate::wc::myers::collect_matches;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
+
+use matching::{forward_ignored_hunks, match_blame_runs};
 
 pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 
@@ -268,153 +270,6 @@ impl PendingLines {
     }
 }
 
-/// Computes `(parent_start, child_start, len)` line match runs between
-/// `parent_bytes` and `child_bytes` using byte-level prefix/suffix trimming
-/// before calling [`split_blame_lines`] and [`collect_matches`].
-fn match_blame_runs(parent_bytes: &[u8], child_bytes: &[u8]) -> Vec<(usize, usize, usize)> {
-    if parent_bytes.is_empty() || child_bytes.is_empty() {
-        return Vec::new();
-    }
-    let p_trimmed = parent_bytes.strip_suffix(b"\n").unwrap_or(parent_bytes);
-    let c_trimmed = child_bytes.strip_suffix(b"\n").unwrap_or(child_bytes);
-    if p_trimmed == c_trimmed {
-        let total = p_trimmed
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            .saturating_add(1);
-        return vec![(0, 0, total)];
-    }
-
-    // Trim byte-identical leading lines.
-    let common_prefix = p_trimmed
-        .iter()
-        .zip(c_trimmed.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let prefix_byte_end = p_trimmed
-        .get(..common_prefix)
-        .and_then(|s| s.iter().rposition(|&b| b == b'\n'))
-        .map_or(0, |pos| pos.saturating_add(1));
-
-    let prefix_lines = p_trimmed
-        .get(..prefix_byte_end)
-        .map_or(0, |s| s.iter().filter(|&&b| b == b'\n').count());
-    let p_rem = p_trimmed.get(prefix_byte_end..).unwrap_or(&[]);
-    let c_rem = c_trimmed.get(prefix_byte_end..).unwrap_or(&[]);
-
-    // Trim byte-identical trailing lines aligned to `\n` boundaries.
-    let common_suffix = p_rem
-        .iter()
-        .rev()
-        .zip(c_rem.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut p_suf = p_rem.len().saturating_sub(common_suffix);
-    let mut c_suf = c_rem.len().saturating_sub(common_suffix);
-    let p_is_boundary = p_suf == 0 || p_rem.get(p_suf.saturating_sub(1)) == Some(&b'\n');
-    let c_is_boundary = c_suf == 0 || c_rem.get(c_suf.saturating_sub(1)) == Some(&b'\n');
-    if !(p_is_boundary && c_is_boundary) {
-        if let Some(rel) = p_rem
-            .get(p_suf..)
-            .and_then(|s| s.iter().position(|&b| b == b'\n'))
-        {
-            let adv = rel.saturating_add(1);
-            p_suf = p_suf.saturating_add(adv);
-            c_suf = c_suf.saturating_add(adv);
-        } else {
-            p_suf = p_rem.len();
-            c_suf = c_rem.len();
-        }
-    }
-
-    let suffix_slice = p_rem.get(p_suf..).unwrap_or(&[]);
-    let suffix_lines = if suffix_slice.is_empty() {
-        0
-    } else {
-        suffix_slice
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            .saturating_add(1)
-    };
-
-    let p_mid_bytes = p_rem.get(..p_suf).unwrap_or(&[]);
-    let c_mid_bytes = c_rem.get(..c_suf).unwrap_or(&[]);
-    let p_mid_lines = if p_mid_bytes.is_empty() {
-        Vec::new()
-    } else if suffix_lines > 0 {
-        // `p_mid_bytes` ends with `\n`, so `split_blame_lines` strips that separator cleanly.
-        split_blame_lines(p_mid_bytes)
-    } else {
-        p_mid_bytes
-            .split(|&b| b == b'\n')
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-            .collect()
-    };
-    let c_mid_lines = if c_mid_bytes.is_empty() {
-        Vec::new()
-    } else if suffix_lines > 0 {
-        split_blame_lines(c_mid_bytes)
-    } else {
-        c_mid_bytes
-            .split(|&b| b == b'\n')
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-            .collect()
-    };
-
-    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
-    if prefix_lines > 0 {
-        runs.push((0, 0, prefix_lines));
-    }
-
-    if !p_mid_lines.is_empty() && !c_mid_lines.is_empty() {
-        let mut mid_runs = Vec::new();
-        collect_matches(
-            &p_mid_lines,
-            0,
-            p_mid_lines.len(),
-            &c_mid_lines,
-            0,
-            c_mid_lines.len(),
-            &mut mid_runs,
-        );
-        for (pa, cb, len) in mid_runs {
-            push_match_run(
-                &mut runs,
-                prefix_lines.saturating_add(pa),
-                prefix_lines.saturating_add(cb),
-                len,
-            );
-        }
-    }
-
-    if suffix_lines > 0 {
-        push_match_run(
-            &mut runs,
-            prefix_lines.saturating_add(p_mid_lines.len()),
-            prefix_lines.saturating_add(c_mid_lines.len()),
-            suffix_lines,
-        );
-    }
-
-    runs
-}
-
-fn push_match_run(out: &mut Vec<(usize, usize, usize)>, a: usize, b: usize, len: usize) {
-    if len == 0 {
-        return;
-    }
-    if let Some((last_a, last_b, last_len)) = out.last_mut()
-        && last_a.saturating_add(*last_len) == a
-        && last_b.saturating_add(*last_len) == b
-    {
-        *last_len = last_len.saturating_add(len);
-        return;
-    }
-    out.push((a, b, len));
-}
-
 type BlameKey = (ObjectId, Vec<u8>);
 
 struct BlameNode {
@@ -454,10 +309,14 @@ pub struct BlamePath<'a> {
     pub folding: NameFolding,
 }
 
-/// Options controlling rename following during [`blame_dag_runs_with_options`]
-/// and [`blame_dag_with_options`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Options controlling line matching, ignored revisions, and rename following
+/// during [`blame_dag_runs_with_options`] and [`blame_dag_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BlameOptions {
+    /// Ignore all ASCII whitespace differences when matching lines (`-w` / `--ignore-all-space`).
+    pub ignore_all_space: bool,
+    /// Revisions whose edits are passed through to their parent (`--ignore-rev` / `--ignore-revs-file`).
+    pub ignore_revs: HashSet<ObjectId>,
     /// Optional rename similarity threshold (`0..=100`). When `Some`, parent
     /// trees missing the active path are queried via the shared rename resolver.
     /// Defaults to `None` (static-path blame) so non-annotate callers such as
@@ -632,10 +491,25 @@ pub fn blame_dag_runs_with_options(
             continue;
         }
 
+        struct IgnoreParentCandidate {
+            key: BlameKey,
+            matched_runs: Vec<(usize, usize, usize)>,
+            parent_line_count: usize,
+            child_line_count: usize,
+        }
+
+        let is_ignored = options.ignore_revs.contains(&key.0);
+        let mut first_ignore_parent: Option<IgnoreParentCandidate> = None;
+
         // Diff against each parent in order; lines matching a parent pass to it.
         if !node.parents.is_empty() {
             let child_bytes = blob_cache.get_or_load(store, &node.blob_id)?;
             if !is_binary_content(&child_bytes) {
+                let child_line_count = if is_ignored {
+                    count_blame_lines(&child_bytes)
+                } else {
+                    0
+                };
                 for parent_key in &node.parents {
                     if pending.is_empty() {
                         break;
@@ -647,7 +521,8 @@ pub fn blame_dag_runs_with_options(
                     if is_binary_content(&parent_bytes) {
                         continue;
                     }
-                    let matched_runs = match_blame_runs(&parent_bytes, &child_bytes);
+                    let matched_runs =
+                        match_blame_runs(&parent_bytes, &child_bytes, options.ignore_all_space);
                     let parent_is_cycle = is_cycle_edge(&nodes, &popped, &key, parent_key);
                     let forwarded = if parent_is_cycle {
                         pending.split_by_matches(&matched_runs, None)
@@ -666,7 +541,39 @@ pub fn blame_dag_runs_with_options(
                     if forwarded {
                         enqueue_if_needed(&mut heap, &mut in_heap, change_cache, parent_key);
                     }
+
+                    if is_ignored && !parent_is_cycle && first_ignore_parent.is_none() {
+                        let parent_line_count = count_blame_lines(&parent_bytes);
+                        first_ignore_parent = Some(IgnoreParentCandidate {
+                            key: parent_key.clone(),
+                            matched_runs,
+                            parent_line_count,
+                            child_line_count,
+                        });
+                    }
                 }
+            }
+        }
+
+        // If this revision is ignored and still has unattributed lines, forward
+        // them to the first non-cycle text parent via hunk-range pass-through.
+        if is_ignored
+            && !pending.is_empty()
+            && let Some(cand) = first_ignore_parent
+        {
+            let mut dest = PendingLines::default();
+            if forward_ignored_hunks(
+                &mut pending,
+                &cand.matched_runs,
+                cand.parent_line_count,
+                cand.child_line_count,
+                &mut dest,
+            ) {
+                active
+                    .entry(cand.key.clone())
+                    .or_default()
+                    .extend_from(dest);
+                enqueue_if_needed(&mut heap, &mut in_heap, change_cache, &cand.key);
             }
         }
 

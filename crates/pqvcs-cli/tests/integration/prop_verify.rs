@@ -28,7 +28,8 @@ use pqvcs_kernel::object::FileManifest;
 use pqvcs_kernel::record::{
     op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
 };
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use pqvcs_cli_test_support::fixture::{
     copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,

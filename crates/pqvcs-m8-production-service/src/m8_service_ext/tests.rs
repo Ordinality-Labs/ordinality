@@ -23,7 +23,9 @@ use super::super::{
     ARCHIVE_STATE_SUBJECT, AUDIT_HEAD_TAG, MUTATION_GATE_SUBJECT,
 };
 use pqvcs_hosted_service::ingress::{IngressContextProvider, PayloadScopeExtractor};
-use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
+use pqvcs_hosted_store::transaction::{FencedResolution, ImmutableObject, ImmutableWriteReceipt};
+use pqvcs_hosted_store::{JournalSnapshot, PendingResolution, StateCommit, StateSnapshot};
+use pqvcs_hosted_store_test_support::{FailureMode, InMemoryHostedStateStore, InMemoryStoreConfig};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_server_foundation::storage::StoragePath;
 use serde_json::json;
@@ -46,6 +48,261 @@ fn stub_delete_no_replace(
     _fence: FenceToken,
 ) -> Result<(), StorageFailure> {
     Ok(())
+}
+
+type CpIntentKey = (Vec<u8>, Vec<u8>);
+type CpIntentEntry = (OperationIntent, Option<FencedCommitReceipt>);
+
+#[derive(Default)]
+struct InMemCpState {
+    intents: BTreeMap<CpIntentKey, CpIntentEntry>,
+    audits: Vec<Vec<u8>>,
+    commits: usize,
+}
+
+#[derive(Clone)]
+struct InMemCpStore {
+    inner: Arc<Mutex<InMemCpState>>,
+    state_store: InMemoryHostedStateStore,
+}
+
+impl Default for InMemCpStore {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(InMemCpState::default())),
+            state_store: InMemoryHostedStateStore::with_config(
+                InMemoryStoreConfig::default()
+                    .with_single_subject(true)
+                    .with_commit_failure(FailureMode::Always(StorageFailure::PermissionDenied))
+                    .with_append_journal_failure(FailureMode::Always(
+                        StorageFailure::PermissionDenied,
+                    ))
+                    .with_reserve_pending_failure(FailureMode::Always(
+                        StorageFailure::PermissionDenied,
+                    ))
+                    .with_complete_pending_failure(FailureMode::Always(
+                        StorageFailure::PermissionDenied,
+                    )),
+            ),
+        }
+    }
+}
+
+impl InMemCpStore {
+    fn commits(&self) -> usize {
+        self.inner.lock().unwrap().commits
+    }
+
+    fn audits(&self) -> usize {
+        self.inner.lock().unwrap().audits.len()
+    }
+}
+
+impl HostedStateStore for InMemCpStore {
+    fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+        self.state_store.load(subject)
+    }
+
+    fn commit(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        state: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        self.state_store.commit(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            state,
+            audit,
+            outbox,
+        )
+    }
+
+    fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        self.state_store.load_journal(subject)
+    }
+
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        self.state_store.load_journal_from(subject, min_sequence)
+    }
+
+    fn append_journal(
+        &mut self,
+        subject: &[u8],
+        expected_revision: u64,
+        expected_fence: FenceToken,
+        next_fence: FenceToken,
+        head: &[u8],
+        event: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<StateCommit, StorageFailure> {
+        self.state_store.append_journal(
+            subject,
+            expected_revision,
+            expected_fence,
+            next_fence,
+            head,
+            event,
+            audit,
+            outbox,
+        )
+    }
+
+    fn resolve(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<PendingResolution, StorageFailure> {
+        self.state_store.resolve(operation, request_id)
+    }
+
+    fn reserve_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        subject: &[u8],
+        request_digest: [u8; 48],
+    ) -> Result<(), StorageFailure> {
+        self.state_store
+            .reserve_pending(operation, request_id, subject, request_digest)
+    }
+
+    fn complete_pending(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+        request_digest: [u8; 48],
+        result: &[u8],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
+    ) -> Result<(), StorageFailure> {
+        self.state_store.complete_pending(
+            operation,
+            request_id,
+            request_digest,
+            result,
+            audit,
+            outbox,
+        )
+    }
+}
+
+impl HostedAuditReplay for InMemCpStore {
+    fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        Ok(self.inner.lock().unwrap().audits.clone())
+    }
+}
+
+impl FencedTransactionStore for InMemCpStore {
+    fn resolve_operation(
+        &mut self,
+        operation: &[u8],
+        request_id: &[u8],
+    ) -> Result<FencedResolution, StorageFailure> {
+        let inner = self.inner.lock().unwrap();
+        match inner
+            .intents
+            .get(&(operation.to_vec(), request_id.to_vec()))
+        {
+            None => Ok(FencedResolution::Absent),
+            Some((intent, None)) => Ok(FencedResolution::Pending {
+                intent: intent.clone(),
+                reservation_fence: 0,
+            }),
+            Some((intent, Some(receipt))) => Ok(FencedResolution::Committed {
+                intent: intent.clone(),
+                receipt: Box::new(receipt.clone()),
+            }),
+        }
+    }
+
+    fn reserve_operation(
+        &mut self,
+        intent: &OperationIntent,
+        _commit: &CommitInput,
+    ) -> Result<(), StorageFailure> {
+        self.inner.lock().unwrap().intents.insert(
+            (intent.operation.clone(), intent.request_id.clone()),
+            (intent.clone(), None),
+        );
+        Ok(())
+    }
+
+    fn write_no_replace(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+    ) -> Result<ImmutableWriteReceipt, StorageFailure> {
+        stub_write_no_replace(path, bytes)
+    }
+
+    fn delete_no_replace(
+        &mut self,
+        path: &StoragePath,
+        expected_generation: u64,
+        expected_fence: FenceToken,
+    ) -> Result<(), StorageFailure> {
+        stub_delete_no_replace(path, expected_generation, expected_fence)
+    }
+
+    fn commit_operation(
+        &mut self,
+        intent: &OperationIntent,
+        _objects: &[ImmutableObject],
+        commit: &CommitInput,
+    ) -> Result<FencedCommitReceipt, StorageFailure> {
+        let mut inner = self.inner.lock().unwrap();
+        let revision = commit.expected_revision + 1;
+        let fence = commit.expected_fence.get() + 1;
+        self.state_store.set_state(
+            b"",
+            Some(StateSnapshot {
+                revision,
+                fence: FenceToken::new(fence),
+                bytes: commit.state.clone(),
+            }),
+        );
+        for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+            self.state_store
+                .insert_journal_entry(b"", (idx as u64) + 1, legacy_entry.clone());
+        }
+        if let Some(entry) = &commit.journal_entry {
+            self.state_store
+                .insert_journal_entry(b"", revision, entry.clone());
+        }
+        if !commit.audit.is_empty() {
+            inner.audits.push(commit.audit.clone());
+        }
+        inner.commits += 1;
+        let receipt = FencedCommitReceipt {
+            revision,
+            fence: FenceToken::new(fence),
+            result: commit.result.clone(),
+            state_digest: sha384(&commit.state),
+            audit_digest: sha384(&commit.audit),
+            outbox_digest: sha384(b"outbox"),
+            quota_digest: sha384(b"quota"),
+            effect_digest: sha384(
+                &[&commit.state[..], &commit.result[..], &commit.audit[..]].concat(),
+            ),
+        };
+        inner.intents.insert(
+            (intent.operation.clone(), intent.request_id.clone()),
+            (intent.clone(), Some(receipt.clone())),
+        );
+        Ok(receipt)
+    }
 }
 
 #[test]
@@ -1590,9 +1847,6 @@ mod gate_tests {
     #[test]
     fn sev1_write_freeze_blocks_inline_enroll_and_audit_checkpoint_verifies_across_reopen() {
         use pqvcs_hosted_service::payload;
-        use pqvcs_hosted_store::{
-            HostedAuditReplay, PendingResolution, StateCommit, StateSnapshot,
-        };
         use pqvcs_kernel::crypto::{KeyPair, Profile};
         use pqvcs_kernel::record::{HostedPolicyRelease, SignedRecord, StoredRecord};
         use pqvcs_server_ops::hosted_incident::{IncidentTrigger, RecoveryApproval};
@@ -1601,224 +1855,6 @@ mod gate_tests {
         use pqvcs_wire::hosted_enrollment::{
             EvidenceClass, HostedGrant, RetentionTerms, TransferChoices, TransferKind,
         };
-
-        type IntentKey = (Vec<u8>, Vec<u8>);
-        type IntentEntry = (OperationIntent, Option<FencedCommitReceipt>);
-
-        #[derive(Default)]
-        struct InMemCpState {
-            state: Option<(u64, u64, Vec<u8>)>,
-            journal: BTreeMap<u64, Vec<u8>>,
-            intents: BTreeMap<IntentKey, IntentEntry>,
-            audits: Vec<Vec<u8>>,
-            commits: usize,
-        }
-
-        #[derive(Clone, Default)]
-        struct InMemCpStore(Arc<Mutex<InMemCpState>>);
-
-        impl InMemCpStore {
-            fn commits(&self) -> usize {
-                self.0.lock().unwrap().commits
-            }
-            fn audits(&self) -> usize {
-                self.0.lock().unwrap().audits.len()
-            }
-        }
-
-        impl HostedStateStore for InMemCpStore {
-            fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-                Ok(self
-                    .0
-                    .lock()
-                    .unwrap()
-                    .state
-                    .as_ref()
-                    .map(|(revision, fence, bytes)| StateSnapshot {
-                        revision: *revision,
-                        fence: FenceToken::new(*fence),
-                        bytes: bytes.clone(),
-                    }))
-            }
-            fn commit(
-                &mut self,
-                _subject: &[u8],
-                _expected_revision: u64,
-                _expected_fence: FenceToken,
-                _next_fence: FenceToken,
-                _bytes: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<StateCommit, StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn load_journal(
-                &mut self,
-                subject: &[u8],
-            ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
-                let entries = self
-                    .0
-                    .lock()
-                    .unwrap()
-                    .journal
-                    .iter()
-                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
-                        sequence: *sequence,
-                        payload: payload.clone(),
-                    })
-                    .collect();
-                Ok(self
-                    .load(subject)?
-                    .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
-            }
-            fn append_journal(
-                &mut self,
-                _subject: &[u8],
-                _expected_revision: u64,
-                _expected_fence: FenceToken,
-                _next_fence: FenceToken,
-                _head: &[u8],
-                _event: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<StateCommit, StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn resolve(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-            ) -> Result<PendingResolution, StorageFailure> {
-                Ok(PendingResolution::Absent)
-            }
-            fn reserve_pending(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _subject: &[u8],
-                _request_digest: [u8; 48],
-            ) -> Result<(), StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn complete_pending(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _request_digest: [u8; 48],
-                _result: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<(), StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-        }
-
-        impl HostedAuditReplay for InMemCpStore {
-            fn read_audit_payloads(
-                &mut self,
-                _subject: &[u8],
-            ) -> Result<Vec<Vec<u8>>, StorageFailure> {
-                Ok(self.0.lock().unwrap().audits.clone())
-            }
-        }
-
-        impl FencedTransactionStore for InMemCpStore {
-            fn resolve_operation(
-                &mut self,
-                operation: &[u8],
-                request_id: &[u8],
-            ) -> Result<pqvcs_hosted_store::transaction::FencedResolution, StorageFailure>
-            {
-                let inner = self.0.lock().unwrap();
-                match inner
-                    .intents
-                    .get(&(operation.to_vec(), request_id.to_vec()))
-                {
-                    None => Ok(pqvcs_hosted_store::transaction::FencedResolution::Absent),
-                    Some((intent, None)) => {
-                        Ok(pqvcs_hosted_store::transaction::FencedResolution::Pending {
-                            intent: intent.clone(),
-                            reservation_fence: 0,
-                        })
-                    }
-                    Some((intent, Some(receipt))) => Ok(
-                        pqvcs_hosted_store::transaction::FencedResolution::Committed {
-                            intent: intent.clone(),
-                            receipt: Box::new(receipt.clone()),
-                        },
-                    ),
-                }
-            }
-            fn reserve_operation(
-                &mut self,
-                intent: &OperationIntent,
-                _commit: &CommitInput,
-            ) -> Result<(), StorageFailure> {
-                let mut inner = self.0.lock().unwrap();
-                inner.intents.insert(
-                    (intent.operation.clone(), intent.request_id.clone()),
-                    (intent.clone(), None),
-                );
-                Ok(())
-            }
-            fn write_no_replace(
-                &mut self,
-                _path: &pqvcs_server_foundation::storage::StoragePath,
-                bytes: &[u8],
-            ) -> Result<pqvcs_hosted_store::transaction::ImmutableWriteReceipt, StorageFailure>
-            {
-                Ok(pqvcs_hosted_store::transaction::ImmutableWriteReceipt {
-                    generation: 1,
-                    fence: FenceToken::new(1),
-                    digest: sha384(bytes),
-                    existed: false,
-                })
-            }
-            fn delete_no_replace(
-                &mut self,
-                _path: &pqvcs_server_foundation::storage::StoragePath,
-                _expected_generation: u64,
-                _expected_fence: FenceToken,
-            ) -> Result<(), StorageFailure> {
-                Ok(())
-            }
-            fn commit_operation(
-                &mut self,
-                intent: &OperationIntent,
-                _objects: &[pqvcs_hosted_store::transaction::ImmutableObject],
-                commit: &CommitInput,
-            ) -> Result<FencedCommitReceipt, StorageFailure> {
-                let mut inner = self.0.lock().unwrap();
-                let revision = commit.expected_revision + 1;
-                let fence = commit.expected_fence.get() + 1;
-                inner.state = Some((revision, fence, commit.state.clone()));
-                for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
-                    inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
-                }
-                if let Some(entry) = &commit.journal_entry {
-                    inner.journal.insert(revision, entry.clone());
-                }
-                inner.audits.push(commit.audit.clone());
-                inner.commits += 1;
-                let receipt = FencedCommitReceipt {
-                    revision,
-                    fence: FenceToken::new(fence),
-                    result: commit.result.clone(),
-                    state_digest: sha384(&commit.state),
-                    audit_digest: sha384(&commit.audit),
-                    outbox_digest: sha384(b"outbox"),
-                    quota_digest: sha384(b"quota"),
-                    effect_digest: sha384(
-                        &[&commit.state[..], &commit.result[..], &commit.audit[..]].concat(),
-                    ),
-                };
-                inner.intents.insert(
-                    (intent.operation.clone(), intent.request_id.clone()),
-                    (intent.clone(), Some(receipt.clone())),
-                );
-                Ok(receipt)
-            }
-        }
 
         struct ArcControlPlane(Arc<ControlPlaneService<InMemCpStore>>);
         impl ServiceHandler for ArcControlPlane {
@@ -2578,9 +2614,6 @@ mod gate_tests {
     fn f1_mixed_control_plane_and_lifecycle_and_multi_team_restart_preserves_scoped_checkpoints() {
         use pqvcs_hosted_service::operations::AuditChainStream;
         use pqvcs_hosted_service::payload;
-        use pqvcs_hosted_store::{
-            HostedAuditReplay, HostedStateStore, PendingResolution, StateCommit, StateSnapshot,
-        };
         use pqvcs_kernel::crypto::{KeyPair, Profile};
         use pqvcs_kernel::record::{
             HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord,
@@ -2592,208 +2625,8 @@ mod gate_tests {
             TransferKind,
         };
 
-        type IntentKey = (Vec<u8>, Vec<u8>);
-        type IntentEntry = (OperationIntent, Option<FencedCommitReceipt>);
-
-        #[derive(Default)]
-        struct CpState {
-            state: Option<(u64, u64, Vec<u8>)>,
-            journal: BTreeMap<u64, Vec<u8>>,
-            intents: BTreeMap<IntentKey, IntentEntry>,
-            audits: Vec<Vec<u8>>,
-        }
-
-        #[derive(Clone, Default)]
-        struct CpStore(Arc<Mutex<CpState>>);
-
-        impl HostedStateStore for CpStore {
-            fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-                Ok(self
-                    .0
-                    .lock()
-                    .unwrap()
-                    .state
-                    .as_ref()
-                    .map(|(rev, fence, bytes)| StateSnapshot {
-                        revision: *rev,
-                        fence: FenceToken::new(*fence),
-                        bytes: bytes.clone(),
-                    }))
-            }
-            fn commit(
-                &mut self,
-                _subject: &[u8],
-                _expected_revision: u64,
-                _expected_fence: FenceToken,
-                _next_fence: FenceToken,
-                _bytes: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<StateCommit, StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn load_journal(
-                &mut self,
-                subject: &[u8],
-            ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
-                let entries = self
-                    .0
-                    .lock()
-                    .unwrap()
-                    .journal
-                    .iter()
-                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
-                        sequence: *sequence,
-                        payload: payload.clone(),
-                    })
-                    .collect();
-                Ok(self
-                    .load(subject)?
-                    .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
-            }
-            fn append_journal(
-                &mut self,
-                _subject: &[u8],
-                _expected_revision: u64,
-                _expected_fence: FenceToken,
-                _next_fence: FenceToken,
-                _head: &[u8],
-                _event: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<StateCommit, StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn resolve(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-            ) -> Result<PendingResolution, StorageFailure> {
-                Ok(PendingResolution::Absent)
-            }
-            fn reserve_pending(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _subject: &[u8],
-                _request_digest: [u8; 48],
-            ) -> Result<(), StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-            fn complete_pending(
-                &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _request_digest: [u8; 48],
-                _result: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
-            ) -> Result<(), StorageFailure> {
-                Err(StorageFailure::PermissionDenied)
-            }
-        }
-
-        impl HostedAuditReplay for CpStore {
-            fn read_audit_payloads(
-                &mut self,
-                _subject: &[u8],
-            ) -> Result<Vec<Vec<u8>>, StorageFailure> {
-                Ok(self.0.lock().unwrap().audits.clone())
-            }
-        }
-
-        impl FencedTransactionStore for CpStore {
-            fn resolve_operation(
-                &mut self,
-                operation: &[u8],
-                request_id: &[u8],
-            ) -> Result<FencedResolution, StorageFailure> {
-                let inner = self.0.lock().unwrap();
-                match inner
-                    .intents
-                    .get(&(operation.to_vec(), request_id.to_vec()))
-                {
-                    None => Ok(FencedResolution::Absent),
-                    Some((intent, None)) => Ok(FencedResolution::Pending {
-                        intent: intent.clone(),
-                        reservation_fence: 0,
-                    }),
-                    Some((intent, Some(receipt))) => Ok(FencedResolution::Committed {
-                        intent: intent.clone(),
-                        receipt: Box::new(receipt.clone()),
-                    }),
-                }
-            }
-            fn reserve_operation(
-                &mut self,
-                intent: &OperationIntent,
-                _commit: &CommitInput,
-            ) -> Result<(), StorageFailure> {
-                self.0.lock().unwrap().intents.insert(
-                    (intent.operation.clone(), intent.request_id.clone()),
-                    (intent.clone(), None),
-                );
-                Ok(())
-            }
-            fn write_no_replace(
-                &mut self,
-                _path: &StoragePath,
-                bytes: &[u8],
-            ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-                Ok(ImmutableWriteReceipt {
-                    generation: 1,
-                    fence: FenceToken::new(1),
-                    digest: sha384(bytes),
-                    existed: false,
-                })
-            }
-            fn delete_no_replace(
-                &mut self,
-                _path: &StoragePath,
-                _expected_generation: u64,
-                _expected_fence: FenceToken,
-            ) -> Result<(), StorageFailure> {
-                Ok(())
-            }
-            fn commit_operation(
-                &mut self,
-                intent: &OperationIntent,
-                _objects: &[ImmutableObject],
-                commit: &CommitInput,
-            ) -> Result<FencedCommitReceipt, StorageFailure> {
-                let mut inner = self.0.lock().unwrap();
-                let revision = commit.expected_revision + 1;
-                let fence = commit.expected_fence.get() + 1;
-                inner.state = Some((revision, fence, commit.state.clone()));
-                for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
-                    inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
-                }
-                if let Some(entry) = &commit.journal_entry {
-                    inner.journal.insert(revision, entry.clone());
-                }
-                if !commit.audit.is_empty() {
-                    inner.audits.push(commit.audit.clone());
-                }
-                let receipt = FencedCommitReceipt {
-                    revision,
-                    fence: FenceToken::new(fence),
-                    result: commit.result.clone(),
-                    state_digest: sha384(&commit.state),
-                    audit_digest: sha384(&commit.audit),
-                    outbox_digest: [0; 48],
-                    quota_digest: [0; 48],
-                    effect_digest: sha384(&commit.state),
-                };
-                inner.intents.insert(
-                    (intent.operation.clone(), intent.request_id.clone()),
-                    (intent.clone(), Some(receipt.clone())),
-                );
-                Ok(receipt)
-            }
-        }
-
         struct MixedHandler {
-            cp: Arc<ControlPlaneService<CpStore>>,
+            cp: Arc<ControlPlaneService<InMemCpStore>>,
             lc_writes: Arc<Mutex<Vec<String>>>,
         }
 
@@ -2929,12 +2762,12 @@ mod gate_tests {
         configured_scopes.insert(wire1.clone(), core1.clone());
         configured_scopes.insert(wire2.clone(), core2.clone());
 
-        let cp_store = CpStore::default();
+        let cp_store = InMemCpStore::default();
         let audit_committer = DurableTestAuditCommitter::default();
         let tx_store = StrictFencedTxStore::default();
         let lc_writes = Arc::new(Mutex::new(Vec::new()));
 
-        let open_gate = |cp_store: &CpStore,
+        let open_gate = |cp_store: &InMemCpStore,
                          audit_committer: &DurableTestAuditCommitter,
                          tx_store: &StrictFencedTxStore,
                          lc_writes: &Arc<Mutex<Vec<String>>>| {
@@ -3792,183 +3625,6 @@ mod gate_tests {
         );
     }
 
-    type PendingEntry = ([u8; 48], Option<Vec<u8>>);
-
-    #[derive(Default)]
-    struct MemStateStore {
-        snapshots: BTreeMap<Vec<u8>, pqvcs_hosted_store::StateSnapshot>,
-        journals: BTreeMap<Vec<u8>, Vec<pqvcs_hosted_store::JournalEntry>>,
-        pending: BTreeMap<(Vec<u8>, Vec<u8>), PendingEntry>,
-    }
-
-    impl HostedStateStore for MemStateStore {
-        fn load(
-            &mut self,
-            subject: &[u8],
-        ) -> Result<Option<pqvcs_hosted_store::StateSnapshot>, StorageFailure> {
-            Ok(self.snapshots.get(subject).cloned())
-        }
-
-        fn commit(
-            &mut self,
-            subject: &[u8],
-            expected_revision: u64,
-            expected_fence: FenceToken,
-            next_fence: FenceToken,
-            state: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
-        ) -> Result<pqvcs_hosted_store::StateCommit, StorageFailure> {
-            let current = self.snapshots.get(subject);
-            let actual_revision = current.map_or(0, |s| s.revision);
-            let actual_fence = current.map_or(0, |s| s.fence.get());
-            if actual_revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: actual_revision,
-                });
-            }
-            if actual_fence != expected_fence.get() {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: actual_fence,
-                });
-            }
-            let revision = expected_revision + 1;
-            self.snapshots.insert(
-                subject.to_vec(),
-                pqvcs_hosted_store::StateSnapshot {
-                    bytes: state.to_vec(),
-                    revision,
-                    fence: next_fence,
-                },
-            );
-            Ok(pqvcs_hosted_store::StateCommit {
-                revision,
-                fence: next_fence,
-            })
-        }
-
-        fn load_journal(
-            &mut self,
-            subject: &[u8],
-        ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
-            Ok(self.snapshots.get(subject).cloned().map(|head| {
-                pqvcs_hosted_store::JournalSnapshot {
-                    head,
-                    entries: self.journals.get(subject).cloned().unwrap_or_default(),
-                }
-            }))
-        }
-
-        fn append_journal(
-            &mut self,
-            subject: &[u8],
-            expected_revision: u64,
-            expected_fence: FenceToken,
-            next_fence: FenceToken,
-            head: &[u8],
-            event: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
-        ) -> Result<pqvcs_hosted_store::StateCommit, StorageFailure> {
-            let current = self.snapshots.get(subject);
-            let actual_revision = current.map_or(0, |s| s.revision);
-            let actual_fence = current.map_or(0, |s| s.fence.get());
-            if actual_revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: actual_revision,
-                });
-            }
-            if actual_fence != expected_fence.get() {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: actual_fence,
-                });
-            }
-            let revision = expected_revision + 1;
-            self.snapshots.insert(
-                subject.to_vec(),
-                pqvcs_hosted_store::StateSnapshot {
-                    bytes: head.to_vec(),
-                    revision,
-                    fence: next_fence,
-                },
-            );
-            self.journals.entry(subject.to_vec()).or_default().push(
-                pqvcs_hosted_store::JournalEntry {
-                    sequence: revision,
-                    payload: event.to_vec(),
-                },
-            );
-            Ok(pqvcs_hosted_store::StateCommit {
-                revision,
-                fence: next_fence,
-            })
-        }
-
-        fn reserve_pending(
-            &mut self,
-            operation: &[u8],
-            request_id: &[u8],
-            _subject: &[u8],
-            request_digest: [u8; 48],
-        ) -> Result<(), StorageFailure> {
-            let key = (operation.to_vec(), request_id.to_vec());
-            if let Some((existing, _)) = self.pending.get(&key) {
-                return if *existing == request_digest {
-                    Ok(())
-                } else {
-                    Err(StorageFailure::AlreadyExists)
-                };
-            }
-            self.pending.insert(key, (request_digest, None));
-            Ok(())
-        }
-
-        fn complete_pending(
-            &mut self,
-            operation: &[u8],
-            request_id: &[u8],
-            request_digest: [u8; 48],
-            result: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
-        ) -> Result<(), StorageFailure> {
-            let key = (operation.to_vec(), request_id.to_vec());
-            let Some((existing, _)) = self.pending.get(&key) else {
-                return Err(StorageFailure::NotFound);
-            };
-            if *existing != request_digest {
-                return Err(StorageFailure::Corrupted);
-            }
-            self.pending
-                .insert(key, (request_digest, Some(result.to_vec())));
-            Ok(())
-        }
-
-        fn resolve(
-            &mut self,
-            operation: &[u8],
-            request_id: &[u8],
-        ) -> Result<pqvcs_hosted_store::PendingResolution, StorageFailure> {
-            let key = (operation.to_vec(), request_id.to_vec());
-            match self.pending.get(&key) {
-                None => Ok(pqvcs_hosted_store::PendingResolution::Absent),
-                Some((digest, None)) => Ok(pqvcs_hosted_store::PendingResolution::Pending {
-                    request_digest: *digest,
-                }),
-                Some((digest, Some(result))) => {
-                    Ok(pqvcs_hosted_store::PendingResolution::Completed {
-                        request_digest: *digest,
-                        result: result.clone(),
-                    })
-                }
-            }
-        }
-    }
-
     fn make_scope(team: u8, repo: u8, format_version: u64, target: &str) -> (WireScope, CoreScope) {
         let ws = WireScope::new([team; 16], [repo; 16], [3; 16], [4; 16], target).unwrap();
         let cs = CoreScope::new(
@@ -4088,7 +3744,7 @@ mod gate_tests {
         let (_, cs_conflict_configured) = make_scope(3, 2, 6, "refs/heads/conflict");
         let (ws_unknown, _) = make_scope(9, 9, 5, "refs/heads/unknown");
 
-        let service = Arc::new(ControlPlaneService::open(MemStateStore::default()).unwrap());
+        let service = Arc::new(ControlPlaneService::open(InMemoryHostedStateStore::new()).unwrap());
         let enroll = |cs: &CoreScope, req_id: &[u8]| {
             let preview = EnrollmentPreview::new(
                 cs.clone(),
@@ -4194,17 +3850,24 @@ mod gate_tests {
 
     #[test]
     fn durable_audit_committer_appends_constant_bytes_past_16mib() {
-        use pqvcs_hosted_store::{
-            JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
-            MAX_RECORD_BYTES,
-        };
+        use pqvcs_hosted_store::MAX_RECORD_BYTES;
 
-        #[derive(Default)]
         struct BoundedAuditStore {
-            head: Option<StateSnapshot>,
-            journal: Vec<JournalEntry>,
-            commit_calls: usize,
-            append_sizes: Vec<(usize, usize)>,
+            store: InMemoryHostedStateStore,
+        }
+
+        impl Default for BoundedAuditStore {
+            fn default() -> Self {
+                Self {
+                    store: InMemoryHostedStateStore::with_config(
+                        InMemoryStoreConfig::default()
+                            .with_single_subject(true)
+                            .with_record_bounds_validation(true)
+                            .with_commit_failure(FailureMode::Always(StorageFailure::Corrupted))
+                            .with_pending_noop(true),
+                    ),
+                }
+            }
         }
 
         impl HostedAuditReplay for BoundedAuditStore {
@@ -4217,113 +3880,105 @@ mod gate_tests {
         }
 
         impl HostedStateStore for BoundedAuditStore {
-            fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-                Ok(self.head.clone())
+            fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
+                self.store.load(subject)
             }
 
             fn commit(
                 &mut self,
-                _subject: &[u8],
-                _expected_revision: u64,
-                _expected_fence: FenceToken,
-                _next_fence: FenceToken,
-                _state: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
+                subject: &[u8],
+                expected_revision: u64,
+                expected_fence: FenceToken,
+                next_fence: FenceToken,
+                state: &[u8],
+                audit: &[u8],
+                outbox: &[Vec<u8>],
             ) -> Result<StateCommit, StorageFailure> {
-                self.commit_calls += 1;
-                Err(StorageFailure::Corrupted)
+                self.store.commit(
+                    subject,
+                    expected_revision,
+                    expected_fence,
+                    next_fence,
+                    state,
+                    audit,
+                    outbox,
+                )
             }
 
             fn load_journal(
                 &mut self,
-                _subject: &[u8],
+                subject: &[u8],
             ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-                Ok(self.head.clone().map(|head| JournalSnapshot {
-                    head,
-                    entries: self.journal.clone(),
-                }))
+                self.store.load_journal(subject)
+            }
+
+            fn load_journal_from(
+                &mut self,
+                subject: &[u8],
+                min_sequence: u64,
+            ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+                self.store.load_journal_from(subject, min_sequence)
             }
 
             fn append_journal(
                 &mut self,
-                _subject: &[u8],
+                subject: &[u8],
                 expected_revision: u64,
                 expected_fence: FenceToken,
                 next_fence: FenceToken,
                 head: &[u8],
                 event: &[u8],
                 audit: &[u8],
-                _outbox: &[Vec<u8>],
+                outbox: &[Vec<u8>],
             ) -> Result<StateCommit, StorageFailure> {
-                if head.is_empty()
-                    || head.len() > MAX_RECORD_BYTES
-                    || event.is_empty()
-                    || event.len() > MAX_RECORD_BYTES
-                    || audit.is_empty()
-                    || audit.len() > MAX_RECORD_BYTES
-                {
-                    return Err(StorageFailure::BoundsExceeded);
-                }
-                let actual_rev = self.head.as_ref().map_or(0, |s| s.revision);
-                let actual_fence = self.head.as_ref().map_or(0, |s| s.fence.get());
-                if actual_rev != expected_revision {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: expected_revision,
-                        actual: actual_rev,
-                    });
-                }
-                if actual_fence != expected_fence.get() {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: expected_fence.get(),
-                        actual: actual_fence,
-                    });
-                }
-                let revision = expected_revision + 1;
-                self.head = Some(StateSnapshot {
-                    bytes: head.to_vec(),
-                    revision,
-                    fence: next_fence,
-                });
-                self.journal.push(JournalEntry {
-                    sequence: revision,
-                    payload: event.to_vec(),
-                });
-                self.append_sizes.push((head.len(), event.len()));
-                Ok(StateCommit {
-                    revision,
-                    fence: next_fence,
-                })
+                self.store.append_journal(
+                    subject,
+                    expected_revision,
+                    expected_fence,
+                    next_fence,
+                    head,
+                    event,
+                    audit,
+                    outbox,
+                )
             }
 
             fn reserve_pending(
                 &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _subject: &[u8],
-                _request_digest: [u8; 48],
+                operation: &[u8],
+                request_id: &[u8],
+                subject: &[u8],
+                request_digest: [u8; 48],
             ) -> Result<(), StorageFailure> {
-                Ok(())
+                self.store
+                    .reserve_pending(operation, request_id, subject, request_digest)
             }
 
             fn complete_pending(
                 &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
-                _request_digest: [u8; 48],
-                _result: &[u8],
-                _audit: &[u8],
-                _outbox: &[Vec<u8>],
+                operation: &[u8],
+                request_id: &[u8],
+                request_digest: [u8; 48],
+                result: &[u8],
+                audit: &[u8],
+                outbox: &[Vec<u8>],
             ) -> Result<(), StorageFailure> {
-                Ok(())
+                self.store.complete_pending(
+                    operation,
+                    request_id,
+                    request_digest,
+                    result,
+                    audit,
+                    outbox,
+                )
             }
 
             fn resolve(
                 &mut self,
-                _operation: &[u8],
-                _request_id: &[u8],
+                operation: &[u8],
+                request_id: &[u8],
             ) -> Result<PendingResolution, StorageFailure> {
-                Ok(PendingResolution::Absent)
+                self.store.resolve(operation, request_id)
             }
         }
 
@@ -4357,17 +4012,18 @@ mod gate_tests {
                 .expect("append audit commit");
             assert_eq!(receipt.commit_sequence, rev);
         }
-        assert_eq!(committer.store.commit_calls, 0);
-        assert_eq!(committer.store.append_sizes.len(), commits as usize);
-        let first = committer.store.append_sizes[0];
-        let last = *committer.store.append_sizes.last().unwrap();
+        let append_sizes = committer.store.store.append_sizes();
+        assert_eq!(committer.store.store.commit_calls(), 0);
+        assert_eq!(append_sizes.len(), commits as usize);
+        let first = append_sizes[0];
+        let last = *append_sizes.last().unwrap();
         assert_eq!(first.0, AUDIT_HEAD_TAG.len() + 8);
         assert_eq!(first.0, last.0, "audit head size must remain constant");
         assert_eq!(
             first.1, last.1,
             "audit entry size must remain constant O(B) per commit"
         );
-        let total_entry_bytes: usize = committer.store.append_sizes.iter().map(|(_, e)| *e).sum();
+        let total_entry_bytes: usize = append_sizes.iter().map(|(_, e)| *e).sum();
         assert!(
             total_entry_bytes > MAX_RECORD_BYTES,
             "cumulative audit data ({total_entry_bytes} bytes) must exceed MAX_RECORD_BYTES ({MAX_RECORD_BYTES})"

@@ -170,7 +170,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $prCorePackages + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -205,15 +205,33 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                     matched.append(ov[key])
             return matched
 
-        # Existing prop_* rules remain intact and untouched by non-property overrides.
-        self.assertEqual(matching_overrides("pqvcs-cli", "prop_no_escape::case", "priority"), [100])
+        # Heavy non-Git ord property suites receive priority 100 and share windows-ord-property.
+        for mod in (
+            "prop_no_escape",
+            "prop_roundtrip",
+            "prop_undo",
+            "prop_undo_revision",
+            "prop_undo_run",
+            "prop_unmaterialized",
+            "prop_verify",
+        ):
+            self.assertEqual(
+                matching_overrides("pqvcs-cli", f"{mod}::case", "priority"),
+                [100],
+                f"expected priority 100 override for pqvcs-cli::{mod}",
+            )
+            self.assertEqual(
+                matching_overrides("pqvcs-cli", f"{mod}::case", "test-group"),
+                ["windows-ord-property"],
+                f"expected windows-ord-property test-group for pqvcs-cli::{mod}",
+            )
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "backend_prop_no_panic::case", "test-group"),
+            ["windows-ord-property"],
+        )
         self.assertEqual(
             matching_overrides("pqvcs-cli", "prop_git_export::case", "test-group"),
             ["windows-subprocess-heavy"],
-        )
-        self.assertEqual(
-            matching_overrides("pqvcs-cli", "prop_no_escape::case", "test-group"),
-            ["windows-ord-property"],
         )
         self.assertEqual(matching_overrides("pqvcs-cli", "prop_git_export::case", "priority"), [])
         self.assertEqual(
@@ -235,11 +253,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "unit_git_import::case"),
             ("pqvcs-cli", "cli_daily_vcs::case"),
             ("pqvcs-cli", "cli_gc::case"),
+            ("pqvcs-cli", "cli_workspace::case"),
+            ("pqvcs-cli", "cli_tag::case"),
+            ("pqvcs-cli", "cli_git_stale_gating::case"),
+            ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
+            ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
+            ("pqvcs-cli-git", "git_objects_pack::case"),
+            ("pqvcs-hosted-service", "m7_protected_journey::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
             self.assertTrue(
-                priorities and all(isinstance(p, int) and p > 0 for p in priorities),
-                f"expected positive priority override for {pkg}::{test_name}, got {priorities}",
+                priorities and all(isinstance(p, int) and p >= 75 for p in priorities),
+                f"expected priority >= 75 override for {pkg}::{test_name}, got {priorities}",
             )
 
         # Subprocess-heavy non-property Git integration suites share the bounded test group.

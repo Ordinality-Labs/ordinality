@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-store", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-store-test-support", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 default-members = [
     "crates/pqvcs-path-guard",
     "crates/pqvcs-kernel",
+    "crates/pqvcs-kernel-store",
     "crates/pqvcs-sign",
     "crates/pqvcs-cli-core",
     "crates/pqvcs-cli-bridge-api",
@@ -59,6 +60,7 @@ community_license = "Apache-2.0"
 community_crates = [
     "pqvcs-path-guard",
     "pqvcs-kernel",
+    "pqvcs-kernel-store",
     "pqvcs-keystore",
     "pqvcs-sign",
     "pqvcs-cli",
@@ -127,8 +129,9 @@ zeroize = "=1.9.2"
 # renameat_with(NOREPLACE) is the key store's no-replace publish (issue #30).
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "event", "fs", "pipe", "process"] }
 # Already in Cargo.lock through rustix/aws-lc-rs; pinned to that version for
-# the isolated Unix signal guard in pqvcs-cli.
-libc = { version = "=0.2.191", default-features = false }
+# the isolated Unix signal guard in pqvcs-cli. Keep default features enabled so
+# native builds match host `cc` and `jobserver` and compile `libc` once.
+libc = "=0.2.191"
 # Already in Cargo.lock through anstyle-query/anstyle-wincon/mio/socket2/tempfile/tokio;
 # pinned to that version for the isolated Windows ownership and console signal modules.
 windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
@@ -148,6 +151,8 @@ rcgen = { version = "=0.14.12", default-features = false }
 unicode-width = "=0.2.3"
 pqvcs-path-guard = { path = "crates/pqvcs-path-guard" }
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
+pqvcs-kernel-store = { path = "crates/pqvcs-kernel-store" }
+pqvcs-kernel-test-support = { path = "crates/pqvcs-kernel-test-support" }
 pqvcs-cli-test-support = { path = "crates/pqvcs-cli-test-support" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
 pqvcs-wire-proofs = { path = "crates/pqvcs-wire-proofs" }
@@ -180,6 +185,7 @@ pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }
 pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = false }
+pqvcs-hosted-store-test-support = { path = "crates/pqvcs-hosted-store-test-support" }
 
 # Release builds enable thin LTO, a single codegen unit, and symbol stripping
 # for compact binaries and fewer BIND_NOW relocations. Keep the default
@@ -217,6 +223,9 @@ panic = "abort"
 # Explicitly override compute-critical hot crypto, hashing, chunking, checksum,
 # and compression crates to `opt-level = 3` to preserve throughput.
 [profile.release-dist.package.pqvcs-kernel]
+opt-level = 3
+
+[profile.release-dist.package.pqvcs-kernel-store]
 opt-level = 3
 
 [profile.release-dist.package.pqvcs-keystore]
@@ -274,15 +283,16 @@ overflow-checks = true
 codegen-units = 16
 
 # Test and check builds skip debuginfo for external crates and optimize only the
-# hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
-# Property tests sign and verify thousands of times, and an unoptimized AWS-LC
-# made them about 10x slower (prop_no_panic: 220 s to 22 s on the Windows
-# laptop). `aws-lc-sys` uses `opt-level = 1` in dev builds to balance cold C
-# compilation time against property-test speed. Other external dependencies
-# (including proptest, whose nested generators overflowed the 2 MiB test-thread
-# stack when optimized) stay at the dev profile, while `debug-assertions = true`
-# and `overflow-checks = true` still run for our own crates and all output bytes
-# remain identical.
+# hot crypto, chunking, compression, and checksum dependencies, including
+# AWS-LC's and Zstd's C code. Property tests sign and verify thousands of times,
+# and an unoptimized AWS-LC made them about 10x slower (prop_no_panic: 220 s to
+# 22 s on the Windows laptop). `zstd-sys` uses `opt-level = 1` in dev builds to
+# balance cold C compilation time against test speed while `zstd`, `zstd-safe`,
+# and the other listed hot dependencies stay at `opt-level = 3`. Other external
+# dependencies (including proptest, whose nested generators overflowed the 2 MiB
+# test-thread stack when optimized) stay at the dev profile, while
+# `debug-assertions = true` and `overflow-checks = true` still run for our own
+# crates and all output bytes remain identical.
 [profile.dev.package."*"]
 debug = 0
 
@@ -311,7 +321,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.zstd-sys]
-opt-level = 3
+opt-level = 1
 
 # Test binaries keep file/line tables for panic backtraces while skipping full
 # DWARF variable info, and pin codegen-units = 16 so test links stay fast even

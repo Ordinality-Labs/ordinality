@@ -16,7 +16,9 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
-use pqvcs_cli_engine::commands::editor::{resolve_editor_for_repo, EditorCommand};
+use pqvcs_cli_engine::commands::editor::{
+    prompt_message_with, resolve_editor_for_repo, EditorCommand,
+};
 use pqvcs_cli_engine::commands::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, FileDiffCandidate,
     FileDiffKind, HunkSelection, SelectedFile,
@@ -24,7 +26,7 @@ use pqvcs_cli_engine::commands::file_diff::hunk_select::{
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -33,7 +35,7 @@ use super::{
     changed_by_run_with_cache, classify_run_status_with_open, filter_changed_paths, paths_for_repo,
     resolve_run, run_end, RunStatus,
 };
-use crate::commands::integrate::after_snapshot;
+use crate::commands::integrate::{after_snapshot, empty_tree_id};
 use crate::commands::save::{id_prefix, print_snapshot_warnings, record_save_commit, write_stdout};
 use crate::commands::undo::refuse_git_in_progress;
 use crate::commands::undo_engine::{
@@ -179,8 +181,8 @@ fn agent_review_with_terminal_and_input(
             .input_view
             .as_ref()
             .ok_or_else(|| corrupt(start.position))?;
-        let before_tree = view_root_tree(repo.store(), before_view)?;
-        let after_tree = view_root_tree(repo.store(), &end.output_view)?;
+        let before_tree = view_root_tree(&repo, repo.store(), before_view)?;
+        let after_tree = view_root_tree(&repo, repo.store(), &end.output_view)?;
 
         let candidates = if selected_paths.is_empty() {
             Vec::new()
@@ -241,13 +243,13 @@ fn agent_review_with_terminal_and_input(
         return write_stdout(ctx, "review aborted; no changes applied\n");
     }
 
-    apply_review_selection(args, ctx, &pre, &selection, style)
+    apply_review_selection(args, ctx, pre, &selection, style)
 }
 
 fn apply_review_selection(
     args: &AgentReviewArgs,
     ctx: &RunContext,
-    pre: &PrePromptState,
+    pre: PrePromptState,
     selection: &HunkSelection,
     style: Style,
 ) -> Result<(), CliError> {
@@ -415,9 +417,18 @@ fn apply_review_selection(
     let wants_save = args.save || args.message.is_some();
     if wants_save {
         if has_conflicts {
-            let _ = write_stdout(ctx, &output);
-            let _ =
-                crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge));
+            write_stdout(ctx, &output)
+                .and_then(|()| {
+                    crate::commands::finish_with_context(
+                        &repo,
+                        &mut idx,
+                        &signer,
+                        Some(&mut bridge),
+                    )
+                })
+                .map_err(|source| {
+                    wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), source)
+                })?;
             return Err(CliError::Integrate(
                 "review recorded conflicts; resolve them with 'ord resolve' before running 'ord save'"
                     .to_owned(),
@@ -425,7 +436,59 @@ fn apply_review_selection(
         }
         let save_change = load_change_from_store(repo.store(), &post_review_rev)
             .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
-        let description = args.message.as_deref().unwrap_or("").as_bytes();
+        ensure_non_empty_save_diff(&repo, &save_change)
+            .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+
+        let (repo, mut idx, mut bridge_opt, description) =
+            if let Some(msg) = args.message.as_deref() {
+                (repo, idx, Some(bridge), msg.to_owned())
+            } else {
+                let editor_spec = pre
+                    .editor
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+                let post_review_view_id = idx.current_view().cloned();
+                let post_review_ops_len = idx.ops().len();
+                let template = review_save_editor_template(&pre.run_hex, &save_change.description);
+                // Release the repository write lock before spawning the interactive editor.
+                drop(bridge);
+                drop(idx);
+                drop(repo);
+
+                let prompted = prompt_message_with(&editor_spec, &template)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+
+                let repo = ctx
+                    .open_repo(LockMode::Write)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+                refuse_bisect_in_progress(&repo)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+                refuse_git_in_progress(&repo, false)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+                let idx = crate::commands::open_index_write(&repo)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+
+                if idx.current_view() != post_review_view_id.as_ref()
+                    || idx.ops().len() != post_review_ops_len
+                {
+                    return Err(wrap_after_review(
+                        undo_op.as_ref(),
+                        snapshot_op.as_ref(),
+                        CliError::Integrate(DRIFT_MESSAGE.to_owned()),
+                    ));
+                }
+                let post_editor_wc_tree = scan_current_wc_tree(&repo, &idx)
+                    .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+                if post_editor_wc_tree != save_change.tree {
+                    return Err(wrap_after_review(
+                        undo_op.as_ref(),
+                        snapshot_op.as_ref(),
+                        CliError::Integrate(DRIFT_MESSAGE.to_owned()),
+                    ));
+                }
+
+                (repo, idx, None, prompted)
+            };
+
         let recorded = record_save_commit(
             &repo,
             &mut idx,
@@ -433,7 +496,7 @@ fn apply_review_selection(
             &post_review_view,
             &post_review_rev,
             &save_change,
-            description,
+            description.as_bytes(),
         )
         .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
         let _ = writeln!(
@@ -443,7 +506,7 @@ fn apply_review_selection(
         );
         return write_stdout(ctx, &output)
             .and_then(|()| {
-                crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+                crate::commands::finish_with_context(&repo, &mut idx, &signer, bridge_opt.as_mut())
             })
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&recorded.op),
@@ -456,6 +519,34 @@ fn apply_review_selection(
             crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         })
         .map_err(|source| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), source))
+}
+
+fn ensure_non_empty_save_diff(repo: &Repo, save_change: &Change) -> Result<(), CliError> {
+    let base_tree = match save_change.parents.first() {
+        Some(parent) => load_change_from_store(repo.store(), parent)?.tree,
+        None => empty_tree_id(repo.store())?,
+    };
+    if save_change.tree == base_tree {
+        return Err(CliError::NothingToSave);
+    }
+    Ok(())
+}
+
+fn review_save_editor_template(run_hex: &str, existing_description: &[u8]) -> String {
+    let existing = String::from_utf8_lossy(existing_description);
+    let mut out = String::new();
+    if !existing.is_empty() {
+        out.push_str(&existing);
+        if !existing.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    let _ = write!(
+        out,
+        "\n# Please enter the save message for reviewed agent run {run_hex}.\n\
+         # Lines starting with '#' will be ignored, and an empty message aborts the save.\n"
+    );
+    out
 }
 
 fn wrap_after_review(

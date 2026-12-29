@@ -23,14 +23,14 @@ fn usage_errors_exit_2() {
         &["who", "-r", "main"],
         &["who", "-n", "1"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
     }
 }
 
 #[test]
 fn proof_verify_usage_errors_exit_64_without_verdict_json() {
-    let ord = OrdHarness::new("proof-verify-usage");
+    let ord = OrdHarness::shared("proof-verify-usage");
     for args in [
         &["proof", "verify"][..],
         &["proof", "verify", "--json"],
@@ -38,7 +38,7 @@ fn proof_verify_usage_errors_exit_64_without_verdict_json() {
         &["proof", "verify", "bundle.ocp", "--unknown-flag"],
         &["-C", ".", "proof", "verify", "--unknown-flag"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(64), "ord {args:?}");
         assert!(
             out.stdout.is_empty(),
@@ -51,7 +51,7 @@ fn proof_verify_usage_errors_exit_64_without_verdict_json() {
         );
     }
 
-    let help = ord.run(["proof", "verify", "--help"]);
+    let help = ord.run_in_process(["proof", "verify", "--help"]);
     assert_eq!(help.status.code(), Some(0));
     assert!(!help.stdout.is_empty());
     assert!(help.stderr.is_empty());
@@ -74,7 +74,7 @@ fn commands_outside_a_repository_exit_1() {
         &["git", "mapping"],
         &["agent", "--name", "a", "--hours", "2", "--", "true"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(!out.stderr.is_empty(), "ord {args:?} says why");
     }
@@ -90,7 +90,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     let ord = OrdHarness::shared("fast-path");
 
     // Version fast paths work outside any repository.
-    let v_text = ord.run(["version"]);
+    let v_text = ord.run_in_process(["version"]);
     assert_eq!(v_text.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&v_text.stdout),
@@ -104,17 +104,17 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         &["-C", ".", "--version"],
         &["-C", ".", "-V"],
     ] {
-        let out = ord.run(flag_args);
+        let out = ord.run_in_process(flag_args);
         assert_eq!(out.status.code(), Some(0), "ord {flag_args:?}");
         assert_eq!(out.stdout, v_text.stdout, "ord {flag_args:?}");
         assert!(out.stderr.is_empty(), "ord {flag_args:?}");
     }
 
     // -V is not propagated to subcommands.
-    let sub_v = ord.run(["status", "-V"]);
+    let sub_v = ord.run_in_process(["status", "-V"]);
     assert_eq!(sub_v.status.code(), Some(2));
 
-    let v_json = ord.run(["version", "--json"]);
+    let v_json = ord.run_in_process(["version", "--json"]);
     assert_eq!(v_json.status.code(), Some(0));
     let v_json_str = String::from_utf8_lossy(&v_json.stdout);
     assert!(
@@ -128,7 +128,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     assert!(v_json.stderr.is_empty());
 
     // -C / -R validation still runs when passed with `version`.
-    let v_with_valid_c = ord.run(["-C", ".", "version"]);
+    let v_with_valid_c = ord.run_in_process(["-C", ".", "version"]);
     assert_eq!(v_with_valid_c.status.code(), Some(0));
     assert_eq!(v_with_valid_c.stdout, v_text.stdout);
     assert!(v_with_valid_c.stderr.is_empty());
@@ -137,7 +137,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         &["-C", "no-such-dir", "version"][..],
         &["-R", "no-such-dir", "version"],
     ] {
-        let out = ord.run(bad_args);
+        let out = ord.run_in_process(bad_args);
         assert_eq!(out.status.code(), Some(1), "ord {bad_args:?}");
         assert!(!out.stderr.is_empty(), "ord {bad_args:?}");
     }
@@ -147,7 +147,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         (&["config", "list", "--json"][..], "config list"),
         (&["config", "path", "--json"][..], "config path"),
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty(), "ord {args:?}");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -164,7 +164,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
         &["version", "--help"],
         &["config", "--help"],
     ] {
-        let out = ord.run(help_args);
+        let out = ord.run_in_process(help_args);
         assert_eq!(out.status.code(), Some(0), "ord {help_args:?}");
         assert!(!out.stdout.is_empty(), "ord {help_args:?}");
         assert!(out.stderr.is_empty(), "ord {help_args:?}");
@@ -179,7 +179,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 
     // Fast-path status and config commands inside an initialized repository
     // match the clap path (`-C . ...`) byte-for-byte.
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 
     for (fast_args, clap_args) in [
@@ -197,8 +197,8 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
             &["-C", ".", "config", "path", "--json"],
         ),
     ] {
-        let fast_out = ord.run(fast_args);
-        let clap_out = ord.run(clap_args);
+        let fast_out = ord.run_in_process(fast_args);
+        let clap_out = ord.run_in_process(clap_args);
         assert_eq!(fast_out.status.code(), Some(0), "ord {fast_args:?}");
         assert_eq!(
             fast_out.status.code(),
@@ -220,7 +220,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 fn top_level_and_hosted_help_describe_local_first_preview() {
     let ord = OrdHarness::shared("help-copy");
 
-    let top = ord.run(["--help"]);
+    let top = ord.run_in_process(["--help"]);
     assert_eq!(top.status.code(), Some(0));
     let top_stdout = String::from_utf8_lossy(&top.stdout);
     for needle in [
@@ -253,7 +253,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         );
     }
 
-    let hosted = ord.run(["hosted", "--help"]);
+    let hosted = ord.run_in_process(["hosted", "--help"]);
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     #[cfg(not(feature = "hosted-client"))]
@@ -289,7 +289,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
             "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_stdout}"
         );
         for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
-            let sub_help = ord.run(["hosted", sub, "--help"]);
+            let sub_help = ord.run_in_process(["hosted", sub, "--help"]);
             assert_eq!(
                 sub_help.status.code(),
                 Some(0),
@@ -301,7 +301,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     #[cfg(not(feature = "hosted-client"))]
     {
         for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
-            let sub_help = ord.run(["hosted", sub, "--help"]);
+            let sub_help = ord.run_in_process(["hosted", sub, "--help"]);
             assert_ne!(
                 sub_help.status.code(),
                 Some(0),
@@ -311,7 +311,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     }
 
     for sub in ["preview", "enroll"] {
-        let sub_help = ord.run(["hosted", sub, "--help"]);
+        let sub_help = ord.run_in_process(["hosted", sub, "--help"]);
         assert_eq!(sub_help.status.code(), Some(0));
         let sub_stdout = String::from_utf8_lossy(&sub_help.stdout);
         #[cfg(not(feature = "hosted-client"))]
@@ -339,7 +339,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
 fn help_copy_matches_preview_scope_and_subcommands() {
     let ord = OrdHarness::shared("help-copy-subcommands");
 
-    let top_help = ord.run(["--help"]);
+    let top_help = ord.run_in_process(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     #[cfg(not(feature = "hosted-client"))]
@@ -360,7 +360,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         "ord --help must cover all five proof subcommands:\n{top_text}"
     );
 
-    let hosted_help = ord.run(["hosted", "--help"]);
+    let hosted_help = ord.run_in_process(["hosted", "--help"]);
     assert_eq!(hosted_help.status.code(), Some(0));
     let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
@@ -376,7 +376,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         "ord hosted --help must describe enable-sync as offline local gate:\n{hosted_text}"
     );
 
-    let proof_help = ord.run(["proof", "--help"]);
+    let proof_help = ord.run_in_process(["proof", "--help"]);
     assert_eq!(proof_help.status.code(), Some(0));
     let proof_text = String::from_utf8_lossy(&proof_help.stdout);
     assert!(
@@ -399,7 +399,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         "duplicate",
         "resolve",
     ] {
-        let out = ord.run([cmd, "--help"]);
+        let out = ord.run_in_process([cmd, "--help"]);
         assert_eq!(out.status.code(), Some(0), "ord {cmd} --help");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -417,7 +417,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
 fn help_describes_network_commands_and_current_flag_contracts() {
     let ord = OrdHarness::shared("help-flag-contracts");
 
-    let top_help = ord.run(["--help"]);
+    let top_help = ord.run_in_process(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
@@ -451,7 +451,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         );
     }
 
-    let redo_help = ord.run(["redo", "--help"]);
+    let redo_help = ord.run_in_process(["redo", "--help"]);
     assert_eq!(redo_help.status.code(), Some(0));
     let redo_text = String::from_utf8_lossy(&redo_help.stdout);
     assert!(
@@ -463,7 +463,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         "ord redo --help must describe --force as overriding the Git-operation guard:\n{redo_text}"
     );
 
-    let log_help = ord.run(["log", "--help"]);
+    let log_help = ord.run_in_process(["log", "--help"]);
     assert_eq!(log_help.status.code(), Some(0));
     let log_text = String::from_utf8_lossy(&log_help.stdout);
     for needle in ["local branches", "tags", "remote branches"] {
@@ -477,7 +477,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         "ord log --help must not assume ASCII-only graph in --no-graph:\n{log_text}"
     );
 
-    let proof_help = ord.run(["proof", "--help"]);
+    let proof_help = ord.run_in_process(["proof", "--help"]);
     assert_eq!(proof_help.status.code(), Some(0));
     let proof_text = String::from_utf8_lossy(&proof_help.stdout);
     assert!(
@@ -491,7 +491,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         );
     }
 
-    let proof_show_help = ord.run(["proof", "show", "--help"]);
+    let proof_show_help = ord.run_in_process(["proof", "show", "--help"]);
     assert_eq!(proof_show_help.status.code(), Some(0));
     let proof_show_text = String::from_utf8_lossy(&proof_show_help.stdout);
     assert!(
@@ -499,7 +499,7 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         "expected `ordinality.cli.v1` in `ord proof show --help`:\n{proof_show_text}"
     );
 
-    let proof_verify_help = ord.run(["proof", "verify", "--help"]);
+    let proof_verify_help = ord.run_in_process(["proof", "verify", "--help"]);
     assert_eq!(proof_verify_help.status.code(), Some(0));
     let proof_verify_text = String::from_utf8_lossy(&proof_verify_help.stdout);
     for needle in ["`.ocp`", "ordinality.cli.v1"] {
@@ -512,21 +512,29 @@ fn help_describes_network_commands_and_current_flag_contracts() {
 
 #[test]
 fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
-    let ord = OrdHarness::new("help-hidden-preview");
+    let ord = OrdHarness::shared("help-hidden-preview");
 
-    let top_help = ord.run(["--help"]);
+    let top_help = ord.run_in_process(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
 
-    let help_all = ord.run(["help", "--all"]);
+    let help_all = ord.run_in_process(["help", "--all"]);
     assert_eq!(help_all.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&help_all.stdout),
-        top_text,
-        "expected `ord help --all` to match `ord --help`"
+    let help_all_text = String::from_utf8_lossy(&help_all.stdout);
+    assert!(
+        help_all_text.contains("Hidden and compatibility commands:\n"),
+        "expected `ord help --all` to include hidden commands section:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  hosted "),
+        "expected `ord help --all` to list `hosted`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  sparse "),
+        "expected `ord help --all` to list `sparse`:\n{help_all_text}"
     );
 
-    let short_help = ord.run(["-h"]);
+    let short_help = ord.run_in_process(["-h"]);
     assert_eq!(short_help.status.code(), Some(0));
     let short_text = String::from_utf8_lossy(&short_help.stdout);
     assert!(
@@ -542,7 +550,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert!(!short_text.contains("  hosted"), "{short_text}");
     assert!(!short_text.contains("  rehearse"), "{short_text}");
 
-    let bare_ord = ord.run(std::iter::empty::<&str>());
+    let bare_ord = ord.run_in_process(std::iter::empty::<&str>());
     assert_eq!(bare_ord.status.code(), Some(2));
     assert!(bare_ord.stdout.is_empty());
     let bare_text = String::from_utf8_lossy(&bare_ord.stderr);
@@ -552,7 +560,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
+    // all 51 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -587,14 +595,28 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         })
         .collect();
 
+    #[cfg(not(feature = "hosted-client"))]
+    let expected_visible_count = 51;
+    #[cfg(feature = "hosted-client")]
+    let expected_visible_count = 52;
     assert_eq!(
         listed_commands.len(),
-        52,
-        "expected 52 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        expected_visible_count,
+        "expected {expected_visible_count} visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
+    #[cfg(not(feature = "hosted-client"))]
+    assert!(
+        !listed_commands.contains(&"hosted"),
+        "expected `hosted` to be hidden from default `ord --help`:\n{commands_section}"
+    );
+    #[cfg(feature = "hosted-client")]
     assert!(
         listed_commands.contains(&"hosted"),
-        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
+        "expected `hosted` to be visible when hosted-client is enabled:\n{commands_section}"
+    );
+    assert!(
+        !listed_commands.contains(&"sparse"),
+        "expected `sparse` shim to be hidden from `ord --help`:\n{commands_section}"
     );
     assert!(
         listed_commands.contains(&"rehearse"),
@@ -609,11 +631,11 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "branch",
         "switch",
         "stash",
-        "sparse",
         "describe",
         "squash",
         "absorb",
         "cherry-pick",
+        "revert",
         "split",
         "abandon",
         "shelve",
@@ -625,7 +647,6 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
-        "hosted",
         "completions",
         "bugreport",
     ] {
@@ -635,11 +656,54 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         );
     }
 
+    // `ord help --all` displays hidden and compatibility commands (`hosted`, `sparse`).
+    let help_all = ord.run_in_process(["help", "--all"]);
+    assert_eq!(help_all.status.code(), Some(0));
+    let help_all_text = String::from_utf8_lossy(&help_all.stdout);
+    assert!(
+        help_all_text.contains("Hidden and compatibility commands:\n"),
+        "expected hidden section in `ord help --all`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  hosted "),
+        "expected `hosted` in `ord help --all`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  sparse "),
+        "expected `sparse` in `ord help --all`:\n{help_all_text}"
+    );
+
+    // `ord hosted --help` remains directly accessible even when hidden from default `ord --help`.
+    let hosted_help = ord.run_in_process(["hosted", "--help"]);
+    assert_eq!(hosted_help.status.code(), Some(0));
+    let hosted_help_text = String::from_utf8_lossy(&hosted_help.stdout);
+    assert!(
+        hosted_help_text.contains("Usage: ord hosted")
+            || hosted_help_text.contains("Usage: ord.exe hosted"),
+        "expected `ord hosted --help` to work:\n{hosted_help_text}"
+    );
+
+    // `ord -h` includes key trust and recovery commands (`verify`, `doctor`, `resolve`, `proof`).
+    let short_help = ord.run_in_process(["-h"]);
+    assert_eq!(short_help.status.code(), Some(0));
+    let short_help_text = String::from_utf8_lossy(&short_help.stdout);
+    for core in ["verify", "doctor", "resolve", "proof"] {
+        assert!(
+            short_help_text.contains(&format!("  {core} ")),
+            "expected `{core}` in `ord -h`:\n{short_help_text}"
+        );
+    }
+    assert!(
+        short_help_text.lines().count() <= 40,
+        "expected `ord -h` <= 40 lines, got {}:\n{short_help_text}",
+        short_help_text.lines().count()
+    );
+
     // Both hosted and rehearse are visible and fully invocable.
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 
-    let hosted_status = ord.run(["hosted", "status"]);
+    let hosted_status = ord.run_in_process(["hosted", "status"]);
     assert_eq!(
         hosted_status.status.code(),
         Some(0),
@@ -647,9 +711,9 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         String::from_utf8_lossy(&hosted_status.stderr)
     );
 
-    let rehearse_help = ord.run(["rehearse", "--help"]);
+    let rehearse_help = ord.run_in_process(["rehearse", "--help"]);
     assert_eq!(rehearse_help.status.code(), Some(0));
-    let rehearse_inventory = ord.run(["rehearse", "inventory"]);
+    let rehearse_inventory = ord.run_in_process(["rehearse", "inventory"]);
     assert_eq!(
         rehearse_inventory.status.code(),
         Some(0),
