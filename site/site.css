@@ -169,6 +169,16 @@ p + .textlink { margin-top: 1rem }
   text-shadow: 0 0 20px #ffbe62;
 }
 .omega::after { content: ""; position: absolute; bottom: 0; left: 50%; height: 18px; border-left: 1px solid }
+.motion-toggle {
+  position: absolute; right: var(--gutter); bottom: clamp(1rem, 2.5vw, 2rem); z-index: 2;
+  min-width: 2.75rem; min-height: 2.75rem; padding: .55rem 1.1rem; gap: .55rem;
+  font-size: .875rem; background: #080e1bd9; backdrop-filter: blur(6px);
+}
+.motion-toggle .icon { width: 1rem; height: 1rem; stroke-width: 2 }
+.motion-toggle .motion-icon-play,
+.motion-toggle[aria-pressed="true"] .motion-icon-pause { display: none }
+.motion-toggle[aria-pressed="true"] .motion-icon-play { display: block }
+.motion-toggle[aria-pressed="true"] { border-color: var(--gold) }
 @media (min-width: 54rem) and (max-height: 50rem) {
   .hero .intro { padding-top: 2.4rem }
   .hero h1 { font-size: min(9vw, 7rem) }

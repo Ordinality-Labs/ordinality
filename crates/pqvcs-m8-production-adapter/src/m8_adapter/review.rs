@@ -147,7 +147,7 @@ fn execute_rev_001(
     let pg_subject = format!("m8-rev-001-{run_id}").into_bytes();
     let store = open_pg_store(runtime, core_scope.clone())?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -291,7 +291,7 @@ fn execute_rev_002(
     // Persist refusal record to PgHostedStore
     let store = open_pg_store(runtime, core_scope)?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -437,7 +437,7 @@ fn execute_rev_003(
 
     let store = open_pg_store(runtime, core_scope)?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -578,7 +578,7 @@ fn execute_rev_004(
 
     let store = open_pg_store(runtime, core_scope)?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {

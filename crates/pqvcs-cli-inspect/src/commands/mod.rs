@@ -64,32 +64,22 @@ pub(crate) fn warn_if_git_stale(
 }
 
 /// Checks whether colocated `.git` has drifted for `ord log`, skipping
-/// completely under `--ops`, `--json`, or `-q`, and sharing `.ord/git/config`
-/// and the lazily loaded read-only mapping when active.
-pub(crate) fn warn_if_git_stale_for_log<'a, F>(
+/// completely under `--ops`, `--json`, or `-q`, and reusing the O(1) cached
+/// sync-point header and ref-state cache instead of eagerly decoding the full
+/// mapping.
+pub(crate) fn warn_if_git_stale_for_log(
     ctx: &RunContext,
     repo: &crate::repo::Repo,
     idx: &crate::ops::OpIndex,
     ops_mode: bool,
-    load_mapping: F,
-) -> Result<(), crate::error::CliError>
-where
-    F: FnOnce(
-        pqvcs_kernel::git::ObjectFormat,
-    ) -> Result<&'a crate::git::mapping::Mapping, crate::error::CliError>,
-{
+) {
     if ops_mode || !should_check_git_stale(ctx) {
-        return Ok(());
+        return;
     }
-    if let Ok(Some(bridge)) = pqvcs_cli_git::git::colocate::read_config(repo) {
-        let mapping = (!idx.git_sync_entries().is_empty())
-            .then(|| load_mapping(bridge.object_format))
-            .transpose()?;
-        if let Some(warning) =
-            pqvcs_cli_git::git::import::stale_git_warning_with_bridge(repo, idx, mapping, bridge)
-        {
-            ctx.write_warning(warning);
-        }
+    if let Ok(Some(bridge)) = pqvcs_cli_git::git::colocate::read_config(repo)
+        && let Some(warning) =
+            pqvcs_cli_git::git::import::stale_git_warning_with_bridge(repo, idx, None, bridge)
+    {
+        ctx.write_warning(warning);
     }
-    Ok(())
 }

@@ -1,4 +1,4 @@
-use pqvcs_cli_git::git::colocate;
+use pqvcs_cli_git::git::{colocate, mapping};
 use pqvcs_kernel::git::{
     git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
 };
@@ -380,13 +380,17 @@ fn log_and_who_read_each_git_record_at_most_once() {
         .unwrap();
     assert!(log_out.contains("(unverified)"), "{log_out}");
     assert!(log_out.contains("imported note"), "{log_out}");
-    for id in git_ids {
+    for id in [&import_sync_id, &export_sync_id, &new_commit] {
         assert_eq!(
             counted.get_count_for(id),
             1,
             "log read git object more than once"
         );
     }
+    // On a cold cache without mapping-cache, `old_commit` is read once for
+    // `--author` observed-identity resolution (without caching raw payloads in
+    // `git_object_cache`) and once during cold-cache mapping replay.
+    assert_eq!(counted.get_count_for(&old_commit), 2);
 
     // 2. `ord log --ops` reads displayed GitSyncRecords once and zero GitCommitRecords.
     let counted = CountingStore::new(f.repo.store());
@@ -819,10 +823,11 @@ fn warm_cache_bounded_log_skips_historical_git_records() {
                 "must not read historical GitCommitRecord"
             );
         }
-        // Zero store reads for the GIT_EXPORT sync/commit; 1 each for displayed import sync/commit.
+        // Zero store reads for the GIT_EXPORT sync/commit and import sync (resolved via v3 index);
+        // 1 read for the displayed imported commit's GitCommitRecord.
         assert_eq!(counted.get_count_for(&export_sync_id), 0);
         assert_eq!(counted.get_count_for(&reexport_commit_id), 0);
-        assert_eq!(counted.get_count_for(last_import_sync_id), 1);
+        assert_eq!(counted.get_count_for(last_import_sync_id), 0);
         assert_eq!(counted.get_count_for(last_import_commit_id), 1);
     }
 
@@ -909,13 +914,13 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     log(&rev_args, &ctx).unwrap();
     assert_eq!(
         mapping::full_cache_read_count(),
-        1,
-        "colocated `ord log --json` must read full mapping-cache at most once"
+        0,
+        "colocated `ord log --json` must not decode full mapping-cache when v3 header is current"
     );
     assert_eq!(
         mapping::header_cache_read_count(),
-        0,
-        "colocated `ord log --json` must not also perform a separate header cache read"
+        1,
+        "colocated `ord log --json` must read remote branches from the v3 cache header"
     );
     let rev_json = String::from_utf8(stdout.take_bytes()).unwrap();
     assert!(
@@ -951,3 +956,4 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
 }
 
 mod adjacent_sync_tests;
+mod v3_cache_tests;

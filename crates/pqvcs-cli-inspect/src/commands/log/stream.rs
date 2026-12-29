@@ -201,7 +201,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             }
         }
         if !query.no_graph {
-            for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+            for (name, rev) in self.git_remote_branches()? {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
@@ -262,6 +262,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             match step {
                 StreamStep::Skipped { id, parents } => {
+                    self.observed_identities.remove(&id);
                     if let Some(follow) = follow_state.as_mut() {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
@@ -285,6 +286,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         follow_state.as_mut(),
                     )?;
                     if !keep {
+                        self.observed_identities.remove(&id);
                         if pending.is_some() {
                             let parents: Vec<ObjectId> =
                                 changes.get(&id).map_or_else(Vec::new, |c| {
@@ -325,6 +327,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             graph.as_mut(),
                             &mut chunk,
                         )?;
+                        self.observed_identities.remove(&prev_id);
                         if !emit(&chunk)? {
                             return Ok(());
                         }
@@ -352,6 +355,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             graph.as_mut(),
                             &mut chunk,
                         )?;
+                        self.observed_identities.remove(&id);
                         let _ = emit(&chunk)?;
                         return Ok(());
                     }
@@ -381,6 +385,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                 graph.as_mut(),
                 &mut chunk,
             )?;
+            self.observed_identities.remove(&last_id);
             let _ = emit(&chunk)?;
         }
 
@@ -420,6 +425,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             match step {
                 StreamStep::Skipped { id, parents } => {
+                    self.observed_identities.remove(&id);
                     if let Some(follow) = follow_state.as_mut() {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
@@ -441,15 +447,19 @@ impl<S: ObjectStore> Listing<'_, S> {
                     )?;
                     if keep {
                         ordered.push(id);
-                    } else if !ordered.is_empty() {
-                        let parents: Vec<ObjectId> = changes.get(&id).map_or_else(Vec::new, |c| {
-                            c.parents
-                                .iter()
-                                .filter(|p| !stream.is_excluded(p))
-                                .cloned()
-                                .collect()
-                        });
-                        skipped_parents.insert(id, parents);
+                    } else {
+                        self.observed_identities.remove(&id);
+                        if !ordered.is_empty() {
+                            let parents: Vec<ObjectId> =
+                                changes.get(&id).map_or_else(Vec::new, |c| {
+                                    c.parents
+                                        .iter()
+                                        .filter(|p| !stream.is_excluded(p))
+                                        .cloned()
+                                        .collect()
+                                });
+                            skipped_parents.insert(id, parents);
+                        }
                     }
                 }
             }

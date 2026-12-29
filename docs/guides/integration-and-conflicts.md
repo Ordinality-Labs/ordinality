@@ -13,16 +13,17 @@ Every integration command can be undone cleanly with `ord undo`.
 ### Locking and Git colocation behavior
 
 - `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord cherry-pick --dry-run`, `ord revert --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
+- `ord resolve --cache-clear` acquires an exclusive write lock to remove cached resolution files from `.ord/resolution-cache/` without snapshotting the working copy or recording an operation.
+- `ord cherry-pick --dry-run`, `ord revert --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, `ord resolve --cache-list`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
 - In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
 
 ## Command reference
 
-### `ord rebase [-r <rev> | -s <rev> | -b <rev>] -d <dest>... [--force]`
+### `ord rebase [-r <rev> | -s <rev> | -b <rev>] -d <dest>... [--no-reuse-resolutions] [--force]`
 
-Rebases revisions onto one or more destination revisions, automatically replaying descendants and preserving any conflicts as first-class tree entries.
+Rebases revisions onto one or more destination revisions, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
 
 Selection flags (mutually exclusive; defaults to rebasing the current working-copy revision):
 
@@ -33,6 +34,7 @@ Selection flags (mutually exclusive; defaults to rebasing the current working-co
 Required and optional flags:
 
 - `-d <dest>...` / `--destination <dest>...`: one or more destination revisions to rebase onto (may be repeated).
+- `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `--force`: allow rebasing while a colocated Git operation is in progress.
 
 Example:
@@ -43,9 +45,12 @@ ord rebase -s topic -d main
 
 # Rebase a single revision onto main
 ord rebase -r @- -d main
+
+# Rebase onto main without replaying cached conflict resolutions
+ord rebase -d main --no-reuse-resolutions
 ```
 
-If nothing needs rebasing, `ord rebase` prints `nothing to rebase`. Otherwise it prints `rebased <n> revision(s)` and lists any conflicted paths with a hint to run `ord resolve`.
+If nothing needs rebasing, `ord rebase` prints `nothing to rebase`. Otherwise it prints `rebased <n> revision(s)`, reports any replayed paths as `auto-resolved <path> from cache` (or `would auto-resolve <path> from cache` under `--dry-run`), and lists any remaining conflicted paths with a hint to run `ord resolve`. With `--json`, `pqvcs/rebase/v1` payloads include an `auto_resolved` array of repository-relative paths resolved from `.ord/resolution-cache/` (empty when no cached resolutions were replayed).
 
 ---
 
@@ -168,9 +173,11 @@ If any inverse merge produces a conflict, `ord revert` records the conflicted tr
 
 ---
 
-### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> | --mark-resolved [--allow-markers] | --tool [<tool>]] [--all | <path>...] [--force]`
+### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> | --mark-resolved [--allow-markers] | --tool [<tool>] | --cache-list | --cache-clear] [--all | <path>...] [--force]`
 
-Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`.
+Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`, and manages the local conflict resolution cache under `.ord/resolution-cache/`.
+
+Committed resolutions from `--take`, `--mark-resolved`, and `--tool` are recorded best-effort in `.ord/resolution-cache/` so `ord rebase` can replay identical conflicts automatically unless disabled by `--no-reuse-resolutions` or `merge.reuse_resolutions = false`.
 
 Mode flags are optional (at most one mode flag may be passed):
 
@@ -181,6 +188,8 @@ Mode flags are optional (at most one mode flag may be passed):
 - `--take <side> (--all | <path>...)`: resolves the selected conflicted paths by taking one side directly (exclusive write lock).
 - `--mark-resolved [--allow-markers] (--all | <path>...)`: resolves the selected conflicted paths using their current on-disk content (exclusive write lock). By default, `ord resolve --mark-resolved` refuses text files that still contain Ordinality conflict markers unless `--allow-markers` is passed.
 - `--tool [<tool>] (--all | <path>...)`: launches an external 3-way merge tool for the selected conflicted paths and records the resolved results (exclusive write lock). The `<tool>` value is optional: when omitted, `ord` resolves the tool from repository/user preferences (`mergetool`, `merge.tool`, `merge.tool_cmd`), `$ORD_MERGETOOL`, or an installed preset on `PATH`. Built-in presets are `vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, and `opendiff` (plus `custom` and `env`).
+- `--cache-list`: lists valid, non-expired cached conflict resolutions in `.ord/resolution-cache/` (newest first). Runs under a shared read lock, modifies nothing, cannot be combined with `-r`, `--all`, `--dry-run`, or `<path>...`, and emits `pqvcs/resolve/v1` JSON (`mode: "cache_list"`) with `--json`.
+- `--cache-clear`: removes all cached resolution files under `.ord/resolution-cache/`. Runs under an exclusive write lock without snapshotting the working copy or recording an operation, cannot be combined with `-r`, `--all`, `--dry-run`, or `<path>...`, and emits `pqvcs/resolve/v1` JSON (`mode: "cache_clear"`) with `--json`.
 
 Conflict side values (`--side` and `--take`):
 
@@ -193,7 +202,7 @@ Conflict side values (`--side` and `--take`):
 Common flags:
 
 - `-r <rev>` / `--revision <rev>`: target revision to inspect or resolve (defaults to the working copy `@`).
-- `--all`: target all conflicted paths in the targeted revision (valid with `--show`, `--take`, `--mark-resolved`, `--tool`, or bare `ord resolve --all` with a configured merge tool; mutually exclusive with `<path>...`, `--list`, and `--extract`).
+- `--all`: target all conflicted paths in the targeted revision (valid with `--show`, `--take`, `--mark-resolved`, `--tool`, or bare `ord resolve --all` with a configured merge tool; mutually exclusive with `<path>...`, `--list`, `--extract`, `--cache-list`, and `--cache-clear`).
 - `--force`: allow mutating resolution while a colocated Git operation is in progress.
 
 Examples:
@@ -220,6 +229,11 @@ ord resolve --mark-resolved notes.txt
 # Launch a configured or explicit external 3-way merge tool on all conflicted files
 ord resolve --tool --all
 ord resolve --tool meld --all
+
+# Inspect or clear locally cached conflict resolutions
+ord resolve --cache-list
+ord resolve --cache-list --json
+ord resolve --cache-clear
 ```
 
 ---
@@ -270,7 +284,7 @@ Arguments and flags:
 
 Formatter tools are configured via layered preferences (`ord config set`):
 
-- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder).
+- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder; parsed without a shell—on Windows backslashes are literal so embed a literal double quote by wrapping the argument in single quotes instead of writing `\"`).
 - `fix.tool.<name>.patterns`: comma-separated repository-relative path globs (for example `**/*.rs`).
 - `fix.tool.<name>.enabled`: `true` or `false` (defaults to `true`).
 - `fix.default_revset`: default revset when neither `-s` nor `-r` is passed (defaults to `mutable() & ancestors(@)`).
