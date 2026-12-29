@@ -331,10 +331,12 @@ pub(super) fn build_precomputed_plan(
     )?;
 
     let was_materialized = |p: &[u8]| -> bool {
-        !matches!(
-            old.records.get(p).map(|r| &r.state),
-            Some(PathState::Unmaterialized { .. })
-        )
+        !std::iter::once(p).chain(ancestors(p)).any(|a| {
+            matches!(
+                old.records.get(a).map(|r| &r.state),
+                Some(PathState::Unmaterialized { .. })
+            )
+        })
     };
 
     let mut removals: Vec<Vec<u8>> = Vec::new();
