@@ -26,6 +26,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
     "test_githooks_launcher_env",
     "test_githooks_pre_commit",
     "test_githooks_pre_push",
+    "test_githooks_site",
     "test_githooks_worker",
 )
 
@@ -355,6 +356,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
     "scripts/automation/ci_scope_gha_events_cancelled_test.py": ("test_ci_scope_gha_events",),
     "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_site_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/stitch_loop_sync_support.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),

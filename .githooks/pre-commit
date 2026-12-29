@@ -122,6 +122,19 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
+run_site_pre_commit_checks() {
+    if [ ! -f "site/build.mjs" ]; then
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+        printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+        printf '  node site/build.mjs\n' >&2
+        exit 1
+    fi
+    step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+}
+
 run_vscode_extension_pre_commit_checks() {
     if [ ! -f "editors/vscode/package.json" ]; then
         return 0
@@ -257,6 +270,7 @@ sentry_sidecar=true
 ord_tui=true
 vscode_extension=true
 pulumi=true
+site=true
 affected_crates=""
 staged_files=""
 fail_open=true
@@ -276,6 +290,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             ord_tui=false
             vscode_extension=false
             pulumi=false
+            site=false
             fail_open=false
         elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
@@ -294,6 +309,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_ord_tui=""
             parsed_vscode_extension=""
             parsed_pulumi=""
+            parsed_site=""
             parsed_affected_crates=""
             for line in $scope_out; do
                 case "$line" in
@@ -313,6 +329,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
                     vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
+                    site=true|site=false) parsed_site="${line#site=}" ;;
                     affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
                 esac
             done
@@ -333,6 +350,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 ord_tui="${parsed_ord_tui:-true}"
                 vscode_extension="${parsed_vscode_extension:-true}"
                 pulumi="${parsed_pulumi:-true}"
+                site="${parsed_site:-true}"
                 rust_compile="${parsed_rust_compile:-true}"
                 rust_workspace="${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}"
                 affected_crates="$parsed_affected_crates"
@@ -664,8 +682,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ] && [ "$site" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -788,6 +806,10 @@ if [ "$pulumi" = "true" ]; then
             run_pulumi_package_checks "infra/pulumi/policy"
         fi
     fi
+fi
+
+if [ "$site" = "true" ]; then
+    run_site_pre_commit_checks
 fi
 
 if [ "$run_vscode_extension" = "true" ]; then

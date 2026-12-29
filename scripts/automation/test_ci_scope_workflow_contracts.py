@@ -24,12 +24,14 @@ from ci_scope_test_support import (
     parse_kv,
 )
 from ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
+from ci_scope_site_test import SiteCiScopeMixin
 from ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
 
 
 class CiScopeWorkflowContractsTest(
     CiScopeToolchainContractsMixin,
     CiScopeMacosContractsMixin,
+    SiteCiScopeMixin,
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
@@ -835,23 +837,13 @@ class CiScopeWorkflowContractsTest(
                     {
                         k: unknown_out[k]
                         for k in (
-                            "rust",
-                            "linux_rust",
-                            "windows_rust",
-                            "macos_rust",
-                            "macos_specific",
-                            "static_scripts",
-                            "tier",
-                            "affected_crates",
+                            "rust", "linux_rust", "windows_rust", "macos_rust",
+                            "macos_specific", "static_scripts", "automation", "tier", "affected_crates",
                         )
                     },
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
-                        "macos_rust": "true",
-                        "macos_specific": "false",
-                        "static_scripts": "false",
+                        "rust": "true", "linux_rust": "true", "windows_rust": "true", "macos_rust": "true",
+                        "macos_specific": "false", "static_scripts": "false", "automation": "true",
                         "tier": "high-risk-core",
                         "affected_crates": "",
                     },

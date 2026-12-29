@@ -74,6 +74,8 @@ def normalize_repo_path(raw: str) -> str:
 
 _RATCHET_CLASSIFY_SOURCE: Any = None
 _RATCHET_CLASSIFY_LOADED = False
+_NON_RUST_ALLOWLIST_PATTERNS: tuple[str, ...] | None = None
+_NON_RUST_ALLOWLIST_LOADED = False
 
 
 def _load_classify_source() -> Any:
@@ -100,6 +102,30 @@ def _load_classify_source() -> Any:
     return classify_source
 
 
+def _load_non_rust_allowlist_patterns() -> tuple[str, ...] | None:
+    global _NON_RUST_ALLOWLIST_PATTERNS, _NON_RUST_ALLOWLIST_LOADED
+    if _NON_RUST_ALLOWLIST_LOADED:
+        return _NON_RUST_ALLOWLIST_PATTERNS
+    _NON_RUST_ALLOWLIST_LOADED = True
+    try:
+        from scripts.ci_scope_graph import NON_RUST_ALLOWLIST_PATTERNS
+    except ModuleNotFoundError:
+        repo_root = AUTOMATION_DIR.parents[1] if len(AUTOMATION_DIR.parents) >= 2 else None
+        if (
+            repo_root is not None
+            and (repo_root / "scripts" / "ci_scope_graph.py").is_file()
+        ):
+            site.addsitedir(str(repo_root))
+            try:
+                from scripts.ci_scope_graph import NON_RUST_ALLOWLIST_PATTERNS
+            except ModuleNotFoundError:
+                NON_RUST_ALLOWLIST_PATTERNS = None
+        else:
+            NON_RUST_ALLOWLIST_PATTERNS = None
+    _NON_RUST_ALLOWLIST_PATTERNS = NON_RUST_ALLOWLIST_PATTERNS
+    return NON_RUST_ALLOWLIST_PATTERNS
+
+
 def discover_test_modules(automation_dir: Path = AUTOMATION_DIR) -> list[str]:
     return sorted(
         path.stem
@@ -116,6 +142,11 @@ def select_modules_for_paths(
     discovered_set = set(all_modules)
     classify_source = (
         _load_classify_source() if "test_file_size_ratchet" in discovered_set else None
+    )
+    non_rust_allowlist = (
+        _load_non_rust_allowlist_patterns()
+        if "test_ci_scope_workflow_contracts" in discovered_set
+        else None
     )
     selected: set[str] = set()
     saw_path = False
@@ -167,6 +198,15 @@ def select_modules_for_paths(
                 if module not in discovered_set:
                     return all_modules
                 selected.add(module)
+        elif (
+            not path.startswith("crates/")
+            and "test_ci_scope_workflow_contracts" in discovered_set
+            and (
+                non_rust_allowlist is None
+                or not any(fnmatch.fnmatchcase(path, pat) for pat in non_rust_allowlist)
+            )
+        ):
+            selected.add("test_ci_scope_workflow_contracts")
 
         if classify_source is not None and classify_source(path) is not None:
             selected.add("test_file_size_ratchet")

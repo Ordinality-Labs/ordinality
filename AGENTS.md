@@ -19,8 +19,8 @@ Read .entire/agent-guide.md for this repository's workflow, source inspection, a
 ## Checks & hooks
 
 - **Setup once per clone:** `scripts/install-hooks.sh` or `pwsh scripts/install-hooks.ps1` (`core.hooksPath=.githooks`).
-- **CI parity & lane matrices:** see [docs/agent-context/conventions.md](docs/agent-context/conventions.md) (`## CI parity and lane gating` and `## Individual check commands`) for signing/verify-proof action tests, `sidecars/sentry-telemetry` and `sidecars/ord-tui` validation, `editors/vscode` extension checks, CI secondary-lane gating and platform clippy commands, Pulumi, appliance container, static conformance, docs static, and prototype browser suites, repository ratchets, automation unit tests, and required-check sync.
-- **Quick local checks:** `python3 scripts/automation/run_tests.py` (automation tests), `python3 scripts/automation/stitch_snapshot.py check` (context-doc drift), `python3 scripts/check-file-size-ratchet.py --check-slack`, and `python3 scripts/check-visibility-ratchet.py`.
+- **CI parity & lane matrices:** see [docs/agent-context/conventions.md](docs/agent-context/conventions.md) (`## CI parity and lane gating` and `## Individual check commands`) for signing/verify-proof action tests, `sidecars/sentry-telemetry` and `sidecars/ord-tui` validation, `editors/vscode` extension checks, CI secondary-lane gating and platform clippy commands, Pulumi, `site/` Worker (`linux_site`), appliance container, static conformance, docs static, and prototype browser suites, repository ratchets, automation unit tests, and required-check sync.
+- **Quick local checks:** `python3 scripts/automation/run_tests.py` (automation tests), `node site/build.mjs && node site/smoke.mjs` (`site/` Worker build and route smoke check), `python3 scripts/automation/stitch_snapshot.py check` (context-doc drift), `python3 scripts/check-file-size-ratchet.py --check-slack`, and `python3 scripts/check-visibility-ratchet.py`.
 
 <!-- entire-stream:begin -->
 Teammates may be working in this repository right now, live on Entire.

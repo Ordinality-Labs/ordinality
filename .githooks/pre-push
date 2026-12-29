@@ -203,6 +203,20 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
+run_site_checks() {
+    if [ ! -f "site/build.mjs" ]; then
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+        printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+        printf '  node site/build.mjs && node site/smoke.mjs\n' >&2
+        exit 1
+    fi
+    step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
+    step "Site Worker smoke check (site/smoke.mjs)" without_hook_git_environment_command "$python_bin" node site/smoke.mjs
+}
+
 run_sentry_sidecar_checks() {
     if [ ! -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
         return 0
@@ -316,6 +330,7 @@ fail_open_all() {
     needs_ord_tui=true
     needs_vscode_extension=true
     needs_pulumi=true
+    needs_site=true
     affected_crates=""
     rust_workspace=true
     rust_fail_open=true
@@ -338,7 +353,7 @@ classify_diff() {
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
-    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""
+    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
     parsed_affected_crates=""
     for line in $scope_out; do
         case "$line" in
@@ -358,6 +373,7 @@ classify_diff() {
             ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
             vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
             pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
+            site=true|site=false) parsed_site="${line#site=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
         esac
     done
@@ -403,6 +419,9 @@ classify_diff() {
     fi
     if [ "${parsed_pulumi:-true}" = "true" ]; then
         needs_pulumi=true
+    fi
+    if [ "${parsed_site:-true}" = "true" ]; then
+        needs_site=true
     fi
     if [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
         rust_workspace=true
@@ -476,6 +495,7 @@ needs_sentry_sidecar=false
 needs_ord_tui=false
 needs_vscode_extension=false
 needs_pulumi=false
+needs_site=false
 cargo_env_sourced=false
 ord_cli_built=false
 
@@ -1097,8 +1117,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ] && [ "$needs_site" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, Pulumi, or site files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1151,6 +1171,10 @@ fi
 if [ "$needs_pulumi" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
     run_pulumi_package_checks "infra/pulumi"
     run_pulumi_package_checks "infra/pulumi/policy"
+fi
+
+if [ "$needs_site" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_site_checks
 fi
 
 if [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
