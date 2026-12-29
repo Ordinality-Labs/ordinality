@@ -401,6 +401,11 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             "ord agent list",
         ),
         (
+            "Key",
+            CliError::Key("unknown key prefix".to_owned()),
+            "ord key list --full",
+        ),
+        (
             "UntrustedSigner",
             CliError::UntrustedSigner {
                 key_ids: vec!["0123abcd".to_owned()],

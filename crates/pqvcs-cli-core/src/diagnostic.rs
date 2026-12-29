@@ -414,9 +414,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
         ),
-        CliError::Key(msg) => {
-            CliDiagnostic::with_hint(msg.clone(), "run 'ord key list' to inspect configured keys")
-        }
+        CliError::Key(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord key list' (or 'ord key list --full' for complete 96-character IDs) to inspect configured keys",
+        ),
         CliError::UntrustedSigner { key_ids } => CliDiagnostic::with_hint(
             format!("untrusted signer key(s): {}", key_ids.join(", ")),
             untrusted_signer_hint(key_ids),
