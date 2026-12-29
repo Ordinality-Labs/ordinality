@@ -959,15 +959,12 @@ impl<S: StorageFs> TombstoneStore<S> {
     }
 
     fn read_exact_optional(&mut self) -> Result<Option<Vec<u8>>, TombstoneError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
-        };
-        let mut options = BoundedReadOptions::new(65_536, Some(MAX_TOMBSTONE_LOG_BYTES));
-        options.clamp_to_adapter_max = true;
-        options.stop_on_short_read = true;
-        options.out_of_range = OutOfRangePolicy::EofAlways;
-        match read_bounded_object(&mut self.storage, &self.path, options) {
-            Ok(output) => Ok(Some(output.bytes)),
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        match self
+            .storage
+            .read_object_bounded(&self.path, 0, MAX_TOMBSTONE_LOG_BYTES, false)
+        {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(BoundedReadError::NotFoundAtStart) => Ok(None),
             Err(BoundedReadError::NotFoundMidRead) => {
                 Err(TombstoneError::Storage(StorageFailure::NotFound))
