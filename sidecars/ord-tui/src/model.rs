@@ -929,6 +929,11 @@ pub struct AbandonData {
     pub conflicts: Vec<String>,
 }
 
+pub use crate::model_oplog::{
+    BranchDelta, OpCreatedRevision, OpEntry, OpGitSync, OpLogData, OpRestoreData, OpShowData,
+    OpWorkingCopyDelta,
+};
+
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {
     let body = id.split_once(':').map_or(id, |(_, rest)| rest);

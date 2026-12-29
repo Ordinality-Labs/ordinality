@@ -48,6 +48,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Tab::Agents => ui_views::render_agents(frame, app, chunks[1]),
         Tab::ProofAndWaves => ui_views::render_proof_and_waves(frame, app, chunks[1]),
         Tab::PullRequests => ui_pr::render_pull_requests(frame, app, chunks[1]),
+        Tab::Oplog => ui_views::render_oplog(frame, app, chunks[1]),
     }
     render_footer(frame, app, chunks[2]);
 
@@ -81,8 +82,8 @@ pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: u
 }
 
 fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let use_compact = area.width < 104;
-    let tight_padding = area.width < 92;
+    let use_compact = area.width < 110;
+    let tight_padding = area.width < 94;
     let titles: Vec<Line<'_>> = Tab::ALL
         .iter()
         .map(|t| {
@@ -198,7 +199,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => {
             let mut first_line = prefix_spans;
             first_line.push(Span::raw(
-                "1-9/[/]: Tabs | Tab: Focus | //f: Filter | F/p/P/Y: Remote | s/d/c/u/U: VCS | r: Refresh | ?: Help | q: Quit",
+                "1-9,0/[/]: Tabs | Tab: Focus | //f: Filter | F/p/P/Y: Remote | s/d/c/u/U: VCS | r: Refresh | ?: Help | q: Quit",
             ));
             vec![Line::from(first_line)]
         }
