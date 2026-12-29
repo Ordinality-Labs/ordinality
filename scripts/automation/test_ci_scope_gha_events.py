@@ -183,7 +183,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
         }
 
         # Under 300 files: classifies API response.
-        stub_output.write_text(".github/workflows/check.yml\t\n", encoding="utf-8")
+        stub_output.write_text("__META__|ahead|1||\n.github/workflows/check.yml\t\n", encoding="utf-8")
         under = self.run_gha_mode(repo, base_env)
         self.assertEqual(
             under,
@@ -198,7 +198,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
         )
 
         # Rename from Rust file to docs via previous_filename still triggers rust=true.
-        stub_output.write_text("docs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
+        stub_output.write_text("__META__|ahead|1||\ndocs/moved.md\tcrates/pqvcs-kernel/src/lib.rs\n", encoding="utf-8")
         renamed = self.run_gha_mode(repo, base_env)
         self.assertEqual(
             renamed,
@@ -214,7 +214,7 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
 
         # Exactly 300 files hits compare ceiling and fails open.
         stub_output.write_text(
-            "".join(f"docs/file-{i}.md\t\n" for i in range(300)),
+            "__META__|ahead|300||\n" + "".join(f"docs/file-{i}.md\t\n" for i in range(300)),
             encoding="utf-8",
         )
         ceiling = self.run_gha_mode(repo, base_env)
