@@ -138,14 +138,15 @@ def validate_spannercg_block(
             errors.append(
                 f"spannercg.status reports non-ready indexing state {status!r}; expected a ready state such as 'ready'"
             )
-    if expected_commit_sha and "commit_sha" in spannercg and spannercg["commit_sha"] is not None:
-        actual_sha = spannercg["commit_sha"]
-        if not isinstance(actual_sha, str) or not actual_sha.strip():
-            errors.append("spannercg.commit_sha must be a non-empty string when present")
-        elif actual_sha.strip().lower() != expected_commit_sha.strip().lower():
-            errors.append(
-                f"spannercg.commit_sha mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
-            )
+    for sha_field in ("commit_sha", "indexed_commit_sha"):
+        if sha_field in spannercg:
+            actual_sha = spannercg[sha_field]
+            if not isinstance(actual_sha, str) or not actual_sha.strip():
+                errors.append(f"spannercg.{sha_field} must be a non-empty string when present")
+            elif expected_commit_sha and actual_sha.strip().lower() != expected_commit_sha.strip().lower():
+                errors.append(
+                    f"spannercg.{sha_field} mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
+                )
     stats = spannercg.get("stats")
     sources = (spannercg, stats) if isinstance(stats, dict) else (spannercg,)
     has_metric = any(
