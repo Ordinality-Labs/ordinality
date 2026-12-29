@@ -807,3 +807,91 @@ fn proof_protect_exits_zero_on_broken_pipe() {
     );
     assert!(out_path.exists(), "protected proof should still be written");
 }
+
+#[test]
+fn proof_protect_and_verify_handle_object_root_above_4096_unrelated_objects() {
+    let dir = TestDir::new("m8-protect-verify-over-4096");
+    let (v1, artifact, trust_anchors) = prepare_case_shared(&dir, "over-4096", false);
+    let objects_dir = artifact.join("objects");
+    for idx in 0..4_150usize {
+        fs::write(objects_dir.join(format!("unrelated-{idx:05}")), b"u").unwrap();
+    }
+
+    let protected_path = dir.path().join("protected-over-4096.ocp");
+    let protect_out = compose_with_ord(&v1, &artifact, &trust_anchors, &protected_path, true);
+    assert_eq!(
+        protect_out.exit_code,
+        0,
+        "ord proof protect failed on >4096 object root: stdout={} stderr={}",
+        String::from_utf8_lossy(&protect_out.stdout),
+        String::from_utf8_lossy(&protect_out.stderr)
+    );
+    assert!(protected_path.exists());
+
+    let witness_anchors = artifact.join("trust-anchors.bin");
+    let verify_ok = verify_proof(
+        &protected_path,
+        Some(&objects_dir),
+        &trust_anchors,
+        Some(&witness_anchors),
+    );
+    assert_eq!(
+        verify_ok.exit_code,
+        0,
+        "ord proof verify failed on >4096 object root: stdout={} stderr={}",
+        String::from_utf8_lossy(&verify_ok.stdout),
+        String::from_utf8_lossy(&verify_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verify_ok.stdout).contains("\"accepted\":true"));
+
+    // Remove one required external witness object while keeping >4,096 unrelated files;
+    // verify must return exit 3 (Incomplete) and protect must fail with incomplete evidence
+    // rather than hitting a file-count budget error.
+    let descriptor_bytes = fs::read(artifact.join("descriptor.bin")).unwrap();
+    let descriptor =
+        pqvcs_wire_proofs::protected_proof::WitnessEvidenceDescriptor::decode(&descriptor_bytes)
+            .unwrap();
+    let required_id = descriptor
+        .required_external_objects()
+        .into_iter()
+        .next()
+        .expect("external witness descriptor should reference at least one external object");
+    fs::remove_file(objects_dir.join(hex::encode(&required_id))).unwrap();
+
+    let verify_missing = verify_proof(
+        &protected_path,
+        Some(&objects_dir),
+        &trust_anchors,
+        Some(&witness_anchors),
+    );
+    assert_eq!(
+        verify_missing.exit_code,
+        3,
+        "ord proof verify should exit 3 (Incomplete) on missing object with >4096 unrelated files: stdout={} stderr={}",
+        String::from_utf8_lossy(&verify_missing.stdout),
+        String::from_utf8_lossy(&verify_missing.stderr)
+    );
+    let missing_stderr = String::from_utf8_lossy(&verify_missing.stderr);
+    assert!(
+        missing_stderr.contains("\"code\":\"ERR_PCC_MISSING_OBJECT\""),
+        "expected ERR_PCC_MISSING_OBJECT, got: {missing_stderr}"
+    );
+    assert!(
+        !missing_stderr.contains("file count exceeds budget"),
+        "must not hit file count budget: {missing_stderr}"
+    );
+
+    let protect_missing_out = dir.path().join("protected-missing.ocp");
+    let protect_missing =
+        compose_with_ord(&v1, &artifact, &trust_anchors, &protect_missing_out, true);
+    assert_ne!(protect_missing.exit_code, 0);
+    let protect_missing_stderr = String::from_utf8_lossy(&protect_missing.stderr);
+    assert!(
+        protect_missing_stderr.contains("incomplete evidence"),
+        "expected incomplete evidence error from proof protect, got: {protect_missing_stderr}"
+    );
+    assert!(
+        !protect_missing_stderr.contains("file count exceeds budget"),
+        "must not hit file count budget: {protect_missing_stderr}"
+    );
+}

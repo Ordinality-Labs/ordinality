@@ -484,3 +484,366 @@ fn agent_review_dry_run_json_active_refusal_and_non_interactive_fail_closed() {
         "active run should be refused, got: {active_err}"
     );
 }
+
+#[test]
+fn agent_review_save_rejects_empty_diff_with_nothing_to_save() {
+    let ord = OrdHarness::new("agent-review-save-empty-diff");
+    init_repo(&ord);
+
+    write(&ord, "file.txt", b"base\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    let run_id = [0xf1; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run_id, b"local:coder");
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+        write(&ord, "file.txt", b"agent change\n");
+        snapshot_work(repo, idx, &agent);
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+    });
+
+    // Reject all hunks with `--save` -> working copy matches parent tree,
+    // so UNDO_RUN is recorded, no SAVE is recorded, and NothingToSave is returned.
+    {
+        let (_env, ctx) = review_ctx(&ord);
+        let args = AgentReviewArgs {
+            run: "f1f1".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: Some("should not record empty save".to_owned()),
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"n\n".to_vec());
+        let err = agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("rejecting all hunks with --save must fail with NothingToSave");
+        match err {
+            pqvcs_cli::error::CliError::RecordedThenFailed { source, .. } => {
+                assert!(
+                    matches!(*source, pqvcs_cli::error::CliError::NothingToSave),
+                    "expected NothingToSave inside RecordedThenFailed, got: {source:?}"
+                );
+            }
+            other => panic!("expected RecordedThenFailed(NothingToSave), got: {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        fs::read_to_string(ord.work().join("file.txt")).unwrap(),
+        "base\n"
+    );
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    assert_eq!(
+        idx.ops().last().unwrap().op_type,
+        op_type::UNDO_RUN,
+        "UNDO_RUN should be recorded without a trailing SAVE"
+    );
+    assert_eq!(
+        idx.ops()
+            .iter()
+            .filter(|op| op.op_type == op_type::SAVE)
+            .count(),
+        1,
+        "only the initial base SAVE should exist"
+    );
+    ok(ord.run_in_process(["verify"]));
+}
+
+#[test]
+fn agent_review_save_conflict_returns_integrate_when_sync_succeeds() {
+    let ord = OrdHarness::new("agent-review-save-conflict-ok");
+    init_repo(&ord);
+
+    write(&ord, "conflict.txt", b"original\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    let run_id = [0xf2; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run_id, b"local:coder");
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+        write(&ord, "conflict.txt", b"agent edit\n");
+        snapshot_work(repo, idx, &agent);
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+    });
+
+    write(&ord, "conflict.txt", b"human edit\n");
+    ok(ord.run_in_process(["save", "-m", "human edit"]));
+
+    {
+        let (_env, ctx) = review_ctx(&ord);
+        let args = AgentReviewArgs {
+            run: "f2f2".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: Some("should not save on conflict".to_owned()),
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"n\n".to_vec());
+        let err = agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("conflict during --save must return Integrate error");
+        assert!(
+            matches!(err, pqvcs_cli::error::CliError::Integrate(ref msg) if msg.contains("ord resolve")),
+            "expected CliError::Integrate with resolve guidance, got: {err:?}"
+        );
+    }
+
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    assert_eq!(idx.ops().last().unwrap().op_type, op_type::UNDO_RUN);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_review_save_conflict_propagates_bridge_sync_error_as_recorded_then_failed() {
+    use pqvcs_cli::commands::save::{id_prefix, record_save_commit};
+    use pqvcs_cli_test_support::git::init_git;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::Change;
+    use pqvcs_kernel::store::ObjectStore;
+
+    let ord = OrdHarness::new("agent-review-save-conflict-sync-err");
+    init_git(&ord, "false");
+    ok(ord.run_in_process(["init"]));
+
+    write(&ord, "conflict.txt", b"original\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    let run_id = [0xf3; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run_id, b"local:coder");
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+        write(&ord, "conflict.txt", b"agent edit\n");
+        snapshot_work(repo, idx, &agent);
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+
+        // Record a later human SAVE without running colocated Git export so
+        // `finish_with_context` must export to Git after `UNDO_RUN`.
+        write(&ord, "conflict.txt", b"human edit\n");
+        snapshot_work(repo, idx, device);
+        let v = current_view(repo, idx);
+        let wc_rev = repo.workspace_working_copy(&v).unwrap().clone();
+        let wc_change = Change::decode(&repo.store().get(&wc_rev).unwrap()).unwrap();
+        record_save_commit(repo, idx, device, &v, &wc_rev, &wc_change, b"human edit").unwrap();
+    });
+
+    // Block colocated Git ref updates during `finish_with_context` without tripping
+    // `refuse_git_in_progress`, so UNDO_RUN is recorded and bridge sync fails.
+    let ref_lock = ord.work().join(".git/refs/heads/main.lock");
+    fs::write(&ref_lock, b"locked").unwrap();
+
+    let err = {
+        let (_env, ctx) = review_ctx(&ord);
+        let args = AgentReviewArgs {
+            run: "f3f3".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: Some("should not save".to_owned()),
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"n\n".to_vec());
+        agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("bridge sync failure on conflict must propagate")
+    };
+    let _ = fs::remove_file(&ref_lock);
+
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let undo_op = idx
+        .ops()
+        .iter()
+        .rev()
+        .find(|op| op.op_type == op_type::UNDO_RUN)
+        .expect("UNDO_RUN should be recorded");
+
+    match err {
+        pqvcs_cli::error::CliError::RecordedThenFailed { op, .. } => {
+            assert_eq!(
+                op,
+                id_prefix(&undo_op.op_id),
+                "RecordedThenFailed must report the recorded UNDO_RUN op ID"
+            );
+        }
+        other => panic!("expected RecordedThenFailed on bridge sync error, got: {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_review_save_without_message_opens_editor_unlocked_and_handles_abort_and_drift() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pqvcs_cli_test_support::TestDir;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::Change;
+    use pqvcs_kernel::store::ObjectStore;
+
+    let ord = OrdHarness::new("agent-review-save-editor");
+    init_repo(&ord);
+
+    write(&ord, "lib.rs", b"fn one() {}\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    let run_id = [0xf4; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let agent = agent_signer(repo, device, run_id, b"local:coder");
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+        write(&ord, "lib.rs", b"fn one() {}\nfn two() {}\n");
+        snapshot_work(repo, idx, &agent);
+        let v = current_view(repo, idx);
+        record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+    });
+
+    let helper_dir = TestDir::new("agent-review-editor-helpers");
+
+    // 1. Empty editor message aborts save without recording a SAVE op.
+    let empty_editor = helper_dir.path().join("empty-editor.sh");
+    fs::write(
+        &empty_editor,
+        "#!/bin/sh\nprintf '# comment only\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&empty_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ops_before = op_count(&ord);
+    {
+        let (mut env, ctx) = review_ctx(&ord);
+        env.remove("VISUAL");
+        env.set("EDITOR", empty_editor.as_os_str());
+        let args = AgentReviewArgs {
+            run: "f4f4".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: None,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"y\n".to_vec());
+        let err = agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("empty editor message must abort save");
+        assert!(
+            matches!(err, pqvcs_cli::error::CliError::Editor(ref m) if m.contains("empty description")),
+            "expected empty description editor error, got: {err:?}"
+        );
+    }
+    assert_eq!(
+        op_count(&ord),
+        ops_before,
+        "empty editor abort must not record a SAVE op"
+    );
+
+    // 2. Non-zero editor exit aborts save without recording a SAVE op.
+    let fail_editor = helper_dir.path().join("fail-editor.sh");
+    fs::write(&fail_editor, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let (mut env, ctx) = review_ctx(&ord);
+        env.remove("VISUAL");
+        env.set("EDITOR", fail_editor.as_os_str());
+        let args = AgentReviewArgs {
+            run: "f4f4".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: None,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"y\n".to_vec());
+        let err = agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("failing editor must abort save");
+        assert!(
+            matches!(err, pqvcs_cli::error::CliError::Editor(_)),
+            "expected editor error, got: {err:?}"
+        );
+    }
+    assert_eq!(op_count(&ord), ops_before);
+
+    // 3. Working-copy drift while editor is open aborts save without recording a SAVE op.
+    let drift_editor = helper_dir.path().join("drift-editor.sh");
+    let lib_path = ord.work().join("lib.rs");
+    fs::write(
+        &drift_editor,
+        format!(
+            "#!/bin/sh\nprintf 'drifted\\n' > '{}'\nprintf 'feat: drifted\\n' > \"$1\"\n",
+            lib_path.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&drift_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let (mut env, ctx) = review_ctx(&ord);
+        env.remove("VISUAL");
+        env.set("EDITOR", drift_editor.as_os_str());
+        let args = AgentReviewArgs {
+            run: "f4f4".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: None,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"y\n".to_vec());
+        let err = agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input)
+            .expect_err("working-copy drift during editor must abort save");
+        assert!(
+            err.to_string().contains("please retry"),
+            "expected drift retry error, got: {err}"
+        );
+    }
+    assert_eq!(op_count(&ord), ops_before);
+    // Restore lib.rs to the reviewed content before testing the happy path.
+    write(&ord, "lib.rs", b"fn one() {}\nfn two() {}\n");
+
+    // 4. Happy path: editor verifies `.ord/lock` is unlocked while open and records SAVE with message.
+    let lock_path = ord.work().join(".ord/lock");
+    let ok_editor = helper_dir.path().join("ok-editor.sh");
+    fs::write(
+        &ok_editor,
+        format!(
+            "#!/bin/sh\npython3 -c \"import fcntl, sys; f = open(sys.argv[1], 'r+'); fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f.fileno(), fcntl.LOCK_UN)\" '{}' || exit 42\nprintf 'feat: editor described save\\n' > \"$1\"\n",
+            lock_path.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    {
+        let (mut env, ctx) = review_ctx(&ord);
+        env.remove("VISUAL");
+        env.set("EDITOR", ok_editor.as_os_str());
+        let args = AgentReviewArgs {
+            run: "f4f4".to_owned(),
+            exclude: Vec::new(),
+            save: true,
+            message: None,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"y\n".to_vec());
+        agent_review_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
+    }
+
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let save_op = idx.ops().last().expect("SAVE should be recorded");
+    assert_eq!(save_op.op_type, op_type::SAVE);
+    let saved_rev = save_op
+        .created
+        .first()
+        .expect("SAVE should create revision");
+    let saved_change = Change::decode(&repo.store().get(saved_rev).unwrap()).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&saved_change.description),
+        "feat: editor described save"
+    );
+    ok(ord.run_in_process(["verify"]));
+}

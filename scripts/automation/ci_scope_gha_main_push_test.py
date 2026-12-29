@@ -244,3 +244,127 @@ class CiScopeGhaMainPushMixin:
             mode="check",
         )
         self.assertEqual(out, expected_check_outputs(True, True, cache_pruning=True))
+
+    def test_main_push_inspect_failed_run_jobs_paginates_past_100_entries(self) -> None:
+        repo, _green_sha = self.init_workspace_repo()
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / "v1.md").write_text("v1\n", encoding="utf-8")
+        git(repo, "add", "docs/v1.md")
+        git(repo, "commit", "-m", "v1")
+        failed_sha = git(repo, "rev-parse", "HEAD")
+
+        (repo / "docs" / "v2.md").write_text("v2\n", encoding="utf-8")
+        git(repo, "add", "docs/v2.md")
+        git(repo, "commit", "-m", "v2")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, log_path = self.install_gh_json_stub()
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_p1_key = "repos/danielrwhitaker/ordinality/actions/runs/850/jobs?per_page=100&page=1"
+        jobs_p2_key = "repos/danielrwhitaker/ordinality/actions/runs/850/jobs?per_page=100&page=2"
+        page1_jobs = [
+            {"name": f"check (linux shard {i})", "status": "completed", "conclusion": "success"}
+            for i in range(100)
+        ]
+        page2_jobs = [
+            {"name": "check (windows build)", "status": "completed", "conclusion": "success"},
+            {"name": "check (windows FaultTests build)", "status": "completed", "conclusion": "success"},
+            {"name": "check (windows FaultTests shard 2/2)", "status": "completed", "conclusion": "failure"},
+            {"name": "check (windows)", "status": "completed", "conclusion": "failure"},
+            {"name": "prune target caches", "status": "completed", "conclusion": "success"},
+        ]
+        config_path.write_text(
+            json.dumps(
+                {
+                    runs_key: {
+                        "json": {
+                            "workflow_runs": [
+                                {"id": 850, "event": "push", "conclusion": "failure", "head_sha": failed_sha},
+                            ]
+                        }
+                    },
+                    jobs_p1_key: {"json": {"total_count": 105, "jobs": page1_jobs}},
+                    jobs_p2_key: {"json": {"total_count": 105, "jobs": page2_jobs}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        log_path.write_text("", encoding="utf-8")
+        out = self.run_gha_mode(
+            repo,
+            self._main_push_env(bin_dir, config_path, failed_sha, head_sha, "851", log_path),
+            mode="check",
+            include_metadata=True,
+        )
+        for enabled in ("fault", "windows_fault", "docs_static"):
+            self.assertEqual(out[enabled], "true", enabled)
+        for skipped in (
+            "rust",
+            "linux_rust",
+            "windows_rust",
+            "macos_rust",
+            "linux_fault",
+            "macos_fault",
+            "no_default",
+            "windows_no_default",
+            "e5",
+            "doctest",
+            "pulumi",
+        ):
+            self.assertEqual(out[skipped], "false", skipped)
+        self.assertEqual(out["windows_secondary_lanes"], '["FaultTests"]')
+        self.assertEqual(out["linux_secondary_lanes"], "[]")
+        self.assertEqual(out["macos_secondary_lanes"], "[]")
+        logged = log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(logged), 3)
+        self.assertIn("page=1", logged[1])
+        self.assertIn("page=2", logged[2])
+
+    def test_main_push_single_os_leaf_failure_forces_only_that_os_lane(self) -> None:
+        repo, _green_sha = self.init_workspace_repo()
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / "v1.md").write_text("v1\n", encoding="utf-8")
+        git(repo, "add", "docs/v1.md")
+        git(repo, "commit", "-m", "v1")
+        failed_sha = git(repo, "rev-parse", "HEAD")
+
+        (repo / "docs" / "v2.md").write_text("v2\n", encoding="utf-8")
+        git(repo, "add", "docs/v2.md")
+        git(repo, "commit", "-m", "v2")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/860/jobs"
+        base_env = self._main_push_env(bin_dir, config_path, failed_sha, head_sha, "861")
+        runs_json = {
+            "workflow_runs": [
+                {"id": 860, "event": "push", "conclusion": "failure", "head_sha": failed_sha},
+            ]
+        }
+        all_os_flags = (
+            "rust", "linux_rust", "windows_rust", "macos_rust",
+            "linux_fault", "linux_no_default",
+            "windows_fault", "windows_no_default",
+            "macos_fault", "macos_no_default",
+            "e5", "doctest", "docs_static",
+        )
+        cases = (
+            ("windows_static", ["check (windows static)", "check (windows)"], {"rust", "windows_rust", "doctest", "docs_static"}),
+            ("windows_e5", ["check (windows E5)", "check (windows)"], {"rust", "windows_rust", "e5", "docs_static"}),
+            ("linux_e5", ["check (linux E5)", "check (linux)"], {"rust", "linux_rust", "e5", "docs_static"}),
+            ("linux_fault", ["check (linux FaultInjection)", "check (linux)"], {"linux_fault", "docs_static"}),
+            ("macos_shard", ["check (macos shard 2)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+        )
+        for label, failed_jobs, expected_true in cases:
+            with self.subTest(case=label):
+                jobs = [{"name": "check (scope)", "status": "completed", "conclusion": "success"}] + [
+                    {"name": name, "status": "completed", "conclusion": "failure"} for name in failed_jobs
+                ]
+                config_path.write_text(
+                    json.dumps({runs_key: {"json": runs_json}, jobs_key: {"json": {"total_count": len(jobs), "jobs": jobs}}}),
+                    encoding="utf-8",
+                )
+                out = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+                for key in all_os_flags:
+                    self.assertEqual(out[key], "true" if key in expected_true else "false", f"{label}:{key}")

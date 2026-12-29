@@ -800,6 +800,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         packages = dist.get("package", {})
         expected_hot = {
             "pqvcs-kernel",
+            "pqvcs-kernel-store",
             "pqvcs-keystore",
             "pqvcs-proof-verifier",
             "aws-lc-rs",

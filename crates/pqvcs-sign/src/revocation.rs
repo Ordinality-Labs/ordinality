@@ -25,7 +25,7 @@ use crate::error::ToolError;
 use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
     create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
-    write_key, ProfileArg, SignerBackendArg, SIGNING_KEY_VAR,
+    write_key, ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP, SIGNING_KEY_VAR,
 };
 use crate::output::{self, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
@@ -56,11 +56,11 @@ pub struct KeyRevokeArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
@@ -85,11 +85,11 @@ pub struct KeyRotateArgs {
     /// Existing key file to rotate instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
@@ -184,6 +184,13 @@ impl RevocationManifest {
         let idx = self.entries.len();
         self.revoked.insert(entry.revoked_key_id, idx);
         self.entries.push(entry);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_entry_for_test(entry: RevocationEntry) -> Self {
+        let mut manifest = Self::default();
+        manifest.push_verified(entry);
+        manifest
     }
 
     fn to_json(&self) -> Json {

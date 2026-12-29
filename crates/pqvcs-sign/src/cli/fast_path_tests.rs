@@ -688,42 +688,116 @@ fn top_level_help_matcher_handles_color_overrides_and_fallthroughs() {
         TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
+    for bin in [
+        "pqvcs-sign",
+        "/usr/local/bin/pqvcs-sign",
+        "pqvcs-sign.exe",
+        "PQVCS-SIGN.EXE",
+        "/usr/local/bin/pqvcs-sign.exe",
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os_args(&[bin])),
+            Some(TopLevelHelpKind::ShortStderr),
+            "bin={bin}"
+        );
+        assert_eq!(
+            match_top_level_help_kind(&os_args(&[bin, "-h"])),
+            Some(TopLevelHelpKind::ShortStdout),
+            "bin={bin} -h"
+        );
+        for long_args in [&[bin, "--help"][..], &[bin, "help"]] {
+            assert_eq!(
+                match_top_level_help_kind(&os_args(long_args)),
+                Some(TopLevelHelpKind::LongStdout),
+                "args={long_args:?}"
+            );
+        }
+    }
+    #[cfg(windows)]
+    for bin in ["PQVCS-SIGN", r"C:\Program Files\Ordinality\pqvcs-sign.exe"] {
+        assert_eq!(
+            match_top_level_help_kind(&os_args(&[bin, "--help"])),
+            Some(TopLevelHelpKind::LongStdout),
+            "bin={bin}"
+        );
+    }
+    #[cfg(not(windows))]
     assert_eq!(
-        resolve_top_level_help(
-            &os_args(&["pqvcs-sign", "--color=always", "--help"]),
-            || false,
-            || false
-        )
-        .unwrap()
-        .text,
-        TOP_LEVEL_LONG_HELP_ANSI
+        match_top_level_help_kind(&os_args(&["PQVCS-SIGN", "--help"])),
+        None
     );
-    assert_eq!(
-        resolve_top_level_help(
-            &os_args(&["pqvcs-sign", "--color=always", "--json", "-h"]),
-            || true,
-            || true
-        )
-        .unwrap()
-        .text,
-        TOP_LEVEL_SHORT_HELP_PLAIN
-    );
-    assert_eq!(
-        resolve_top_level_help(
-            &os_args(&["pqvcs-sign", "--color", "never", "--help"]),
-            || true,
-            || true
-        )
-        .unwrap()
-        .text,
-        TOP_LEVEL_LONG_HELP_PLAIN
-    );
-    assert_eq!(
-        match_top_level_help_kind(&os_args(&["/usr/local/bin/pqvcs-sign", "--help"])),
-        Some(TopLevelHelpKind::LongStdout)
-    );
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            match_top_level_help_kind(&[OsString::from_vec(vec![0xff]), OsString::from("--help")]),
+            None
+        );
+    }
+    assert_eq!(match_top_level_help_kind(&[]), None);
+
+    for bin in ["pqvcs-sign", "pqvcs-sign.exe"] {
+        assert_eq!(
+            resolve_top_level_help(&os_args(&[bin, "--help"]), || false, || false)
+                .unwrap()
+                .text,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+            "bin={bin}"
+        );
+        assert_eq!(
+            resolve_top_level_help(
+                &os_args(&[bin, "--color=always", "--help"]),
+                || false,
+                || { false }
+            )
+            .unwrap()
+            .text,
+            TOP_LEVEL_LONG_HELP_ANSI,
+            "bin={bin}"
+        );
+        assert_eq!(
+            resolve_top_level_help(
+                &os_args(&[bin, "--color=always", "--json", "-h"]),
+                || true,
+                || true
+            )
+            .unwrap()
+            .text,
+            TOP_LEVEL_SHORT_HELP_PLAIN,
+            "bin={bin}"
+        );
+        assert_eq!(
+            resolve_top_level_help(
+                &os_args(&[bin, "--color", "never", "--help"]),
+                || true,
+                || true
+            )
+            .unwrap()
+            .text,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+            "bin={bin}"
+        );
+    }
+    #[cfg(windows)]
+    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("TERM").is_none_or(|v| v != "dumb")
+        && std::env::var_os("CLICOLOR_FORCE").is_none_or(|v| v.is_empty() || v == "0")
+        && std::env::var_os("CLICOLOR").is_none_or(|v| v != "0")
+    {
+        assert_eq!(
+            resolve_top_level_help(&os_args(&["pqvcs-sign.exe", "--help"]), || true, || false),
+            None
+        );
+        assert_eq!(
+            resolve_top_level_help(&os_args(&["pqvcs-sign.exe"]), || false, || true),
+            None
+        );
+    }
     for fallthrough in [
         &["other-bin", "--help"][..],
+        &["pqvcs-sign.exe.bak", "--help"],
+        &["pqvcs-sign-extra.exe", "--help"],
         &["pqvcs-sign", "--color=never"],
         &["pqvcs-sign", "--json", "-q", "--help"],
         &["pqvcs-sign", "--json", "--json", "-h"],

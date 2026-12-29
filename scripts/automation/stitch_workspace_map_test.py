@@ -66,6 +66,18 @@ class StitchWorkspaceMapTest(unittest.TestCase):
             self.assertEqual(entry["devDependencies"], sorted(entry["devDependencies"]))
             self.assertEqual(entry["buildDependencies"], sorted(entry["buildDependencies"]))
 
+        self.assertEqual(payload["sidecarCount"], len(payload["sidecars"]))
+        self.assertEqual(payload["sidecarCount"], 2)
+        self.assertEqual(
+            [(s["path"], s["name"]) for s in payload["sidecars"]],
+            [
+                ("sidecars/ord-tui", "ord-tui"),
+                ("sidecars/sentry-telemetry", "ord-sentry-sidecar"),
+            ],
+        )
+        for sidecar in payload["sidecars"]:
+            self.assertTrue(sidecar["description"])
+
     def test_workspace_map_resolves_workspace_and_target_path_deps_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -133,3 +145,131 @@ class StitchWorkspaceMapTest(unittest.TestCase):
                 rc2 = stitch_snapshot.main(["workspace-map", "--repo-root", str(repo)])
             self.assertEqual(rc2, 1)
             self.assertIn("outside workspace 'crates/' members", err_buf2.getvalue())
+
+    def test_workspace_map_indexes_standalone_sidecars_and_handles_empty_sidecars_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "crates" / "alpha").mkdir(parents=True)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/alpha"]\n',
+                encoding="utf-8",
+            )
+            (repo / "crates" / "alpha" / "Cargo.toml").write_text(
+                '[package]\nname = "alpha"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+
+            # Absent sidecars/ directory emits empty list cleanly.
+            ws_no_sidecars = stitch_snapshot.build_workspace_map(repo)
+            self.assertEqual(ws_no_sidecars["sidecarCount"], 0)
+            self.assertEqual(ws_no_sidecars["sidecars"], [])
+
+            # Empty sidecars/ directory emits empty list cleanly.
+            (repo / "sidecars").mkdir()
+            ws_empty = stitch_snapshot.build_workspace_map(repo)
+            self.assertEqual(ws_empty["sidecarCount"], 0)
+            self.assertEqual(ws_empty["sidecars"], [])
+
+            # Valid standalone sidecars are sorted by path and expose name/path/description.
+            (repo / "sidecars" / "zeta-tool").mkdir(parents=True)
+            (repo / "sidecars" / "zeta-tool" / "Cargo.toml").write_text(
+                '[package]\nname = "zeta-bin"\ndescription = "Zeta helper"\nversion = "0.1.0"\n\n'
+                "[workspace]\n",
+                encoding="utf-8",
+            )
+            (repo / "sidecars" / "alpha-ui").mkdir(parents=True)
+            (repo / "sidecars" / "alpha-ui" / "Cargo.toml").write_text(
+                '[package]\nname = "alpha-tui"\ndescription = "Alpha UI"\nversion = "0.1.0"\n\n'
+                "[workspace]\n",
+                encoding="utf-8",
+            )
+            ws_with_sidecars = stitch_snapshot.build_workspace_map(repo)
+            self.assertEqual(ws_with_sidecars["sidecarCount"], 2)
+            self.assertEqual(
+                ws_with_sidecars["sidecars"],
+                [
+                    {
+                        "name": "alpha-tui",
+                        "path": "sidecars/alpha-ui",
+                        "description": "Alpha UI",
+                    },
+                    {
+                        "name": "zeta-bin",
+                        "path": "sidecars/zeta-tool",
+                        "description": "Zeta helper",
+                    },
+                ],
+            )
+
+            # Sidecar manifest missing [workspace] fails closed.
+            (repo / "sidecars" / "broken").mkdir(parents=True)
+            (repo / "sidecars" / "broken" / "Cargo.toml").write_text(
+                '[package]\nname = "broken"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, r"missing \[workspace\]"):
+                stitch_snapshot.build_workspace_map(repo)
+
+    def test_context_doc_drift_checks_sidecars_section_and_empty_sidecars_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "crates" / "pqvcs-kernel").mkdir(parents=True)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-kernel"]\n',
+                encoding="utf-8",
+            )
+            (repo / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+            ctx_dir = repo / "docs" / "agent-context"
+            ctx_dir.mkdir(parents=True)
+            (ctx_dir / "conventions.md").write_text("# Conventions\n", encoding="utf-8")
+            arch_doc = ctx_dir / "architecture.md"
+            arch_doc.write_text(
+                "# Workspace architecture\n\n## Crates\n\n"
+                "- `crates/pqvcs-kernel/` - kernel.\n\n## Entry points\n",
+                encoding="utf-8",
+            )
+
+            # Empty sidecars/ directory with no ## Sidecars section passes cleanly.
+            (repo / "sidecars").mkdir()
+            self.assertEqual(stitch_snapshot.parse_workspace_sidecars(repo), [])
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Adding a sidecar manifest without documenting it under ## Sidecars fails drift check.
+            (repo / "sidecars" / "ord-tui").mkdir(parents=True)
+            (repo / "sidecars" / "ord-tui" / "Cargo.toml").write_text(
+                '[package]\nname = "ord-tui"\nversion = "0.1.0"\n\n[workspace]\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.parse_workspace_sidecars(repo), ["ord-tui"])
+            missing_errors = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertTrue(
+                any("missing standalone sidecars" in err and "ord-tui" in err for err in missing_errors),
+                missing_errors,
+            )
+
+            # Documenting the sidecar under ## Sidecars resolves drift.
+            arch_doc.write_text(
+                "# Workspace architecture\n\n## Crates\n\n"
+                "- `crates/pqvcs-kernel/` - kernel.\n\n"
+                "## Sidecars\n\n"
+                "- `sidecars/ord-tui/` (`ord-tui`) - terminal UI.\n\n"
+                "## Entry points\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Documenting an unknown sidecar fails drift check.
+            arch_doc.write_text(
+                "# Workspace architecture\n\n## Crates\n\n"
+                "- `crates/pqvcs-kernel/` - kernel.\n\n"
+                "## Sidecars\n\n"
+                "- `sidecars/ord-tui/` (`ord-tui`) - terminal UI.\n"
+                "- `sidecars/ghost/` (`ghost`) - removed.\n\n"
+                "## Entry points\n",
+                encoding="utf-8",
+            )
+            extra_errors = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertTrue(
+                any("unknown sidecars" in err and "ghost" in err for err in extra_errors),
+                extra_errors,
+            )

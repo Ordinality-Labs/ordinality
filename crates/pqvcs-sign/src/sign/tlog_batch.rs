@@ -10,7 +10,7 @@ use crate::error::ToolError;
 use crate::output::{BatchOut, OutputMode};
 use crate::tlog::{
     default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic_nosync,
-    VerifiedTlogProof, TLOG_URL_VAR,
+    TlogSubmissionContext, VerifiedTlogProof, TLOG_URL_VAR,
 };
 
 use super::{sync_dir_for_publish, SignArgs};
@@ -42,6 +42,7 @@ pub(super) type TlogSubmissionOutcome = Result<(String, VerifiedTlogProof), Tool
 pub(super) struct TlogPipeline<'a> {
     pub(super) url: &'a str,
     pub(super) ca_bundle: Option<&'a Path>,
+    pub(super) ctx: &'a TlogSubmissionContext,
 }
 
 /// Verified `.pqsig` payload handed from a staging worker to a transparency log
@@ -91,7 +92,12 @@ fn run_pipelined_tlog_worker(
                 Err(_) => break,
             }
         };
-        let outcome = submit_statement_to_tlog(pipeline.url, &job.sig_bytes, pipeline.ca_bundle);
+        let outcome = submit_statement_to_tlog(
+            pipeline.url,
+            &job.sig_bytes,
+            pipeline.ca_bundle,
+            pipeline.ctx,
+        );
         local.push((job.orig_idx, outcome));
     }
     local
@@ -255,14 +261,16 @@ pub(super) fn submit_and_publish_tlog_batch(
         return Ok(());
     }
     let workers = tlog_worker_count(items.len());
+    let ctx = TlogSubmissionContext::default();
 
     let outcomes: Vec<TlogSubmissionOutcome> = if workers <= 1 {
         items
             .iter()
-            .map(|item| submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle))
+            .map(|item| submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle, &ctx))
             .collect()
     } else {
         let next = AtomicUsize::new(0);
+        let ctx_ref = &ctx;
         let worker_results = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers.saturating_sub(1))
                 .map(|_| {
@@ -276,7 +284,7 @@ pub(super) fn submit_and_publish_tlog_batch(
                             };
                             local.push((
                                 idx,
-                                submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle),
+                                submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle, ctx_ref),
                             ));
                         }
                         local
@@ -292,7 +300,7 @@ pub(super) fn submit_and_publish_tlog_batch(
                 };
                 local.push((
                     idx,
-                    submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle),
+                    submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle, ctx_ref),
                 ));
             }
             all.push(local);

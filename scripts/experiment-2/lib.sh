@@ -885,7 +885,7 @@ e2e_run_eval() {
         # Scenario fragments are trusted, but a Git command that blocks must be
         # a failed row, not a harness that never finishes. Define lightweight
         # git/ord wrappers inline and source helpers.sh only when needed.
-        E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_ORD_BIN="${E2E_ORD_BIN:-}" E2E_ORD_FAULT_BIN="${E2E_ORD_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" bash -uo pipefail -c '
+        E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_ORD_BIN="${E2E_ORD_BIN:-}" E2E_ORD_FAULT_BIN="${E2E_ORD_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" "${BASH:-bash}" -uo pipefail -c '
             if [ -n "$7" ]; then
                 source "$7"
             else
@@ -1119,99 +1119,9 @@ e2e_probe_git_for_each_ref_exclude() {
     fi
 }
 
-# e2e_file_manifest, e2e_capture_state, and e2e_capture_state_pair live in
+# e2e_file_manifest, e2e_capture_state, e2e_capture_state_pair,
+# e2e_capture_config_hooks, and e2e_capture_config_hooks_pair live in
 # scripts/experiment-2/state.sh (sourced at top of this file).
-
-e2e_capture_config_hooks() {
-    local repo="$1" out="$2"
-    {
-        [ -d "$repo" ] || return 1
-        printf '[config]\n'
-        if [ -f "$repo/.git/config" ]; then
-            local cfg="" cfg_rc=0
-            if [ -r "$repo/.git/config" ]; then
-                LC_ALL=C IFS= read -r -d '' cfg < "$repo/.git/config" || cfg_rc=$?
-                if [ "$cfg_rc" -eq 0 ] && [ -s "$repo/.git/config" ]; then
-                    cat "$repo/.git/config" || return 1
-                else
-                    printf '%s' "$cfg"
-                fi
-            else
-                cat "$repo/.git/config" || return 1
-            fi
-        else
-            printf '<missing>\n'
-        fi
-        printf '[hooks]\n'
-        if [ -d "$repo/.git/hooks" ]; then
-            local had_nullglob=0 had_dotglob=0
-            shopt -q nullglob && had_nullglob=1
-            shopt -q dotglob && had_dotglob=1
-            shopt -s nullglob dotglob
-            local hook_entries=("$repo/.git/hooks"/*)
-            [ "$had_nullglob" -eq 1 ] || shopt -u nullglob
-            [ "$had_dotglob" -eq 1 ] || shopt -u dotglob
-
-            if [ "${#hook_entries[@]}" -gt 0 ]; then
-                (
-                    cd "$repo" || exit 1
-                    local hooks=() hook
-                    while IFS= read -r -d '' hook; do
-                        hooks+=("$hook")
-                    done < <(find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z)
-
-                    local hook_count="${#hooks[@]}"
-                    if [ "$hook_count" -gt 0 ]; then
-                        local chunk_size=500 offset=0 chunk_end chunk_len line i
-                        local chunk=() chunk_modes=() chunk_hashes=()
-                        while [ "$offset" -lt "$hook_count" ]; do
-                            chunk_end=$((offset + chunk_size))
-                            if [ "$chunk_end" -gt "$hook_count" ]; then
-                                chunk_end="$hook_count"
-                            fi
-                            chunk_len=$((chunk_end - offset))
-                            chunk=("${hooks[@]:offset:chunk_len}")
-
-                            chunk_modes=()
-                            while IFS= read -r line; do
-                                chunk_modes+=("${line%$'\r'}")
-                            done < <(stat -c '%a' -- "${chunk[@]}" 2>/dev/null)
-                            if [ "${#chunk_modes[@]}" -ne "$chunk_len" ]; then
-                                chunk_modes=()
-                                local p m
-                                for p in "${chunk[@]}"; do
-                                    m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || exit 1
-                                    chunk_modes+=("${m%$'\r'}")
-                                done
-                            fi
-
-                            chunk_hashes=()
-                            while IFS= read -r line; do
-                                chunk_hashes+=("${line%% *}")
-                            done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
-                            if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
-                                chunk_hashes=()
-                                local p h
-                                for p in "${chunk[@]}"; do
-                                    h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
-                                    chunk_hashes+=("$h")
-                                done
-                            fi
-
-                            for ((i = 0; i < chunk_len; i++)); do
-                                printf '%s %s %s\n' "${chunk_modes[i]}" "${chunk_hashes[i]}" "${chunk[i]}"
-                            done
-
-                            offset="$chunk_end"
-                        done
-                    fi
-                ) || return 1
-            fi
-        else
-            printf '<no hooks directory>\n'
-        fi
-    } >"$out" 2>"$out.err"
-}
 
 e2e_problem() {
     E2E_ROW_PROBLEMS+=("$1")
@@ -1308,8 +1218,7 @@ e2e_capture_base_fingerprints() {
     e2e_capture_state_pair "$E2E_BASE_COLOCATED" "$c_state" "$E2E_BASE_PLAIN" "$p_state" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_COLOCATED" "$c_objs" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_PLAIN" "$p_objs" || return 1
-    e2e_capture_config_hooks "$E2E_BASE_COLOCATED" "$c_cfg" || return 1
-    e2e_capture_config_hooks "$E2E_BASE_PLAIN" "$p_cfg" || return 1
+    e2e_capture_config_hooks_pair "$E2E_BASE_COLOCATED" "$c_cfg" "$E2E_BASE_PLAIN" "$p_cfg" || return 1
     e2e_normalize_file "$c_cfg" "$c_cfg.norm" "$E2E_BASE_COLOCATED" "" "$E2E_WORK" || return 1
     e2e_normalize_file "$p_cfg" "$p_cfg.norm" "$E2E_BASE_PLAIN" "" "$E2E_WORK" || return 1
     E2E_BASE_COLOCATED_STATE="$c_state"
@@ -1470,7 +1379,7 @@ e2e_run_command_row() {
 
         if [ "$readonly_row" -eq 1 ] && [ -n "${E2E_BASE_COLOCATED_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_COLOCATED_CONFIG_HOOKS" ] && [ -n "${E2E_BASE_PLAIN_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_PLAIN_CONFIG_HOOKS" ]; then
             e2e_compare_files '.git/config or .git/hooks' "$E2E_BASE_COLOCATED_CONFIG_HOOKS" "$E2E_BASE_PLAIN_CONFIG_HOOKS"
-        elif e2e_capture_config_hooks "$colocated" "$row/config-hooks-colocated" && e2e_capture_config_hooks "$plain" "$row/config-hooks-plain"; then
+        elif e2e_capture_config_hooks_pair "$colocated" "$row/config-hooks-colocated" "$plain" "$row/config-hooks-plain"; then
             e2e_normalize_file "$row/config-hooks-colocated" "$row/config-hooks-colocated.norm" "$colocated" "$remote_colocated" "$E2E_WORK"
             e2e_normalize_file "$row/config-hooks-plain" "$row/config-hooks-plain.norm" "$plain" "$remote_plain" "$E2E_WORK"
             e2e_compare_files '.git/config or .git/hooks' "$row/config-hooks-colocated.norm" "$row/config-hooks-plain.norm"

@@ -617,6 +617,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
         header: format!("Dry-Run Preview: ord undo --run ur_{payload}"),
         lines: vec![format!("  - [ua_{payload}] up_{payload}")],
         confirm_prompt: format!("Confirm {payload}"),
+        scroll: 0,
         action: ConfirmAction::AgentUndo {
             run_id: format!("ur_{payload}"),
             plan: UndoPlanData {
