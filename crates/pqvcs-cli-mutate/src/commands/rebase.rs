@@ -113,7 +113,8 @@ pub struct RebaseArgs {
     /// Abort a paused interactive or `--exec` rebase and restore the original view.
     #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
     pub abort: bool,
-    /// Allow rebase during an active Git operation (overrides the Git-operation guard).
+    /// Allow rebase during an active Git operation (overrides the Git-operation guard),
+    /// or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
     #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what rebase would change without modifying the repository or working copy.

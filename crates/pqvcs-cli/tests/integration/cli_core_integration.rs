@@ -15,6 +15,7 @@ mod cli_doctor_local_metadata;
 mod cli_doctor_lock;
 mod cli_doctor_oplog_integrity;
 mod cli_doctor_pack_index;
+mod cli_doctor_rebase_state;
 mod cli_dsl_diagnostics;
 mod cli_ergonomics;
 mod cli_file;

@@ -16,7 +16,8 @@ use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
 use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
 use super::rebase::{replay_revision, RebaseArgs, REBASE_JSON_SCHEMA};
 use super::rebase_state::{
-    load_state, refuse_rebase_in_progress, remove_state, save_state, RebaseState, TodoStep,
+    load_state, refuse_rebase_in_progress, remove_state, remove_state_force, save_state,
+    RebaseState, TodoStep,
 };
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
@@ -179,7 +180,28 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
 fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
-    let state = load_state(&repo)?;
+    let state = match load_state(&repo) {
+        Ok(state) => state,
+        Err(CliError::CorruptLocalMetadata { .. }) if args.force => {
+            remove_state_force(&repo)?;
+            let warning = "removed unreadable .ord/rebase-state; your working copy was left unchanged — run 'ord status' to inspect working-copy files or 'ord undo' to review history";
+            if ctx.is_json() {
+                let out = json::success_stream("rebase", 256, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", REBASE_JSON_SCHEMA);
+                        obj.field_bool("aborted", true);
+                        obj.field_bool("forced", true);
+                        obj.field_bool("working_copy_unchanged", true);
+                        obj.field_str("warning", warning);
+                    });
+                });
+                return write_stdout(ctx, &out);
+            }
+            ctx.write_warning(warning);
+            return write_stdout(ctx, "aborted interactive rebase\n");
+        }
+        Err(err) => return Err(err),
+    };
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer =
