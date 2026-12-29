@@ -14,7 +14,7 @@
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
-#                 (or FaultTests / NoDefaultTests / PR core archive with -CiLane or -CiPrCore).
+#                 (or FaultTests / NoDefaultTests / E5 / PR core archive with -CiLane or -CiPrCore).
 #   -CiStatic     run the Windows CI static checks (default workspace Clippy
 #                 and scoped secondary Clippy passes; OS-independent
 #                 formatting, cargo-deny, firewall, and Python checks are
@@ -32,10 +32,9 @@
 #                 build a shared archive + list, or -CiShard/-CiShardCount/-ArchiveFile/
 #                 -TestListJson to run a weighted bin-packed archive shard.
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
-#                 be combined with -CiBuild and -ArchiveFile to build a shared
-#                 lane archive, or with -CiShard, -CiShardCount, and optional
-#                 -ArchiveFile to run a partitioned shard.
+#                 NoDefaultTests, or E5). Combine with -CiBuild and -ArchiveFile
+#                 to build a lane archive, or (FaultTests/NoDefaultTests) with
+#                 -CiShard, -CiShardCount, and optional -ArchiveFile for shards.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured),
 #                 or of FaultTests / NoDefaultTests when combined with -CiLane.
@@ -81,7 +80,7 @@ param(
 )
 
 $isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")
-$isLaneArchiveBuild = ($CiBuild -and $isArchiveCapableLane)
+$isLaneArchiveBuild = ($CiBuild -and ($isArchiveCapableLane -or $CiLane -eq "E5"))
 $isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq "")
 $isShardedLane = (($isArchiveCapableLane -or $CiPrCore) -and $CiShard -ne 0)
 if ($CiBuild -and $CiShard -ne 0) {
@@ -95,7 +94,7 @@ if ($CiPrCore -and -not $isPrCoreArchiveBuild) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -CiLane, and -CiShard cannot be combined (except -CiPrCore or -CiLane FaultTests/NoDefaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -CiLane, and -CiShard cannot be combined (except -CiPrCore or -CiLane FaultTests/NoDefaultTests with -CiBuild or -CiShard, or -CiLane E5 with -CiBuild)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -114,7 +113,7 @@ if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -E
     exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne "E5") {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests), -CiLane E5, or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests, NoDefaultTests, or E5), -CiLane E5, or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
 }
 if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and $CiLane -ne "E5") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
@@ -2505,10 +2504,8 @@ try {
     if (($CiShard -ne 0 -or $CiBuild -or $CiPrCore -or $CiLane -ne "") -and -not $hasNextest) {
         throw "cargo-nextest is required for Windows CI build, PR core, lane, and shard execution."
     }
-    $prCorePackages = @(
-        "-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
-        "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
-    )
+    $prCorePackages = @("-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim")
+    $e5Packages = @("-p", "pqvcs-server-admission", "-p", "pqvcs-server-concealment", "-p", "pqvcs-server-foundation", "-p", "pqvcs-server-governance", "-p", "pqvcs-server-hosted-lifecycle", "-p", "pqvcs-server-hosted-ops", "-p", "pqvcs-server-hosted-runtime", "-p", "pqvcs-server-identity", "-p", "pqvcs-server-ops-core", "-p", "pqvcs-server-ops-workflows", "-p", "pqvcs-server-proofs-aux", "-p", "pqvcs-server-proofs-change", "-p", "pqvcs-server-proofs-core", "-p", "pqvcs-server-proofs-custody", "-p", "pqvcs-server-proofs-witness", "-p", "pqvcs-server-qualification")
     $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
     $e5ExcludeArgs = @("--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment", "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance", "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity", "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness", "--exclude", "pqvcs-server-qualification") + $ciArchiveExcludeArgs
     function Write-TextUtf8NoBom([string]$Path, [string]$Content) {
@@ -2616,6 +2613,9 @@ try {
             $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile
             Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
             Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
+        } elseif ($CiLane -eq "E5") {
+            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         } elseif ($CiPrCore) {
             $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
             foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
@@ -2694,7 +2694,7 @@ try {
                 Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + $cargoWrapperArgs + $featureArgs) }
                 if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                     if ([string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) { Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } }
-                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification @featureArgs }
+                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @e5Packages @featureArgs }
                 }
                 if (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
             }

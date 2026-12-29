@@ -2326,14 +2326,9 @@ fn read_optional_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Option<Vec<u8>>, QuotaError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options =
-        BoundedReadOptions::new(LEDGER_READ_CHUNK_BYTES, Some(MAX_LEDGER_EVENT_BYTES));
-    options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, MAX_LEDGER_EVENT_BYTES, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(QuotaError::Storage(StorageFailure::NotFound))

@@ -183,4 +183,21 @@ impl<'a> ScanInput<'a> {
             old_rec,
         }
     }
+
+    /// Reconstructs an [`EntryLookup`] from previously resolved indices without
+    /// repeating binary searches over `self.old` or `self.old_state.records`.
+    pub(super) fn lookup_from_indices(
+        &self,
+        old_idx: Option<usize>,
+        rec_idx: Option<usize>,
+    ) -> EntryLookup<'a> {
+        let old_entry = old_idx.and_then(|i| self.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
+        let old_rec = rec_idx.and_then(|i| self.old_state.records.get_index(i).map(|(_, r)| r));
+        EntryLookup {
+            old_idx,
+            old_entry,
+            rec_idx,
+            old_rec,
+        }
+    }
 }
