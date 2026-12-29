@@ -10,5 +10,6 @@ updates:
       - "/actions/setup-rust-toolchain"
       - "/actions/sign"
       - "/actions/verify-proof"
+      - "/actions/verify-provenance"
     schedule:
       interval: "weekly"

@@ -270,7 +270,7 @@ fn windows_junction_ancestor_rejected_for_stat_refresh_and_attributes() {
     let entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"sub/a.txt")
+        .find(|e| e.path.as_ref() == b"sub/a.txt")
         .unwrap();
     assert_eq!(entry.stat, StatFields::default());
 
