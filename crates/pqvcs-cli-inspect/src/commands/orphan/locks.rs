@@ -298,7 +298,7 @@ pub(crate) fn detect_foreign_path(path: &str, is_windows: bool) -> Option<&'stat
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{detect_foreign_path, RecoveryGuidance};
 
     #[test]
     fn detects_foreign_wsl_and_windows_paths() {
