@@ -9,8 +9,15 @@ use std::time::{Duration, Instant};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
-    AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+    AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
+    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
+    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
+    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
+};
+use crate::model_remote::{
+    GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
+    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
+    PrSyncData, PrViewData, PullData,
 };
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
@@ -38,6 +45,25 @@ pub enum CancelSlot {
     RehearsePlan,
     UndoDryRun,
     UndoConfirm,
+    RemoteSync,
+    PrStatus,
+    PrStackStatus,
+    PrList,
+    PrDetail,
+    PrChecks,
+    PrComments,
+    PrCheck,
+    PrAction,
+    ModalRead,
+    ModalDryRun,
+    WriteMutation,
+}
+
+/// Purpose for which `ord branch list` was requested by a modal workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchListPurpose {
+    Switch,
+    Delete,
 }
 
 /// Kind of `ord --json` query or action to execute on the background worker pool.
@@ -76,6 +102,140 @@ pub enum RequestKind {
     UndoConfirm {
         run_id: String,
     },
+    GitFetch {
+        prune: bool,
+    },
+    Pull {
+        stack: bool,
+        dry_run: bool,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+    },
+    GitSync,
+    PrStatus,
+    PrStackStatus,
+    PrList {
+        state: String,
+        limit: usize,
+    },
+    PrView {
+        number: u64,
+    },
+    PrChecks {
+        number: u64,
+    },
+    PrComments {
+        number: u64,
+    },
+    PrCheck {
+        stack: bool,
+    },
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+    },
+    PrSync {
+        dry_run: bool,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+    },
+    // Modal read-only loads (5 calls)
+    DescribePrefill,
+    BranchList {
+        purpose: BranchListPurpose,
+    },
+    LogRevsetFilter {
+        revset: Option<String>,
+        limit: usize,
+    },
+    SwitchStatusCheck {
+        target: String,
+    },
+    // Modal dry-run previews (9 calls)
+    RestoreDryRun {
+        path: String,
+    },
+    ResolveMarkResolvedDryRun {
+        path: String,
+    },
+    ResolveTakeDryRun {
+        path: String,
+        side: String,
+    },
+    UndoOpDryRun,
+    RedoOpDryRun,
+    SwitchDryRun {
+        target: String,
+        carry: bool,
+        discard: bool,
+    },
+    SquashDryRun {
+        source: String,
+        into: String,
+    },
+    RebaseDryRun {
+        revision: String,
+        destination: String,
+    },
+    AbandonDryRun {
+        revision: String,
+        short_change_id: String,
+    },
+    // Modal write mutations (13 calls)
+    Save {
+        message: String,
+    },
+    Describe {
+        revision: Option<String>,
+        message: String,
+    },
+    BranchCreate {
+        name: String,
+        revision: Option<String>,
+    },
+    BranchDelete {
+        name: String,
+    },
+    Switch {
+        target: String,
+        carry: bool,
+        discard: bool,
+    },
+    Restore {
+        path: String,
+    },
+    ResolveTake {
+        path: String,
+        side: String,
+    },
+    ResolveMarkResolved {
+        path: String,
+    },
+    Squash {
+        source: String,
+        into: String,
+    },
+    Rebase {
+        revision: String,
+        destination: String,
+    },
+    Abandon {
+        revision: String,
+    },
+    UndoOp,
+    RedoOp,
 }
 
 impl RequestKind {
@@ -96,6 +256,46 @@ impl RequestKind {
             Self::RehearsePlan => CancelSlot::RehearsePlan,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
+                CancelSlot::RemoteSync
+            }
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { .. }
+            | Self::PrSync { .. }
+            | Self::PrCheckout { .. }
+            | Self::PrReady { .. } => CancelSlot::PrAction,
+            Self::DescribePrefill
+            | Self::BranchList { .. }
+            | Self::LogRevsetFilter { .. }
+            | Self::SwitchStatusCheck { .. } => CancelSlot::ModalRead,
+            Self::RestoreDryRun { .. }
+            | Self::ResolveMarkResolvedDryRun { .. }
+            | Self::ResolveTakeDryRun { .. }
+            | Self::UndoOpDryRun
+            | Self::RedoOpDryRun
+            | Self::SwitchDryRun { .. }
+            | Self::SquashDryRun { .. }
+            | Self::RebaseDryRun { .. }
+            | Self::AbandonDryRun { .. } => CancelSlot::ModalDryRun,
+            Self::Save { .. }
+            | Self::Describe { .. }
+            | Self::BranchCreate { .. }
+            | Self::BranchDelete { .. }
+            | Self::Switch { .. }
+            | Self::Restore { .. }
+            | Self::ResolveTake { .. }
+            | Self::ResolveMarkResolved { .. }
+            | Self::Squash { .. }
+            | Self::Rebase { .. }
+            | Self::Abandon { .. }
+            | Self::UndoOp
+            | Self::RedoOp => CancelSlot::WriteMutation,
         }
     }
 }
@@ -136,6 +336,126 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
+    GitFetch(Result<GitFetchData, ClientError>),
+    Pull {
+        stack: bool,
+        dry_run: bool,
+        result: Result<PullData, ClientError>,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+        result: Result<GitPushData, ClientError>,
+    },
+    GitSync(Result<GitSyncData, ClientError>),
+    PrStatus(Result<PrStatusData, ClientError>),
+    PrStackStatus(Result<PrStackStatusData, ClientError>),
+    PrList(Result<PrListData, ClientError>),
+    PrView(Result<PrViewData, ClientError>),
+    PrChecks(Result<PrChecksData, ClientError>),
+    PrComments(Result<PrCommentsData, ClientError>),
+    PrCheck(Result<PrReadinessData, ClientError>),
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+        result: Result<PrCreateData, ClientError>,
+    },
+    PrSync {
+        dry_run: bool,
+        result: Result<PrSyncData, ClientError>,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+        result: Result<PrCheckoutData, ClientError>,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+        result: Result<PrReadyData, ClientError>,
+    },
+    DescribePrefill(Result<LogData, ClientError>),
+    BranchList {
+        purpose: BranchListPurpose,
+        result: Result<BranchListData, ClientError>,
+    },
+    LogRevsetFilter {
+        revset: Option<String>,
+        result: Result<LogData, ClientError>,
+    },
+    SwitchStatusCheck {
+        target: String,
+        result: Result<StatusData, ClientError>,
+    },
+    RestoreDryRun {
+        path: String,
+        result: Result<RestoreData, ClientError>,
+    },
+    ResolveMarkResolvedDryRun {
+        path: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    ResolveTakeDryRun {
+        path: String,
+        side: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    UndoOpDryRun(Result<UndoOpData, ClientError>),
+    RedoOpDryRun(Result<RedoOpData, ClientError>),
+    SwitchDryRun {
+        target: String,
+        carry: bool,
+        discard: bool,
+        result: Result<SwitchData, ClientError>,
+    },
+    SquashDryRun {
+        source: String,
+        into: String,
+        result: Result<SquashData, ClientError>,
+    },
+    RebaseDryRun {
+        revision: String,
+        destination: String,
+        result: Result<RebaseData, ClientError>,
+    },
+    AbandonDryRun {
+        revision: String,
+        short_change_id: String,
+        result: Result<AbandonData, ClientError>,
+    },
+    Save(Result<SaveData, ClientError>),
+    Describe(Result<DescribeData, ClientError>),
+    BranchCreate(Result<BranchCreateData, ClientError>),
+    BranchDelete(Result<BranchDeleteData, ClientError>),
+    Switch {
+        target: String,
+        result: Result<SwitchData, ClientError>,
+    },
+    Restore {
+        path: String,
+        result: Result<RestoreData, ClientError>,
+    },
+    ResolveTake {
+        path: String,
+        side: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    ResolveMarkResolved {
+        path: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    Squash(Result<SquashData, ClientError>),
+    Rebase {
+        destination: String,
+        result: Result<RebaseData, ClientError>,
+    },
+    Abandon(Result<AbandonData, ClientError>),
+    UndoOp(Result<UndoOpData, ClientError>),
+    RedoOp(Result<RedoOpData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
 }
@@ -312,7 +632,7 @@ fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<Worke
         let payload = if job.handle.is_cancelled() {
             WorkerPayload::Skipped
         } else {
-            execute_request(&client, &job.req, &job.handle)
+            crate::worker_exec::execute_request(&client, &job.req, &job.handle)
         };
 
         {
@@ -337,88 +657,5 @@ fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<Worke
         {
             break;
         }
-    }
-}
-
-fn map_cancelled<T>(
-    result: Result<T, ClientError>,
-    wrap: impl FnOnce(Result<T, ClientError>) -> WorkerPayload,
-) -> WorkerPayload {
-    match result {
-        Err(ClientError::Cancelled { .. }) => WorkerPayload::Skipped,
-        other => wrap(other),
-    }
-}
-
-fn execute_request(
-    client: &OrdClient,
-    req: &WorkerRequest,
-    handle: &Arc<ProcessHandle>,
-) -> WorkerPayload {
-    match &req.kind {
-        RequestKind::Status => {
-            map_cancelled(client.status_cancellable(handle), WorkerPayload::Status)
-        }
-        RequestKind::Log { revset, limit } => map_cancelled(
-            client.log_revset_cancellable(revset.as_deref(), *limit, handle),
-            WorkerPayload::Log,
-        ),
-        RequestKind::Diff { rev, path, label } => map_cancelled(
-            client.diff_cancellable(rev.as_deref(), path.as_deref(), handle),
-            |result| WorkerPayload::Diff {
-                label: label.clone(),
-                result,
-            },
-        ),
-        RequestKind::Files => {
-            map_cancelled(client.file_list_cancellable(handle), WorkerPayload::Files)
-        }
-        RequestKind::Blame { path } => {
-            map_cancelled(client.blame_cancellable(path, handle), WorkerPayload::Blame)
-        }
-        RequestKind::Evolog { target } => {
-            map_cancelled(client.evolog_cancellable(target, handle), |result| {
-                WorkerPayload::Evolog {
-                    target: target.clone(),
-                    result,
-                }
-            })
-        }
-        RequestKind::Conflicts => map_cancelled(
-            client.conflicts_cancellable(handle),
-            WorkerPayload::Conflicts,
-        ),
-        RequestKind::Agents => {
-            map_cancelled(client.agent_list_cancellable(handle), WorkerPayload::Agents)
-        }
-        RequestKind::AgentShow { run_id } => map_cancelled(
-            client.agent_show_cancellable(run_id, handle),
-            WorkerPayload::AgentShow,
-        ),
-        RequestKind::Verify => {
-            map_cancelled(client.verify_cancellable(handle), WorkerPayload::Verify)
-        }
-        RequestKind::ProofShow { path } => map_cancelled(
-            client.proof_show_cancellable(path, handle),
-            WorkerPayload::ProofShow,
-        ),
-        RequestKind::RehearsePlan => map_cancelled(
-            client.rehearse_plan_cancellable(handle),
-            WorkerPayload::RehearsePlan,
-        ),
-        RequestKind::UndoDryRun { run_id } => map_cancelled(
-            client.undo_run_dry_run_cancellable(run_id, handle),
-            |result| WorkerPayload::UndoDryRun {
-                run_id: run_id.clone(),
-                result,
-            },
-        ),
-        RequestKind::UndoConfirm { run_id } => map_cancelled(
-            client.undo_run_confirm_cancellable(run_id, handle),
-            |result| WorkerPayload::UndoConfirm {
-                run_id: run_id.clone(),
-                result,
-            },
-        ),
     }
 }

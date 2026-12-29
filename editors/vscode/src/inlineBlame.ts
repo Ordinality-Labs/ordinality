@@ -103,9 +103,40 @@ export class InlineBlameController
       );
     }
 
+    if (typeof vscodeApi.workspace.onDidChangeConfiguration === "function") {
+      this.disposables.push(
+        vscodeApi.workspace.onDidChangeConfiguration((event) => {
+          if (event.affectsConfiguration("ordinality.inlineBlame.enabled")) {
+            const nextCfg =
+              this.vscodeApi.workspace.getConfiguration?.("ordinality");
+            const nextEnabled =
+              nextCfg?.get<boolean>("inlineBlame.enabled", true) ?? true;
+            this.setEnabled(nextEnabled);
+          }
+        })
+      );
+    }
+
     if (this.enabled && vscodeApi.window.activeTextEditor) {
       void this.updateEditor(vscodeApi.window.activeTextEditor);
     }
+  }
+
+  private getTargetEditors(): vscode.TextEditor[] {
+    const editors: vscode.TextEditor[] = [];
+    const visible = this.vscodeApi.window.visibleTextEditors;
+    if (Array.isArray(visible)) {
+      for (const editor of visible) {
+        if (editor && !editors.includes(editor)) {
+          editors.push(editor);
+        }
+      }
+    }
+    const active = this.vscodeApi.window.activeTextEditor;
+    if (active && !editors.includes(active)) {
+      editors.push(active);
+    }
+    return editors;
   }
 
   public isEnabled(): boolean {
@@ -113,13 +144,20 @@ export class InlineBlameController
   }
 
   public setEnabled(enabled: boolean): void {
-    this.enabled = enabled;
-    const editor = this.vscodeApi.window.activeTextEditor;
-    if (!enabled) {
-      this.clearEditor(editor);
+    if (this.disposed) {
       return;
     }
-    void this.updateEditor(editor);
+    this.enabled = enabled;
+    const editors = this.getTargetEditors();
+    if (!enabled) {
+      for (const editor of editors) {
+        this.clearEditor(editor);
+      }
+      return;
+    }
+    for (const editor of editors) {
+      void this.updateEditor(editor);
+    }
   }
 
   public toggle(): boolean {
@@ -298,7 +336,9 @@ export class InlineBlameController
 
   public dispose(): void {
     this.disposed = true;
-    this.clearEditor(this.vscodeApi.window.activeTextEditor);
+    for (const editor of this.getTargetEditors()) {
+      this.clearEditor(editor);
+    }
     this.cache.clear();
     this.inflight.clear();
     for (const d of this.disposables) {

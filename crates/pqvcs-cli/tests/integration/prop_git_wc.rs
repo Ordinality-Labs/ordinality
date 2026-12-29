@@ -8,7 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,7 +34,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::git_executable;
+use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths};
 use pqvcs_cli_test_support::{checked, load, TestDir};
 
 const CASES: u32 = 100;
@@ -328,13 +329,16 @@ fn prepare_git_fixture(work: &Path, scratch: &Path) {
         work,
         &["init", "--quiet", "--template=", "--initial-branch=main"],
     );
-    for args in [
-        &["config", "--local", "core.autocrlf", "false"][..],
-        &["config", "--local", "core.symlinks", "false"][..],
-        &["config", "--local", "core.filemode", "true"][..],
-    ] {
-        git(work, args);
-    }
+    OpenOptions::new()
+        .append(true)
+        .open(work.join(".git/config"))
+        .unwrap()
+        .write_all(
+            b"\n[core]\n\tautocrlf = false\n\tsymlinks = false\n\tfilemode = true\n\n\
+              [maintenance]\n\tauto = false\n\n\
+              [gc]\n\tauto = 0\n",
+        )
+        .unwrap();
 
     let files = fixture_files();
     for (path, bytes) in &files {
@@ -419,8 +423,9 @@ struct FixtureTemplate {
     signer: Signer,
 }
 
-fn probe_child_objects(clean: &Path, probe: &Path, signer: &Signer, mode: DropMode) {
+fn probe_child_objects(clean: &Path, probe: &Path, home: &Path, signer: &Signer, mode: DropMode) {
     copy_dir_linking_objects(clean, probe);
+    rebase_config_cache_paths(clean, probe, home, home);
     let (repo, mut idx) = open_ord(probe);
     child_commit(probe, mode);
     import::import(&repo, &mut idx, signer).unwrap();
@@ -447,6 +452,7 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
 
     let clean = dir.path().join("clean");
     copy_dir_linking_objects(&base, &clean);
+    rebase_config_cache_paths(&base, &clean, &home, &home);
     // Run both deterministic child shapes once in copies of the clean fixture.
     // Their constructed ord and Git objects are then copied back into the clean
     // object stores. The clean oplog and WC_State stay at the pre-import state,
@@ -456,7 +462,7 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
         ("probe-remove", DropMode::Remove),
         ("probe-change", DropMode::Change),
     ] {
-        probe_child_objects(&clean, &dir.path().join(name), &signer, mode);
+        probe_child_objects(&clean, &dir.path().join(name), &home, &signer, mode);
     }
 
     FixtureTemplate {
@@ -609,6 +615,7 @@ fn run_case(template: &FixtureTemplate, case: &Case) -> Result<(), TestCaseError
     let dir = TestDir::new("git-wc-prop");
     let work = dir.path().join("work");
     copy_dir_linking_objects(&template.work, &work);
+    rebase_config_cache_paths(&template.work, &work, &template.home, &template.home);
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, &template.home);
 
