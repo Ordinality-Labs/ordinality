@@ -299,7 +299,7 @@ mod tests {
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
 
         let retry_count = pqvcs_cli::git::index::INDEX_LOCK_BACKOFF_MS.len() as u64;
-        let test_retry_ms: u64 = 20;
+        let test_retry_ms: u64 = 2;
         #[cfg(debug_assertions)]
         let retry_delay = test_retry_ms.to_string();
         #[cfg(debug_assertions)]
@@ -358,7 +358,7 @@ mod tests {
         wait.env(LOCK_WAIT_ENV, "60000");
         let mut waiting = Running::start(wait);
 
-        for wait_ms in [0, 50] {
+        for wait_ms in [0, 10] {
             let mut probe = ord_command(&ord, &["git", "sync"]);
             probe.env(LOCK_WAIT_ENV, wait_ms.to_string());
             let start = Instant::now();
@@ -410,6 +410,10 @@ mod tests {
             )],
         );
         assert!(init.status.success(), "{init:?}");
+        pqvcs_cli_test_support::git::append_git_config(
+            &ord,
+            "\n[core]\n\tfilesRefLockTimeout = 0\n",
+        );
         let usage = run_ord_in_process(&ord, &["git", "sync", "--invalid"]);
         assert_eq!(usage.status.code(), Some(2), "{usage:?}");
         save(&ord, "before failure\n");

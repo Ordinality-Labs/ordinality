@@ -41,7 +41,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use self::plan::{
-    fold_path_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
+    path_key_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
 };
 #[cfg(not(unix))]
 use self::remove::remove_dir_tree_non_unix;
@@ -232,14 +232,16 @@ impl<'a> Materializer<'a> {
         removals: &[Vec<u8>],
         writes: &[(Vec<u8>, Entry)],
     ) -> Result<(), CliError> {
-        let folded_removals: HashSet<Vec<Vec<u8>>> =
-            removals.iter().map(|r| fold_path_components(r)).collect();
+        let removed_keys: HashSet<Vec<Vec<u8>>> = removals
+            .iter()
+            .map(|r| path_key_components(r, self.folding))
+            .collect();
 
         for rel in removals {
             self.preflight_check_path_ancestors(rel, None)?;
         }
         for (rel, _) in writes {
-            self.preflight_check_path_ancestors(rel, Some(&folded_removals))?;
+            self.preflight_check_path_ancestors(rel, Some(&removed_keys))?;
         }
         Ok(())
     }
@@ -252,7 +254,7 @@ impl<'a> Materializer<'a> {
         let ancs: Vec<Vec<u8>> = ancestors(rel).map(<[u8]>::to_vec).collect();
         for a in ancs {
             if let Some(removed) = skip_removed
-                && removed.contains(&fold_path_components(&a))
+                && removed.contains(&path_key_components(&a, self.folding))
             {
                 return Ok(());
             }
