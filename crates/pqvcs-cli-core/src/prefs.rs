@@ -23,6 +23,7 @@ use crate::repo::bad;
 
 mod agent;
 mod alias;
+mod diff;
 mod fix;
 mod io;
 mod template;
@@ -37,7 +38,9 @@ pub use agent::{
     RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
     DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+use diff::DEFAULT_DIFF_SYNTAX_STR;
 use fix::validate_fix_tool_name;
+pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
@@ -205,6 +208,8 @@ pub enum PrefKey {
     UiTime,
     /// Default unified diff context line count (`diff.context`).
     DiffContext,
+    /// Default terminal diff syntax highlighting mode (`diff.syntax`: `auto`, `always`, or `never`).
+    DiffSyntax,
     /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
     DiffTool,
     /// Custom 2-way diff tool command template (`diff.tool_cmd`).
@@ -304,6 +309,10 @@ impl PrefKey {
             "diff.context",
             "preference: default unified diff context lines",
         ),
+        (
+            "diff.syntax",
+            "preference: default diff syntax highlighting mode",
+        ),
         ("diff.tool", "preference: default diff tool preset"),
         ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
@@ -377,6 +386,7 @@ impl PrefKey {
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
             "diff.context" => Ok(Self::DiffContext),
+            "diff.syntax" => Ok(Self::DiffSyntax),
             "diff.tool" => Ok(Self::DiffTool),
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
@@ -448,6 +458,7 @@ impl PrefKey {
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
             Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffSyntax => "diff.syntax".to_owned(),
             Self::DiffTool => "diff.tool".to_owned(),
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
@@ -486,6 +497,7 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),

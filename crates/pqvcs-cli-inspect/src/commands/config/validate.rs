@@ -1,7 +1,8 @@
 //! Validation for user preference values set via `ord config set`.
 
 use pqvcs_cli_core::prefs::{
-    parse_diff_context, tokenize_alias_value, validate_agent_pref_value, validate_fix_pref_value,
+    parse_diff_context, parse_diff_syntax, tokenize_alias_value, validate_agent_pref_value,
+    validate_fix_pref_value,
     validate_raw_value, LogTemplate, PrefKey,
 };
 use pqvcs_cli_engine::commands::{difftool, mergetool};
@@ -41,6 +42,10 @@ pub(super) fn validate_pref_value(
         }
         PrefKey::DiffContext => {
             let _ = parse_diff_context(value)?;
+            Ok(())
+        }
+        PrefKey::DiffSyntax => {
+            let _ = parse_diff_syntax(value)?;
             Ok(())
         }
         PrefKey::DiffTool => difftool::validate_tool(value, existing_tool_cmd),

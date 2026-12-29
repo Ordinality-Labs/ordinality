@@ -3,14 +3,13 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use clap::error::ErrorKind;
 use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
-    color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_with_state,
-    finish_exit_code, help, json_command, match_fast_path, run_with_sinks, startup_prefs_mode,
-    Command, StartupPrefsMode, StartupState, StartupUiContext,
+    color, complete, dispatch, early_error, execute_fast_path_binary,
+    expand_cli_aliases_with_state, finish_exit_code, help, json_command, match_fast_path,
+    run_with_sinks, startup_prefs_mode, Command, StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -58,18 +57,26 @@ pub fn run_binary() -> ExitCode {
     }
 
     let (early_color, early_json) = color::scan_color_and_json(&raw_args);
+    let early_command = early_json.then(|| early_error::infer_command(&raw_args));
     let expanded_args = match expand_cli_aliases_with_state(&mut startup_state, raw_args) {
         Ok(args) => args,
         Err(e) => {
-            let stderr_color = Presentation::resolve_stderr_color_with_prefs(
+            let presentation = Presentation::resolve_with_prefs(
                 early_color,
+                false,
+                None,
                 early_json,
+                Verbosity::Normal,
                 &UiPreferences::default(),
             );
-            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
+            let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+            let early_ctx = RunContext::without_directory(presentation);
+            return ExitCode::from(early_error::render_alias_error(
+                &early_ctx,
+                early_json,
+                early_command.as_deref(),
+                &e,
+            ));
         }
     };
     if let Some(rest) = expanded_args.get(1..)
@@ -80,26 +87,21 @@ pub fn run_binary() -> ExitCode {
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
-            let clap_color = color::resolve_clap_color_choice(&expanded_args);
-            let override_code = (dispatch::targets_proof_verify(&expanded_args)
-                && !matches!(
-                    err.kind(),
-                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-                ))
-            .then_some(64);
-            return color::exit_clap_error(&err, clap_color, override_code);
+            let early_ctx = RunContext::without_directory(Presentation::plain());
+            return ExitCode::from(early_error::render_clap_error(
+                &early_ctx,
+                &expanded_args,
+                &err,
+            ));
         }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
-    if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd =
-            dispatch::build_root_error_command(color::resolve_clap_color_choice(&expanded_args));
-        let err = cmd.error(
-            ErrorKind::ArgumentConflict,
-            "--json can't be combined with --quiet",
-        );
-        return color::exit_clap_error(&err, clap::ColorChoice::Never, None);
+    if cli.global.quiet
+        && let Some(command) = json_cmd
+    {
+        let early_ctx = RunContext::without_directory(Presentation::json());
+        return ExitCode::from(early_error::render_json_quiet_conflict(&early_ctx, command));
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
