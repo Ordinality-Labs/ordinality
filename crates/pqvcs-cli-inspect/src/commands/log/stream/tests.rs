@@ -64,20 +64,15 @@ fn eager_json<S: ObjectStore>(listing: &mut Listing<'_, S>, query: &RevisionQuer
 }
 
 fn store_single_file_tree(store: &impl ObjectStore, name: &[u8], content: &[u8]) -> ObjectId {
-    let manifest = store_file(
-        store,
-        HashAlgorithm::Sha384,
-        content,
-        &ChunkerParams::default(),
-    )
-    .unwrap();
-    let tree = Tree::new(vec![TreeEntry {
+    let params = ChunkerParams::default();
+    let target = store_file(store, HashAlgorithm::Sha384, content, &params).unwrap();
+    let entry = TreeEntry {
         name: name.to_vec(),
         kind: EntryKind::File,
-        target: manifest,
-    }])
-    .unwrap();
-    store.put(&tree.encode().unwrap()).unwrap()
+        target,
+    };
+    let encoded = Tree::new(vec![entry]).unwrap().encode().unwrap();
+    store.put(&encoded).unwrap()
 }
 
 fn change_reads<S: ObjectStore>(store: &CountingStore<S>) -> usize {
@@ -88,7 +83,7 @@ fn change_reads<S: ObjectStore>(store: &CountingStore<S>) -> usize {
             store
                 .inner()
                 .get(id)
-                .is_ok_and(|bytes| Change::decode(&bytes).is_ok())
+                .is_ok_and(|b| Change::decode(&b).is_ok())
         })
         .count()
 }
@@ -111,6 +106,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: PatchRenderMode::Raw,
         reverse: false,
         follow: false,
@@ -118,6 +114,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         show_signature: false,
         json: false,
         paths: &[],
+        line_ranges: &[],
     }
 }
 
