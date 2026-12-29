@@ -84,6 +84,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    "scripts/build-appliance-binaries.sh": (
+        "test_ci_scope",
+        "test_ci_scope_appliance_container",
+        "test_ci_scope_workflows",
+    ),
     "book.toml": ("test_check_book_links", "test_mdbook_link_rewriter"),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
