@@ -386,16 +386,76 @@ pub fn delete_shelf(repo: &Repo, name: &str) -> Result<PathBuf, CliError> {
     Ok(path)
 }
 
-/// Loads all shelf manifests under `.ord/shelves/` in deterministic name order.
+/// One damaged, oversized, non-file, or stray entry discovered under `.ord/shelves/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedShelfEntry {
+    /// Full path to the damaged or stray entry.
+    pub path: PathBuf,
+    /// Escaped or UTF-8-lossy entry name (or `"shelves"` when `.ord/shelves` itself is not a dir).
+    pub file_name: String,
+    /// Validated `<name>` stem when the entry is a `<name>.json` file with a valid shelf name.
+    pub shelf_name: Option<String>,
+    /// `true` when `.ord/shelves` itself is not a directory.
+    pub is_shelves_dir: bool,
+    /// Concise failure reason without duplicating the file path prefix.
+    pub reason: String,
+    /// Full human-readable diagnostic message including the file path.
+    pub display: String,
+}
+
+/// Result of a strictly read-only scan of `.ord/shelves/`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShelfScan {
+    /// Valid legacy shelf manifests, sorted deterministically by name.
+    pub shelves: Vec<ShelfManifest>,
+    /// Damaged, oversized, unknown-version, non-file, or stray entries in deterministic path order.
+    pub damaged: Vec<DamagedShelfEntry>,
+}
+
+fn shelf_error_reason(err: &CliError, shown_path: &str) -> (String, String) {
+    let display = err.to_string();
+    let reason = display
+        .strip_prefix(&format!("damaged shelf manifest {shown_path}: "))
+        .or_else(|| display.strip_prefix(&format!("damaged shelf entry {shown_path}: ")))
+        .unwrap_or(&display)
+        .to_owned();
+    (reason, display)
+}
+
+/// Scans `.ord/shelves/` strictly read-only, collecting valid legacy shelf
+/// manifests and damaged or stray entries separately instead of aborting on
+/// the first bad file.
 ///
-/// Temporary crash artifacts (`.tmp-*`) are skipped; any other damaged,
-/// oversized, non-regular, non-`.json`, or unknown-version entry returns a
-/// clear error naming the file path.
-pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
+/// Temporary crash artifacts (`.tmp-*`) are skipped. Never acquires a write
+/// lock and never modifies `.ord/`.
+pub fn scan_shelves(repo: &Repo) -> Result<ShelfScan, CliError> {
     let dir = shelves_dir(repo);
+    let dir_meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ShelfScan::default()),
+        Err(source) => return Err(CliError::Io { path: dir, source }),
+    };
+
+    if !dir_meta.file_type().is_dir() {
+        let shown = escape(dir.as_os_str().as_encoded_bytes());
+        let reason = "expected a directory for local shelves".to_owned();
+        let display = format!("unexpected non-directory shelves path {shown}: {reason}");
+        return Ok(ShelfScan {
+            shelves: Vec::new(),
+            damaged: vec![DamagedShelfEntry {
+                path: dir,
+                file_name: SHELVES_DIR.to_owned(),
+                shelf_name: None,
+                is_shelves_dir: true,
+                reason,
+                display,
+            }],
+        });
+    }
+
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ShelfScan::default()),
         Err(source) => return Err(CliError::Io { path: dir, source }),
     };
 
@@ -410,51 +470,130 @@ pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
     paths.sort();
 
     let mut shelves = Vec::new();
+    let mut damaged = Vec::new();
+
     for path in paths {
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if file_name.starts_with(TEMP_PREFIX) {
+        let raw_name = path.file_name().unwrap_or_default();
+        let utf8_name = raw_name.to_str();
+        if let Some(name) = utf8_name
+            && name.starts_with(TEMP_PREFIX)
+        {
             continue;
         }
+        let file_name =
+            utf8_name.map_or_else(|| escape(raw_name.as_encoded_bytes()), ToOwned::to_owned);
         let shown = escape(path.as_os_str().as_encoded_bytes());
         let meta = fs::symlink_metadata(&path).map_err(|source| CliError::Io {
             path: path.clone(),
             source,
         })?;
         if !meta.file_type().is_file() {
-            return Err(CliError::Shelve(format!(
-                "unexpected non-file entry in shelves directory: {shown}"
-            )));
+            let reason = "unexpected non-file entry in shelves directory".to_owned();
+            let display = format!("{reason}: {shown}");
+            damaged.push(DamagedShelfEntry {
+                path,
+                file_name,
+                shelf_name: None,
+                is_shelves_dir: false,
+                reason,
+                display,
+            });
+            continue;
         }
-        let Some(stem) = file_name.strip_suffix(".json") else {
-            return Err(CliError::Shelve(format!(
-                "damaged shelf entry {shown}: expected a '<name>.json' manifest file"
-            )));
+        let Some(stem) = utf8_name.and_then(|n| n.strip_suffix(".json")) else {
+            let reason = "expected a '<name>.json' manifest file".to_owned();
+            let display = format!("damaged shelf entry {shown}: {reason}");
+            damaged.push(DamagedShelfEntry {
+                path,
+                file_name,
+                shelf_name: None,
+                is_shelves_dir: false,
+                reason,
+                display,
+            });
+            continue;
         };
+        let shelf_name = validate_shelf_name(stem).ok().map(|()| stem.to_owned());
         let bytes = match read_bounded(&path, MAX_SHELF_MANIFEST_LEN) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                return Err(CliError::Shelve(format!(
+                let reason =
+                    format!("shelf manifest exceeds maximum size ({MAX_SHELF_MANIFEST_LEN} bytes)");
+                let display = format!(
                     "shelf manifest {shown} exceeds maximum size ({MAX_SHELF_MANIFEST_LEN} bytes)"
-                )));
+                );
+                damaged.push(DamagedShelfEntry {
+                    path,
+                    file_name,
+                    shelf_name,
+                    is_shelves_dir: false,
+                    reason,
+                    display,
+                });
+                continue;
             }
             Err(source) => return Err(CliError::Io { path, source }),
         };
-        shelves.push(ShelfManifest::decode(&bytes, &path, Some(stem))?);
+        match ShelfManifest::decode(&bytes, &path, Some(stem)) {
+            Ok(manifest) => shelves.push(manifest),
+            Err(err) => {
+                let (reason, display) = shelf_error_reason(&err, &shown);
+                damaged.push(DamagedShelfEntry {
+                    path,
+                    file_name,
+                    shelf_name,
+                    is_shelves_dir: false,
+                    reason,
+                    display,
+                });
+            }
+        }
     }
 
     shelves.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(shelves)
+    Ok(ShelfScan { shelves, damaged })
+}
+
+/// Loads all shelf manifests under `.ord/shelves/` in deterministic name order.
+///
+/// Temporary crash artifacts (`.tmp-*`) are skipped; any other damaged,
+/// oversized, non-regular, non-`.json`, or unknown-version entry returns a
+/// clear error naming the file path.
+pub fn load_all_shelves(repo: &Repo) -> Result<Vec<ShelfManifest>, CliError> {
+    let scan = scan_shelves(repo)?;
+    if let Some(first) = scan.damaged.into_iter().next() {
+        return Err(CliError::Shelve(first.display));
+    }
+    Ok(scan.shelves)
 }
 
 /// Collects all `base_tree` and `shelf_tree` object IDs from every active shelf
 /// manifest under `.ord/shelves/` so `ord gc` preserves their reachability.
+///
+/// Fails safe with [`CliError::CorruptLocalMetadata`] when any damaged or stray
+/// entry is present under `.ord/shelves/` so unverified shelf objects are never
+/// pruned prematurely.
 pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
-    let shelves = load_all_shelves(repo)?;
-    let mut roots = Vec::with_capacity(shelves.len().saturating_mul(2));
-    for shelf in shelves {
+    let scan = scan_shelves(repo)?;
+    match scan.damaged.as_slice() {
+        [] => {}
+        [only] => {
+            return Err(CliError::corrupt_local_metadata(
+                only.path.clone(),
+                only.reason.clone(),
+            ));
+        }
+        many => {
+            let summary = many
+                .iter()
+                .map(|entry| entry.display.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(CliError::corrupt_local_metadata(shelves_dir(repo), summary));
+        }
+    }
+    let mut roots = Vec::with_capacity(scan.shelves.len().saturating_mul(2));
+    for shelf in scan.shelves {
         roots.push(shelf.base_tree);
         roots.push(shelf.shelf_tree);
     }
@@ -462,104 +601,4 @@ pub fn collect_gc_roots(repo: &Repo) -> Result<Vec<ObjectId>, CliError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pqvcs_kernel::hash::HashAlgorithm;
-
-    fn sample_id(byte: u8) -> ObjectId {
-        ObjectId::from_digest(HashAlgorithm::Sha384, &[byte; 48]).expect("valid sha384 digest")
-    }
-
-    #[test]
-    fn shelf_name_validation_accepts_safe_names_and_rejects_unsafe() {
-        for ok in ["wip", "feature-wip", "fix_123", "a.b-c_1"] {
-            assert!(validate_shelf_name(ok).is_ok(), "should accept {ok}");
-        }
-        for bad in [
-            "",
-            "-flag",
-            ".hidden",
-            "trailing.",
-            "trailing ",
-            "a/b",
-            "a\\b",
-            "a..b",
-            "..",
-            "CON",
-            "con.txt",
-            "NUL",
-            "com1",
-            "LPT9.json",
-            "bad space",
-            "bad:char",
-        ] {
-            assert!(validate_shelf_name(bad).is_err(), "should reject {bad:?}");
-        }
-    }
-
-    #[test]
-    fn manifest_encodes_canonically_with_sorted_keys_and_lf() {
-        let manifest = ShelfManifest {
-            name: "feature-wip".to_owned(),
-            message: Some("auth refactor".to_owned()),
-            created_at: 1_700_000_000_000,
-            base_tree: sample_id(0x11),
-            shelf_tree: sample_id(0x22),
-            paths: Some(vec!["src/auth.rs".to_owned()]),
-        };
-        let encoded = manifest.encode();
-        assert!(encoded.ends_with('\n'));
-        assert!(!encoded.contains("\r\n"));
-        assert_eq!(encoded.matches('\n').count(), 1);
-        let base_pos = encoded.find("\"base_tree\"").expect("base_tree");
-        let created_pos = encoded.find("\"created_at\"").expect("created_at");
-        let msg_pos = encoded.find("\"message\"").expect("message");
-        let name_pos = encoded.find("\"name\"").expect("name");
-        let paths_pos = encoded.find("\"paths\"").expect("paths");
-        let schema_pos = encoded.find("\"schema\"").expect("schema");
-        let shelf_pos = encoded.find("\"shelf_tree\"").expect("shelf_tree");
-        assert!(base_pos < created_pos);
-        assert!(created_pos < msg_pos);
-        assert!(msg_pos < name_pos);
-        assert!(name_pos < paths_pos);
-        assert!(paths_pos < schema_pos);
-        assert!(schema_pos < shelf_pos);
-
-        let decoded = ShelfManifest::decode(
-            encoded.as_bytes(),
-            Path::new(".ord/shelves/feature-wip.json"),
-            Some("feature-wip"),
-        )
-        .expect("round-trip decode");
-        assert_eq!(decoded, manifest);
-    }
-
-    #[test]
-    fn manifest_decode_rejects_unknown_version_and_damaged_json_with_path() {
-        let path = Path::new(".ord/shelves/bad.json");
-        let base = sample_id(0x11).render();
-        let shelf = sample_id(0x22).render();
-        let future = format!(
-            "{{\"base_tree\":\"{base}\",\"created_at\":1,\"name\":\"bad\",\"schema\":\"pqvcs/shelf/v99\",\"shelf_tree\":\"{shelf}\"}}\n"
-        );
-        let err = ShelfManifest::decode(future.as_bytes(), path, Some("bad"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("pqvcs/shelf/v99"), "{err}");
-        assert!(err.contains(".ord/shelves/bad.json"), "{err}");
-
-        let broken = ShelfManifest::decode(b"{not json", path, Some("bad"))
-            .unwrap_err()
-            .to_string();
-        assert!(broken.contains(".ord/shelves/bad.json"), "{broken}");
-
-        let dup = format!(
-            "{{\"base_tree\":\"{base}\",\"base_tree\":\"{base}\",\"created_at\":1,\"name\":\"bad\",\"schema\":\"pqvcs/shelf/v1\",\"shelf_tree\":\"{shelf}\"}}\n"
-        );
-        let dup_err = ShelfManifest::decode(dup.as_bytes(), path, Some("bad"))
-            .unwrap_err()
-            .to_string();
-        assert!(dup_err.contains("duplicate"), "{dup_err}");
-        assert!(dup_err.contains(".ord/shelves/bad.json"), "{dup_err}");
-    }
-}
+mod tests;

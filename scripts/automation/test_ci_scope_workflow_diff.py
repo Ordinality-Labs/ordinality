@@ -1,8 +1,10 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from ci_scope_test_support import (
     ROOT,
     git,
     parse_kv,
+    write_executable,
 )
 from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps, run_tests
@@ -121,15 +124,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertTrue(res_trail.fail_closed)
 
     def _init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
-        repo, _ = self.init_workspace_repo()
-        wf_path = repo / ".github" / "workflows" / "check.yml"
-        wf_path.parent.mkdir(parents=True, exist_ok=True)
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        wf_path.write_text(workflow_text, encoding="utf-8")
-        git(repo, "add", ".github/workflows/check.yml")
-        git(repo, "commit", "-m", "add check.yml")
-        base_sha = git(repo, "rev-parse", "HEAD")
-        return repo, base_sha, workflow_text
+        return self.init_check_workflow_workspace_repo()
 
     def _commit_workflow_edit(
         self,
@@ -461,6 +456,86 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             "appliance_container",
         ):
             self.assertEqual(out[expected_true], "true", f"classify-stdin must keep {expected_true}=true")
+
+    def test_check_mode_spawns_at_most_one_python_helper_and_matches_persistent_output(self) -> None:
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        head_sha = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "pr-single-helper",
+            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
+            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
+        )
+        shim_dir = self.tmp_root / "py_count_shim"
+        shim_dir.mkdir()
+        log_file = shim_dir / "spawns.log"
+        write_executable(
+            shim_dir / "python3",
+            f'#!/bin/sh\necho "$@" >> "{log_file}"\nexec "{sys.executable}" "$@"\n',
+        )
+        env_base = {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha}
+        persistent_out = self.run_gha_mode(
+            repo, env_base, mode="check", include_metadata=True, use_persistent_helper=True
+        )
+        local_env = dict(env_base, PATH=f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        local_out = self.run_gha_mode(
+            repo, local_env, mode="check", include_metadata=True, use_persistent_helper=False
+        )
+        self.assertEqual(local_out, persistent_out)
+        spawns = log_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(spawns), 1, f"expected at most 1 Python spawn, got {spawns!r}")
+        self.assertIn("--serve-json", spawns[0])
+
+    def test_unified_helper_malformed_json_fails_closed(self) -> None:
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        head_sha = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "pr-bad-helper",
+            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
+            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
+        )
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(4)
+        stop = threading.Event()
+
+        def _serve_bad() -> None:
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    break
+                with conn:
+                    conn.recv(4096)
+                    conn.sendall(b"not-valid-json\n")
+
+        t = threading.Thread(target=_serve_bad, daemon=True)
+        t.start()
+        try:
+            out = self.run_gha_mode(
+                repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": base_sha,
+                    "HEAD_SHA": head_sha,
+                    "CI_SCOPE_HELPER_ADDR": f"127.0.0.1:{port}",
+                },
+                mode="check",
+                include_metadata=True,
+            )
+        finally:
+            stop.set()
+            srv.close()
+            t.join(timeout=2)
+        self.assertEqual(out["tier"], "high-risk-core")
+        self.assertEqual(out["automation_modules"], "all")
+        for expected_true in (
+            "rust", "rust_workspace", "fault", "no_default", "e5", "doctest",
+            "sign_action", "verify_proof_action", "action_cold", "appliance_container",
+        ):
+            self.assertEqual(out[expected_true], "true", f"malformed helper must fail closed: {expected_true}")
 
     def test_combined_workflow_and_script_edit_targets_union_of_automation_modules(self) -> None:
         repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()

@@ -152,6 +152,7 @@
     mountPrWorkbenchShell();
 
     var state = null;
+    var commentsCtrl = null;
 
     function resolveRepoFixture(allData, repoId) {
       var byRepo = allData.byRepo || {};
@@ -535,9 +536,8 @@
         attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
       }
       var approveBtnEl = document.getElementById('pr-approve-btn');
-      if (approveBtnEl) {
-        approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
-      }
+      if (approveBtnEl) approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
+      if (commentsCtrl) commentsCtrl.render();
     }
 
     function renderInspector() {
@@ -570,6 +570,7 @@
       state.previewMode = 'create';
       state.openComposerIdx = null;
       state.editOpen = false;
+      if (commentsCtrl) commentsCtrl.reset();
       renderAllPr();
       renderInitialOutput();
       if (!opts.silent) {
@@ -918,13 +919,13 @@
       var detail = (e && e.detail) || {};
       if (detail.repoId && detail.repoId !== state.repoId) setRepository(detail.repoId, { silent: true });
     });
+    commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
     if (global.OrdShellBus && global.OrdShellBus.store) {
       var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
       global.OrdShellBus.store.subscribe('pr-workbench', 'hosted-policy:sync-changed', onSyncGate);
       global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onSyncGate);
     }
     renderAllPr(); renderInitialOutput();
-
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
       setRepo: setRepository,

@@ -514,6 +514,70 @@ mod tests {
     }
 
     #[test]
+    fn disk_cached_templates_are_readonly_and_instantiate_with_warm_config_cache() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::git::{
+            colocated_repo, colocated_with_bare_origin, isolate_git_env, DISABLE_TEMPLATE_CACHE_ENV,
+        };
+
+        let cache_disabled = std::env::var_os(DISABLE_TEMPLATE_CACHE_ENV).is_some_and(|raw| {
+            let text = raw.to_string_lossy();
+            let trimmed = text.trim();
+            !trimmed.is_empty() && trimmed != "0"
+        });
+
+        let ord = colocated_repo("disk-cache-warm-colocated");
+        {
+            let _env = isolate_git_env(&ord);
+            assert!(
+                read_cache_valid_at(&ord.work()).unwrap().is_some(),
+                "instantiated disk-cached colocated_repo must hit warm config-cache"
+            );
+        }
+
+        let (remote_ord, _bare) = colocated_with_bare_origin("disk-cache-warm-origin");
+        assert!(
+            !remote_ord.dir().join("peer").exists(),
+            "colocated_with_bare_origin must not create a peer clone directory"
+        );
+        {
+            let _env = isolate_git_env(&remote_ord);
+            assert!(
+                read_cache_valid_at(&remote_ord.work()).unwrap().is_some(),
+                "instantiated disk-cached colocated_with_bare_origin must hit warm config-cache"
+            );
+        }
+
+        if !cache_disabled {
+            let key_dir = ord.key_dir();
+            let cache_entry_root = key_dir
+                .parent()
+                .expect("template key_dir must live inside cached template root");
+            assert!(
+                cache_entry_root.join(".ready").is_file(),
+                "published disk-cached template must contain a .ready marker: {}",
+                cache_entry_root.display()
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let key_mode = fs::metadata(&key_dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    key_mode, 0o500,
+                    "cached template device-keys directory must be read-only (0o500)"
+                );
+                let root_mode =
+                    fs::metadata(cache_entry_root).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    root_mode & 0o222,
+                    0,
+                    "cached template root must be read-only after publication"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rebase_config_cache_paths_supports_shared_home_directory() {
         use pqvcs_cli::git::config::{
             find_and_read, read_cache, read_cache_valid_at, FoundGitConfig,
