@@ -229,6 +229,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/install-ord.sh",
     "scripts/prune-gha-target-caches.py",
     "scripts/prune_gha_target_caches.py",
+    "scripts/prune_gha_api.py",
     "scripts/stitch_loop_sync.py",
     "scripts/update-windows-shard-weights.py",
     "scripts/update_windows_shard_weights.py",
