@@ -22,6 +22,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::colocate;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
@@ -313,10 +314,7 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
             }
         }
         if ws_root.exists() {
-            fs::remove_dir_all(ws_root).map_err(|source| CliError::Io {
-                path: ws_root.clone(),
-                source,
-            })?;
+            remove_dir_tree_no_follow(ws_root)?;
             removed_directory = true;
         }
     }
