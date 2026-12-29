@@ -2,24 +2,100 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import argparse
-    import os
     import threading
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_RETRIES = 3
-DEFAULT_RETRY_BASE_DELAY_S = 0.5
-DEFAULT_RETRY_MAX_DELAY_S = 15.0
-DEFAULT_WAIT_FOR_INDEX_SECONDS = 0.0
-DEFAULT_POLL_INTERVAL_SECONDS = 5.0
-RETRYABLE_HTTP_STATUSES = frozenset({429})
+
+def _is_commit_hex(value: str) -> bool:
+    return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def resolve_commit_sha_fast(repo_root: str) -> str | None:
+    git_entry = os.path.join(repo_root, ".git")
+    if os.path.isdir(git_entry):
+        git_dir = git_entry
+    elif os.path.isfile(git_entry):
+        try:
+            with open(git_entry, encoding="utf-8") as handle:
+                pointer = handle.read().strip()
+        except OSError:
+            return None
+        if not pointer.startswith("gitdir:"):
+            return None
+        raw_dir = pointer[7:].strip()
+        if not raw_dir:
+            return None
+        git_dir = raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_root, raw_dir)
+        if not os.path.isdir(git_dir):
+            return None
+    else:
+        return None
+    try:
+        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8") as handle:
+            head_text = handle.read().strip()
+    except OSError:
+        return None
+    if head_text.startswith("ref:"):
+        ref_name = head_text[4:].strip()
+        if not ref_name or ".." in ref_name.split("/"):
+            return None
+        try:
+            with open(os.path.join(git_dir, *ref_name.split("/")), encoding="utf-8") as handle:
+                ref_val = handle.read().strip()
+        except OSError:
+            return None
+        return ref_val if _is_commit_hex(ref_val) else None
+    return head_text if _is_commit_hex(head_text) else None
+
+
+def extract_references_resolved_pct(spannercg: Mapping[str, Any]) -> float | int | None:
+    if spannercg.get("references_resolved_pct") is not None:
+        val = spannercg.get("references_resolved_pct")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+    stats = spannercg.get("stats")
+    if isinstance(stats, dict):
+        val = stats.get("references_resolved_pct")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+    return None
+
+
+def write_telemetry_and_summary(
+    telemetry: dict[str, Any],
+    *,
+    telemetry_out: str | os.PathLike[str] | None,
+    step_summary: str | os.PathLike[str] | None,
+    secrets: Sequence[str],
+    redact_fn: Callable[[str, Sequence[str]], str],
+) -> None:
+    import json
+
+    line = redact_fn(json.dumps(telemetry, separators=(",", ":")), secrets)
+    if telemetry_out is not None:
+        out_path = os.fspath(telemetry_out)
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    if step_summary is not None:
+        sum_path = os.fspath(step_summary)
+        parent = os.path.dirname(sum_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        summary_md = redact_fn(render_step_summary(telemetry), secrets)
+        with open(sum_path, "a", encoding="utf-8") as handle:
+            handle.write(summary_md)
+    sys.stdout.write(line + "\n")
 
 
 def is_placeholder_url(
@@ -51,8 +127,8 @@ def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
     )
 
 
-def is_retryable_http_status(code: int) -> bool:
-    return code in RETRYABLE_HTTP_STATUSES or 500 <= code < 600
+def is_retryable_http_status(code: int, *, retryable_statuses: frozenset[int]) -> bool:
+    return code in retryable_statuses or 500 <= code < 600
 
 
 def parse_retry_after(headers: Any, max_delay: float) -> float | None:
@@ -117,12 +193,13 @@ def http_json_request(
     payload: bytes | None = None,
     headers: Mapping[str, str] | None = None,
     method: str = "POST",
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout: float,
     secrets: Sequence[str] | None = None,
     secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
-    retry_base_delay: float = DEFAULT_RETRY_BASE_DELAY_S,
-    retry_max_delay: float = DEFAULT_RETRY_MAX_DELAY_S,
+    max_retries: int,
+    retry_base_delay: float,
+    retry_max_delay: float,
+    retryable_statuses: frozenset[int],
     on_retry: Callable[[], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     sync_error_cls: type[RuntimeError],
@@ -160,7 +237,9 @@ def http_json_request(
             detail = f" ({body[:240]})" if body else ""
             secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
             err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
-            retryable = is_retryable_http_status(exc.code)
+            retryable = is_retryable_http_status(
+                exc.code, retryable_statuses=retryable_statuses
+            )
             retry_headers = getattr(exc, "headers", None)
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
@@ -207,7 +286,7 @@ def exchange_github_oidc_for_gcp_token(
     timeout: float,
     secrets: list[str],
     secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
+    max_retries: int,
     on_retry: Callable[[], None] | None = None,
     http_request_fn: Callable[..., dict[str, Any]],
     add_secret_fn: Callable[[list[str], str, threading.Lock | None], None],
@@ -299,7 +378,7 @@ def publish_snapshot_to_stitch(
     timeout: float,
     secrets: Sequence[str],
     secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
+    max_retries: int,
     on_retry: Callable[[], None] | None = None,
     http_request_fn: Callable[..., dict[str, Any]],
 ) -> dict[str, Any]:
@@ -352,16 +431,119 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _ParsedArgs:
+    def __init__(self, **kwargs: Any) -> None:
+        self.__dict__.update(kwargs)
+
+
+# Single declarative CLI flag table driving both `fast_parse_args` and `build_parser`.
+# Tuple fields: (flag, dest, kind, default_or_key, help_text)
+# kind: "mode" | "bool_opt" | "bool" | "path" | "str" | "float" | "int"
+_CLI_FLAG_SPECS: tuple[tuple[str, str, str, Any, str], ...] = (
+    ("--update", "update", "mode", False, "Validate SpannerCG status, build snapshot, and publish to Stitch."),
+    ("--dry-run", "dry_run", "mode", False, "Validate SpannerCG status and build/validate snapshot without publishing (default)."),
+    ("--compact", "compact", "bool_opt", True, "Build compact single-line snapshot JSON (default: --compact)."),
+    ("--telemetry-out", "telemetry_out", "path", None, "Write structured timing and health JSON to this path."),
+    ("--step-summary", "step_summary", "path", None, "Append a Markdown summary table to this path (e.g. $GITHUB_STEP_SUMMARY)."),
+    ("--spannercg-json", "spannercg_json", "path", None, "Optional local SpannerCG status JSON file (skips live SpannerCG query)."),
+    ("--snapshot-out", "snapshot_out", "path", None, "Optional output path for the built snapshot JSON."),
+    ("--repo-root", "repo_root", "path", "repo_root", "Repository root directory."),
+    ("--commit-sha", "commit_sha", "str", None, "Target commit SHA (defaults to git HEAD)."),
+    ("--ord-bin", "ord_bin", "str", None, "Optional path to the ord binary forwarded to stitch_snapshot.py."),
+    ("--allow-dirty", "allow_dirty", "bool", False, "Allow building a snapshot from a dirty working tree (local debugging only)."),
+    ("--timeout", "timeout", "float", "default_timeout", "HTTP timeout in seconds for SpannerCG and Stitch requests."),
+    ("--max-retries", "max_retries", "int", "default_max_retries", "Maximum retry attempts for transient HTTP 429/5xx and network errors."),
+    ("--wait-for-index-seconds", "wait_for_index_seconds", "float", "default_wait_for_index_seconds", "Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast)."),
+    ("--poll-interval-seconds", "poll_interval_seconds", "float", "default_poll_interval_seconds", "Seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0."),
+    ("--skip-doc-drift-check", "skip_doc_drift_check", "bool", False, "Skip context doc-drift checks during snapshot build (when preflight already ran)."),
+)
+
+
+def _resolve_flag_default(default_or_key: Any, dynamic_defaults: Mapping[str, Any]) -> Any:
+    if isinstance(default_or_key, str) and default_or_key in dynamic_defaults:
+        return dynamic_defaults[default_or_key]
+    return default_or_key
+
+
+def fast_parse_args(
+    argv: list[str],
+    *,
+    repo_root: str | os.PathLike[str],
+    default_timeout: float,
+    default_max_retries: int,
+    default_wait_for_index_seconds: float,
+    default_poll_interval_seconds: float,
+) -> _ParsedArgs | None:
+    if any(tok in ("-h", "--help", "--") for tok in argv):
+        return None
+    dynamic_defaults = {
+        "repo_root": repo_root,
+        "default_timeout": default_timeout,
+        "default_max_retries": default_max_retries,
+        "default_wait_for_index_seconds": default_wait_for_index_seconds,
+        "default_poll_interval_seconds": default_poll_interval_seconds,
+    }
+    converters: dict[str, Any] = {"path": str, "str": str, "float": float, "int": int}
+    ns: dict[str, Any] = {}
+    bool_flags: dict[str, tuple[str, bool]] = {}
+    val_flags: dict[str, tuple[str, Any]] = {}
+    for flag, dest, kind, default_or_key, _help_text in _CLI_FLAG_SPECS:
+        ns[dest] = _resolve_flag_default(default_or_key, dynamic_defaults)
+        if kind in ("mode", "bool"):
+            bool_flags[flag] = (dest, True)
+        elif kind == "bool_opt":
+            bool_flags[flag] = (dest, True)
+            bool_flags[f"--no-{flag[2:]}"] = (dest, False)
+        else:
+            val_flags[flag] = (dest, converters[kind])
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok in bool_flags:
+            dest, val = bool_flags[tok]
+            ns[dest] = val
+            idx += 1
+        elif ("=" in tok and tok.startswith("--")) or tok in val_flags:
+            if "=" in tok and tok.startswith("--"):
+                flag, raw_val, step = *tok.split("=", 1), 1
+            else:
+                if idx + 1 >= len(argv):
+                    return None
+                flag, raw_val, step = tok, argv[idx + 1], 2
+            if flag not in val_flags:
+                return None
+            dest, conv = val_flags[flag]
+            try:
+                ns[dest] = conv(raw_val)
+            except ValueError:
+                return None
+            idx += step
+        else:
+            return None
+    if ns["update"] and ns["dry_run"]:
+        return None
+    return _ParsedArgs(**ns)
+
+
 def build_parser(
     *,
     repo_root: str | os.PathLike[str],
-    default_timeout: float = DEFAULT_TIMEOUT_SECONDS,
-    default_max_retries: int = DEFAULT_MAX_RETRIES,
-    default_wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
-    default_poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    default_timeout: float,
+    default_max_retries: int,
+    default_wait_for_index_seconds: float,
+    default_poll_interval_seconds: float,
 ) -> argparse.ArgumentParser:
     import argparse
     from pathlib import Path
+
+    dynamic_defaults = {
+        "repo_root": Path(repo_root),
+        "default_timeout": default_timeout,
+        "default_max_retries": default_max_retries,
+        "default_wait_for_index_seconds": default_wait_for_index_seconds,
+        "default_poll_interval_seconds": default_poll_interval_seconds,
+    }
+    type_map: dict[str, Any] = {"path": Path, "str": str, "float": float, "int": int}
     parser = argparse.ArgumentParser(
         description=(
             "Orchestrate SpannerCG status checks, offline stitch_snapshot.py "
@@ -369,98 +551,20 @@ def build_parser(
         )
     )
     mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument(
-        "--update",
-        action="store_true",
-        help="Validate SpannerCG status, build snapshot, and publish to Stitch.",
-    )
-    mode_group.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate SpannerCG status and build/validate snapshot without publishing (default).",
-    )
-    parser.add_argument(
-        "--compact",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Build compact single-line snapshot JSON (default: --compact).",
-    )
-    parser.add_argument(
-        "--telemetry-out",
-        type=Path,
-        default=None,
-        help="Write structured timing and health JSON to this path.",
-    )
-    parser.add_argument(
-        "--step-summary",
-        type=Path,
-        default=None,
-        help="Append a Markdown summary table to this path (e.g. $GITHUB_STEP_SUMMARY).",
-    )
-    parser.add_argument(
-        "--spannercg-json",
-        type=Path,
-        default=None,
-        help="Optional local SpannerCG status JSON file (skips live SpannerCG query).",
-    )
-    parser.add_argument(
-        "--snapshot-out",
-        type=Path,
-        default=None,
-        help="Optional output path for the built snapshot JSON.",
-    )
-    parser.add_argument(
-        "--repo-root",
-        type=Path,
-        default=Path(repo_root),
-        help="Repository root directory.",
-    )
-    parser.add_argument(
-        "--commit-sha",
-        type=str,
-        default=None,
-        help="Target commit SHA (defaults to git HEAD).",
-    )
-    parser.add_argument(
-        "--ord-bin",
-        type=str,
-        default=None,
-        help="Optional path to the ord binary forwarded to stitch_snapshot.py.",
-    )
-    parser.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="Allow building a snapshot from a dirty working tree (local debugging only).",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=default_timeout,
-        help="HTTP timeout in seconds for SpannerCG and Stitch requests.",
-    )
-    parser.add_argument(
-        "--max-retries",
-        type=int,
-        default=default_max_retries,
-        help="Maximum retry attempts for transient HTTP 429/5xx and network errors.",
-    )
-    parser.add_argument(
-        "--wait-for-index-seconds",
-        type=float,
-        default=default_wait_for_index_seconds,
-        help="Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast).",
-    )
-    parser.add_argument(
-        "--poll-interval-seconds",
-        type=float,
-        default=default_poll_interval_seconds,
-        help="Seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0.",
-    )
-    parser.add_argument(
-        "--skip-doc-drift-check",
-        action="store_true",
-        help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
-    )
+    for flag, _dest, kind, default_or_key, help_text in _CLI_FLAG_SPECS:
+        default_val = _resolve_flag_default(default_or_key, dynamic_defaults)
+        if kind == "mode":
+            mode_group.add_argument(flag, action="store_true", help=help_text)
+        elif kind == "bool":
+            parser.add_argument(flag, action="store_true", help=help_text)
+        elif kind == "bool_opt":
+            parser.add_argument(
+                flag, action=argparse.BooleanOptionalAction, default=default_val, help=help_text
+            )
+        else:
+            parser.add_argument(
+                flag, type=type_map[kind], default=default_val, help=help_text
+            )
     return parser
 
 
