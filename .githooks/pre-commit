@@ -3,8 +3,10 @@
 # classifies staged paths with scripts/ci-scope.sh, runs workflow action-pin
 # checks when action_pins=true, path-targeted automation unit tests when
 # automation=true, M8 lab unit tests when m8_lab=true, Pulumi TypeScript
-# typecheck/build when pulumi=true, Sentry telemetry sidecar fmt/clippy when
-# sentry_sidecar=true, rustfmt --check on staged .rs files, cargo clippy on
+# typecheck/build when pulumi=true, VS Code extension compile when
+# editors/vscode/* is staged, Sentry telemetry sidecar fmt/clippy when
+# sentry_sidecar=true, ord-tui sidecar fmt/clippy when sidecars/ord-tui/* is
+# staged, rustfmt --check on staged .rs files, cargo clippy on
 # changed crates only, and build-firewall + cargo-deny only when deps=true.
 # Fails open on any classification error or initial commit. Exits non-zero on
 # the first failure.
@@ -120,6 +122,47 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
+run_vscode_extension_pre_commit_checks() {
+    if [ ! -f "editors/vscode/package.json" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'FAILED [pre-commit]: npm is required for VS Code extension checks in editors/vscode but was not found on PATH.\n' >&2
+        printf 'Install Node.js/npm and install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    if [ ! -d "editors/vscode/node_modules" ]; then
+        printf 'FAILED [pre-commit]: editors/vscode/node_modules is missing for VS Code extension checks.\n' >&2
+        printf 'Install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    step "VS Code extension compile (editors/vscode)" run_npm_in_dir "editors/vscode" run compile
+}
+
+staged_has_ord_tui() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                sidecars/ord-tui/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+staged_has_vscode_extension() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                editors/vscode/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 staged_has_pulumi_policy() {
     printf '%s\n' "$staged_files" | (
         while IFS= read -r _path; do
@@ -210,6 +253,8 @@ automation=true
 m8_lab=true
 binary_replay=true
 sentry_sidecar=true
+ord_tui=true
+vscode_extension=true
 pulumi=true
 affected_crates=""
 staged_files=""
@@ -228,6 +273,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             m8_lab=false
             binary_replay=false
             sentry_sidecar=false
+            ord_tui=false
+            vscode_extension=false
             pulumi=false
             fail_open=false
         elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
@@ -235,12 +282,16 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_linux_rust=""
             parsed_windows_rust=""
             parsed_rust_workspace=""
+            parsed_local_rust=""
+            parsed_local_rust_workspace=""
             parsed_deps=""
             parsed_action_pins=""
             parsed_automation=""
             parsed_m8_lab=""
             parsed_binary_replay=""
             parsed_sentry_sidecar=""
+            parsed_ord_tui=""
+            parsed_vscode_extension=""
             parsed_pulumi=""
             parsed_affected_crates=""
             for line in $scope_out; do
@@ -249,21 +300,27 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
                     windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
                     rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${line#rust_workspace=}" ;;
+                    local_rust=true|local_rust=false) parsed_local_rust="${line#local_rust=}" ;;
+                    local_rust_workspace=true|local_rust_workspace=false) parsed_local_rust_workspace="${line#local_rust_workspace=}" ;;
                     deps=true|deps=false) parsed_deps="${line#deps=}" ;;
                     action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
                     automation=true|automation=false) parsed_automation="${line#automation=}" ;;
                     m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
                     binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
                     sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
+                    ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
+                    vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
                     pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
                     affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
                 esac
             done
             if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ] && [ -n "$parsed_m8_lab" ] && [ -n "$parsed_binary_replay" ]; then
-                if is_windows_host; then
-                    rust="${parsed_windows_rust:-$parsed_rust}"
+                if [ "${parsed_local_rust:-true}" = "false" ]; then
+                    rust=false
+                elif is_windows_host; then
+                    rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
                 else
-                    rust="${parsed_linux_rust:-$parsed_rust}"
+                    rust="${parsed_linux_rust:-${parsed_local_rust:-$parsed_rust}}"
                 fi
                 deps="$parsed_deps"
                 action_pins="$parsed_action_pins"
@@ -271,12 +328,28 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 m8_lab="$parsed_m8_lab"
                 binary_replay="$parsed_binary_replay"
                 sentry_sidecar="${parsed_sentry_sidecar:-true}"
+                ord_tui="${parsed_ord_tui:-true}"
+                vscode_extension="${parsed_vscode_extension:-true}"
                 pulumi="${parsed_pulumi:-true}"
-                rust_workspace="${parsed_rust_workspace:-true}"
+                rust_workspace="${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}"
                 affected_crates="$parsed_affected_crates"
                 fail_open=false
             fi
         fi
+    fi
+fi
+
+run_ord_tui=false
+if [ "$ord_tui" = "true" ]; then
+    if [ "$fail_open" = "true" ] || staged_has_ord_tui; then
+        run_ord_tui=true
+    fi
+fi
+
+run_vscode_extension=false
+if [ "$vscode_extension" = "true" ]; then
+    if [ "$fail_open" = "true" ] || staged_has_vscode_extension; then
+        run_vscode_extension=true
     fi
 fi
 
@@ -651,8 +724,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ] && [ "$run_vscode_extension" = "false" ] && [ "$pulumi" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -777,7 +850,11 @@ if [ "$pulumi" = "true" ]; then
     fi
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ]; then
+if [ "$run_vscode_extension" = "true" ]; then
+    run_vscode_extension_pre_commit_checks
+fi
+
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$run_ord_tui" = "false" ]; then
     exit 0
 fi
 
@@ -787,6 +864,11 @@ fi
 if [ "$sentry_sidecar" = "true" ] && [ -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
     step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
     step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+fi
+
+if [ "$run_ord_tui" = "true" ] && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
+    step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+    step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
 fi
 
 run_staged_rustfmt() {

@@ -42,9 +42,9 @@ use pqvcs_kernel::record::{
     op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
     PublicKeyFile, SignedHeader, SignedRecord, StoredRecord,
 };
-use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
-use pqvcs_kernel::{DelegationError, KernelError};
+use pqvcs_kernel::{store::ObjectStore, DelegationError, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,

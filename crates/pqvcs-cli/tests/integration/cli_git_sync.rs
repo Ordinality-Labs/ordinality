@@ -2,17 +2,16 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::git::{colocated_repo, ord_command, GitProbe};
+use pqvcs_cli_test_support::git::{colocated_repo, run_ord_in_process_with_env, GitProbe};
 
 #[test]
 fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {
     let ord = colocated_repo("colocate-sync-unavailable");
     let missing_git = ord.dir().join("missing-git-bin");
+    let missing_env = [("ORD_GIT", Some(missing_git.as_os_str()))];
 
     // 1. Default `ord git sync` fails with exit code 1 and never prints "nothing changed".
-    let mut sync_fail = ord_command(&ord, &["git", "sync"]);
-    sync_fail.env("ORD_GIT", &missing_git);
-    let fail_out = sync_fail.output().unwrap();
+    let fail_out = run_ord_in_process_with_env(&ord, &ord.work(), ["git", "sync"], &missing_env);
     assert_eq!(fail_out.status.code(), Some(1), "{fail_out:?}");
     let fail_stdout = String::from_utf8_lossy(&fail_out.stdout);
     let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
@@ -26,9 +25,12 @@ fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {
     );
 
     // 2. Explicit `--allow-unavailable` exits 0 with a clear degraded status message.
-    let mut sync_degraded = ord_command(&ord, &["git", "sync", "--allow-unavailable"]);
-    sync_degraded.env("ORD_GIT", &missing_git);
-    let degraded_out = sync_degraded.output().unwrap();
+    let degraded_out = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["git", "sync", "--allow-unavailable"],
+        &missing_env,
+    );
     assert_eq!(degraded_out.status.code(), Some(0), "{degraded_out:?}");
     let degraded_stdout = String::from_utf8_lossy(&degraded_out.stdout);
     let degraded_stderr = String::from_utf8_lossy(&degraded_out.stderr);
@@ -47,9 +49,12 @@ fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {
 
     // 3. Ordinary `ord save` in a colocated repo with missing Git still warns and succeeds.
     fs::write(ord.work().join("offline.txt"), b"saved without git\n").unwrap();
-    let mut save_cmd = ord_command(&ord, &["save", "-m", "offline save"]);
-    save_cmd.env("ORD_GIT", &missing_git);
-    let save_out = save_cmd.output().unwrap();
+    let save_out = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["save", "-m", "offline save"],
+        &missing_env,
+    );
     assert_eq!(save_out.status.code(), Some(0), "{save_out:?}");
     let save_stderr = String::from_utf8_lossy(&save_out.stderr);
     assert!(
@@ -62,10 +67,9 @@ fn git_sync_fails_when_git_unavailable_unless_allow_unavailable_is_passed() {
 fn git_sync_fails_on_safe_directory_refusal_unless_allow_unavailable_is_passed() {
     let ord = colocated_repo("colocate-sync-safe-dir");
     let probe = GitProbe::new(&ord);
+    let unsafe_env = [("TEST_GIT_MODE", Some(std::ffi::OsStr::new("unsafe")))];
 
-    let mut sync_fail = probe.command(&ord, &["git", "sync"]);
-    sync_fail.env("TEST_GIT_MODE", "unsafe");
-    let fail_out = sync_fail.output().unwrap();
+    let fail_out = probe.run_in_process_with_env(&ord, &ord.work(), ["git", "sync"], &unsafe_env);
     assert_eq!(fail_out.status.code(), Some(1), "{fail_out:?}");
     let fail_stdout = String::from_utf8_lossy(&fail_out.stdout);
     let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
@@ -78,9 +82,12 @@ fn git_sync_fails_on_safe_directory_refusal_unless_allow_unavailable_is_passed()
         "expected safe.directory refusal on stderr: {fail_stderr}"
     );
 
-    let mut sync_degraded = probe.command(&ord, &["git", "sync", "--allow-unavailable"]);
-    sync_degraded.env("TEST_GIT_MODE", "unsafe");
-    let degraded_out = sync_degraded.output().unwrap();
+    let degraded_out = probe.run_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["git", "sync", "--allow-unavailable"],
+        &unsafe_env,
+    );
     assert_eq!(degraded_out.status.code(), Some(0), "{degraded_out:?}");
     let degraded_stdout = String::from_utf8_lossy(&degraded_out.stdout);
     assert!(

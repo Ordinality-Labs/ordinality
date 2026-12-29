@@ -81,8 +81,13 @@ const VALID_JSON_TYPES: &[&str] = &[
     "object", "array", "string", "integer", "number", "boolean", "null",
 ];
 
+mod compiled;
 mod pattern;
 
+#[cfg(test)]
+mod tests;
+
+use compiled::{compile_schema, validate_compiled, CompiledSchema};
 use pattern::AnchoredAsciiPattern;
 
 fn is_json_integer(n: &Number) -> bool {
@@ -148,22 +153,6 @@ fn json_equal(left: &Value, right: &Value) -> bool {
                     .all(|(k, v)| b.get(k).is_some_and(|other| json_equal(v, other)))
         }
         _ => false,
-    }
-}
-
-fn matches_type(value: &Value, expected: &str) -> Result<bool, String> {
-    match expected {
-        "object" => Ok(value.is_object()),
-        "array" => Ok(value.is_array()),
-        "string" => Ok(value.is_string()),
-        "integer" => Ok(matches!(value, Value::Number(n) if is_json_integer(n))),
-        "number" => Ok(matches!(
-            value,
-            Value::Number(n) if number_as_i128(n).is_some() || number_as_finite_f64(n).is_some()
-        )),
-        "boolean" => Ok(value.is_boolean()),
-        "null" => Ok(value.is_null()),
-        other => Err(format!("unsupported JSON Schema type: '{other}'")),
     }
 }
 
@@ -408,270 +397,17 @@ fn validate_schema_node(
     }
 }
 
-fn validate_instance(
-    instance: &Value,
-    schema: &Value,
-    root: &Value,
-    patterns: &HashMap<String, AnchoredAsciiPattern>,
-    path: &str,
-    depth: usize,
-) -> Vec<String> {
-    if depth > MAX_VALIDATION_DEPTH {
-        return vec![format!("{path}: maximum schema validation depth exceeded")];
+fn compile_validated_schema(schema: &Value, source: &str) -> Result<CompiledSchema, Vec<String>> {
+    let (meta_errors, patterns) = validate_metaschema(schema, source);
+    if meta_errors.is_empty() {
+        Ok(compile_schema(schema, &patterns))
+    } else {
+        Err(meta_errors)
     }
-    if let Some(b) = schema.as_bool() {
-        return if b {
-            Vec::new()
-        } else {
-            vec![format!("{path}: rejected by false schema")]
-        };
-    }
-    let Some(obj) = schema.as_object() else {
-        return vec![format!("{path}: invalid schema node {schema:?}")];
-    };
-
-    let mut errors = Vec::new();
-    check_schema_keywords(obj, path, &mut errors);
-
-    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        match resolve_pointer(root, ref_str) {
-            Ok(target) => errors.extend(validate_instance(
-                instance,
-                target,
-                root,
-                patterns,
-                path,
-                depth + 1,
-            )),
-            Err(err) => errors.push(format!("{path}: {err}")),
-        }
-    }
-    if let Some(expected) = obj.get("type") {
-        let allowed: Vec<&str> = match expected {
-            Value::String(s) => vec![s.as_str()],
-            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
-        };
-        let mut matched = false;
-        for t in &allowed {
-            match matches_type(instance, t) {
-                Ok(true) => {
-                    matched = true;
-                    break;
-                }
-                Ok(false) => {}
-                Err(err) => errors.push(format!("{path}: {err}")),
-            }
-        }
-        if !matched {
-            errors.push(format!(
-                "{path}: expected type {allowed:?}, got {}",
-                value_type_name(instance)
-            ));
-        }
-    }
-    if let Some(expected_const) = obj.get("const")
-        && !json_equal(instance, expected_const)
-    {
-        errors.push(format!(
-            "{path}: expected const {expected_const:?}, got {instance:?}"
-        ));
-    }
-    if let Some(enum_val) = obj.get("enum").and_then(Value::as_array)
-        && !enum_val.iter().any(|c| json_equal(instance, c))
-    {
-        errors.push(format!(
-            "{path}: value {instance:?} not in enum {enum_val:?}"
-        ));
-    }
-    if let Some(s) = instance.as_str() {
-        let char_len = s.chars().count() as u64;
-        if let Some(min_len) = obj.get("minLength").and_then(as_nonneg_int)
-            && char_len < min_len
-        {
-            errors.push(format!(
-                "{path}: string length {char_len} < minLength {min_len}"
-            ));
-        }
-        if let Some(max_len) = obj.get("maxLength").and_then(as_nonneg_int)
-            && char_len > max_len
-        {
-            errors.push(format!(
-                "{path}: string length {char_len} > maxLength {max_len}"
-            ));
-        }
-        if let Some(pat) = obj.get("pattern").and_then(Value::as_str) {
-            let matched = if let Some(compiled) = patterns.get(pat) {
-                Ok(compiled.is_match(s))
-            } else {
-                AnchoredAsciiPattern::parse(pat).map(|c| c.is_match(s))
-            };
-            match matched {
-                Ok(true) => {}
-                Ok(false) => errors.push(format!(
-                    "{path}: string '{s}' does not match pattern '{pat}'"
-                )),
-                Err(err) => errors.push(format!("{path}: {err}")),
-            }
-        }
-    }
-    if let Value::Number(num) = instance {
-        type BoundCheck = (&'static str, fn(Ordering) -> bool);
-        let bounds: [BoundCheck; 4] = [
-            ("minimum", Ordering::is_lt),
-            ("maximum", Ordering::is_gt),
-            ("exclusiveMinimum", Ordering::is_le),
-            ("exclusiveMaximum", Ordering::is_ge),
-        ];
-        for (kw, fail_ord) in bounds {
-            if let Some(Value::Number(bound)) = obj.get(kw) {
-                match compare_numbers(num, bound) {
-                    Ok(ord) if fail_ord(ord) => {
-                        errors.push(format!("{path}: value {num} violates {kw} {bound}"))
-                    }
-                    Ok(_) => {}
-                    Err(err) => errors.push(format!("{path}: {kw}: {err}")),
-                }
-            }
-        }
-    }
-    if let Some(items) = instance.as_array() {
-        let len = items.len() as u64;
-        if let Some(min_i) = obj.get("minItems").and_then(as_nonneg_int)
-            && len < min_i
-        {
-            errors.push(format!("{path}: array length {len} < minItems {min_i}"));
-        }
-        if let Some(max_i) = obj.get("maxItems").and_then(as_nonneg_int)
-            && len > max_i
-        {
-            errors.push(format!("{path}: array length {len} > maxItems {max_i}"));
-        }
-        if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
-            for i in 0..items.len() {
-                for j in (i + 1)..items.len() {
-                    if json_equal(&items[i], &items[j]) {
-                        errors.push(format!(
-                            "{path}: duplicate array items at indices {i} and {j}"
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(item_schema) = obj.get("items") {
-            for (idx, item) in items.iter().enumerate() {
-                errors.extend(validate_instance(
-                    item,
-                    item_schema,
-                    root,
-                    patterns,
-                    &format!("{path}[{idx}]"),
-                    depth + 1,
-                ));
-            }
-        }
-    }
-    if let Some(map) = instance.as_object() {
-        if let Some(req) = obj.get("required").and_then(Value::as_array) {
-            for req_key in req.iter().filter_map(Value::as_str) {
-                if !map.contains_key(req_key) {
-                    errors.push(format!("{path}: missing required property '{req_key}'"));
-                }
-            }
-        }
-        let props = obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            for (key, prop_schema) in props {
-                if let Some(val) = map.get(key) {
-                    errors.extend(validate_instance(
-                        val,
-                        prop_schema,
-                        root,
-                        patterns,
-                        &format!("{path}.{key}"),
-                        depth + 1,
-                    ));
-                }
-            }
-        }
-        if let Some(pn_schema) = obj.get("propertyNames") {
-            for key in map.keys() {
-                let key_val = Value::String(key.clone());
-                errors.extend(validate_instance(
-                    &key_val,
-                    pn_schema,
-                    root,
-                    patterns,
-                    &format!("{path}.<propertyName:'{key}'>"),
-                    depth + 1,
-                ));
-            }
-        }
-        if let Some(addl) = obj.get("additionalProperties") {
-            for (key, val) in map {
-                if props.is_some_and(|p| p.contains_key(key)) {
-                    continue;
-                }
-                match addl {
-                    Value::Bool(false) => {
-                        errors.push(format!("{path}: unexpected additional property '{key}'"))
-                    }
-                    Value::Bool(true) => {}
-                    sub => errors.extend(validate_instance(
-                        val,
-                        sub,
-                        root,
-                        patterns,
-                        &format!("{path}.{key}"),
-                        depth + 1,
-                    )),
-                }
-            }
-        }
-    }
-    if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
-        for (idx, sub) in all_of.iter().enumerate() {
-            for err in validate_instance(instance, sub, root, patterns, path, depth + 1) {
-                errors.push(format!("{path} (allOf[{idx}]): {err}"));
-            }
-        }
-    }
-    if let Some(any_of) = obj.get("anyOf").and_then(Value::as_array)
-        && !any_of
-            .iter()
-            .any(|sub| validate_instance(instance, sub, root, patterns, path, depth + 1).is_empty())
-    {
-        errors.push(format!(
-            "{path}: instance did not match any branch in anyOf"
-        ));
-    }
-    if let Some(one_of) = obj.get("oneOf").and_then(Value::as_array) {
-        let matched = one_of
-            .iter()
-            .filter(|sub| {
-                validate_instance(instance, sub, root, patterns, path, depth + 1).is_empty()
-            })
-            .count();
-        if matched != 1 {
-            errors.push(format!(
-                "{path}: instance matched {matched} branches in oneOf (expected exactly 1)"
-            ));
-        }
-    }
-    if let Some(not_schema) = obj.get("not")
-        && validate_instance(instance, not_schema, root, patterns, path, depth + 1).is_empty()
-    {
-        errors.push(format!(
-            "{path}: instance unexpectedly matched `not` schema"
-        ));
-    }
-    errors
 }
 
 struct CachedSchema {
-    schema: Value,
-    patterns: HashMap<String, AnchoredAsciiPattern>,
+    compiled: CompiledSchema,
 }
 
 type SchemaCacheMap = HashMap<String, Result<Arc<CachedSchema>, Vec<String>>>;
@@ -700,15 +436,14 @@ fn load_cached_schema(schema_rel: &str) -> Result<Arc<CachedSchema>, Vec<String>
                 .map_err(|err| vec![format!("schema load error ({schema_rel}): {err}")])
         })
         .and_then(|schema| {
-            let (meta_errors, patterns) = validate_metaschema(&schema, schema_rel);
-            if meta_errors.is_empty() {
-                Ok(Arc::new(CachedSchema { schema, patterns }))
-            } else {
-                Err(meta_errors
-                    .into_iter()
-                    .map(|e| format!("metaschema error: {e}"))
-                    .collect())
-            }
+            compile_validated_schema(&schema, schema_rel)
+                .map(|compiled| Arc::new(CachedSchema { compiled }))
+                .map_err(|meta_errors| {
+                    meta_errors
+                        .into_iter()
+                        .map(|e| format!("metaschema error: {e}"))
+                        .collect()
+                })
         });
 
     let mut guard = cache.lock().expect("schema cache lock poisoned");
@@ -719,18 +454,11 @@ fn load_cached_schema(schema_rel: &str) -> Result<Arc<CachedSchema>, Vec<String>
 }
 
 /// Validates `instance` against the Draft 2020-12 schema at `schema_rel`
-/// (relative to the repository root), caching parsed and metaschema-checked
-/// schemas once per process.
+/// (relative to the repository root), caching parsed, metaschema-checked,
+/// and compiled schemas once per process.
 pub(crate) fn validate_value(schema_rel: &str, instance: &Value) -> Result<(), Vec<String>> {
     let cached = load_cached_schema(schema_rel)?;
-    let errors = validate_instance(
-        instance,
-        &cached.schema,
-        &cached.schema,
-        &cached.patterns,
-        "$",
-        0,
-    );
+    let errors = validate_compiled(&cached.compiled, instance);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -738,258 +466,5 @@ pub(crate) fn validate_value(schema_rel: &str, instance: &Value) -> Result<(), V
             .into_iter()
             .map(|err| format!("validation error: {err}"))
             .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{validate_instance, validate_metaschema, AnchoredAsciiPattern};
-    use serde_json::{json, Value};
-    use std::collections::HashMap;
-
-    fn validate_inline(schema: &Value, instance: &Value) -> Vec<String> {
-        let (meta_errors, patterns) = validate_metaschema(schema, "<inline>");
-        assert!(
-            meta_errors.is_empty(),
-            "inline metaschema errors: {meta_errors:?}"
-        );
-        validate_instance(instance, schema, schema, &patterns, "$", 0)
-    }
-
-    #[test]
-    fn anchored_ascii_pattern_covers_all_eight_artifact_schema_regexes() {
-        let (hex40, hex39, hex41) = ("a".repeat(40), "a".repeat(39), "a".repeat(41));
-        let (hex64, hex63, hex64_up) =
-            ("0123456789abcdef".repeat(4), "0".repeat(63), "A".repeat(64));
-        let (id128, id129, id256, id257) = (
-            "A".repeat(128),
-            "A".repeat(129),
-            "z".repeat(256),
-            "z".repeat(257),
-        );
-
-        let cases: [(&str, &[&str], &[&str]); 8] = [
-            (
-                "^[ -~]+$",
-                &["hello world ~!", " "],
-                &["", "line1\nline2", "\t", "caf\u{00e9}"],
-            ),
-            (
-                "^[!-~]+$",
-                &["!abc~", "no-spaces/1.0"],
-                &["", "has space", "\t", "\u{007f}"],
-            ),
-            (
-                "^[0-9a-f]{40}$",
-                &[&hex40, "0123456789abcdef0123456789abcdef01234567"],
-                &[&hex39, &hex41, "0123456789abcdef0123456789abcdef0123456g"],
-            ),
-            ("^[0-9a-f]{64}$", &[&hex64], &[&hex63, &hex64_up, ""]),
-            (
-                "^[A-Za-z0-9._:@/-]{1,128}$",
-                &["org/repo:v1.0_rc-1@sha", &id128],
-                &["", "bad space", &id129, "bad$char"],
-            ),
-            (
-                "^[A-Za-z0-9._:@/-]{1,256}$",
-                &["runner/linux-x86_64:1.2.3", &id256],
-                &["", "bad space", &id257],
-            ),
-            (
-                "^[a-z0-9-]+$",
-                &["artifact-v1", "0-9", "-"],
-                &["", "Upper", "has_underscore", "has space"],
-            ),
-            (
-                "^fuzz_decode_[a-z0-9_]+$",
-                &["fuzz_decode_wire_v1", "fuzz_decode_0"],
-                &["fuzz_decode_", "fuzz_decode_Upper", "x_fuzz_decode_a"],
-            ),
-        ];
-
-        for (pattern, positives, negatives) in cases {
-            let compiled = AnchoredAsciiPattern::parse(pattern)
-                .unwrap_or_else(|err| panic!("failed to parse '{pattern}': {err}"));
-            for s in positives {
-                assert!(
-                    compiled.is_match(s),
-                    "pattern '{pattern}' should match {s:?}"
-                );
-            }
-            for s in negatives {
-                assert!(
-                    !compiled.is_match(s),
-                    "pattern '{pattern}' should NOT match {s:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn unsupported_pattern_syntax_returns_error() {
-        for bad in [
-            "[a-z]+",
-            "^[a-z]+",
-            "[a-z]+$",
-            "^[^a-z]+$",
-            "^\\d+$",
-            "^(foo|bar)$",
-            "^a.b$",
-            "^[a-z]+?$",
-            "^[z-a]+$",
-            "^[]$",
-            "^[a-z$",
-            "^[a-z]{5,2}$",
-            "^[a-z]{abc}$",
-            "^+$",
-            "^caf\u{00e9}$",
-        ] {
-            assert!(
-                AnchoredAsciiPattern::parse(bad).is_err(),
-                "expected Err for '{bad}'"
-            );
-        }
-    }
-
-    #[test]
-    fn one_of_and_any_of_semantics() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.test/combinators.schema.json",
-            "title": "Combinators",
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["exclusive", "either"],
-            "properties": {
-                "exclusive": {
-                    "oneOf": [
-                        { "type": "integer", "minimum": 0, "maximum": 10 },
-                        { "type": "integer", "minimum": 5, "maximum": 20 }
-                    ]
-                },
-                "either": {
-                    "anyOf": [{ "const": "ok" }, { "type": "integer", "minimum": 1 }]
-                }
-            }
-        });
-
-        assert!(validate_inline(&schema, &json!({"exclusive": 2, "either": "ok"})).is_empty());
-        assert!(validate_inline(&schema, &json!({"exclusive": 15, "either": 3})).is_empty());
-
-        let both_err = validate_inline(&schema, &json!({"exclusive": 7, "either": "ok"}));
-        assert!(
-            both_err
-                .iter()
-                .any(|e| e.contains("matched 2 branches in oneOf")),
-            "{both_err:?}"
-        );
-
-        let none_err = validate_inline(&schema, &json!({"exclusive": 99, "either": 0}));
-        assert!(
-            none_err
-                .iter()
-                .any(|e| e.contains("matched 0 branches in oneOf")),
-            "{none_err:?}"
-        );
-        assert!(
-            none_err
-                .iter()
-                .any(|e| e.contains("did not match any branch in anyOf")),
-            "{none_err:?}"
-        );
-    }
-
-    #[test]
-    fn additional_properties_and_ref_resolution() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.test/ref.schema.json",
-            "title": "RefTest",
-            "$defs": {
-                "hex40": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-                "strict_obj": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["commit"],
-                    "properties": { "commit": { "$ref": "#/$defs/hex40" } }
-                }
-            },
-            "$ref": "#/$defs/strict_obj"
-        });
-
-        let commit = "a".repeat(40);
-        assert!(validate_inline(&schema, &json!({"commit": commit})).is_empty());
-
-        let extra_err = validate_inline(&schema, &json!({"commit": commit, "extra": 1}));
-        assert!(
-            extra_err
-                .iter()
-                .any(|e| e.contains("unexpected additional property 'extra'")),
-            "{extra_err:?}"
-        );
-
-        let bad_pat = validate_inline(&schema, &json!({"commit": "not-hex"}));
-        assert!(
-            bad_pat.iter().any(|e| e.contains("does not match pattern")),
-            "{bad_pat:?}"
-        );
-
-        let bad_ref = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.test/bad-ref.schema.json",
-            "title": "BadRef",
-            "$ref": "#/$defs/does_not_exist"
-        });
-        let (meta_errs, _) = validate_metaschema(&bad_ref, "<bad-ref>");
-        assert!(
-            meta_errs.iter().any(|e| e.contains("unresolvable $ref")),
-            "{meta_errs:?}"
-        );
-    }
-
-    #[test]
-    fn integer_vs_number_const_equality_and_unsupported_keyword_rejection() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.test/numbers.schema.json",
-            "title": "Numbers",
-            "type": "object",
-            "properties": {
-                "i": { "type": "integer", "const": 1 },
-                "n": { "type": "number", "enum": [1, 2.5] }
-            }
-        });
-        assert!(validate_inline(&schema, &json!({"i": 1.0, "n": 1.0})).is_empty());
-        assert!(!validate_inline(&schema, &json!({"i": 1.5, "n": 1})).is_empty());
-        assert!(!validate_inline(&schema, &json!({"i": true, "n": 1})).is_empty());
-
-        let unsupported = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.test/unsupported.schema.json",
-            "title": "Unsupported",
-            "type": "string",
-            "format": "date-time"
-        });
-        let (meta_errs, _) = validate_metaschema(&unsupported, "<unsupported>");
-        assert!(
-            meta_errs
-                .iter()
-                .any(|e| e.contains("unsupported Draft 2020-12 keyword 'format'")),
-            "{meta_errs:?}"
-        );
-        let inst_errs = validate_instance(
-            &json!("2026-01-01T00:00:00Z"),
-            &unsupported,
-            &unsupported,
-            &HashMap::new(),
-            "$",
-            0,
-        );
-        assert!(
-            inst_errs
-                .iter()
-                .any(|e| e.contains("unsupported Draft 2020-12 keyword 'format'")),
-            "{inst_errs:?}"
-        );
     }
 }
