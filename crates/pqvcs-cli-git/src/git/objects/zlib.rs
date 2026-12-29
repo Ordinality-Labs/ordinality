@@ -104,6 +104,93 @@ pub fn write_stored_zlib_with_buf(
     writer.flush()
 }
 
+/// Streaming stored-zlib writer that emits a zlib header, 65,535-byte stored
+/// DEFLATE blocks, and an incremental Adler-32 trailer through a 64 KiB
+/// [`BufWriter`].
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct StoredZlibWriter<W: Write> {
+    writer: BufWriter<W>,
+    pending: Vec<u8>,
+    first: u32,
+    second: u32,
+}
+
+impl<W: Write> StoredZlibWriter<W> {
+    /// Starts a stored-zlib stream on `out`, writing the zlib header and
+    /// queuing the Git object header bytes.
+    pub fn new(out: W, header: &[u8]) -> io::Result<Self> {
+        let mut writer = BufWriter::with_capacity(ZLIB_BUFFER_CAP, out);
+        writer.write_all(&[0x78, 0x01])?;
+        let mut stream = Self {
+            writer,
+            pending: Vec::new(),
+            first: 1,
+            second: 0,
+        };
+        stream.write_all(header)?;
+        Ok(stream)
+    }
+
+    fn write_block(&mut self, block: &[u8], is_final: bool) -> io::Result<()> {
+        let length = u16::try_from(block.len()).map_err(io::Error::other)?;
+        let [len_lo, len_hi] = length.to_le_bytes();
+        let [nlen_lo, nlen_hi] = (!length).to_le_bytes();
+        self.writer
+            .write_all(&[u8::from(is_final), len_lo, len_hi, nlen_lo, nlen_hi])?;
+        self.writer.write_all(block)?;
+        (self.first, self.second) = adler32_update(self.first, self.second, block);
+        Ok(())
+    }
+
+    /// Emits the final stored DEFLATE block and Adler-32 trailer, flushes the
+    /// internal [`BufWriter`], and returns the underlying writer.
+    pub fn finish(mut self) -> io::Result<W> {
+        let pending = std::mem::take(&mut self.pending);
+        self.write_block(&pending, true)?;
+        self.writer
+            .write_all(&((self.second << 16) | self.first).to_be_bytes())?;
+        self.writer
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)
+    }
+}
+
+impl<W: Write> Write for StoredZlibWriter<W> {
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let written = buf.len();
+        let max_block = usize::from(u16::MAX);
+        while !buf.is_empty() {
+            if self.pending.len() == max_block {
+                let pending = std::mem::take(&mut self.pending);
+                self.write_block(&pending, false)?;
+                self.pending = pending;
+                self.pending.clear();
+            }
+            if self.pending.is_empty() && buf.len() > max_block {
+                let Some((block, rest)) = buf.split_at_checked(max_block) else {
+                    break;
+                };
+                self.write_block(block, false)?;
+                buf = rest;
+                continue;
+            }
+            let space = max_block.saturating_sub(self.pending.len());
+            let take = buf.len().min(space);
+            let Some((head, rest)) = buf.split_at_checked(take) else {
+                break;
+            };
+            self.pending.extend_from_slice(head);
+            buf = rest;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
 struct BitReader<'a> {
     data: &'a [u8],
     byte_pos: usize,

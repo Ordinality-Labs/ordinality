@@ -569,6 +569,34 @@ fn read_manifest_to_writer<W: io::Write>(
     }
 }
 
+/// Returns the total byte length of a stored file (`Blob` or validated
+/// `FileManifest`) without fetching any chunk payloads.
+pub fn read_file_length(store: &dyn ObjectStore, id: &ObjectId) -> Result<u64, KernelError> {
+    let encoded = store.get(id)?;
+    let blob_len = |encoded: &[u8]| -> Result<u64, KernelError> {
+        let content = decode_content_slice(encoded, Blob::TAG)?;
+        u64::try_from(content.len())
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))
+    };
+    if has_tag(&encoded, Blob::TAG) {
+        return blob_len(&encoded);
+    }
+    if has_tag(&encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(&encoded)?;
+        validate_manifest_for_read(id, &manifest)?;
+        return Ok(manifest.total_length);
+    }
+    match check_object(&encoded)? {
+        ObjectKind::Blob => blob_len(&encoded),
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded)?;
+            validate_manifest_for_read(id, &manifest)?;
+            Ok(manifest.total_length)
+        }
+        other => Err(non_file_object_error(other)),
+    }
+}
+
 /// Streams a stored file's verified bytes directly into `writer` in bounded
 /// parallel chunk windows, and returns the total number of bytes written.
 pub fn read_file_to_writer<W: io::Write>(

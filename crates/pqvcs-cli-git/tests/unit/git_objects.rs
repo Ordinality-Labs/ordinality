@@ -8,16 +8,19 @@ use pqvcs_cli_git::git::objects::loose::run_bounded_parallel;
 #[cfg(target_os = "linux")]
 use pqvcs_cli_git::git::objects::loose::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 use pqvcs_cli_git::git::objects::zlib::{
-    adler32_update, write_stored_zlib_unbuffered, write_stored_zlib_with_buf, ADLER_MODULUS,
-    ADLER_NMAX, ZLIB_BUFFER_CAP,
+    adler32_update, decode_loose_zlib_bytes, write_stored_zlib_unbuffered,
+    write_stored_zlib_with_buf, StoredZlibWriter, ADLER_MODULUS, ADLER_NMAX, ZLIB_BUFFER_CAP,
 };
 use pqvcs_cli_git::git::objects::{
     commit_body, read_cat_file_header, read_cat_file_response, tree_body, GitTreeEntry,
     LooseWriter, NewCommit, CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
 };
+use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::store::MemoryStore;
 
 impl Scratch {
     fn new() -> Self {
@@ -725,4 +728,135 @@ fn commit_body_detects_crlf_and_mixed_trailer_paragraph_breaks() {
     // When provenance trailers are disabled, CRLF message is preserved byte-for-byte.
     let disabled_crlf = b"Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n";
     assert_eq!(make(disabled_crlf, None, None), disabled_crlf.to_vec());
+}
+
+#[test]
+fn stored_zlib_writer_handles_empty_boundary_and_multiblock_streams() {
+    let header_for = |len: usize| format!("blob {len}\0").into_bytes();
+    let max_block = usize::from(u16::MAX);
+    let exact_one_block_body_len = max_block.saturating_sub(header_for(max_block).len());
+    let cases = [
+        0usize,
+        17,
+        exact_one_block_body_len,
+        exact_one_block_body_len.saturating_add(1),
+        max_block.saturating_mul(2).saturating_add(313),
+    ];
+
+    for len in cases {
+        let header = header_for(len);
+        let body: Vec<u8> = (0..len)
+            .map(|i| u8::try_from((i.wrapping_mul(131).wrapping_add(7)) & 0xff).unwrap())
+            .collect();
+        let mut writer = StoredZlibWriter::new(Vec::new(), &header).unwrap();
+        let mut offset = 0usize;
+        let step_sizes = [1usize, 13, 4_096, 65_535, 70_000, 509];
+        let mut step_idx = 0usize;
+        while offset < body.len() {
+            let step = step_sizes[step_idx % step_sizes.len()];
+            step_idx = step_idx.saturating_add(1);
+            let end = offset.saturating_add(step).min(body.len());
+            writer.write_all(&body[offset..end]).unwrap();
+            offset = end;
+        }
+        let encoded = writer.finish().unwrap();
+        let (ty, decoded) = decode_loose_zlib_bytes(&encoded, usize::MAX).unwrap();
+        assert_eq!(ty, GitObjectType::Blob, "type mismatch for len {len}");
+        assert_eq!(decoded, body, "decoded payload mismatch for len {len}");
+    }
+}
+
+fn count_temp_files(root: &Path) -> usize {
+    let mut count = 0usize;
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            count = count.saturating_add(count_temp_files(&path));
+        } else if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("tmp_obj_"))
+        {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+#[test]
+fn loose_writer_streams_multichunk_manifest_dedups_and_cleans_up_on_io_error() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let payload_len = usize::try_from(CHUNK_THRESHOLD)
+        .unwrap()
+        .saturating_add(256 * 1024);
+    let payload: Vec<u8> = (0..payload_len)
+        .map(|i| u8::try_from((i.wrapping_mul(37).wrapping_add(i >> 8)) & 0xff).unwrap())
+        .collect();
+    let manifest_id = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        &payload,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let scratch = Scratch::new();
+        let objects_dir = scratch.0.join("objects");
+        let writer = LooseWriter::new(objects_dir.clone(), format);
+
+        // 1. Stream multi-chunk FileManifest and verify GitId parity.
+        let expected_id = git_object_id(format, GitObjectType::Blob, &payload);
+        let streamed_id = writer.write_blob_from_store(&store, &manifest_id).unwrap();
+        assert_eq!(streamed_id, expected_id);
+        assert_eq!(
+            writer.contains_staged(&streamed_id),
+            Some(GitObjectType::Blob)
+        );
+        assert_eq!(count_temp_files(&objects_dir), 1);
+
+        // 2. Deduplication while already staged removes the second temp file.
+        let dup_staged_id = writer.write_blob_from_store(&store, &manifest_id).unwrap();
+        assert_eq!(dup_staged_id, expected_id);
+        assert_eq!(count_temp_files(&objects_dir), 1);
+
+        // 3. Flush publishes the object and leaves zero temp files.
+        writer.flush().unwrap();
+        assert_eq!(count_temp_files(&objects_dir), 0);
+
+        let hex = hex::encode(streamed_id.bytes());
+        let loose_path = objects_dir.join(&hex[..2]).join(&hex[2..]);
+        let published_bytes = fs::read(&loose_path).unwrap();
+        let (ty, decoded) = decode_loose_zlib_bytes(&published_bytes, usize::MAX).unwrap();
+        assert_eq!(ty, GitObjectType::Blob);
+        assert_eq!(decoded, payload);
+
+        // 4. Deduplication when already published on disk does not overwrite or leak temp files.
+        let dup_disk_id = writer.write_blob_from_store(&store, &manifest_id).unwrap();
+        assert_eq!(dup_disk_id, expected_id);
+        assert_eq!(writer.contains_staged(&dup_disk_id), None);
+        assert_eq!(count_temp_files(&objects_dir), 0);
+        writer.flush().unwrap();
+
+        // 5. I/O failure mid-stream removes the staged temp file.
+        let err = writer
+            .write_stream(GitObjectType::Blob, 1024, |w| {
+                w.write_all(&[0xab; 128])
+                    .map_err(|source| CliError::io(&objects_dir, source))?;
+                Err(CliError::io(
+                    &objects_dir,
+                    io::Error::other("injected stream read failure"),
+                ))
+            })
+            .unwrap_err();
+        assert!(matches!(err, CliError::Io { .. }));
+        assert_eq!(
+            count_temp_files(&objects_dir),
+            0,
+            "temp file leaked after mid-stream I/O error"
+        );
+    }
 }

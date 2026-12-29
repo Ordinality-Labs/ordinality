@@ -36,7 +36,9 @@ use pqvcs_cli_core::CliError;
 
 mod types;
 
-use types::{below, join, mode, DeferredEntry, LeafOutcome, PendingClean};
+#[doc(hidden)]
+pub use types::BuildError;
+use types::{below, join, mode, BuildResult, DeferredEntry, LeafOutcome, PendingClean};
 pub use types::{ExportReport, ExportedCommit};
 #[doc(hidden)]
 pub use types::{ExportStatHints, VerifiedExportStat};
@@ -79,27 +81,6 @@ pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
 pub fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
-
-#[derive(Debug)]
-#[doc(hidden)]
-pub enum BuildError {
-    Cli(CliError),
-    Missing(String),
-}
-
-impl From<CliError> for BuildError {
-    fn from(error: CliError) -> Self {
-        match error {
-            CliError::Kernel(KernelError::NotFound(id)) => Self::Missing(format!(
-                "ord object {} is missing",
-                hex::encode(id.digest())
-            )),
-            other => Self::Cli(other),
-        }
-    }
-}
-
-type BuildResult<T> = Result<T, BuildError>;
 type Resolved = HashMap<ObjectId, Result<GitId, String>>;
 
 enum Visit {
@@ -970,7 +951,7 @@ impl TreeBuilder<'_, '_> {
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<LeafOutcome> {
         let store = self.objects.store;
-        let body = match entry.kind {
+        match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
                 let filter_reusable = self.filter_policy.is_path_reusable(&attrs);
@@ -987,6 +968,13 @@ impl TreeBuilder<'_, '_> {
                         return Ok(LeafOutcome::Ready(had.id.clone()));
                     }
                 }
+                if convert::is_passthrough_binary(&attrs, self.objects.cfg) {
+                    return Ok(LeafOutcome::Ready(
+                        self.objects
+                            .writer
+                            .write_blob_from_store(store, &entry.target)?,
+                    ));
+                }
                 let bytes = read_blob_source(store, &entry.target)?;
                 let parent_blob = match parent {
                     Some(had)
@@ -998,7 +986,9 @@ impl TreeBuilder<'_, '_> {
                     _ => None,
                 };
                 match convert::clean(&attrs, self.objects.cfg, &bytes, parent_blob.as_deref())? {
-                    Cleaned::Bytes(bytes) => bytes,
+                    Cleaned::Bytes(cleaned) => Ok(LeafOutcome::Ready(
+                        self.objects.writer.write(GitObjectType::Blob, &cleaned)?,
+                    )),
                     Cleaned::AskGit => {
                         let clean_index = self.pending_clean.len();
                         let entry_mode = u32::try_from(mode(entry.kind))
@@ -1008,7 +998,7 @@ impl TreeBuilder<'_, '_> {
                             mode: entry_mode,
                             bytes,
                         });
-                        return Ok(LeafOutcome::PendingClean(clean_index));
+                        Ok(LeafOutcome::PendingClean(clean_index))
                     }
                 }
             }
@@ -1016,7 +1006,11 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
-                read_blob_source(store, &entry.target)?
+                Ok(LeafOutcome::Ready(
+                    self.objects
+                        .writer
+                        .write_blob_from_store(store, &entry.target)?,
+                ))
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
@@ -1029,7 +1023,9 @@ impl TreeBuilder<'_, '_> {
                     self.omitted_conflicts.push(path.to_vec());
                     return Ok(LeafOutcome::Omit);
                 };
-                bytes
+                Ok(LeafOutcome::Ready(
+                    self.objects.writer.write(GitObjectType::Blob, &bytes)?,
+                ))
             }
             EntryKind::Submodule => {
                 let link = load_from::<GitLink>(store, &entry.target)?;
@@ -1038,13 +1034,10 @@ impl TreeBuilder<'_, '_> {
                         CliError::GitData("submodule object format does not match Git").into(),
                     );
                 }
-                return Ok(LeafOutcome::Ready(link.id));
+                Ok(LeafOutcome::Ready(link.id))
             }
-            EntryKind::Directory => return Err(CliError::GitData("expected a tree leaf").into()),
-        };
-        Ok(LeafOutcome::Ready(
-            self.objects.writer.write(GitObjectType::Blob, &body)?,
-        ))
+            EntryKind::Directory => Err(CliError::GitData("expected a tree leaf").into()),
+        }
     }
 }
 
