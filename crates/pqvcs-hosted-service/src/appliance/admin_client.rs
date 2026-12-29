@@ -166,12 +166,12 @@ fn format_remote_error(status: u16, resp: &Value) -> String {
 }
 
 #[derive(Debug)]
-struct ValidatedAdminRequest<'a> {
-    host: &'a str,
-    port: u16,
-    authority: &'a str,
-    full_path: String,
-    bearer_token: Option<&'a str>,
+pub(super) struct ValidatedAdminRequest<'a> {
+    pub(super) host: &'a str,
+    pub(super) port: u16,
+    pub(super) authority: &'a str,
+    pub(super) full_path: String,
+    pub(super) bearer_token: Option<&'a str>,
 }
 
 fn has_control_or_whitespace(s: &str) -> bool {
@@ -179,7 +179,7 @@ fn has_control_or_whitespace(s: &str) -> bool {
         || s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn validate_admin_request<'a>(
+pub(super) fn validate_admin_request<'a>(
     cfg: &'a RemoteAdminClientConfig,
     method: &str,
     route: &str,
@@ -246,7 +246,7 @@ fn validate_admin_request<'a>(
     })
 }
 
-fn send_admin_json(
+pub(super) fn send_admin_json(
     cfg: &RemoteAdminClientConfig,
     method: &str,
     route: &str,
@@ -431,7 +431,3 @@ fn load_client_cert_and_key(path: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         .map_err(|_| "invalid private_key_pkcs8_der_hex".to_owned())?;
     Ok((cert_der, key_der))
 }
-
-#[cfg(test)]
-#[path = "admin_client_tests.rs"]
-mod tests;

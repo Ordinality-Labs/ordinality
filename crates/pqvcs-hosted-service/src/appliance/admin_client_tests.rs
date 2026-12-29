@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use super::*;
+use super::admin_client::{
+    remote_export_audit, send_admin_json, validate_admin_request, RemoteAdminClientConfig,
+};
 
 fn test_config(endpoint: &str, token: Option<&str>) -> RemoteAdminClientConfig {
     RemoteAdminClientConfig {
