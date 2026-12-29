@@ -383,6 +383,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 ("a.wordmark", "Ordinality wordmark link"),
                 ("#repo-selector", "Repository selector"),
                 ("#workspace-selector", "Workspace selector"),
+                ("#reset-repo-fixtures-btn", "Reset Repo Fixtures button"),
                 ("#command-palette-input", "Command palette input"),
                 ("#command-run-btn", "Command run button"),
                 ("#toggle-cli-btn", "CLI drawer toggle button"),
@@ -937,7 +938,7 @@ def verify_chrome_consolidation_and_mobile_drawer(
     assert tab_stops[-1] and tab_stops[-1]["grp"] == "row2", f"Expected Row 2 after Row 1, got {tab_stops}"
     assert [(s["id"], s["grp"]) for s in row1] == [
         ("wordmark", "left"), ("repo-selector", "tools"), ("workspace-selector", "tools"),
-        ("command-palette-input", "tools"), ("command-run-btn", "tools"),
+        ("reset-repo-fixtures-btn", "tools"), ("command-palette-input", "tools"), ("command-run-btn", "tools"),
         ("toggle-cli-btn", "right"), ("toggle-doctor-btn", "right"), ("toggle-settings-btn", "right"),
     ], f"Desktop header Tab order mismatch: {row1}"
     assert [s["x"] for s in row1] == sorted(s["x"] for s in row1), f"Non-monotonic Row 1 focus x: {row1}"

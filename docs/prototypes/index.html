@@ -29,8 +29,8 @@
               <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
               <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
               <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div>
+            </select><span class="dirty-badge dirty-badge-repo" id="repo-dirty-badge" data-purpose="repo-dirty-badge" hidden></span>
+            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span class="dirty-badge dirty-badge-ws" id="workspace-dirty-badge" data-purpose="workspace-dirty-badge" hidden></span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div><button type="button" class="reset-repo-btn" id="reset-repo-fixtures-btn" data-purpose="reset-repo-fixtures-btn" title="Reset cached edits for the active repository only">Reset Repo Fixtures</button>
           </div>
           <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
             <div class="command-palette-wrap">
@@ -81,7 +81,7 @@
               </div>
             </details>
           </nav>
-          <div class="header-doc-links">
+          <div class="header-doc-links"><span class="synced-ws-tag" id="synced-workspace-tag" data-purpose="synced-revision-tag">Synced: ws default (#4091)</span>
             <a href="HowItWorks.html">How It Works</a>
             <a href="TryIt.html">Try It</a>
           </div>
@@ -1314,7 +1314,7 @@
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
-  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script>
+  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
   <script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted.js"></script>
   <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script>
