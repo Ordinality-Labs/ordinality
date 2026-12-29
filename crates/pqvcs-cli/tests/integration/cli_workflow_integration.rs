@@ -32,6 +32,8 @@ mod cli_pr_stack_batching;
 mod cli_pr_stack_merge;
 mod cli_pr_threads_and_checks;
 mod cli_pr_trust;
+#[cfg(unix)]
+mod cli_rebase_resume_and_guards;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
