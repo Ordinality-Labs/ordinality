@@ -10,7 +10,7 @@
 //! lock contention, or malformed ref files) falls back to the existing
 //! `git update-ref --stdin -z` subprocess path.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ mod reflog;
 
 #[cfg(test)]
 use packed::has_folded_packed_df_conflict;
-use packed::{has_packed_df_conflict, PackedRefsLoader};
+use packed::{has_btree_df_conflict, has_packed_df_conflict, PackedRefsLoader};
 use reflog::{append_reflog_entry, reflog_identity, sanitize_reflog_message, should_write_reflog};
 
 /// Outcome of attempting an in-process `RefStorage::Files` ref transaction.
@@ -88,12 +88,16 @@ pub(super) fn finish_txn_barriers(
 struct LockFile {
     lock_path: PathBuf,
     target_path: PathBuf,
+    prune_root: Option<PathBuf>,
     file: Option<File>,
     armed: bool,
 }
 
 impl LockFile {
-    fn acquire(target_path: PathBuf) -> Result<Result<Self, io::ErrorKind>, CliError> {
+    fn acquire(
+        target_path: PathBuf,
+        prune_root: Option<PathBuf>,
+    ) -> Result<Result<Self, io::ErrorKind>, CliError> {
         let mut lock_os = target_path.as_os_str().to_os_string();
         lock_os.push(".lock");
         let lock_path = PathBuf::from(lock_os);
@@ -105,6 +109,7 @@ impl LockFile {
             Ok(file) => Ok(Ok(Self {
                 lock_path,
                 target_path,
+                prune_root,
                 file: Some(file),
                 armed: true,
             })),
@@ -141,22 +146,25 @@ impl LockFile {
         Ok(())
     }
 
-    fn release(mut self) {
+    fn cleanup(&mut self) {
         drop(self.file.take());
         if self.armed {
             let _ = fs::remove_file(&self.lock_path);
             self.armed = false;
+            if let Some(prune_root) = self.prune_root.as_deref() {
+                prune_empty_ref_dirs(prune_root, &self.target_path);
+            }
         }
+    }
+
+    fn release(mut self) {
+        self.cleanup();
     }
 }
 
 impl Drop for LockFile {
     fn drop(&mut self) {
-        drop(self.file.take());
-        if self.armed {
-            let _ = fs::remove_file(&self.lock_path);
-            self.armed = false;
-        }
+        self.cleanup();
     }
 }
 
@@ -209,43 +217,6 @@ fn read_head_link_raw(git_dir: &Path, format: ObjectFormat) -> Result<Option<Hea
         Ok(Some(HeadLink::Symbolic(target.to_vec())))
     } else {
         Ok(parse_git_id(format, line).map(HeadLink::Detached))
-    }
-}
-
-/// Prunes empty parent directories created during Step 1 when a transaction
-/// aborts or falls back before Step 4 commits. Must be declared before lock
-/// guards so locks are removed before directory pruning runs on drop.
-struct CreatedDirGuard<'a> {
-    common_dir: &'a Path,
-    targets: Vec<PathBuf>,
-    armed: bool,
-}
-
-impl<'a> CreatedDirGuard<'a> {
-    fn new(common_dir: &'a Path) -> Self {
-        Self {
-            common_dir,
-            targets: Vec::new(),
-            armed: true,
-        }
-    }
-
-    fn record(&mut self, target_path: PathBuf) {
-        self.targets.push(target_path);
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CreatedDirGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            for target in self.targets.iter().rev() {
-                prune_empty_ref_dirs(self.common_dir, target);
-            }
-        }
     }
 }
 
@@ -471,19 +442,22 @@ pub(super) fn try_apply_files_transaction(
         )));
     }
 
-    // Reject duplicate ref names (or folded duplicates on folding repos)
-    // in a single transaction by falling back.
-    let mut seen_names = HashSet::with_capacity(updates.len());
-    let mut seen_folded = folding.any().then(|| HashSet::with_capacity(updates.len()));
+    // Reject duplicate ref names and intra-transaction D/F conflicts (both
+    // exact and folded on folding repos) by falling back.
+    let mut seen_names: BTreeMap<Vec<u8>, ()> = BTreeMap::new();
+    let mut seen_folded: Option<BTreeMap<Vec<u8>, ()>> = folding.any().then(BTreeMap::new);
     let mut has_deletions = false;
     for u in updates {
-        if !seen_names.insert(u.name.as_slice()) {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-        if let Some(folded) = seen_folded.as_mut()
-            && !folded.insert(fold_ref_key(folding, &u.name))
+        if has_btree_df_conflict(&seen_names, &u.name)
+            || seen_names.insert(u.name.clone(), ()).is_some()
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
+        }
+        if let Some(folded) = seen_folded.as_mut() {
+            let key = fold_ref_key(folding, &u.name);
+            if has_btree_df_conflict(folded, &key) || folded.insert(key, ()).is_some() {
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            }
         }
         if u.new.is_none() && u.old.is_some() {
             has_deletions = true;
@@ -496,11 +470,8 @@ pub(super) fn try_apply_files_transaction(
 
     // Step 1: Acquire HEAD.lock (if requested), sorted per-ref .lock files,
     // and packed-refs.lock (for deletions), following Git's lock order.
-    // Declared first so Drop prunes newly created empty dirs after locks drop.
-    let mut created_dirs = CreatedDirGuard::new(common_dir);
-
     let mut head_lock = if head.is_some() {
-        match LockFile::acquire(git_dir.join("HEAD")).map_err(RefError::Cli)? {
+        match LockFile::acquire(git_dir.join("HEAD"), None).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
         }
@@ -540,6 +511,7 @@ pub(super) fn try_apply_files_transaction(
                     }
                 }
                 if let Err(e) = fs::create_dir_all(parent) {
+                    prune_empty_ref_dirs(common_dir, &target_path);
                     if matches!(
                         e.kind(),
                         io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
@@ -548,18 +520,24 @@ pub(super) fn try_apply_files_transaction(
                     }
                     return Err(RefError::Cli(CliError::io(parent, e)));
                 }
-                created_dirs.record(target_path.clone());
                 missing_parent_dir_cache = None;
             }
         }
-        match LockFile::acquire(target_path).map_err(RefError::Cli)? {
-            Ok(lock) => ref_locks.push((update, lock)),
-            Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
+        match LockFile::acquire(target_path.clone(), Some(common_dir.to_path_buf())) {
+            Ok(Ok(lock)) => ref_locks.push((update, lock)),
+            Ok(Err(_)) => {
+                prune_empty_ref_dirs(common_dir, &target_path);
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            }
+            Err(e) => {
+                prune_empty_ref_dirs(common_dir, &target_path);
+                return Err(RefError::Cli(e));
+            }
         }
     }
 
     let packed_lock = if has_deletions {
-        match LockFile::acquire(common_dir.join("packed-refs")).map_err(RefError::Cli)? {
+        match LockFile::acquire(common_dir.join("packed-refs"), None).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
         }
@@ -722,21 +700,18 @@ pub(super) fn try_apply_files_transaction(
     }
 
     // Step 4: Commit all ref updates and HEAD.
-    created_dirs.disarm();
     for (update, lock) in ref_locks {
         match (&update.new, &update.old) {
             (Some(_), _) => {
                 lock.commit().map_err(RefError::Cli)?;
             }
             (None, Some(_)) => {
-                let target = lock.target_path.clone();
-                match fs::remove_file(&target) {
+                match fs::remove_file(&lock.target_path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(RefError::Cli(CliError::io(&target, e))),
+                    Err(e) => return Err(RefError::Cli(CliError::io(&lock.target_path, e))),
                 }
                 lock.release();
-                prune_empty_ref_dirs(common_dir, &target);
             }
             (None, None) => {
                 lock.release();
