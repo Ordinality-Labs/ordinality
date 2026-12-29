@@ -73,8 +73,11 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
 # covered CLI families. Covered families with full UI parity (`key`, `hosted`,
-# `branch`, `tag`) intentionally have zero subcommand exclusions.
+# `tag`) intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
+    "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
+    "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
+    "branch untrack": "Clear upstream tracking in colocated `.git/config`; terminal-first Git config utility.",
     "git clone": "Initial repository clone setup; terminal-first bootstrap command.",
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",

@@ -395,9 +395,16 @@
       var workloadOpts = ['coder', 'auth-bot', 'lint-fix', 'test-gen'];
       if (workloadOpts.indexOf(policy.name) === -1) workloadOpts.unshift(policy.name);
 
+      var syncGate = window.OrdShellBus && window.OrdShellBus.store ? window.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
       var policyMetaEl = document.getElementById('agent-policy-meta');
       preserveFocus(policyMetaEl, function () {
         policyMetaEl.innerHTML =
+          '<div class="kv-row kv-row-control">' +
+          '<span class="kv-label">Hosted sync gate</span>' +
+          '<button type="button" class="badge ' + (syncGate.syncEnabled ? 'badge-ok' : 'badge-danger') + '" id="agent-hosted-sync-gate-btn" title="Open Hosted Policy to manage transfer sync gate">' +
+          (syncGate.syncEnabled ? 'sync enabled' : 'local-only (sync disabled)') +
+          '</button>' +
+          '</div>' +
           '<div class="kv-row kv-row-control">' +
           '<label class="kv-label" for="agent-workload-select">Workload name</label>' +
           '<div class="kv-control-group">' +
@@ -462,6 +469,12 @@
           '</div>' +
           '</div>';
 
+        var syncGateBtn = document.getElementById('agent-hosted-sync-gate-btn');
+        if (syncGateBtn) {
+          syncGateBtn.addEventListener('click', function () {
+            switchView('hosted-policy-gates');
+          });
+        }
         var workloadSel = document.getElementById('agent-workload-select');
         if (workloadSel) {
           workloadSel.addEventListener('change', function (e) {
@@ -630,6 +643,7 @@
               '<div class="queue-meta">' +
               '<span class="queue-path">' +
               escapeHtml(op.op_id) +
+              (op.impacted ? '<span class="impact-row-tag">Updated</span>' : '') +
               '</span>' +
               '<span class="code-chip">' +
               escapeHtml(op.op_type) +
