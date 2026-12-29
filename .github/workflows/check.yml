@@ -5566,12 +5566,19 @@ jobs:
             echo "Expected at least one allowlisted macOS archive binary" >&2
             exit 1
           fi
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
-          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" --zstd-level 6 --locked -p pqvcs-sign --features https-transport --lib --test integration
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+          else
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           fi
+          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
           cp target/debug/pqvcs-sign "${RUNNER_TEMP}/pqvcs-sign"
@@ -5584,7 +5591,6 @@ jobs:
           path: |
             ${{ runner.temp }}/macos-nextest-archive.tar.zst
             ${{ runner.temp }}/macos-nextest-list.json
-            ${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst
             ${{ runner.temp }}/cargo-nextest
             ${{ runner.temp }}/pqvcs-sign
             ${{ runner.temp }}/ord
@@ -5953,9 +5959,32 @@ jobs:
       - name: Test interim backend (--no-default-features)
         if: matrix.lane == 'NoDefaultBackend'
         run: |
-          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+          else
+            cargo-nextest nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+          fi
+      - name: Test pqvcs-sign (--features https-transport)
+        if: matrix.lane == 'NoDefaultBackend'
+        run: |
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+          else
+            cargo-nextest nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
           fi
       - name: Test fault injection (pqvcs-cli)
         if: matrix.lane == 'FaultInjection'
@@ -6257,13 +6286,6 @@ jobs:
           assert refuse_results[0]["exit_code"] == 1, refuse_results
           assert refuse_results[0]["result"]["schema"] == "pqvcs/proof-refusal/v1", refuse_results
           PY
-      - name: Test pqvcs-sign (--features https-transport)
-        if: matrix.shard == 4
-        run: |
-          cargo-nextest nextest run \
-            --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" \
-            --workspace-remap . \
-            --profile ci
       - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
         run: |
           python3 scripts/automation/macos_weighted_shard.py \
