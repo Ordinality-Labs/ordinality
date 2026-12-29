@@ -342,7 +342,10 @@ cat "{caches_file.as_posix()}"
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
+            "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
+            "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
+            "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
             "windows_e5": ("Restore target cache", "target_cache"),
             "windows_secondary_fault_build": ("Restore target cache", "target_cache"),
@@ -381,6 +384,44 @@ cat "{caches_file.as_posix()}"
                     f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
+            elif job_name == "linux_verify_proof_action":
+                expected_export_if = (
+                    f"if: needs.scope.outputs.linux_rust != 'true' && "
+                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: needs.scope.outputs.linux_rust != 'true' && "
+                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                )
+                self.assertLess(
+                    job_body.index("- name: Configure sccache"),
+                    job_body.index("- name: Restore source mtimes from verify-proof target cache"),
+                    "linux_verify_proof_action must configure sccache before restoring source mtimes",
+                )
+            elif job_name == "linux_ord_tui":
+                cold_ord_expr = (
+                    "(needs.scope.outputs.linux_rust != 'true' && "
+                    "steps.ord_cache.outputs.cache-hit != 'true' && "
+                    "steps.target_cache.outputs.cache-matched-key == '')"
+                )
+                expected_export_if = (
+                    f"if: runner.environment == 'github-hosted' && "
+                    f"(steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
+                )
+                expected_sccache_if = (
+                    f"if: runner.environment != 'github-hosted' || "
+                    f"steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
+                )
+                self.assertLess(
+                    job_body.index("- name: Restore source mtimes from target cache"),
+                    job_body.index(f"- name: {restore_name}"),
+                    "linux_ord_tui must restore ord-tui target cache after restoring target cache mtimes",
+                )
+                self.assertLess(
+                    job_body.index("- name: Configure sccache"),
+                    job_body.index("- name: Build ord CLI binary"),
+                    "linux_ord_tui must configure sccache before building ord CLI binary",
+                )
             else:
                 expected_export_if = (
                     f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
@@ -398,12 +439,7 @@ cat "{caches_file.as_posix()}"
                 job_body,
                 f"{job_name} must skip Configure sccache on warm github-hosted target cache hit",
             )
-        for uncached_job in (
-            "linux_sign_action",
-            "linux_verify_proof_action",
-            "linux_ord_tui",
-            "linux_vscode_extension",
-        ):
+        for uncached_job in ("linux_vscode_extension",):
             job_match = re.search(
                 rf"^  {re.escape(uncached_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
                 text,
@@ -750,15 +786,24 @@ cat "{caches_file.as_posix()}"
 
     def test_buildkit_gha_caches_are_age_bounded_not_keep_truncated(self) -> None:
         mod = _load_prune_gha_module()
+        self.assertEqual(mod.DEFAULT_BUILDKIT_MAX_MIB, 1024)
         self.assertIn("buildkit-gha", mod.FAMILY_ORDER)
         self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
+        digest = "a" * 64
         for key in (
             "buildkit-blob-sha256:abcdef0123456789",
             "buildkit-index-appliance-container-main",
             "buildkit-v1-appliance-container",
+            f"sha256:{digest}",
+            f"blob-1-sha256:{digest}",
+            f"appliance-container-sha256:{digest}",
         ):
             self.assertEqual(mod.classify_cache_key(key), ("buildkit-gha", "buildkit-"))
         self.assertIsNone(mod.classify_cache_key("buildkit-"))
+        self.assertEqual(
+            mod.classify_cache_key("index-appliance-container-f921bd05#4"),
+            ("buildkit-index", "index-appliance-container"),
+        )
 
         caches = [
             {
@@ -772,9 +817,9 @@ cat "{caches_file.as_posix()}"
             {
                 "id": 7002,
                 "ref": "refs/heads/main",
-                "key": "buildkit-blob-sha256:fresh2",
+                "key": f"sha256:{digest}",
                 "created_at": "2026-12-25T01:00:00Z",
-                "last_accessed_at": "2026-12-26T01:00:00Z",
+                "last_accessed_at": "2026-12-26T00:00:00Z",
                 "size_in_bytes": 60_000_000,
             },
             {
@@ -799,7 +844,6 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
-            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )
@@ -813,6 +857,27 @@ cat "{caches_file.as_posix()}"
             {action.entry["id"] for action in plan.to_delete if action.family == "stale-pr"},
             {7004},
         )
+
+        # All pruner workflow callers enforce the same non-zero BuildKit budget on main.
+        for workflow_path, expected_cmd in (
+            (
+                CHECK_WORKFLOW,
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            ),
+            (
+                CHECK_WORKFLOW,
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "codeql.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "bencher.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+        ):
+            self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))
 
     def test_binary_closure_hash_is_scoped_to_non_dev_closure_and_fails_closed(self) -> None:
         graph_mod = _load_ci_scope_graph_module()

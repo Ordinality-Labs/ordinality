@@ -21,7 +21,6 @@ try:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
-        MAX_UNIGNORED_MANIFEST_BYTES,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -38,7 +37,6 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
-        MAX_UNIGNORED_MANIFEST_BYTES,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -382,28 +380,34 @@ class AgentIgnoreHygieneMixin:
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
 
-    def test_searchable_manifest_uses_bounded_manifest_cap(self) -> None:
+    def test_package_manifests_use_source_cap_not_data_payload_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
-            manifest = tmp_root / "editors" / "vscode" / "package.json"
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            # Between 16 KiB and 32 KiB: allowed for the searchable extension manifest.
-            manifest.write_bytes(b"{" + b" " * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 256) + b"}")
+            manifest_size = MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024
+            pkg_json = tmp_root / "editors" / "vscode" / "package.json"
+            pkg_json.parent.mkdir(parents=True, exist_ok=True)
+            pkg_json.write_bytes(b" " * manifest_size)
 
-            other_json = tmp_root / "editors" / "vscode" / "generated.json"
-            other_json.write_bytes(b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1))
+            cargo_toml = tmp_root / "sidecars" / "ord-tui" / "Cargo.toml"
+            cargo_toml.parent.mkdir(parents=True, exist_ok=True)
+            cargo_toml.write_bytes(b" " * manifest_size)
+
+            # Non-manifest JSON above 16 KiB must still be flagged.
+            data_json = tmp_root / "editors" / "vscode" / "generated-data.json"
+            data_json.write_bytes(b"x" * manifest_size)
 
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
-                [("editors/vscode/generated.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)],
+                [("editors/vscode/generated-data.json", manifest_size)],
             )
 
-            # Above 32 KiB: still flagged to prevent unbounded manifest bloat.
-            manifest.write_bytes(b"{" + b" " * MAX_UNIGNORED_MANIFEST_BYTES + b"}")
+            # Package manifests exceeding the 200 KiB cap must still be flagged.
+            oversized_manifest = MAX_UNIGNORED_DOCS_BYTES + 1
+            pkg_json.write_bytes(b" " * oversized_manifest)
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
                 [
-                    ("editors/vscode/generated.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1),
-                    ("editors/vscode/package.json", MAX_UNIGNORED_MANIFEST_BYTES + 2),
+                    ("editors/vscode/generated-data.json", manifest_size),
+                    ("editors/vscode/package.json", oversized_manifest),
                 ],
             )

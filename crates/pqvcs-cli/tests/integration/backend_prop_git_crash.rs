@@ -18,6 +18,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+mod helpers;
+use helpers::{
+    assert_staged_input_preserved, commit_interference_in_process, stage_rescue_input,
+    RepositoryPayloads,
+};
+
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::commands::BridgeContext;
@@ -39,7 +45,7 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -324,14 +330,6 @@ fn write_case_files(ord: &OrdHarness, seed: u64) {
     }
 }
 
-type RepositoryPayloads = BTreeSet<(Vec<u8>, Vec<u8>)>;
-
-struct StagedInput {
-    path: Vec<u8>,
-    bytes: Vec<u8>,
-    blob: String,
-}
-
 fn initialize_case_history(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, seed: u64) {
     write_case_files(ord, seed);
     save_in_process(ord, signer, git_config, b"crash property input");
@@ -432,19 +430,6 @@ fn prepare_unexported_follow_up(
     save_in_process(ord, signer, git_config, b"unexported follow-up");
 }
 
-fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
-    // A staged tree that is neither HEAD nor the ord working copy. It must
-    // survive as a rescue if export resets the index, or remain staged when
-    // Git interference makes recovery leave the index alone.
-    let path = b"staged-rescue.txt".to_vec();
-    let bytes = format!("staged bytes for seed {seed:#x}\n").into_bytes();
-    let path_text = std::str::from_utf8(&path).unwrap();
-    fs::write(ord.work().join(path_text), &bytes).unwrap();
-    git_ok(ord, &["add", "--", path_text]);
-    let blob = hex::encode(git_object_id(FORMAT, GitObjectType::Blob, &bytes).bytes());
-    StagedInput { path, bytes, blob }
-}
-
 fn position_head_for_point(ord: &OrdHarness, point: &sync::fault::Point) {
     if point != &sync::fault::Point::HeadWritten {
         return;
@@ -496,16 +481,18 @@ fn interfere_while_marked(ord: &OrdHarness, seed: u64) -> bool {
             false
         }
         1 => {
-            git_ok(
-                ord,
-                &[
-                    "commit",
-                    "-q",
-                    "--allow-empty",
-                    "-m",
-                    &format!("interference {seed:#x}"),
-                ],
-            );
+            if commit_interference_in_process(ord, seed).is_none() {
+                git_ok(
+                    ord,
+                    &[
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        &format!("interference {seed:#x}"),
+                    ],
+                );
+            }
             true
         }
         _ => false,
@@ -562,30 +549,6 @@ fn assert_repository_payloads_preserved(
             missing.1.len()
         );
     }
-}
-
-fn assert_staged_input_preserved(
-    ord: &OrdHarness,
-    seed: u64,
-    staged: &StagedInput,
-    after_repo_payloads: &RepositoryPayloads,
-) {
-    if after_repo_payloads.contains(&(staged.path.clone(), staged.bytes.clone())) {
-        return;
-    }
-    let path_text = std::str::from_utf8(&staged.path).unwrap();
-    let index_entry =
-        String::from_utf8(git_ok(ord, &["ls-files", "--stage", "--", path_text])).unwrap();
-    let still_staged = index_entry
-        == format!(
-            "100644 {} 0\t{}\n",
-            staged.blob,
-            String::from_utf8_lossy(&staged.path)
-        );
-    assert!(
-        still_staged,
-        "seed {seed:#x}: staged bytes were neither rescued nor left in Git's index; index entry {index_entry:?}"
-    );
 }
 
 fn loose_commit_ids(objects_dir: &Path, ids: &BTreeSet<String>) -> Option<BTreeSet<String>> {

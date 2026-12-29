@@ -6,11 +6,13 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::fixture::copy_dir_linking_objects;
+use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
     append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
-    init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process, RepoTemplate,
+    init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process,
+    rebase_config_cache, RepoTemplate,
 };
-use crate::{shared_keys, OrdHarness};
+use crate::OrdHarness;
 
 static COLOCATED_WITH_README_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
@@ -92,7 +94,7 @@ pub fn rewrite_origin_url(repo_root: &Path, bare: &Path) {
 pub fn colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
     let ord = COLOCATED_WITH_README_REPO
         .get_or_init(|| {
-            RepoTemplate::sharing_keys("shared-colocated-readme-repo", shared_keys(), |ord| {
+            cached_repo_template("shared-colocated-readme-repo", |ord| {
                 init_colocated_in_process(ord);
                 fs::write(ord.work().join("README.md"), "hello\n").unwrap();
                 ok_ord_in_process(ord, &["save", "-m", "initial"]);
@@ -117,7 +119,7 @@ pub fn colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
 /// `remote.origin.url` is rewritten to the per-test `origin.git` path.
 pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
     let template = COLOCATED_WITH_BARE_ORIGIN.get_or_init(|| {
-        RepoTemplate::sharing_keys("shared-colocated-bare-origin", shared_keys(), |ord| {
+        cached_repo_template("shared-colocated-bare-origin", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
             ok_ord_in_process(ord, &["save", "-m", "initial"]);
@@ -126,12 +128,14 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
             init_bare_remote_at(&bare, ord);
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
         })
     });
-    let ord = template.instantiate(name);
+    let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("origin.git");
     copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
     rewrite_origin_url(&ord.work(), &bare);
+    rebase_config_cache(template.ord(), &ord);
     (ord, bare)
 }
 
@@ -144,7 +148,7 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
 /// both the local worktree and the peer clone.
 pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let template = COLOCATED_WITH_BARE_REMOTE.get_or_init(|| {
-        RepoTemplate::sharing_keys("shared-colocated-bare-remote", shared_keys(), |ord| {
+        cached_repo_template("shared-colocated-bare-remote", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
             ok_ord_in_process(ord, &["save", "-m", "first"]);
@@ -179,13 +183,14 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
             );
         })
     });
-    let ord = template.instantiate(name);
+    let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("remote.git");
     let peer = ord.dir().join("peer");
     copy_dir_linking_objects(&template.ord().dir().join("remote.git"), &bare);
     copy_dir_linking_objects(&template.ord().dir().join("peer"), &peer);
     rewrite_origin_url(&ord.work(), &bare);
     rewrite_origin_url(&peer, &bare);
+    rebase_config_cache(template.ord(), &ord);
     (ord, bare, peer)
 }
 
@@ -198,7 +203,7 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
 /// `origin.git` path.
 pub fn bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let template = BARE_REMOTE_WITH_SEED.get_or_init(|| {
-        RepoTemplate::sharing_keys("shared-bare-remote-seed", shared_keys(), |ord| {
+        cached_repo_template("shared-bare-remote-seed", |ord| {
             let bare = ord.dir().join("origin.git");
             let seed = ord.work();
             init_bare_remote_at(&bare, ord);
