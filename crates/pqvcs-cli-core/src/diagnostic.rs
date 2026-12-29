@@ -586,6 +586,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::DoctorExit { exit_code } => {
             CliDiagnostic::summary_only(format!("doctor exited with status {exit_code}"))
         }
+        CliError::ForgeExit { exit_code } => {
+            CliDiagnostic::summary_only(format!("forge command exited with status {exit_code}"))
+        }
     }
 }
 
