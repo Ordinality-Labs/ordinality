@@ -225,9 +225,9 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     found_cache_key_prefix_jobs: set[str] = set()
 
     for match in job_re.finditer(jobs_section):
-        job_id = match.group(1)
-        body = match.group(2)
-        if "key: rust-target-" not in body:
+        job_id, body = match.group(1), match.group(2)
+        # Skip non-target-cache jobs and linux_appliance_container (Bookworm glibc 2.36 cannot reuse host AWS-LC prefix).
+        if "key: rust-target-" not in body or job_id == "linux_appliance_container":
             continue
         found_restore_jobs.add(job_id)
 
