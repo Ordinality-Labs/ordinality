@@ -1,6 +1,6 @@
 //! Platform file and directory stat fingerprinting for `.ord/git/ref-state-cache`.
 
-use std::fs;
+#[cfg(any(unix, windows))]
 use std::io;
 use std::path::Path;
 
@@ -111,6 +111,7 @@ pub(super) fn stat_present(path: &Path, expect_dir: bool) -> Option<StatFingerpr
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
 pub(super) fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<StatFingerprint>> {
+    use std::fs;
     use std::os::unix::fs::MetadataExt;
 
     let meta = match fs::symlink_metadata(path) {
