@@ -539,6 +539,44 @@ fn emit_reshape_json(
                 });
             });
         }),
+        ReshapeSummary::Split {
+            dry_run,
+            target_change_prefix,
+            first_change_prefix,
+            first_rev_prefix,
+            second_change_prefix,
+            second_rev_prefix,
+        } => json::print_success_stream(ctx, "split", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/split/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_str("target_change_prefix", target_change_prefix);
+                obj.field_str("first_change_prefix", first_change_prefix);
+                obj.field_str("first_revision_prefix", first_rev_prefix);
+                obj.field_str("second_change_prefix", second_change_prefix);
+                obj.field_str("second_revision_prefix", second_rev_prefix);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
         ReshapeSummary::Abandon {
             dry_run,
             abandoned_count,
