@@ -411,10 +411,10 @@ fn set_dry_run(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         return ctx.write_stdout(&body);
     }
 
-    let mode_detail = if plan.kind == TagKind::Signed {
-        format!(" {} (signing: {})", plan.kind.as_str(), plan.signing_mode)
-    } else {
-        format!(" {}", plan.kind.as_str())
+    let mode_detail = match plan.kind {
+        TagKind::Lightweight => String::new(),
+        TagKind::Annotated => " annotated".to_string(),
+        TagKind::Signed => format!(" signed (signing: {})", plan.signing_mode),
     };
     let text = match &previous {
         Some(prev) => format!(

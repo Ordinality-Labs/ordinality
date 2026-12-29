@@ -21,7 +21,7 @@ use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
     append_git_config, git_ok, git_text as git_stdout, ok_ord_in_process, run_ord_in_process,
-    RepoTemplate,
+    run_ord_in_process_with_env, RepoTemplate,
 };
 use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
@@ -276,12 +276,15 @@ fn standalone_editor_fallback_for_annotated_tag() {
     perms.set_mode(0o755);
     fs::set_permissions(&editor, perms).unwrap();
 
-    let out = ord
-        .command(["tag", "set", "v1.1.0", "-a"])
-        .env("VISUAL", &editor)
-        .env("EDITOR", &editor)
-        .output()
-        .unwrap();
+    let out = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["tag", "set", "v1.1.0", "-a"],
+        &[
+            ("VISUAL", Some(editor.as_os_str())),
+            ("EDITOR", Some(editor.as_os_str())),
+        ],
+    );
     assert!(
         out.status.success(),
         "editor fallback failed:\nstdout: {}\nstderr: {}",

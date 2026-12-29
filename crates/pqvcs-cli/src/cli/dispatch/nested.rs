@@ -415,13 +415,15 @@ impl NestedChild {
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::TagShow => ClapCommand::new("show").arg(
                 clap::Arg::new("name")
+                    .value_name("NAME")
                     .required(true)
-                    .help("Tag name to inspect"),
+                    .help("Name of the tag to show"),
             ),
             Self::TagVerify => ClapCommand::new("verify").arg(
                 clap::Arg::new("name")
+                    .value_name("NAME")
                     .required(true)
-                    .help("Tag name to verify"),
+                    .help("Name of the tag to verify"),
             ),
             Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
             Self::KeyExportManifest => {

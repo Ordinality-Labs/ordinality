@@ -78,9 +78,9 @@ impl NestedChild {
             Self::FileCheckIgnore => "check-ignore",
             Self::TagList => "list",
             Self::TagSet => "set",
-            Self::TagDelete => "delete",
             Self::TagShow => "show",
             Self::TagVerify => "verify",
+            Self::TagDelete => "delete",
             Self::KeyExport => "export",
             Self::KeyExportManifest => "export-manifest",
             Self::KeyImport => "import",
@@ -248,9 +248,9 @@ impl NestedChild {
             TopCommand::Tag => &[
                 Self::TagList,
                 Self::TagSet,
-                Self::TagDelete,
                 Self::TagShow,
                 Self::TagVerify,
+                Self::TagDelete,
             ],
             TopCommand::Key => &[
                 Self::KeyExport,
@@ -369,9 +369,9 @@ impl NestedChild {
             }
             Self::TagList => "List tags in the current view",
             Self::TagSet => "Create or move a tag pointing to a saved revision",
+            Self::TagShow => "Show metadata and message for a tag",
+            Self::TagVerify => "Verify the signature of a signed tag",
             Self::TagDelete => "Delete a tag from the current view",
-            Self::TagShow => "Show details, annotation metadata, and signature summary for a tag",
-            Self::TagVerify => "Verify native PQ and colocated Git signatures on a tag",
             Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
             Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
             Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",
