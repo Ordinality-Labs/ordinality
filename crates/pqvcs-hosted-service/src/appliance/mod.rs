@@ -13,6 +13,8 @@ mod iam_types;
 mod jwks_cache;
 mod oidc;
 mod oidc_server;
+#[cfg(test)]
+mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
