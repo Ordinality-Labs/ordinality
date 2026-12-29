@@ -264,6 +264,32 @@ pub struct ResolveListData {
     pub conflicts: Vec<ResolveConflict>,
 }
 
+/// Summary of one side of a conflict entry in `pqvcs/resolve/v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ResolveSideSummary {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+impl ResolveSideSummary {
+    /// Formats a compact human-readable description of this side's kind and optional detail.
+    #[must_use]
+    pub fn display_summary(&self) -> String {
+        match self.detail.as_deref().filter(|d| !d.is_empty()) {
+            Some(detail) if !self.kind.is_empty() => format!("{} ({detail})", self.kind),
+            Some(detail) => detail.to_owned(),
+            None if !self.kind.is_empty() => self.kind.clone(),
+            None => "-".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ResolveConflict {
     pub path: String,
@@ -271,13 +297,47 @@ pub struct ResolveConflict {
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
-    pub modified: bool,
+    pub multi_sided: bool,
     #[serde(default)]
-    pub current: Option<String>,
+    pub modified_on_disk: bool,
     #[serde(default)]
-    pub base: Option<String>,
+    pub hunk_count: Option<usize>,
     #[serde(default)]
-    pub other: Option<String>,
+    pub sides: Vec<ResolveSideSummary>,
+}
+
+/// Payload of `ord resolve --show -- <path> --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResolveShowData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub is_working_copy: bool,
+    #[serde(default)]
+    pub conflicts: Vec<ResolveShowEntry>,
+}
+
+/// Detailed conflict preview entry returned by `ord resolve --show --json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveShowEntry {
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub multi_sided: bool,
+    #[serde(default)]
+    pub modified_on_disk: bool,
+    #[serde(default)]
+    pub hunk_count: Option<usize>,
+    #[serde(default)]
+    pub sides: Vec<ResolveSideSummary>,
+    #[serde(default)]
+    pub preview: String,
 }
 
 /// Payload of `ord agent list --json`.
@@ -869,122 +929,10 @@ pub struct AbandonData {
     pub conflicts: Vec<String>,
 }
 
-/// Git-sync metadata attached to an operation log entry.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpGitSync {
-    #[serde(default)]
-    pub commits: u64,
-    #[serde(default)]
-    pub refs_since_previous_sync: Vec<String>,
-}
-
-/// Single operation entry emitted by `ord op log --json` and flattened in `ord op show --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpEntry {
-    pub op_id: String,
-    #[serde(default)]
-    pub position: u64,
-    #[serde(default)]
-    pub time: u64,
-    #[serde(default)]
-    pub timestamp: String,
-    #[serde(default)]
-    pub op_type: String,
-    #[serde(default)]
-    pub signer: String,
-    #[serde(default)]
-    pub signer_key_id: String,
-    #[serde(default)]
-    pub agent_run: Option<String>,
-    #[serde(default)]
-    pub workload: Option<String>,
-    #[serde(default)]
-    pub input_view: Option<String>,
-    #[serde(default)]
-    pub output_view: String,
-    #[serde(default)]
-    pub second_input: Option<String>,
-    #[serde(default)]
-    pub created: Vec<String>,
-    #[serde(default)]
-    pub undone: bool,
-    #[serde(default)]
-    pub git_sync: Option<OpGitSync>,
-}
-
-/// Payload of `ord op log -n <limit> --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpLogData {
-    #[serde(default)]
-    pub operations: Vec<OpEntry>,
-}
-
-/// Revision created by an operation, emitted by `ord op show --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpCreatedRevision {
-    pub change_id: String,
-    pub revision: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-/// Working-copy revision transition emitted by `ord op show --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpWorkingCopyDelta {
-    #[serde(default)]
-    pub before: Option<String>,
-    #[serde(default)]
-    pub after: String,
-    #[serde(default)]
-    pub changed: bool,
-}
-
-/// Branch delta emitted by `ord op show --json` and `ord op restore --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BranchDelta {
-    pub name: String,
-    pub status: String,
-    #[serde(default)]
-    pub before: Option<String>,
-    #[serde(default)]
-    pub after: Option<String>,
-}
-
-/// Payload of `ord op show <op> --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpShowData {
-    #[serde(flatten)]
-    pub entry: OpEntry,
-    #[serde(default)]
-    pub created_revisions: Vec<OpCreatedRevision>,
-    #[serde(default)]
-    pub working_copy: OpWorkingCopyDelta,
-    #[serde(default)]
-    pub branches: Vec<BranchDelta>,
-}
-
-/// Payload of `ord op restore <op> [--dry-run] --json`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct OpRestoreData {
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub op_id: Option<String>,
-    #[serde(default)]
-    pub target_op_id: String,
-    #[serde(default)]
-    pub target_op_type: String,
-    #[serde(default)]
-    pub working_copy: String,
-    #[serde(default)]
-    pub working_copy_changes: Vec<UndoFilePlan>,
-    #[serde(default)]
-    pub working_copy_summary: Option<WcDiffSummary>,
-    #[serde(default)]
-    pub checkout: Option<CheckoutCounts>,
-    #[serde(default)]
-    pub branches: Vec<BranchDelta>,
-}
+pub use crate::model_oplog::{
+    BranchDelta, OpCreatedRevision, OpEntry, OpGitSync, OpLogData, OpRestoreData, OpShowData,
+    OpWorkingCopyDelta,
+};
 
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {

@@ -13,15 +13,16 @@ use serde::de::DeserializeOwned;
 use crate::client_args::{
     build_abandon_args, build_branch_create_args, build_branch_delete_args, build_describe_args,
     build_log_args, build_op_log_args, build_op_restore_args, build_op_show_args,
-    build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_take_args,
-    build_restore_args, build_save_args, build_squash_args, build_switch_args, build_undo_args,
+    build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
+    build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
+    build_switch_args, build_undo_args,
 };
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
     LogData, OpLogData, OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData,
-    RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData, SaveData, SquashData,
-    StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    RehearsePlanData, ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData,
+    SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
 };
 
 /// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
@@ -361,6 +362,15 @@ impl OrdClient {
         handle: &Arc<ProcessHandle>,
     ) -> Result<ResolveListData, ClientError> {
         self.call_json_cancellable(&["resolve", "--list"], handle)
+    }
+
+    pub(crate) fn resolve_show_cancellable(
+        &self,
+        path: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<ResolveShowData, ClientError> {
+        let args = build_resolve_show_args(path);
+        self.call_json_owned_cancellable(&args, handle)
     }
 
     pub(crate) fn agent_list_cancellable(

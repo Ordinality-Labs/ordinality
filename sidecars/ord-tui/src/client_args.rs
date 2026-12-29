@@ -108,6 +108,15 @@ pub(crate) fn build_restore_args(
     args
 }
 
+pub(crate) fn build_resolve_show_args(path: &str) -> Vec<String> {
+    vec![
+        "resolve".to_owned(),
+        "--show".to_owned(),
+        "--".to_owned(),
+        path.to_owned(),
+    ]
+}
+
 pub(crate) fn build_resolve_take_args(path: &str, side: &str, dry_run: bool) -> Vec<String> {
     let mut args = vec!["resolve".to_owned(), "--take".to_owned(), side.to_owned()];
     if dry_run {

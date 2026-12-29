@@ -4,13 +4,14 @@ use crate::client::{parse_envelope, read_bounded, SwitchOptions};
 use crate::client_args::{
     build_branch_create_args, build_branch_delete_args, build_describe_args, build_log_args,
     build_op_log_args, build_op_restore_args, build_op_show_args, build_rebase_args,
-    build_redo_args, build_resolve_mark_resolved_args, build_resolve_take_args, build_restore_args,
-    build_save_args, build_squash_args, build_switch_args, build_undo_args,
+    build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
+    build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
+    build_switch_args, build_undo_args,
 };
 use crate::model::{
     BranchCreateData, BranchDeleteData, BranchListData, DescribeData, OpLogData, OpRestoreData,
-    OpShowData, RebaseData, RedoOpData, ResolveApplyData, RestoreData, SaveData, SquashData,
-    SwitchData, UndoOpData,
+    OpShowData, RebaseData, RedoOpData, ResolveApplyData, ResolveListData, ResolveShowData,
+    RestoreData, SaveData, SquashData, SwitchData, UndoOpData,
 };
 
 #[test]
@@ -113,6 +114,14 @@ fn builds_restore_resolve_squash_rebase_undo_redo_args() {
         vec!["restore", "--from", "@-", "--", "--dash.txt"]
     );
     assert_eq!(
+        build_resolve_show_args("conflict.txt"),
+        vec!["resolve", "--show", "--", "conflict.txt"]
+    );
+    assert_eq!(
+        build_resolve_show_args("--leading-dash.txt"),
+        vec!["resolve", "--show", "--", "--leading-dash.txt"]
+    );
+    assert_eq!(
         build_resolve_take_args("conflict.txt", "current", false),
         vec!["resolve", "--take", "current", "--", "conflict.txt"]
     );
@@ -207,6 +216,26 @@ fn parses_daily_mutation_envelopes() {
     let restore: RestoreData =
         parse_envelope("restore", restore_raw, "", Some(0)).expect("restore");
     assert_eq!(restore.working_copy_changes.len(), 1);
+
+    let resolve_list_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"list","revision":"rev1","is_working_copy":true,"conflicts":[{"path":"c.txt","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":true,"hunk_count":2,"sides":[{"role":"add","label":"ours","kind":"file","detail":"10 bytes"},{"role":"base","label":"base","kind":"file","detail":"8 bytes"},{"role":"add","label":"theirs","kind":"file","detail":"12 bytes"}]}]}}"#;
+    let resolve_list: ResolveListData =
+        parse_envelope("resolve", resolve_list_raw, "", Some(0)).expect("resolve list");
+    assert_eq!(resolve_list.conflicts.len(), 1);
+    assert!(resolve_list.conflicts[0].modified_on_disk);
+    assert_eq!(resolve_list.conflicts[0].hunk_count, Some(2));
+    assert_eq!(resolve_list.conflicts[0].sides.len(), 3);
+    assert_eq!(
+        resolve_list.conflicts[0].sides[0].display_summary(),
+        "file (10 bytes)"
+    );
+
+    let resolve_show_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"show","revision":"rev1","is_working_copy":true,"conflicts":[{"path":"c.txt","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"sides":[{"role":"add","label":"ours","kind":"file","detail":"10 bytes"},{"role":"base","label":"base","kind":"file","detail":null},{"role":"add","label":"theirs","kind":"file","detail":"12 bytes"}],"preview":"<<<<<<< ours\nhello\n||||||| base\nworld\n=======\nhi\n>>>>>>> theirs\n"}]}}"#;
+    let resolve_show: ResolveShowData =
+        parse_envelope("resolve", resolve_show_raw, "", Some(0)).expect("resolve show");
+    assert_eq!(resolve_show.mode, "show");
+    assert_eq!(resolve_show.conflicts.len(), 1);
+    assert_eq!(resolve_show.conflicts[0].hunk_count, Some(1));
+    assert!(resolve_show.conflicts[0].preview.contains("<<<<<<< ours"));
 
     let resolve_raw = r#"{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"schema":"pqvcs/resolve/v1","mode":"take","dry_run":false,"revision":"rev1","is_working_copy":true,"op_id":"op5","resolved_revision":"rev2","created_revisions":["rev2"],"resolved":[{"path":"c.txt","action":"take current"}]}}"#;
     let resolve: ResolveApplyData =

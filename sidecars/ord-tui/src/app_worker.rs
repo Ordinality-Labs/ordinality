@@ -60,6 +60,7 @@ impl App {
                 self.latest_tab_req[Tab::Evolog.index()] = Some(id);
             }
             Tab::Conflicts => {
+                self.pending_conflict_debounce = None;
                 let id = self.dispatch(RequestKind::Conflicts);
                 self.latest_tab_req[Tab::Conflicts.index()] = Some(id);
             }
@@ -131,6 +132,42 @@ impl App {
             target: target.to_owned(),
         });
         self.latest_tab_req[Tab::Evolog.index()] = Some(id);
+    }
+
+    /// Dispatches a background `ord resolve --show` request for the currently selected conflict.
+    pub fn request_selected_conflict_preview(&mut self) {
+        self.pending_conflict_debounce = None;
+        let Some(conflict) = self.selected_conflict() else {
+            self.conflict_preview = None;
+            self.conflict_scroll = 0;
+            self.latest_conflict_preview_req = None;
+            self.worker.cancel_slot(CancelSlot::ConflictShow);
+            return;
+        };
+        let path = conflict.path.clone();
+        self.request_conflict_preview(path);
+    }
+
+    fn request_conflict_preview(&mut self, path: String) {
+        let id = self.dispatch(RequestKind::ConflictShow { path });
+        self.latest_conflict_preview_req = Some(id);
+    }
+
+    /// Schedules a debounced `ord resolve --show` fetch for the selected conflict, cancelling any
+    /// superseded in-flight conflict preview subprocess.
+    pub(crate) fn schedule_conflict_preview_debounce(&mut self) {
+        self.latest_conflict_preview_req = None;
+        self.worker.cancel_slot(CancelSlot::ConflictShow);
+        let Some(conflict) = self.selected_conflict() else {
+            self.pending_conflict_debounce = None;
+            self.conflict_preview = None;
+            self.conflict_scroll = 0;
+            return;
+        };
+        self.pending_conflict_debounce = Some((
+            conflict.path.clone(),
+            Instant::now() + self.selection_debounce,
+        ));
     }
 
     /// Dispatches a background `ord agent show` request for the currently selected agent run.
@@ -209,6 +246,15 @@ impl App {
             dispatched = true;
         }
         if self
+            .pending_conflict_debounce
+            .as_ref()
+            .is_some_and(|(_, due)| now >= *due)
+            && let Some((path, _)) = self.pending_conflict_debounce.take()
+        {
+            self.request_conflict_preview(path);
+            dispatched = true;
+        }
+        if self
             .pending_agent_debounce
             .as_ref()
             .is_some_and(|(_, due)| now >= *due)
@@ -234,6 +280,10 @@ impl App {
         let mut dispatched = false;
         if let Some((path, _)) = self.pending_blame_debounce.take() {
             self.request_blame(&path);
+            dispatched = true;
+        }
+        if let Some((path, _)) = self.pending_conflict_debounce.take() {
+            self.request_conflict_preview(path);
             dispatched = true;
         }
         if let Some((run_id, _)) = self.pending_agent_debounce.take() {
@@ -414,6 +464,24 @@ impl App {
                         self.pane_error_counts[Tab::Conflicts.index()] = 0;
                         self.conflicts = data;
                         self.clamp_selection(Tab::Conflicts);
+                        self.request_selected_conflict_preview();
+                    }
+                    Err(err) => self.set_error(Tab::Conflicts, &err),
+                }
+            }
+            WorkerPayload::ConflictShow(result) => {
+                if self.latest_conflict_preview_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let selected_path = self.selected_conflict().map(|c| c.path.as_str());
+                        let matched = selected_path
+                            .and_then(|p| data.conflicts.iter().find(|entry| entry.path == p))
+                            .cloned()
+                            .or_else(|| data.conflicts.into_iter().next());
+                        self.conflict_preview = matched;
+                        self.conflict_scroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Conflicts, &err),
                 }

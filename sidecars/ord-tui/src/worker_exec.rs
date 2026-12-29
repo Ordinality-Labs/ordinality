@@ -53,6 +53,10 @@ pub(crate) fn execute_request(
             client.conflicts_cancellable(handle),
             WorkerPayload::Conflicts,
         ),
+        RequestKind::ConflictShow { path } => map_cancelled(
+            client.resolve_show_cancellable(path, handle),
+            WorkerPayload::ConflictShow,
+        ),
         RequestKind::Agents => {
             map_cancelled(client.agent_list_cancellable(handle), WorkerPayload::Agents)
         }

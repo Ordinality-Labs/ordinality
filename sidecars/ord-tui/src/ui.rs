@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use crate::app::{App, Tab};
 use crate::sanitize::sanitize_display;
+use crate::ui_conflicts;
 use crate::ui_modals::{render_help_modal, render_modal};
 use crate::ui_pr;
 use crate::ui_views;
@@ -43,7 +44,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Tab::Diff => ui_views::render_diff(frame, app, chunks[1]),
         Tab::Blame => ui_views::render_blame(frame, app, chunks[1]),
         Tab::Evolog => ui_views::render_evolog(frame, app, chunks[1]),
-        Tab::Conflicts => ui_views::render_conflicts(frame, app, chunks[1]),
+        Tab::Conflicts => ui_conflicts::render_conflicts(frame, app, chunks[1]),
         Tab::Agents => ui_views::render_agents(frame, app, chunks[1]),
         Tab::ProofAndWaves => ui_views::render_proof_and_waves(frame, app, chunks[1]),
         Tab::PullRequests => ui_pr::render_pull_requests(frame, app, chunks[1]),
