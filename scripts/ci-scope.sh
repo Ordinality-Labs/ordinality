@@ -709,7 +709,7 @@ _parse_helper_json() {
     [[ "$raw" == "{"*"}" ]] || return 1
     body="${raw:1:${#raw}-2}"
     while [[ -n "$body" ]]; do
-        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
+        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
             key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
             [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
             if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
@@ -898,8 +898,10 @@ if [[ "$mode" == "check" ]]; then
         fi
     fi
 
+    static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
+        [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
@@ -910,9 +912,10 @@ if [[ "$mode" == "check" ]]; then
             if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"graph_cache_file\":\"${_j_cache}\"}"; then
                 _g_keys="fault no_default e5 doctest sign_action verify_proof_action ord_tui vscode_extension appliance_container"
                 for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
+                parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""
                 while IFS='=' read -r k v; do
                     case "$k" in
-                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container)
+                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy)
                             printf -v "parsed_${k}" '%s' "$v" ;;
                     esac
                 done <<< "$_helper_kv"
@@ -926,46 +929,38 @@ if [[ "$mode" == "check" ]]; then
                     for _gk in sign_action verify_proof_action ord_tui vscode_extension appliance_container; do
                         _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true
                     done
+                    if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
+                        static_clippy_packages="$parsed_static_clippy_packages"; no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
+                    fi
                     graph_scoped=true
                 fi
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true
-            ord_tui=true; vscode_extension=true; appliance_container=true
+            sign_action=true; verify_proof_action=true; action_cold=true; ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
     [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
     [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
+    [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && ( "${wf_scope_linux_no_default:-}" == true || "${wf_scope_windows_no_default:-}" == true ) ) ]] && no_default_clippy=true
+    [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]] && { static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true; }
 
-    linux_fault=false; linux_no_default=false
-    windows_fault=false; windows_no_default=false
-    macos_fault=false; macos_no_default=false
+    linux_fault=false; linux_no_default=false; windows_fault=false; windows_no_default=false; macos_fault=false; macos_no_default=false
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    [[ "$force_linux_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_fault:-}" == true ) ]] && linux_fault=true
-    [[ "$force_linux_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_no_default:-}" == true ) ]] && linux_no_default=true
-    [[ "$force_windows_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_fault:-}" == true ) ]] && windows_fault=true
-    [[ "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_no_default:-}" == true ) ]] && windows_no_default=true
-    [[ "$force_macos_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_fault:-}" == true ) ]] && macos_fault=true
-    [[ "$force_macos_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_no_default:-}" == true ) ]] && macos_no_default=true
+    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default; do
+        _fv="force_${_lane}"; _wv="wf_scope_${_lane}"
+        [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true
+    done
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
-    linux_lanes=()
-    [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
-    [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-
-    macos_lanes=()
-    [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend")
-    [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
+    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
     macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
-
-    windows_lanes=()
-    [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
-    [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
+    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
@@ -982,13 +977,13 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
     "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
-    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
-        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
+        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 fi
