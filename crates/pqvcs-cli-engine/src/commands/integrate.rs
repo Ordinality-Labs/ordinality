@@ -666,7 +666,7 @@ fn merge_base_tree_depth(
         let sub_base =
             merge_base_tree_depth(cache, hash_alg, &acc_rev, next_lca, depth.saturating_add(1))?;
         let next_tree = load_change(cache.store(), next_lca)?.tree;
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_deterministic(
             cache,
             hash_alg,
             &sub_base,
@@ -709,7 +709,7 @@ pub fn parents_tree(
             for next in rest {
                 let base = merge_base_tree(cache, hash_alg, &prev_rev, next)?;
                 let next_tree = load_change(cache.store(), next)?.tree;
-                let merged = tree_merge::merge_trees_with_cache(
+                let merged = tree_merge::merge_trees_deterministic(
                     cache, hash_alg, &base, &acc_tree, &next_tree, origin,
                 )?;
                 acc_tree = merged.tree;
@@ -774,20 +774,6 @@ pub fn select_before_tree(
             Ok(load_change(store, parent_id)?.tree)
         }
     }
-}
-
-/// Replays `old_change` onto `new_parents` with conflict preservation.
-pub fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let (new_id, conflicts, _) =
-        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
-    Ok((new_id, conflicts))
 }
 
 /// Replays `old_change` onto `new_parents` with conflict preservation and an
