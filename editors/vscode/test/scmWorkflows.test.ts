@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import type * as ExtensionModule from "../src/extension";
-import type * as InlineBlameModule from "../src/inlineBlame";
 import type * as OrdClientModule from "../src/ordClient";
-import type * as ProvidersModule from "../src/providers";
 import {
   createMockOrdScript,
   createMockTextEditor,
@@ -17,69 +13,10 @@ import {
   type MockDecorationEntry,
   type MockUri,
 } from "./scmWorkflowsHarness";
+import { withMockedVscode } from "./vscodeTestHelpers";
 
 const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
-
-type ModuleLoader = (
-  request: string,
-  parent: NodeJS.Module | undefined,
-  isMain: boolean
-) => unknown;
-
-const moduleApi = Module as unknown as { _load: ModuleLoader };
-
-function clearCaches(): void {
-  for (const p of [
-    require.resolve("../src/extension"),
-    require.resolve("../src/providers"),
-    require.resolve("../src/recoveryCommands"),
-    require.resolve("../src/scmCommands"),
-    require.resolve("../src/inlineBlame"),
-    require.resolve("../src/ordClient"),
-  ]) {
-    delete require.cache[p];
-  }
-}
-
-interface MockedModules {
-  ext: typeof ExtensionModule;
-  providers: typeof ProvidersModule;
-  inlineBlame: typeof InlineBlameModule;
-  ordClient: typeof OrdClientModule;
-}
-
-function withMockedVscode<T>(
-  vscodeMock: unknown,
-  fn: (modules: MockedModules) => T | Promise<T>
-): Promise<T> {
-  const originalLoad = moduleApi._load;
-  clearCaches();
-  moduleApi._load = function patchedLoad(
-    this: unknown,
-    request: string,
-    parent: NodeJS.Module | undefined,
-    isMain: boolean
-  ) {
-    if (request === "vscode") {
-      return vscodeMock;
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  return Promise.resolve()
-    .then(() => {
-      const ext = require("../src/extension") as typeof ExtensionModule;
-      const providers = require("../src/providers") as typeof ProvidersModule;
-      const inlineBlame =
-        require("../src/inlineBlame") as typeof InlineBlameModule;
-      const ordClient = require("../src/ordClient") as typeof OrdClientModule;
-      return fn({ ext, providers, inlineBlame, ordClient });
-    })
-    .finally(() => {
-      moduleApi._load = originalLoad;
-      clearCaches();
-    });
-}
 
 test("package.json declares discard, undo, redo, stash, abandon, conflict, revision diff, and inline blame menus", () => {
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
