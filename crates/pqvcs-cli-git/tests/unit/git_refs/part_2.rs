@@ -647,7 +647,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);
 
-    // Without Mapping, an unmapped packed commit falls back cleanly.
+    // Without Mapping, an unmapped packed commit stays on the fast path via PackStore.
     let without_mapping = read_files_state_with_mapping(
         &scratch.git_dir(),
         &scratch.git_dir(),
@@ -657,10 +657,14 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         None,
     )
     .unwrap();
-    assert!(
-        matches!(without_mapping, FastRead::Fallback),
-        "unmapped packed commit must fall back, got {without_mapping:?}"
+    let FastRead::State(without_mapping_state) = without_mapping else {
+        panic!("unmapped packed commit must stay on fast path, got {without_mapping:?}");
+    };
+    assert_eq!(
+        ref_get(&without_mapping_state.refs, b"refs/tags/v1.0"),
+        Some(&first)
     );
+    assert!(without_mapping_state.raw_tag_oids.is_empty());
 
     // With Mapping knowing `first`, the fast path succeeds without object I/O.
     let mut mapping = Mapping::empty();
