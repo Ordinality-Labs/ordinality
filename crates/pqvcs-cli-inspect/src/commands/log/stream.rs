@@ -424,7 +424,9 @@ impl<S: ObjectStore> Listing<'_, S> {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
                     }
-                    skipped_parents.insert(id, parents);
+                    if !ordered.is_empty() {
+                        skipped_parents.insert(id, parents);
+                    }
                 }
                 StreamStep::Matched(id) => {
                     let keep = self.matches_cli_filters(
@@ -439,7 +441,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     )?;
                     if keep {
                         ordered.push(id);
-                    } else {
+                    } else if !ordered.is_empty() {
                         let parents: Vec<ObjectId> = changes.get(&id).map_or_else(Vec::new, |c| {
                             c.parents
                                 .iter()
