@@ -1,10 +1,12 @@
 //! Stat-fingerprint provenance guard and chained per-frame digest helpers for
-//! `.ord/opindex.cache` v3 validation.
+//! `.ord/opindex.cache` v4 validation.
 //!
 //! Warm-cache `OpIndex::open` validates `.ord/oplog` in O(1) when the open
 //! file handle's provenance stamp (file length, platform file identity, and
 //! modification/metadata-change timestamps) matches the settled checkpoint
-//! header and the boundary frame matches. Any external write, replacement,
+//! header and the boundary frame matches. When the provenance stamp matches
+//! inside the racy-stat window, only the unsettled tail frames after
+//! `settled_prefix_offset` are hashed. Any external write, replacement,
 //! timestamp change, or unavailable file identity invalidates the stamp and
 //! forces a full byte-0 verification scan.
 //!
@@ -171,28 +173,83 @@ pub(crate) fn is_settled(stat: OplogStatFingerprint, written_ns: u64) -> bool {
     }
 }
 
-pub(crate) fn stat_matches_and_settled(
+/// Returns `true` when `recorded` carries a valid platform file identity and
+/// matches the open file handle's current provenance stamp (ignoring whether
+/// `written_ns` is settled past the racy-stat window).
+pub(crate) fn stat_matches(
     recorded: OplogStatFingerprint,
-    written_ns: u64,
     file: &fs::File,
     current_meta: &fs::Metadata,
 ) -> bool {
     if !recorded.has_file_identity() {
         return false;
     }
-    let Some(current) = OplogStatFingerprint::from_file(file, current_meta) else {
-        return false;
-    };
-    recorded == current && is_settled(recorded, written_ns)
+    OplogStatFingerprint::from_file(file, current_meta).is_some_and(|current| recorded == current)
+}
+
+pub(crate) fn stat_matches_and_settled(
+    recorded: OplogStatFingerprint,
+    written_ns: u64,
+    file: &fs::File,
+    current_meta: &fs::Metadata,
+) -> bool {
+    stat_matches(recorded, file, current_meta) && is_settled(recorded, written_ns)
 }
 
 /// Verified chained per-frame digest and the exact `.ord/oplog` byte offset
-/// (matching `OpLogFile::end_offset()`) it covers.
+/// (matching `OpLogFile::end_offset()`) it covers, together with the settled
+/// prefix boundary `(settled_prefix_offset, settled_prefix_digest)` that need
+/// not be re-hashed when `OplogStatFingerprint` matches inside the racy window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChainDigestState {
     pub(crate) oplog_offset: u64,
     pub(crate) digest: Vec<u8>,
+    pub(crate) settled_prefix_offset: u64,
+    pub(crate) settled_prefix_digest: Vec<u8>,
     pub(crate) needs_settle: bool,
+}
+
+/// Validates only the unsettled tail frames in `settled_prefix_offset..end`
+/// against `expected_chain_digest` starting from `settled_prefix_digest`.
+///
+/// Returns `false` if `settled_prefix_offset` is not aligned to a frame
+/// boundary, if `settled_prefix_digest` has an invalid length (or is non-zero
+/// when `settled_prefix_offset == 0`), or if the tail hash does not match
+/// `expected_chain_digest`.
+pub(crate) fn verify_unsettled_tail_from_file(
+    file: &fs::File,
+    alg: HashAlgorithm,
+    oplog_offset: u64,
+    settled_prefix_offset: u64,
+    settled_prefix_digest: &[u8],
+    expected_chain_digest: &[u8],
+    frames: &[Frame],
+) -> bool {
+    if settled_prefix_offset > oplog_offset
+        || settled_prefix_digest.len() != alg.len()
+        || expected_chain_digest.len() != alg.len()
+    {
+        return false;
+    }
+    if settled_prefix_offset == 0 {
+        if settled_prefix_digest != alg.zero().as_slice() {
+            return false;
+        }
+        return compute_chain_digest_from_file(file, alg, frames)
+            .is_some_and(|digest| digest.as_slice() == expected_chain_digest);
+    }
+    if settled_prefix_offset == oplog_offset {
+        return settled_prefix_digest == expected_chain_digest;
+    }
+    let Ok(tail_start_idx) = frames.binary_search_by_key(&settled_prefix_offset, |f| f.offset)
+    else {
+        return false;
+    };
+    let Some(tail_frames) = frames.get(tail_start_idx..) else {
+        return false;
+    };
+    advance_chain_from_file(file, alg, settled_prefix_digest.to_vec(), tail_frames)
+        .is_some_and(|digest| digest.as_slice() == expected_chain_digest)
 }
 
 /// Advances `chain` over contiguous `frames` by reading each frame's raw
@@ -238,6 +295,40 @@ pub(crate) fn compute_chain_digest_from_file(
     advance_chain_from_file(file, alg, alg.zero(), frames)
 }
 
+/// Builds a [`ChainDigestState`] from an already-computed `digest` covering
+/// `0..log.end_offset()`, marking the entire prefix settled when `.ord/oplog`'s
+/// current `fstat` is already past the racy-stat window.
+pub(crate) fn chain_state_from_digest(
+    alg: HashAlgorithm,
+    log: &OpLogFile,
+    digest: Vec<u8>,
+) -> Option<ChainDigestState> {
+    if digest.len() != alg.len() {
+        return None;
+    }
+    let oplog_offset = log.end_offset();
+    let now_settled = log
+        .file
+        .as_ref()
+        .and_then(|file| {
+            let meta = file.metadata().ok()?;
+            OplogStatFingerprint::from_file(file, &meta)
+        })
+        .is_some_and(|stat| is_settled(stat, current_time_ns()));
+    let (settled_prefix_offset, settled_prefix_digest) = if now_settled {
+        (oplog_offset, digest.clone())
+    } else {
+        (0, alg.zero())
+    };
+    Some(ChainDigestState {
+        oplog_offset,
+        digest,
+        settled_prefix_offset,
+        settled_prefix_digest,
+        needs_settle: false,
+    })
+}
+
 /// Computes the full [`ChainDigestState`] for `log` from byte 0.
 pub(crate) fn compute_chain_state(alg: HashAlgorithm, log: &OpLogFile) -> Option<ChainDigestState> {
     let oplog_offset = log.end_offset();
@@ -245,16 +336,14 @@ pub(crate) fn compute_chain_state(alg: HashAlgorithm, log: &OpLogFile) -> Option
         return (oplog_offset == 0).then(|| ChainDigestState {
             oplog_offset: 0,
             digest: alg.zero(),
+            settled_prefix_offset: 0,
+            settled_prefix_digest: alg.zero(),
             needs_settle: false,
         });
     }
     let file = log.file.as_ref()?;
     let digest = compute_chain_digest_from_file(file, alg, log.frames())?;
-    Some(ChainDigestState {
-        oplog_offset,
-        digest,
-        needs_settle: false,
-    })
+    chain_state_from_digest(alg, log, digest)
 }
 
 /// Incrementally advances `chain_state` in memory after appending

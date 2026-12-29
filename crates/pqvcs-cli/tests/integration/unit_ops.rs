@@ -597,8 +597,8 @@ mod git_tests {
         let oplog_path = f.repo.dir().join("oplog");
         let ckpt_before = std::fs::read(&ckpt_path).unwrap();
         assert!(
-            ckpt_before.starts_with(b"ORDIDX\x00\x03"),
-            "expected v3 opindex.cache magic"
+            ckpt_before.starts_with(b"ORDIDX\x00\x04"),
+            "expected v4 opindex.cache magic"
         );
 
         // Corrupt bytes inside frame 1 while keeping the final frame intact.
@@ -645,17 +645,17 @@ mod git_tests {
     }
 
     #[test]
-    fn legacy_v1_and_v2_checkpoints_fall_back_once_and_rewrite_v3_on_write_open() {
+    fn legacy_v1_v2_and_v3_checkpoints_fall_back_once_and_rewrite_v4_on_write_open() {
         let mut f = fixture();
         init(&mut f);
         let _ = snapshot(&mut f, ChangeId([52; 16]), b"snap-1");
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
-        for legacy_version in [1u8, 2u8] {
+        for legacy_version in [1u8, 2u8, 3u8] {
             let mut legacy_ckpt = std::fs::read(&ckpt_path).unwrap();
             assert!(
-                legacy_ckpt.starts_with(b"ORDIDX\x00\x03"),
-                "expected v3 opindex.cache before downgrading to v{legacy_version}"
+                legacy_ckpt.starts_with(b"ORDIDX\x00\x04"),
+                "expected v4 opindex.cache before downgrading to v{legacy_version}"
             );
             legacy_ckpt[7] = legacy_version;
             std::fs::write(&ckpt_path, &legacy_ckpt).unwrap();
@@ -669,13 +669,13 @@ mod git_tests {
                 "open_read_only must not rewrite legacy v{legacy_version} opindex.cache"
             );
 
-            // Write open falls back to byte 0 once and rewrites the v3 cache format.
+            // Write open falls back to byte 0 once and rewrites the v4 cache format.
             let (rw, _) = OpIndex::open(&f.repo).unwrap();
             assert_eq!(rw.ops().len(), 2);
             let rewritten = std::fs::read(&ckpt_path).unwrap();
             assert!(
-                rewritten.starts_with(b"ORDIDX\x00\x03"),
-                "expected write open to rewrite v3 opindex.cache after v{legacy_version} fallback"
+                rewritten.starts_with(b"ORDIDX\x00\x04"),
+                "expected write open to rewrite v4 opindex.cache after v{legacy_version} fallback"
             );
         }
     }
@@ -723,7 +723,7 @@ mod git_tests {
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let incremental_ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(incremental_ckpt.starts_with(b"ORDIDX\x00\x03"));
+        assert!(incremental_ckpt.starts_with(b"ORDIDX\x00\x04"));
         let alg = f.repo.config().hash;
         let digest_start = 8 + 16 + 1 + 8;
         let digest_end = digest_start + alg.len();
@@ -735,7 +735,7 @@ mod git_tests {
         let (replayed, _) = OpIndex::open(&f.repo).unwrap();
         assert_eq!(replayed.ops().len(), 5);
         let replayed_ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(replayed_ckpt.starts_with(b"ORDIDX\x00\x03"));
+        assert!(replayed_ckpt.starts_with(b"ORDIDX\x00\x04"));
         let replayed_offset = u64::from_le_bytes(replayed_ckpt[25..33].try_into().unwrap());
         let replayed_digest = replayed_ckpt[digest_start..digest_end].to_vec();
 
@@ -768,7 +768,7 @@ mod git_tests {
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let before = std::fs::read(&ckpt_path).unwrap();
-        assert!(before.starts_with(b"ORDIDX\x00\x03"));
+        assert!(before.starts_with(b"ORDIDX\x00\x04"));
 
         // Sleep past the sub-second Unix racy-stat margin (10 ms).
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -782,11 +782,11 @@ mod git_tests {
             "OpIndex::open must not rewrite an up-to-date racy checkpoint before command completion"
         );
 
-        // Explicitly settling after a command succeeds updates `written_ns` on
-        // Unix sub-second filesystems while preserving `oplog_offset` and `chain_digest`.
+        // Explicitly settling after a command succeeds updates `written_ns` and
+        // `settled_prefix_*` while preserving `oplog_offset` and `chain_digest`.
         idx.settle_checkpoint_if_needed(&f.repo);
         let after = std::fs::read(&ckpt_path).unwrap();
-        assert!(after.starts_with(b"ORDIDX\x00\x03"));
+        assert!(after.starts_with(b"ORDIDX\x00\x04"));
         let alg = f.repo.config().hash;
         let digest_end = 8 + 16 + 1 + 8 + alg.len();
         assert_eq!(after[..digest_end], before[..digest_end]);
@@ -796,21 +796,25 @@ mod git_tests {
         assert_eq!(std::fs::read(&ckpt_path).unwrap(), after);
     }
 
-    fn resign_v3_checkpoint(alg: pqvcs_kernel::hash::HashAlgorithm, ckpt: &mut [u8]) {
-        let payload_len = ckpt.len() - alg.len();
-        let digest = alg.digest(&ckpt[..payload_len]);
-        ckpt[payload_len..].copy_from_slice(&digest);
+    fn resign_v4_checkpoint(ckpt: &mut [u8]) {
+        let payload_len = ckpt.len() - 4;
+        let crc = pqvcs_kernel::crc32c(&ckpt[..payload_len]);
+        ckpt[payload_len..].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    fn v4_stat_start(alg: pqvcs_kernel::hash::HashAlgorithm) -> usize {
+        8 + 16 + 1 + 8 + alg.len() + 8 + alg.len()
     }
 
     fn force_settled_written_ns(alg: pqvcs_kernel::hash::HashAlgorithm, ckpt: &mut [u8]) {
-        let stat_start = 8 + 16 + 1 + 8 + alg.len();
+        let stat_start = v4_stat_start(alg);
         let mtime_ns =
             u64::from_le_bytes(ckpt[stat_start + 24..stat_start + 32].try_into().unwrap());
         let ctime_ns =
             u64::from_le_bytes(ckpt[stat_start + 32..stat_start + 40].try_into().unwrap());
         let settled_written_ns = mtime_ns.max(ctime_ns).saturating_add(5_000_000_000);
         ckpt[stat_start + 40..stat_start + 48].copy_from_slice(&settled_written_ns.to_le_bytes());
-        resign_v3_checkpoint(alg, ckpt);
+        resign_v4_checkpoint(ckpt);
     }
 
     #[test]
@@ -826,7 +830,7 @@ mod git_tests {
         let ckpt_path = f.repo.dir().join("opindex.cache");
         let oplog_path = f.repo.dir().join("oplog");
         let mut ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(ckpt.starts_with(b"ORDIDX\x00\x03"));
+        assert!(ckpt.starts_with(b"ORDIDX\x00\x04"));
 
         // Replace `chain_digest` with a sentinel and mark `written_ns` settled
         // while keeping the `.ord/oplog` provenance stamp intact.
@@ -912,7 +916,7 @@ mod git_tests {
         // checkpoint must NOT take the O(1) fast path: force a byte-0 fallback.
         let digest_start = 8 + 16 + 1 + 8;
         let digest_end = digest_start + alg.len();
-        let stat_start = digest_end;
+        let stat_start = v4_stat_start(alg);
         let mut no_id_ckpt = std::fs::read(&ckpt_path).unwrap();
         let real_digest = no_id_ckpt[digest_start..digest_end].to_vec();
         no_id_ckpt[digest_start..digest_end].fill(0x5A);
