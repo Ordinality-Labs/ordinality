@@ -19,10 +19,11 @@ use pqvcs_cli_core::helpers::{
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, NameFolding};
+use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, is_repository_alias, NameFolding};
 use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
 use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::KernelError;
 
@@ -117,6 +118,7 @@ impl ProtectedPaths {
 
 /// Previews or deletes ignored and oversized untracked artifacts in the working copy.
 pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     let dry_run = args.dry_run || !args.force;
     if !dry_run && ctx.in_agent_run() {
         return Err(CliError::AgentCleanForce);
@@ -133,8 +135,21 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock)?;
-    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
-    let idx = super::open_index_read_only(&repo)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
+    super::undo::refuse_git_in_progress(&repo, false)?;
+    let idx = if dry_run {
+        let idx = super::open_index_read_only(&repo)?;
+        if !ctx.is_json() {
+            super::undo::warn_dry_run_preflight(&repo, &idx, "clean", ctx)?;
+        }
+        idx
+    } else {
+        let mut idx = super::open_index_write(&repo)?;
+        let key_store = ctx.key_store()?;
+        let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+        let _bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+        idx
+    };
     let folding = repo.config().name_folding();
 
     let filters: Vec<Vec<u8>> = args
@@ -224,15 +239,13 @@ impl CleanWalker {
         for entry_res in entries {
             let entry = entry_res.map_err(|e| CliError::io(abs, e))?;
             let name_os = entry.file_name();
+            if !rel.is_empty() && is_any_repository_alias(name_os.as_encoded_bytes()) {
+                is_nested_repo = true;
+            }
             let Some(name_str) = name_os.to_str() else {
                 continue;
             };
             let name = name_str.as_bytes();
-            if !rel.is_empty()
-                && (name.eq_ignore_ascii_case(b".ord") || name.eq_ignore_ascii_case(b".git"))
-            {
-                is_nested_repo = true;
-            }
             if name.eq_ignore_ascii_case(b".gitignore") {
                 has_gitignore = true;
             }
@@ -266,10 +279,7 @@ impl CleanWalker {
 
         let mut result = Ok(());
         for (name, child_abs) in dir_entries {
-            if name == b".ord"
-                || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".ord-init-"))
-                || is_hfs_repository_alias(&name)
+            if is_any_repository_alias(&name) || (rel.is_empty() && name.starts_with(b".ord-init-"))
             {
                 continue;
             }
@@ -438,15 +448,16 @@ fn load_protected_paths(
     Ok(protected)
 }
 
+fn is_any_repository_alias(name: &[u8]) -> bool {
+    is_repository_alias(name) || is_hfs_repository_alias(name)
+}
+
 fn contains_nested_repo(dir: &Path) -> bool {
     let Ok(rd) = fs::read_dir(dir) else {
         return true; // fail closed if unreadable
     };
     for entry in rd.flatten() {
-        let name = entry.file_name();
-        if let Some(s) = name.to_str()
-            && (s.eq_ignore_ascii_case(".ord") || s.eq_ignore_ascii_case(".git"))
-        {
+        if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
             return true;
         }
         let is_real_dir = match entry.file_type() {
