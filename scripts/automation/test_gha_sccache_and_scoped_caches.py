@@ -624,6 +624,7 @@ cat "{caches_file.as_posix()}"
             if f"uses: actions/cache@{cache_sha}" in step_body:
                 for forbidden_prefix in (
                     "playwright-chromium-",
+                    "playwright-venv-",
                     "cargo-nextest-",
                     "sccache-",
                     "mold-",
@@ -638,6 +639,7 @@ cat "{caches_file.as_posix()}"
                     )
 
         expected_pairs = [
+            ("linux_prototype_browser", "Restore Playwright virtual environment cache", "Save Playwright virtual environment cache", "playwright_venv_cache"),
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
             ("macos_shard", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),

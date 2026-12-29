@@ -212,7 +212,7 @@ class CiScopeWorkflowContractsTest(
             workflow_text, "prune_target_caches"
         )
         self.assertIn(
-            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
             live_prune_body,
         )
         self.assertIn("group: prune-target-caches-${{ github.ref }}", live_prune_body)
