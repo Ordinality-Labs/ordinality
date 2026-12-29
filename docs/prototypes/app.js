@@ -4547,14 +4547,14 @@
     document.getElementById('hosted-toggle-sync-btn').addEventListener('click', function () {
       var st = state.data.hostedPolicy.status;
       st.sync_enabled = !st.sync_enabled;
-      var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
+      var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync && ord hosted status --json' : '$ ord hosted disable-sync && ord hosted status --json';
       var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
       document.getElementById('hosted-sync-feedback').textContent = syncMsg;
       announceStatus(syncMsg);
       appendCliLog(
-        '$ ord hosted ' + subcmd + ' && ord hosted status --json',
+        syncCmd,
         cliEnvelope('hosted status', st)
       );
       renderHostedPolicy();
@@ -4850,7 +4850,7 @@
     renderCliDrawer();
   }
 
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge };
   wireEvents();
   renderAll();
   if (window.location.hash) {

@@ -152,6 +152,7 @@
     mountPrWorkbenchShell();
 
     var state = null;
+    var commentsCtrl = null;
 
     function resolveRepoFixture(allData, repoId) {
       var byRepo = allData.byRepo || {};
@@ -534,9 +535,8 @@
         attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
       }
       var approveBtnEl = document.getElementById('pr-approve-btn');
-      if (approveBtnEl) {
-        approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
-      }
+      if (approveBtnEl) approveBtnEl.textContent = 'Approve (ord pr review ' + pr.number + ' --approve)';
+      if (commentsCtrl) commentsCtrl.render();
     }
 
     function renderInspector() {
@@ -569,6 +569,7 @@
       state.previewMode = 'create';
       state.openComposerIdx = null;
       state.editOpen = false;
+      if (commentsCtrl) commentsCtrl.reset();
       renderAllPr();
       renderInitialOutput();
       if (!opts.silent) {
@@ -921,6 +922,7 @@
       }
     });
 
+    commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
     renderAllPr();
     renderInitialOutput();
 
