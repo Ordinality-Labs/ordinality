@@ -2611,14 +2611,17 @@ try {
             }
         }
         if ($CiLane -eq "FaultTests") {
-            Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
+            Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
         } elseif ($CiLane -eq "NoDefaultTests") {
-            Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
+            Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
         } elseif ($CiPrCore) {
-            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $prCorePackages + $featureArgs)
+            $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
+            foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
+            if ($LASTEXITCODE -ne 0 -or $prCoreTargetArgs.Count -le 2) { throw "Failed to resolve Windows PR core archive binary allowlist." }
+            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {
-                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
                     if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
                 }
             }
@@ -2626,12 +2629,9 @@ try {
             $archiveBinAllowlistPath = ".config/nextest-archive-bins.txt"
             if (-not (Test-Path -LiteralPath $archiveBinAllowlistPath -PathType Leaf)) { throw "Missing archive binary allowlist: $archiveBinAllowlistPath" }
             $archiveTargetArgs = @("--lib", "--tests")
-            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) {
-                $binName = ($rawBinLine -replace '#.*$', '').Trim()
-                if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) }
-            }
+            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) { $binName = ($rawBinLine -replace '#.*$', '').Trim(); if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) } }
             if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
-            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)
