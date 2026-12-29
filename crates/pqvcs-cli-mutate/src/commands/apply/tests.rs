@@ -4,6 +4,7 @@ use pqvcs_cli_engine::commands::apply_core::hunk::{
 };
 
 use super::parser::{parse_patch, strip_and_validate_path, HunkLineKind, PatchOp};
+use crate::term::strip_ansi;
 use crate::wc::merge::{merge_text, MergeOutcome};
 
 #[test]
@@ -234,24 +235,6 @@ fn three_way_synthesis_merges_clean_hunk_and_conflicts_overlapping_hunk() {
         matches!(outcome, MergeOutcome::Conflict { hunks: 1, .. }),
         "{outcome:?}"
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ch == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn sample_apply_args(save: bool) -> super::ApplyArgs {

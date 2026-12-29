@@ -367,3 +367,111 @@ fn read_only_facade_delegates_reads_but_never_delegates_writes() {
     );
     assert_eq!(facade.stat(&path), Err(StorageFailure::NotFound));
 }
+
+#[test]
+fn read_only_facade_forwards_read_object_bounded_without_read_at_fallback() {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+
+    struct SingleQueryInner {
+        payload: Vec<u8>,
+        read_at_calls: usize,
+        read_object_bounded_calls: usize,
+    }
+
+    impl StorageFs for SingleQueryInner {
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            _offset: u64,
+            _buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.read_at_calls += 1;
+            Ok(0)
+        }
+
+        fn read_object_bounded(
+            &mut self,
+            path: &StoragePath,
+            start_offset: u64,
+            max_bytes: usize,
+            stop_at_limit: bool,
+        ) -> Result<Vec<u8>, BoundedReadError> {
+            self.read_object_bounded_calls += 1;
+            if path.as_bytes() != b"x.bin" {
+                return Err(BoundedReadError::NotFoundAtStart);
+            }
+            let start =
+                usize::try_from(start_offset).map_err(|_| BoundedReadError::OffsetOverflow {
+                    offset: start_offset,
+                })?;
+            if start > self.payload.len() {
+                return Err(BoundedReadError::Storage(StorageFailure::OutOfRange));
+            }
+            let tail = &self.payload[start..];
+            if !stop_at_limit && tail.len() > max_bytes {
+                return Err(BoundedReadError::SizeLimitExceeded { bytes_read: 0 });
+            }
+            Ok(tail[..tail.len().min(max_bytes)].to_vec())
+        }
+
+        fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn create_exclusive(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Ok(PublishReceipt {
+                generation: 1,
+                fence: FenceToken::new(1),
+            })
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+    }
+
+    let mut inner = SingleQueryInner {
+        payload: b"bounded-payload".to_vec(),
+        read_at_calls: 0,
+        read_object_bounded_calls: 0,
+    };
+    let path = StoragePath::parse(b"x.bin").expect("path");
+    let missing = StoragePath::parse(b"missing.bin").expect("missing path");
+    {
+        let mut facade = ReadOnlyStorage::new(&mut inner);
+        assert_eq!(
+            facade.read_object_bounded(&path, 0, 64, false),
+            Ok(b"bounded-payload".to_vec())
+        );
+        assert_eq!(
+            facade.read_object_bounded(&path, 0, 4, true),
+            Ok(b"boun".to_vec())
+        );
+        assert_eq!(
+            facade.read_object_bounded(&path, 0, 4, false),
+            Err(BoundedReadError::SizeLimitExceeded { bytes_read: 0 })
+        );
+        assert_eq!(
+            facade.read_object_bounded(&missing, 0, 64, false),
+            Err(BoundedReadError::NotFoundAtStart)
+        );
+    }
+    assert_eq!(inner.read_object_bounded_calls, 4);
+    assert_eq!(
+        inner.read_at_calls, 0,
+        "ReadOnlyStorage must delegate read_object_bounded directly without read_at fallback"
+    );
+}
