@@ -19,10 +19,12 @@ use crate::CliError;
 
 mod clone_pull;
 mod pull_stack;
+mod remote;
 mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+pub use remote::{RemoteArgs, RemoteCommand};
 pub use setup_signing::SetupSigningArgs;
 
 /// Commands for the colocated Git bridge.
@@ -40,6 +42,8 @@ pub enum GitCommand {
     Pull(PullArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
+    /// List, add, remove, rename, update URLs, or inspect Git remotes in a colocated repository.
+    Remote(RemoteArgs),
     /// Delegate Git LFS operations and keep Ordinality synchronized.
     Lfs(LfsArgs),
     /// Delegate Git submodule operations and keep Ordinality synchronized.
@@ -190,9 +194,10 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Colocate(args) => colocate(args, ctx),
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
-        GitCommand::Fetch(args) => fetch(args, ctx),
+        GitCommand::Fetch(args) => fetch(args, ctx, "git fetch"),
         GitCommand::Pull(args) => clone_pull::pull(args, ctx, "git pull"),
-        GitCommand::Push(args) => push(args, ctx),
+        GitCommand::Push(args) => push(args, ctx, "git push"),
+        GitCommand::Remote(args) => remote::remote(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Sparse(args) => super::sparse::git_sparse(&args.command, ctx),
@@ -207,10 +212,22 @@ pub fn clone_top(args: &CloneArgs, ctx: &RunContext) -> Result<(), CliError> {
     clone_pull::clone_repo(args, ctx, "clone")
 }
 
+/// Top-level `ord fetch` entrypoint.
+pub fn fetch_top(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    fetch(args, ctx, "fetch")
+}
+
 /// Top-level `ord pull` entrypoint.
 pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     clone_pull::pull(args, ctx, "pull")
+}
+
+/// Top-level `ord push` entrypoint.
+pub fn push_top(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    push(args, ctx, "push")
 }
 
 /// Opens the repository with its writing lock and locates the key store.
@@ -343,7 +360,7 @@ fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
     Ok(git)
 }
 
-fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn fetch(args: &FetchArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
             remote,
@@ -384,7 +401,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
-        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+        run_git_interactive(ctx, &git, &git_args, false)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -398,7 +415,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if ctx.is_json() {
-        let out = json_output::format_fetch_json(args, &imported);
+        let out = json_output::format_fetch_json(json_cmd, args, &imported);
         return super::save::write_stdout(ctx, &out);
     }
     let output = format_fetch_summary(&imported);
@@ -517,7 +534,7 @@ fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<Push
     })
 }
 
-fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn push_dry_run(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     if !crate::git::colocate::is_colocated(&repo) {
@@ -535,6 +552,7 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         let up_to_date = args.stack && plan.push_specs.is_empty();
         let json_specs = plan.json_refspecs();
         let out = json_output::format_push_json(
+            json_cmd,
             true,
             up_to_date,
             &plan.remote,
@@ -557,7 +575,7 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(ctx, &output)
 }
 
-fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
             remote,
@@ -574,7 +592,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?;
     }
     if args.dry_run {
-        return push_dry_run(args, ctx);
+        return push_dry_run(args, ctx, json_cmd);
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
@@ -597,10 +615,11 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !args.refspecs.is_empty() {
             details.push_str(&format!(", refspecs: {}", args.refspecs.join(", ")));
         }
+        let action_label = format!("ord {json_cmd}");
         pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
             ctx,
             Some(repo.dir()),
-            "ord git push",
+            &action_label,
             &details,
         )?;
     }
@@ -637,6 +656,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.stack && push_specs.is_empty() {
         if ctx.is_json() {
             let out = json_output::format_push_json(
+                json_cmd,
                 false,
                 true,
                 &remote,
@@ -701,10 +721,8 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             let _ = git.run(&git_args, b"")?;
         }
-    } else if run_push_hooks {
-        git.run_interactive_with_hooks(&git_args, ctx.stdin_is_interactive())?;
     } else {
-        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+        run_git_interactive(ctx, &git, &git_args, run_push_hooks)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -719,6 +737,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     if ctx.is_json() {
         let out = json_output::format_push_json(
+            json_cmd,
             false,
             false,
             &remote,
@@ -737,6 +756,29 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         &export_summary,
     );
     super::save::write_stdout(ctx, &output)
+}
+
+pub(super) fn run_git_interactive(
+    ctx: &RunContext,
+    git: &Git,
+    args: &[&OsStr],
+    allow_hooks: bool,
+) -> Result<(), CliError> {
+    if ctx.has_output_buffers() {
+        let mut stdout = ctx.stdout_writer();
+        let mut stderr = ctx.stderr_writer();
+        git.run_interactive_to(
+            args,
+            ctx.stdin_is_interactive(),
+            allow_hooks,
+            &mut stdout,
+            &mut stderr,
+        )
+    } else if allow_hooks {
+        git.run_interactive_with_hooks(args, ctx.stdin_is_interactive())
+    } else {
+        git.run_interactive(args, ctx.stdin_is_interactive())
+    }
 }
 
 fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -789,7 +831,7 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+    run_git_interactive(ctx, &git, &git_args, false)?;
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;

@@ -14,7 +14,7 @@ use super::super::{
     FixtureControlDomain, HmacFloorAuth, HostedAuditReplay, HostedOperationsError,
     HostedRepositoryIdentity, HostedRequest, HostedResponse, HostedStateStore, IncidentRole,
     IndependentOperatorBinding, IndependentOperatorBindings, IngressError, Mutex, OnCallSchedule,
-    OnCallSlot, OperationIntent, OperationsSink, PayloadScopeError, PeerRole, ProductionDispatcher,
+    OnCallSlot, OperationIntent, PayloadScopeError, PeerRole, ProductionDispatcher,
     ProductionMutationGate, PublicKeyFile, RecoveryCoordinator, RecoveryKeyCustody, RecoveryStore,
     SafetyFloorAuthenticator, SafetyFloors, ScopedMutationFact, ScopedRecoveryKeyCustody,
     ScopedServiceAdmission, SealedJournalEntry, ServiceHandler, ServiceOperationsAdapter,
@@ -199,14 +199,14 @@ impl HostedStateStore for InMemCpStore {
 }
 
 impl HostedAuditReplay for InMemCpStore {
-    fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         Ok(self.inner.lock().unwrap().audits.clone())
     }
 }
 
 impl FencedTransactionStore for InMemCpStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
@@ -228,7 +228,7 @@ impl FencedTransactionStore for InMemCpStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
@@ -240,7 +240,7 @@ impl FencedTransactionStore for InMemCpStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -248,7 +248,7 @@ impl FencedTransactionStore for InMemCpStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         expected_generation: u64,
         expected_fence: FenceToken,
@@ -257,7 +257,7 @@ impl FencedTransactionStore for InMemCpStore {
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _objects: &[ImmutableObject],
         commit: &CommitInput,
@@ -448,7 +448,6 @@ mod gate_tests {
         FencedResolution, ImmutableObject, ImmutableWriteReceipt,
     };
     use pqvcs_server_foundation::storage::StoragePath;
-    use pqvcs_server_ops::hosted_operations::{OperationsObservation, OperationsSinkError};
 
     struct AcceptHandler;
     impl ServiceHandler for AcceptHandler {
@@ -516,26 +515,22 @@ mod gate_tests {
         }
     }
 
-    struct NullSink;
-    impl OperationsSink for NullSink {
-        fn emit(&mut self, _obs: &OperationsObservation) -> Result<(), OperationsSinkError> {
-            Ok(())
-        }
-    }
+    use super::super::concurrency_harness::NoopOpsSink as NullSink;
 
     struct AcceptCoverage;
     impl TransactionCoverage for AcceptCoverage {
-        fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+        fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
             Ok(true)
         }
     }
 
+    type CommittedIntentMap = BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>;
+
     #[derive(Clone, Default)]
     struct MemTxStore {
-        committed: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>,
+        committed: Arc<Mutex<CommittedIntentMap>>,
         commit_count: Arc<std::sync::atomic::AtomicU64>,
     }
-
     impl MemTxStore {
         fn commits(&self) -> u64 {
             self.commit_count.load(std::sync::atomic::Ordering::SeqCst)
@@ -543,47 +538,43 @@ mod gate_tests {
     }
     impl FencedTransactionStore for MemTxStore {
         fn resolve_operation(
-            &mut self,
-            operation: &[u8],
-            request_id: &[u8],
+            &self,
+            op: &[u8],
+            req: &[u8],
         ) -> Result<FencedResolution, StorageFailure> {
-            Ok(
-                match self
-                    .committed
-                    .get(&(operation.to_vec(), request_id.to_vec()))
-                {
-                    Some((intent, receipt)) => FencedResolution::Committed {
-                        intent: intent.clone(),
-                        receipt: Box::new(receipt.clone()),
-                    },
-                    None => FencedResolution::Absent,
+            let committed = self.committed.lock().unwrap();
+            Ok(match committed.get(&(op.to_vec(), req.to_vec())) {
+                Some((i, r)) => FencedResolution::Committed {
+                    intent: i.clone(),
+                    receipt: Box::new(r.clone()),
                 },
-            )
+                None => FencedResolution::Absent,
+            })
         }
         fn reserve_operation(
-            &mut self,
-            _intent: &OperationIntent,
-            _commit: &CommitInput,
+            &self,
+            _: &OperationIntent,
+            _: &CommitInput,
         ) -> Result<(), StorageFailure> {
             Ok(())
         }
         fn write_no_replace(
-            &mut self,
-            path: &StoragePath,
-            bytes: &[u8],
+            &self,
+            p: &StoragePath,
+            b: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
-            stub_write_no_replace(path, bytes)
+            stub_write_no_replace(p, b)
         }
         fn delete_no_replace(
-            &mut self,
-            path: &StoragePath,
-            generation: u64,
-            fence: FenceToken,
+            &self,
+            p: &StoragePath,
+            g: u64,
+            f: FenceToken,
         ) -> Result<(), StorageFailure> {
-            stub_delete_no_replace(path, generation, fence)
+            stub_delete_no_replace(p, g, f)
         }
         fn commit_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             _objects: &[ImmutableObject],
             commit: &CommitInput,
@@ -600,7 +591,7 @@ mod gate_tests {
                 quota_digest: [0; 48],
                 effect_digest: sha384(&commit.state),
             };
-            self.committed.insert(
+            self.committed.lock().unwrap().insert(
                 (intent.operation.clone(), intent.request_id.clone()),
                 (intent.clone(), receipt.clone()),
             );
@@ -835,7 +826,7 @@ mod gate_tests {
         let verifier = BackupCustodyReceiptVerifier::new(&secret).expect("verifier");
         let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: MemRecoveryStore::default(),
+            recovery_store: std::sync::Mutex::new(MemRecoveryStore::default()),
             custodian,
             floor_auth: AcceptFloorAuth,
             keys: TestKeyCustody,
@@ -843,8 +834,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
         let tx_store = MemTxStore::default();
         let tx_commits = tx_store.clone();
@@ -1018,7 +1009,7 @@ mod gate_tests {
         let wrong_verifier = BackupCustodyReceiptVerifier::new(&[99u8; 32]).expect("verifier");
         let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: MemRecoveryStore::default(),
+            recovery_store: std::sync::Mutex::new(MemRecoveryStore::default()),
             custodian,
             floor_auth: AcceptFloorAuth,
             keys: TestKeyCustody,
@@ -1026,8 +1017,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
         let coordinator = TransactionCoordinator::new(MemTxStore::default(), coverage);
         let recovery = RecoveryCoordinator::new(scope_digest, [8; 48], [6; 48]).expect("recovery");
@@ -1339,9 +1330,9 @@ mod gate_tests {
             );
             assert_eq!(custodian_b.journal_head(&scope_digest).unwrap().sequence, 0);
 
-            let mut coverage = CustodyBeforeAckCoverage {
+            let coverage = CustodyBeforeAckCoverage {
                 scope: scope_digest,
-                recovery_store: recovery_store.clone(),
+                recovery_store: std::sync::Mutex::new(recovery_store.clone()),
                 custodian: custodian_a,
                 floor_auth: AcceptFloorAuth,
                 keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1349,8 +1340,8 @@ mod gate_tests {
                 separation: test_separation(),
                 key_version: 1,
                 floors: SafetyFloors::zero(),
-                last_acknowledgement: None,
-                last_covered_receipt: None,
+                last_acknowledgement: std::sync::Mutex::new(None),
+                last_covered_receipt: std::sync::Mutex::new(None),
             };
             assert!(coverage.covers_commit(&commit_1).unwrap());
             assert_eq!(custodian_b.journal_head(&scope_digest).unwrap().sequence, 1);
@@ -1365,9 +1356,9 @@ mod gate_tests {
                 wire.clone(),
                 "svc-restarted".into(),
             );
-            let mut coverage = CustodyBeforeAckCoverage {
+            let coverage = CustodyBeforeAckCoverage {
                 scope: scope_digest,
-                recovery_store: recovery_store.clone(),
+                recovery_store: std::sync::Mutex::new(recovery_store.clone()),
                 custodian: custodian.clone(),
                 floor_auth: AcceptFloorAuth,
                 keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1375,8 +1366,8 @@ mod gate_tests {
                 separation: test_separation(),
                 key_version: 1,
                 floors: SafetyFloors::zero(),
-                last_acknowledgement: None,
-                last_covered_receipt: None,
+                last_acknowledgement: std::sync::Mutex::new(None),
+                last_covered_receipt: std::sync::Mutex::new(None),
             };
             // Retry of req-ok after restart must succeed without JournalConflict or duplicate append.
             assert!(coverage.covers_commit(&commit_1).unwrap());
@@ -1412,9 +1403,9 @@ mod gate_tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let custodian =
             BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
-        let mut coverage = CustodyBeforeAckCoverage {
+        let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: recovery_store.clone(),
+            recovery_store: std::sync::Mutex::new(recovery_store.clone()),
             custodian: custodian.clone(),
             floor_auth: AcceptFloorAuth,
             keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1422,8 +1413,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
 
         let commit_1 = sample_receipt(1, b"req-crash-mid-coverage");
@@ -1473,9 +1464,9 @@ mod gate_tests {
                 wire.clone(),
                 "svc".into(),
             );
-            let mut coverage = CustodyBeforeAckCoverage {
+            let coverage = CustodyBeforeAckCoverage {
                 scope: scope_digest,
-                recovery_store: recovery_store.clone(),
+                recovery_store: std::sync::Mutex::new(recovery_store.clone()),
                 custodian: custodian.clone(),
                 floor_auth: AcceptFloorAuth,
                 keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1483,8 +1474,8 @@ mod gate_tests {
                 separation: test_separation(),
                 key_version: 1,
                 floors: SafetyFloors::zero(),
-                last_acknowledgement: None,
-                last_covered_receipt: None,
+                last_acknowledgement: std::sync::Mutex::new(None),
+                last_covered_receipt: std::sync::Mutex::new(None),
             };
 
             assert!(coverage.covers_commit(&commit_1).unwrap());
@@ -1507,9 +1498,9 @@ mod gate_tests {
                 wire,
                 "svc-restarted".into(),
             );
-            let mut coverage = CustodyBeforeAckCoverage {
+            let coverage = CustodyBeforeAckCoverage {
                 scope: scope_digest,
-                recovery_store: recovery_store.clone(),
+                recovery_store: std::sync::Mutex::new(recovery_store.clone()),
                 custodian: custodian.clone(),
                 floor_auth: AcceptFloorAuth,
                 keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1517,8 +1508,8 @@ mod gate_tests {
                 separation: test_separation(),
                 key_version: 1,
                 floors: SafetyFloors::zero(),
-                last_acknowledgement: None,
-                last_covered_receipt: None,
+                last_acknowledgement: std::sync::Mutex::new(None),
+                last_covered_receipt: std::sync::Mutex::new(None),
             };
 
             assert!(coverage.covers_commit(&commit_1).unwrap());
@@ -1591,9 +1582,9 @@ mod gate_tests {
             BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
         let recovery_store = SharedMemRecoveryStore::default();
         let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let mut coverage = CustodyBeforeAckCoverage {
+        let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: recovery_store.clone(),
+            recovery_store: std::sync::Mutex::new(recovery_store.clone()),
             custodian: custodian.clone(),
             floor_auth: AcceptFloorAuth,
             keys: CountingKeyCustody {
@@ -1604,8 +1595,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
 
         let commit_1 = sample_receipt(1, b"req-0001");
@@ -1669,9 +1660,9 @@ mod gate_tests {
             BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
         let recovery_store = SharedMemRecoveryStore::default();
         let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let mut coverage = CustodyBeforeAckCoverage {
+        let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: recovery_store.clone(),
+            recovery_store: std::sync::Mutex::new(recovery_store.clone()),
             custodian: custodian.clone(),
             floor_auth: AcceptFloorAuth,
             keys: CountingKeyCustody {
@@ -1682,8 +1673,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
 
         let commit_1 = sample_receipt(1, b"legacy-1");
@@ -1748,9 +1739,9 @@ mod gate_tests {
         let custodian =
             BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
         let recovery_store = SharedMemRecoveryStore::default();
-        let mut coverage = CustodyBeforeAckCoverage {
+        let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: recovery_store.clone(),
+            recovery_store: std::sync::Mutex::new(recovery_store.clone()),
             custodian,
             floor_auth: AcceptFloorAuth,
             keys: ScopedRecoveryKeyCustody::new(scope_digest, 1, &key_bytes).unwrap(),
@@ -1758,8 +1749,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
 
         let commit_1 = sample_receipt(1, b"commit-1");
@@ -1796,9 +1787,9 @@ mod gate_tests {
             BackupCustodyCoverageCustodian::new(Arc::clone(&service), wire, "svc".into());
         let recovery_store = SharedMemRecoveryStore::default();
         let decrypt_calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let mut coverage = CustodyBeforeAckCoverage {
+        let coverage = CustodyBeforeAckCoverage {
             scope: scope_digest,
-            recovery_store: recovery_store.clone(),
+            recovery_store: std::sync::Mutex::new(recovery_store.clone()),
             custodian,
             floor_auth: AcceptFloorAuth,
             keys: CountingKeyCustody {
@@ -1809,8 +1800,8 @@ mod gate_tests {
             separation: test_separation(),
             key_version: 1,
             floors: SafetyFloors::zero(),
-            last_acknowledgement: None,
-            last_covered_receipt: None,
+            last_acknowledgement: std::sync::Mutex::new(None),
+            last_covered_receipt: std::sync::Mutex::new(None),
         };
 
         // Seed N = 512 existing journal entries.
@@ -2155,7 +2146,7 @@ mod gate_tests {
 
     impl FencedTransactionStore for StrictFencedTxStore {
         fn resolve_operation(
-            &mut self,
+            &self,
             operation: &[u8],
             request_id: &[u8],
         ) -> Result<FencedResolution, StorageFailure> {
@@ -2176,8 +2167,19 @@ mod gate_tests {
             Ok(FencedResolution::Absent)
         }
 
+        fn load_subject_coordinates(
+            &self,
+            subject: &[u8],
+        ) -> Result<Option<(u64, FenceToken)>, StorageFailure> {
+            let guard = self.inner.lock().expect("strict tx lock");
+            Ok(guard
+                .state
+                .get(subject)
+                .map(|(r, f, _)| (*r, FenceToken::new(*f))))
+        }
+
         fn reserve_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             commit: &CommitInput,
         ) -> Result<(), StorageFailure> {
@@ -2215,7 +2217,7 @@ mod gate_tests {
         }
 
         fn write_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -2223,7 +2225,7 @@ mod gate_tests {
         }
 
         fn delete_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             generation: u64,
             fence: FenceToken,
@@ -2232,7 +2234,7 @@ mod gate_tests {
         }
 
         fn commit_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             _objects: &[ImmutableObject],
             commit: &CommitInput,
@@ -3871,10 +3873,7 @@ mod gate_tests {
         }
 
         impl HostedAuditReplay for BoundedAuditStore {
-            fn read_audit_payloads(
-                &mut self,
-                _subject: &[u8],
-            ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+            fn read_audit_payloads(&self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
                 Ok(Vec::new())
             }
         }

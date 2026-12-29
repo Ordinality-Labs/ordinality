@@ -9,7 +9,7 @@ use super::{
     case_folding, empty_tree, file_entry, make_temp_dir, materialize_tree_diff, tree_from_entries,
     Materializer,
 };
-use crate::wc::materialize::plan::fold_path_components;
+use crate::wc::materialize::plan::path_key_components;
 use crate::wc::portable::NameFolding;
 
 #[cfg(windows)]
@@ -130,7 +130,7 @@ fn non_unix_skip_removed_and_non_directory_ancestors_preserve_error_semantics() 
 
     // With skip_removed containing `blocker`, preflight succeeds without caching it.
     let mut removed = HashSet::new();
-    removed.insert(fold_path_components(b"blocker"));
+    removed.insert(path_key_components(b"blocker", NameFolding::default()));
     mat.preflight_check_path_ancestors(b"blocker/child.txt", Some(&removed))
         .unwrap();
     assert!(!mat.dir_cache.is_verified(b"blocker"));
@@ -214,7 +214,7 @@ fn windows_junction_ancestors_return_ancestor_blocked_error() {
     // by preflight, and materialize_tree_diff removes the junction without
     // touching the target directory's contents.
     let mut removed = HashSet::new();
-    removed.insert(fold_path_components(b"junc"));
+    removed.insert(path_key_components(b"junc", case_folding()));
     mat.preflight_check_path_ancestors(b"junc/child.txt", Some(&removed))
         .unwrap();
     assert!(!mat.dir_cache.is_verified(b"junc"));
@@ -238,4 +238,113 @@ fn windows_junction_ancestors_return_ancestor_blocked_error() {
         fs::read(outside.path().join("target.txt")).unwrap(),
         b"keep"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_materialize_handles_readonly_files_parents_and_junction_targets() {
+    use super::materialize_tree_full;
+
+    let set_readonly = |path: &Path| {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    };
+
+    let root = make_temp_dir("win-readonly-materialize");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+
+    // 1. Overwrite a read-only file via materialize_tree_diff and materialize_tree_full.
+    let tree_v1 = tree_from_entries(
+        &store,
+        &[
+            (b"dir/sub/drop.txt", file_entry(&store, b"drop-v1")),
+            (b"keep-dir/keep.txt", file_entry(&store, b"keep-v1")),
+            (b"keep-dir/drop2.txt", file_entry(&store, b"drop-v2")),
+            (b"update.txt", file_entry(&store, b"old")),
+        ],
+    );
+    materialize_tree_full(&store, root.path(), &tree_v1, case_folding()).unwrap();
+
+    let drop_path = root.path().join("dir/sub/drop.txt");
+    let drop_sub = root.path().join("dir/sub");
+    let drop_parent = root.path().join("dir");
+    let keep_dir = root.path().join("keep-dir");
+    let drop2_path = root.path().join("keep-dir/drop2.txt");
+    let update_path = root.path().join("update.txt");
+
+    set_readonly(&drop_path);
+    set_readonly(&drop_sub);
+    set_readonly(&drop_parent);
+    set_readonly(&drop2_path);
+    set_readonly(&keep_dir);
+    set_readonly(&update_path);
+
+    // 2. Diff deletes read-only files, prunes read-only empty parents, preserves
+    // non-empty read-only parent (with FILE_ATTRIBUTE_READONLY intact), and
+    // overwrites a read-only file.
+    let tree_v2 = tree_from_entries(
+        &store,
+        &[
+            (b"keep-dir/keep.txt", file_entry(&store, b"keep-v1")),
+            (b"update.txt", file_entry(&store, b"new")),
+        ],
+    );
+    materialize_tree_diff(&store, root.path(), &tree_v1, &tree_v2, case_folding()).unwrap();
+
+    assert!(!drop_path.exists());
+    assert!(!drop_sub.exists());
+    assert!(!drop_parent.exists());
+    assert!(!drop2_path.exists());
+    assert!(keep_dir.exists());
+    assert!(
+        fs::metadata(&keep_dir).unwrap().permissions().readonly(),
+        "non-empty read-only parent directory must retain FILE_ATTRIBUTE_READONLY"
+    );
+    assert_eq!(fs::read(&update_path).unwrap(), b"new");
+
+    // 3. materialize_tree_full also overwrites an existing read-only file.
+    set_readonly(&update_path);
+    let tree_v3 = tree_from_entries(
+        &store,
+        &[
+            (b"keep-dir/keep.txt", file_entry(&store, b"keep-v1")),
+            (b"update.txt", file_entry(&store, b"full-v3")),
+        ],
+    );
+    materialize_tree_full(&store, root.path(), &tree_v3, case_folding()).unwrap();
+    assert_eq!(fs::read(&update_path).unwrap(), b"full-v3");
+
+    // 4. Removing a junction with a read-only target preserves target contents and attributes.
+    let outside = make_temp_dir("win-ro-junc-outside");
+    let outside_file = outside.path().join("secret.txt");
+    fs::write(&outside_file, b"keep").unwrap();
+    set_readonly(&outside_file);
+    set_readonly(outside.path());
+
+    let junc = root.path().join("ro-junc");
+    create_dir_junction(&junc, outside.path()).unwrap();
+
+    let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    mat.remove_path_if_exists(b"ro-junc").unwrap();
+    assert!(!junc.exists());
+    assert_eq!(fs::read(&outside_file).unwrap(), b"keep");
+    assert!(
+        fs::metadata(&outside_file)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "junction target file must retain FILE_ATTRIBUTE_READONLY"
+    );
+    assert!(
+        fs::metadata(outside.path())
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "junction target directory must retain FILE_ATTRIBUTE_READONLY"
+    );
+
+    // Clean up read-only fixtures so TestDir::drop succeeds on Windows.
+    pqvcs_cli_core::helpers::remove_dir_tree_no_follow(&keep_dir).unwrap();
+    pqvcs_cli_core::helpers::remove_dir_tree_no_follow(outside.path()).unwrap();
 }

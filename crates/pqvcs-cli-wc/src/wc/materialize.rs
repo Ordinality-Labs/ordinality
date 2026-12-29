@@ -26,8 +26,6 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 #[cfg(not(target_os = "linux"))]
 use pqvcs_cli_core::helpers::is_real_dir_metadata;
-#[cfg(not(unix))]
-use pqvcs_cli_core::helpers::is_reparse_point;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -43,7 +41,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use self::plan::{
-    fold_path_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
+    path_key_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
 };
 #[cfg(not(unix))]
 use self::remove::remove_dir_tree_non_unix;
@@ -59,8 +57,6 @@ use crate::wc::checkout::dir_cache::DirCache;
 use crate::wc::checkout::dir_cache::{
     abs_path_or_root, configured_dir_fd_cache_cap, DirFdCache, DirLookup,
 };
-#[cfg(not(unix))]
-use crate::wc::checkout::is_dir_link;
 #[cfg(unix)]
 use crate::wc::checkout::os_name;
 use crate::wc::checkout::plan::name_problem_for_platform;
@@ -236,14 +232,16 @@ impl<'a> Materializer<'a> {
         removals: &[Vec<u8>],
         writes: &[(Vec<u8>, Entry)],
     ) -> Result<(), CliError> {
-        let folded_removals: HashSet<Vec<Vec<u8>>> =
-            removals.iter().map(|r| fold_path_components(r)).collect();
+        let removed_keys: HashSet<Vec<Vec<u8>>> = removals
+            .iter()
+            .map(|r| path_key_components(r, self.folding))
+            .collect();
 
         for rel in removals {
             self.preflight_check_path_ancestors(rel, None)?;
         }
         for (rel, _) in writes {
-            self.preflight_check_path_ancestors(rel, Some(&folded_removals))?;
+            self.preflight_check_path_ancestors(rel, Some(&removed_keys))?;
         }
         Ok(())
     }
@@ -256,7 +254,7 @@ impl<'a> Materializer<'a> {
         let ancs: Vec<Vec<u8>> = ancestors(rel).map(<[u8]>::to_vec).collect();
         for a in ancs {
             if let Some(removed) = skip_removed
-                && removed.contains(&fold_path_components(&a))
+                && removed.contains(&path_key_components(&a, self.folding))
             {
                 return Ok(());
             }
@@ -652,23 +650,10 @@ impl<'a> Materializer<'a> {
                     self.note_removed_listing(rel, true);
                     Ok(())
                 }
-                Ok(m) => {
-                    let res = if is_dir_link(&m) || (m.is_dir() && is_reparse_point(&m)) {
-                        fs::remove_dir(&abs)
-                    } else {
-                        fs::remove_file(&abs)
-                    };
-                    match res {
-                        Ok(()) => {
-                            self.note_removed_listing(rel, false);
-                            Ok(())
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            self.note_removed_listing(rel, false);
-                            Ok(())
-                        }
-                        Err(e) => Err(CliError::io(abs.as_path(), e)),
-                    }
+                Ok(_) => {
+                    pqvcs_cli_core::helpers::remove_non_dir_no_follow(&abs)?;
+                    self.note_removed_listing(rel, false);
+                    Ok(())
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(CliError::io(abs.as_path(), e)),
@@ -746,8 +731,10 @@ impl<'a> Materializer<'a> {
                     }
                 }
                 self.dir_cache.invalidate(&dir, self.folding);
-                if fs::remove_dir(&dir_abs).is_err() {
-                    break;
+                match pqvcs_cli_core::helpers::remove_empty_dir_no_follow(&dir_abs) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => break,
                 }
                 self.note_removed_listing(&dir, true);
             }

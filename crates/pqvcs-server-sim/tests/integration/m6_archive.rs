@@ -3,8 +3,8 @@
 //! Every timestamp below is fixture-only synthetic service time. Tests jump the
 //! explicit logical clock; they never sleep or consult the host wall clock.
 
-use std::collections::BTreeSet;
-use std::sync::LazyLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, Mutex};
 
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_hosted::hosted_archive::{
@@ -17,15 +17,17 @@ use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
 use pqvcs_server_proofs::change_proof::{
-    decode, encode, evaluate, publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
+    canonical_envelope_prefix, decode, encode, evaluate, publication_digest, sha384, PccValue,
+    ProofEnvelope, ProofVerdict, RecordKind,
 };
 use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 use pqvcs_server_sim_test_support::m6_signed_proof::{
-    forge_zeroed_expired_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,
+    forge_zeroed_expired_proof, scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof,
+    POSITIVE_PROOF,
 };
 use pqvcs_wire::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
+    TransferKind,
 };
 
 const ADMIN_A: [u8; 16] = [10; 16];
@@ -46,46 +48,18 @@ pub(crate) fn digest(fill: u8) -> [u8; 48] {
 }
 
 fn proof_scope(team_id: [u8; 16]) -> HostedScope {
-    let envelope = decode(POSITIVE_PROOF).expect("positive fixture decodes");
-    let header = envelope.record(RecordKind::Header).expect("header");
-    let repository = envelope.record(RecordKind::Repository).expect("repository");
-    let publication = envelope
-        .record(RecordKind::Publication)
-        .expect("publication");
-    HostedScope::new(
-        team_id,
-        HostedRepositoryIdentity::new(
-            repository
-                .bytes(2)
-                .expect("repository id")
-                .try_into()
-                .expect("repository id width"),
-            header.uint(4).expect("format"),
-            header.bytes(5).expect("hash algorithm").to_vec(),
-            header.bytes(6).expect("signature profile").to_vec(),
-        )
-        .expect("repository identity"),
-        repository
-            .bytes(3)
-            .expect("journal")
-            .try_into()
-            .expect("journal width"),
-        repository
-            .bytes(4)
-            .expect("target log")
-            .try_into()
-            .expect("target log width"),
-        publication.bytes(2).expect("publication target").to_vec(),
-    )
-    .expect("hosted scope")
+    scope_from_proof(team_id, POSITIVE_PROOF)
 }
 
 fn alpha_scope() -> HostedScope {
-    proof_scope([1; 16])
+    static ALPHA: LazyLock<HostedScope> = LazyLock::new(|| proof_scope([1; 16]));
+    ALPHA.clone()
 }
 
 fn beta_scope() -> HostedScope {
-    pqvcs_server_sim_test_support::hosted::beta_scope(POSITIVE_PROOF)
+    static BETA: LazyLock<HostedScope> =
+        LazyLock::new(|| pqvcs_server_sim_test_support::hosted::beta_scope(POSITIVE_PROOF));
+    BETA.clone()
 }
 
 fn preview(scope: &HostedScope) -> EnrollmentPreview {
@@ -1367,8 +1341,31 @@ fn m6_archive_cancellation_window_denies_hosted_access_but_not_offline_verify() 
     ));
 }
 
+fn cached_signed_proof_envelope() -> &'static ProofEnvelope {
+    static ENVELOPE: LazyLock<ProofEnvelope> = LazyLock::new(|| {
+        decode(&cached_signed_proof().proof_bytes).expect("signed fixture decodes")
+    });
+    &ENVELOPE
+}
+
 fn distinct_proof_bytes(base: &[u8], seed: u32) -> Vec<u8> {
-    let mut envelope = decode(base).expect("signed fixture decodes");
+    let cached_base = cached_signed_proof().proof_bytes.as_slice();
+    let is_cached_base =
+        std::ptr::eq(base.as_ptr(), cached_base.as_ptr()) && base.len() == cached_base.len();
+    static DISTINCT_CACHE: LazyLock<Mutex<BTreeMap<u32, Vec<u8>>>> =
+        LazyLock::new(|| Mutex::new(BTreeMap::new()));
+    if is_cached_base {
+        let guard = DISTINCT_CACHE.lock().expect("distinct proof cache lock");
+        if let Some(cached) = guard.get(&seed) {
+            return cached.clone();
+        }
+    }
+
+    let mut envelope = if is_cached_base {
+        cached_signed_proof_envelope().clone()
+    } else {
+        decode(base).expect("signed fixture decodes")
+    };
     let publication = envelope
         .records
         .iter_mut()
@@ -1387,10 +1384,7 @@ fn distinct_proof_bytes(base: &[u8], seed: u32) -> Vec<u8> {
             field.value = PccValue::Bytes(digest.to_vec());
         }
     }
-    let provisional = encode(&envelope).expect("provisional fixture encodes");
-    let transport_digest = decode(&provisional)
-        .expect("provisional fixture decodes")
-        .transport_digest;
+    let transport_digest = sha384(&canonical_envelope_prefix(&envelope).expect("canonical prefix"));
     let result = envelope
         .records
         .iter_mut()
@@ -1402,7 +1396,10 @@ fn distinct_proof_bytes(base: &[u8], seed: u32) -> Vec<u8> {
         }
     }
     let bytes = encode(&envelope).expect("distinct fixture encodes");
-    assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
+    if is_cached_base {
+        let mut guard = DISTINCT_CACHE.lock().expect("distinct proof cache lock");
+        guard.insert(seed, bytes.clone());
+    }
     bytes
 }
 

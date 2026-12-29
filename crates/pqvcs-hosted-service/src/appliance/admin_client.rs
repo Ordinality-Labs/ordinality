@@ -15,8 +15,11 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
-use super::jwks_cache::{decode_chunked_body, load_root_store, parse_host_port};
+use super::jwks_cache::{
+    decode_chunked_body, load_cached_root_store, load_cached_tls13_client_config, parse_host_port,
+};
 use super::oidc::OidcConfig;
+use super::saml::SamlConfig;
 use super::write_file;
 
 const ADMIN_CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +93,19 @@ pub fn remote_configure_oidc(
     Ok(())
 }
 
+/// Configures SAML 2.0 SP verification and RBAC bindings remotely via `PUT /v1/admin/saml`.
+pub fn remote_configure_saml(
+    cfg: &RemoteAdminClientConfig,
+    saml: &SamlConfig,
+) -> Result<(), String> {
+    saml.validate()?;
+    let (status, resp) = send_admin_json(cfg, "PUT", "/v1/admin/saml", Some(&saml.to_json()))?;
+    if status != 200 {
+        return Err(format_remote_error(status, &resp));
+    }
+    Ok(())
+}
+
 /// Revokes a user's mTLS credentials remotely via `POST /v1/admin/users/revoke`.
 pub fn remote_revoke_user(
     cfg: &RemoteAdminClientConfig,
@@ -123,12 +139,12 @@ pub fn remote_revoke_user(
     })
 }
 
-/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit`.
+/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit?format=jsonl`.
 pub fn remote_export_audit(
     cfg: &RemoteAdminClientConfig,
     output_path: Option<&Path>,
 ) -> Result<String, String> {
-    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit", None)?;
+    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit?format=jsonl", None)?;
     if status != 200 {
         return Err(format_remote_error(status, &resp));
     }
@@ -151,12 +167,32 @@ fn format_remote_error(status: u16, resp: &Value) -> String {
     }
 }
 
-fn send_admin_json(
-    cfg: &RemoteAdminClientConfig,
-    method: &str,
-    route: &str,
-    body: Option<&Value>,
-) -> Result<(u16, Value), String> {
+struct ValidatedAdminRequest<'a> {
+    authority: &'a str,
+    host: &'a str,
+    port: u16,
+    full_path: String,
+    auth_token: Option<&'a str>,
+}
+
+fn has_ctrl_or_ws(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f) || s.chars().any(char::is_whitespace)
+}
+
+fn validate_admin_request<'a>(
+    cfg: &'a RemoteAdminClientConfig,
+    method: &'a str,
+    route: &'a str,
+) -> Result<ValidatedAdminRequest<'a>, String> {
+    if method.is_empty() || has_ctrl_or_ws(method) {
+        return Err(
+            "admin HTTP method contains invalid whitespace or control characters".to_owned(),
+        );
+    }
+    if route.is_empty() || !route.starts_with('/') || has_ctrl_or_ws(route) || route.contains('#') {
+        return Err("admin HTTP route is malformed".to_owned());
+    }
+
     let trimmed = cfg.admin_endpoint.trim().trim_end_matches('/');
     let rest = trimmed
         .strip_prefix("https://")
@@ -165,29 +201,87 @@ fn send_admin_json(
         Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
         None => (rest, ""),
     };
+    if authority.is_empty() {
+        return Err("--admin-endpoint authority must not be empty".to_owned());
+    }
+    if authority.contains('@') {
+        return Err("--admin-endpoint must not contain userinfo (`@`)".to_owned());
+    }
+    if has_ctrl_or_ws(authority) {
+        return Err(
+            "--admin-endpoint authority contains invalid whitespace or control characters"
+                .to_owned(),
+        );
+    }
+    if authority.contains('?') || authority.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
+    }
     let (host, port) = parse_host_port(authority)?;
-    let full_path = format!("{base_path}{route}");
+    if host.is_empty() {
+        return Err("--admin-endpoint host must not be empty".to_owned());
+    }
+    if has_ctrl_or_ws(base_path) {
+        return Err(
+            "--admin-endpoint path contains invalid whitespace or control characters".to_owned(),
+        );
+    }
+    if base_path.contains('?') || base_path.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
+    }
+
+    let auth_token = match cfg.admin_token.as_deref().map(str::trim) {
+        Some(tok) if !tok.is_empty() => {
+            if has_ctrl_or_ws(tok) {
+                return Err(
+                    "admin token contains invalid whitespace or control characters".to_owned(),
+                );
+            }
+            Some(tok)
+        }
+        _ => None,
+    };
+
+    Ok(ValidatedAdminRequest {
+        authority,
+        host,
+        port,
+        full_path: format!("{base_path}{route}"),
+        auth_token,
+    })
+}
+
+fn send_admin_json(
+    cfg: &RemoteAdminClientConfig,
+    method: &str,
+    route: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let validated = validate_admin_request(cfg, method, route)?;
+    let authority = validated.authority;
+    let host = validated.host;
+    let port = validated.port;
+    let full_path = validated.full_path;
 
     let ca_str = cfg
         .ca_cert_file
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    let roots = load_root_store(ca_str.as_deref())?;
-    let builder = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
-        .with_root_certificates(roots);
-
     let tls_cfg = if let Some(cred_path) = &cfg.operator_credentials_file {
+        let roots = load_cached_root_store(ca_str.as_deref())?;
         let (cert_der, key_der) = load_client_cert_and_key(cred_path)?;
-        builder
-            .with_client_auth_cert(
-                vec![CertificateDer::from(cert_der)],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
-            )
-            .map_err(|err| format!("configure operator mTLS client cert: {err}"))?
+        Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
+                .with_root_certificates(roots)
+                .with_client_auth_cert(
+                    vec![CertificateDer::from(cert_der)],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
+                )
+                .map_err(|err| format!("configure operator mTLS client cert: {err}"))?,
+        )
     } else {
-        builder.with_no_client_auth()
+        load_cached_tls13_client_config(ca_str.as_deref())?
     };
 
     let sni_host = cfg
@@ -224,7 +318,7 @@ fn send_admin_json(
     let _ = stream.set_read_timeout(Some(ADMIN_CLIENT_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ADMIN_CLIENT_TIMEOUT));
 
-    let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)
+    let conn = ClientConnection::new(tls_cfg, server_name)
         .map_err(|err| format!("init TLS 1.3 admin client: {err}"))?;
     let mut tls = StreamOwned::new(conn, stream);
 
@@ -243,11 +337,8 @@ fn send_admin_json(
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
-    if let Some(token) = &cfg.admin_token {
-        let trimmed_tok = token.trim();
-        if !trimmed_tok.is_empty() {
-            req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
-        }
+    if let Some(trimmed_tok) = validated.auth_token {
+        req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
     }
     req.push_str("\r\n");
 

@@ -58,7 +58,9 @@ pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     let before_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
     validate_track_targets(&repo, &before_entries, &include, folding)?;
 
-    let (report, mut bridge) = super::super::prepare(&repo, &mut idx, &signer, &signer, &include)?;
+    let (report, mut bridge) = pqvcs_cli_engine::commands::prepare_allowing_rebase(
+        &repo, &mut idx, &signer, &signer, &include,
+    )?;
     print_snapshot_warnings(ctx, &report);
 
     let after_entries = current_tracked_paths(&repo, repo.store(), &idx)?;

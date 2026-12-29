@@ -83,24 +83,25 @@ pub(crate) fn parse_remote_url(
         Some(kind) => kind,
         None => infer_forge_kind(host_only).ok_or_else(|| {
             CliError::Forge(format!(
-                "could not infer forge type from host '{}'; pass --forge github or --forge gitlab",
+                "could not infer forge type from host '{}'; pass --forge github, gitlab, gitea, forgejo, or azure-devops",
                 escape(host_only.as_bytes())
             ))
         })?,
     };
 
-    validate_repo_path(kind, cleaned_path)?;
+    let (normalized_host, normalized_path) = normalize_forge_remote(kind, host_only, cleaned_path);
+    validate_repo_path(kind, &normalized_path)?;
 
-    let host = if is_default_host(kind, host_only) {
+    let host = if is_default_host(kind, &normalized_host) {
         None
     } else {
-        Some(host_only.to_ascii_lowercase())
+        Some(normalized_host)
     };
 
     Ok(ForgeTarget {
         kind,
         host,
-        repo: cleaned_path.to_owned(),
+        repo: normalized_path,
     })
 }
 
@@ -214,6 +215,15 @@ fn infer_forge_kind(host: &str) -> Option<ForgeKind> {
         Some(ForgeKind::GitHub)
     } else if lower == "gitlab.com" || lower.contains("gitlab") {
         Some(ForgeKind::GitLab)
+    } else if lower == "codeberg.org" || lower.contains("forgejo") {
+        Some(ForgeKind::Forgejo)
+    } else if lower == "gitea.com" || lower.contains("gitea") {
+        Some(ForgeKind::Gitea)
+    } else if lower == "dev.azure.com"
+        || lower == "ssh.dev.azure.com"
+        || lower.ends_with(".visualstudio.com")
+    {
+        Some(ForgeKind::AzureDevOps)
     } else {
         None
     }
@@ -224,7 +234,47 @@ fn is_default_host(kind: ForgeKind, host: &str) -> bool {
     match kind {
         ForgeKind::GitHub => lower == "github.com",
         ForgeKind::GitLab => lower == "gitlab.com",
+        ForgeKind::Gitea => lower == "gitea.com",
+        ForgeKind::Forgejo => lower == "codeberg.org",
+        ForgeKind::AzureDevOps => lower == "dev.azure.com",
     }
+}
+
+fn normalize_forge_remote(
+    kind: ForgeKind,
+    host_only: &str,
+    cleaned_path: &str,
+) -> (String, String) {
+    let lower_host = host_only.to_ascii_lowercase();
+    if kind != ForgeKind::AzureDevOps {
+        return (lower_host, cleaned_path.to_owned());
+    }
+    // Azure DevOps SSH: `ssh.dev.azure.com:v3/{org}/{project}/{repo}`
+    if lower_host == "ssh.dev.azure.com" {
+        let stripped = cleaned_path.strip_prefix("v3/").unwrap_or(cleaned_path);
+        return ("dev.azure.com".to_owned(), stripped.to_owned());
+    }
+    // Legacy Azure DevOps HTTPS: `{org}.visualstudio.com/{project}/_git/{repo}`
+    if let Some(org) = lower_host.strip_suffix(".visualstudio.com") {
+        let segs: Vec<&str> = cleaned_path.split('/').collect();
+        if segs.len() == 3 && segs.get(1) == Some(&"_git") {
+            let project = segs.first().copied().unwrap_or_default();
+            let repo = segs.get(2).copied().unwrap_or_default();
+            return (
+                "dev.azure.com".to_owned(),
+                format!("{org}/{project}/{repo}"),
+            );
+        }
+    }
+    // Standard Azure DevOps HTTPS: `dev.azure.com/{org}/{project}/_git/{repo}`
+    let segs: Vec<&str> = cleaned_path.split('/').collect();
+    if segs.len() == 4 && segs.get(2) == Some(&"_git") {
+        let org = segs.first().copied().unwrap_or_default();
+        let project = segs.get(1).copied().unwrap_or_default();
+        let repo = segs.get(3).copied().unwrap_or_default();
+        return (lower_host, format!("{org}/{project}/{repo}"));
+    }
+    (lower_host, cleaned_path.to_owned())
 }
 
 #[cfg(test)]

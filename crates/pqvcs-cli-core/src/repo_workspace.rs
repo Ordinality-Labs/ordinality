@@ -21,9 +21,10 @@ use crate::repo::nonblocking::probe_lock_file_nonblocking;
 use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
     flush_dir, io_err, lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow,
-    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_metadata_entries_owner, unclaim,
-    validate_repo_owner, write_lock_info, LockMode, LockProbeStatus, OplogCheck, Repo,
-    DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
+    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_metadata_entries_owner,
+    set_metadata_entry_owner, unclaim, validate_repo_owner, write_lock_info, LockMode,
+    LockProbeStatus, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_INFO_FILE,
+    LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -180,6 +181,8 @@ pub(crate) fn read_workspace_pointer_from_file(
     path: &Path,
     file: File,
 ) -> Result<WorkspacePointer, CliError> {
+    #[cfg(test)]
+    crate::repo::discovered::tests::test_hooks::record_workspace_pointer_read();
     let mut bytes = Vec::new();
     file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -194,7 +197,7 @@ pub(crate) fn try_discover_secondary_workspace_dir(
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Option<Result<WorkspacePointer, CliError>> {
+) -> Option<Result<(WorkspacePointer, File), CliError>> {
     let ws_path = dir.join(WORKSPACE_POINTER_FILE);
     let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
     Some(discover_secondary_workspace_dir(
@@ -214,7 +217,7 @@ fn discover_secondary_workspace_dir(
     ws_file: File,
     ws_meta: &fs::Metadata,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Result<WorkspacePointer, CliError> {
+) -> Result<(WorkspacePointer, File), CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
     let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
@@ -223,10 +226,13 @@ fn discover_secondary_workspace_dir(
         return Err(not_repo_dir_error(primary_dir));
     };
     check_owner(primary_dir, &primary_subject)?;
-    check_entry_owner(&primary_dir.join("config"), false, check_owner)?;
+    let config_path = primary_dir.join("config");
+    let (config_file, config_meta) =
+        open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
+    check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
     check_entry_owner(&dir.join("lock"), true, check_owner)?;
     check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
-    Ok(pointer)
+    Ok((pointer, config_file))
 }
 
 pub(crate) fn try_open_secondary_workspace_nonblocking(
@@ -587,9 +593,15 @@ impl Repo {
             .write_all(pointer.render().as_bytes())
             .and_then(|()| file.sync_all());
         drop(file);
-        let renamed =
-            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
-        if let Err(e) = renamed {
+        if let Err(e) = written {
+            let _ = fs::remove_file(&temp);
+            return Err(io_err(&target, e));
+        }
+        if let Err(e) = set_metadata_entry_owner(&temp) {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        if let Err(e) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
             let _ = fs::remove_file(&temp);
             return Err(io_err(&target, e));
         }
