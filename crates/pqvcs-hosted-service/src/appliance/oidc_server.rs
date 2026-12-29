@@ -19,13 +19,20 @@ use super::admin_api::{
     authenticate_request, handle_admin_request, AdminAuthConfig, AuthOutcome, AuthScope,
     HttpRequestContext, HttpResponse,
 };
-use super::iam::{exchange_oidc_token, load_service_config_json};
+use super::iam::{
+    exchange_oidc_token, exchange_saml_assertion, load_iam_state, load_service_config_json,
+};
 use super::iam_license::resolve_appliance_license_config;
-use super::scim_api::handle_scim_request;
+use super::saml::{build_sp_login_redirect, render_sp_metadata_xml};
+use super::scim_api::{handle_scim_request, percent_decode};
 use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 use crate::license::inspect_license_file_with_usage;
 
-const MAX_HTTP_REQUEST_BYTES: usize = 65_536;
+/// Default bounded HTTP request size limit (64 KiB) for OIDC and admin routes.
+const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
+/// Extended bounded HTTP request size limit (512 KiB) for signed SAML 2.0 POST
+/// assertions (`/v1/saml/acs`) and SCIM 2.0 directory payloads (`/scim/v2/*`).
+const MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES: usize = 512 * 1024;
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
@@ -338,6 +345,7 @@ fn handle_http_connection(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut framing: Option<(usize, usize, usize)> = None;
+    let mut max_request_bytes = MAX_HTTP_REQUEST_BYTES;
     let read_deadline = Instant::now() + CONNECTION_IO_TIMEOUT;
 
     loop {
@@ -362,7 +370,7 @@ fn handle_http_connection(
             break;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > MAX_HTTP_REQUEST_BYTES {
+        if buf.len() > max_request_bytes {
             write_http_json(
                 stream,
                 413,
@@ -386,6 +394,15 @@ fn handle_http_connection(
                     &json!({"error": "malformed HTTP headers"}),
                 );
             };
+            let req_path = head_str
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .map(|t| t.split_once('?').map_or(t, |(p, _)| p))
+                .unwrap_or("");
+            if req_path == "/v1/saml/acs" || req_path.starts_with("/scim/v2/") {
+                max_request_bytes = MAX_SAML_OR_SCIM_HTTP_REQUEST_BYTES;
+            }
             let content_length = match parse_content_length(head_str) {
                 Ok(len) => len,
                 Err(ContentLengthError::Invalid) => {
@@ -415,7 +432,7 @@ fn handle_http_connection(
                     &json!({"error": "request too large"}),
                 );
             };
-            if expected_len > MAX_HTTP_REQUEST_BYTES {
+            if expected_len > max_request_bytes {
                 return write_http_json(
                     stream,
                     413,
@@ -603,8 +620,152 @@ fn handle_http_connection(
                 }
             }
         }
+        ("GET", "/v1/saml/metadata") => {
+            let resp = handle_saml_metadata(appliance_dir);
+            write_http_response(stream, &resp)
+        }
+        ("GET", "/v1/saml/login") => {
+            let resp = handle_saml_login(appliance_dir, query);
+            write_http_response(stream, &resp)
+        }
+        ("POST", "/v1/saml/acs") => {
+            let resp = handle_saml_acs(appliance_dir, body);
+            write_http_response(stream, &resp)
+        }
         _ => write_http_json(stream, 404, "Not Found", &json!({"error": "not found"})),
     }
+}
+
+fn handle_saml_metadata(appliance_dir: &Path) -> HttpResponse {
+    let state = match load_iam_state(appliance_dir) {
+        Ok(s) => s,
+        Err(err) => {
+            return HttpResponse::json(500, "Internal Server Error", &json!({"error": err}))
+        }
+    };
+    let Some(saml) = state.saml.as_ref() else {
+        return HttpResponse::json(
+            404,
+            "Not Found",
+            &json!({"error": "SAML 2.0 is not configured on this appliance"}),
+        );
+    };
+    HttpResponse::xml("application/samlmetadata+xml", render_sp_metadata_xml(saml))
+}
+
+fn handle_saml_login(appliance_dir: &Path, query: Option<&str>) -> HttpResponse {
+    let state = match load_iam_state(appliance_dir) {
+        Ok(s) => s,
+        Err(err) => {
+            return HttpResponse::json(500, "Internal Server Error", &json!({"error": err}))
+        }
+    };
+    let Some(saml) = state.saml.as_ref() else {
+        return HttpResponse::json(
+            404,
+            "Not Found",
+            &json!({"error": "SAML 2.0 is not configured on this appliance"}),
+        );
+    };
+    let relay_state = query.and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            if k == "RelayState" || k == "relay_state" {
+                percent_decode(v).ok()
+            } else {
+                None
+            }
+        })
+    });
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    match build_sp_login_redirect(saml, relay_state.as_deref(), now_secs) {
+        Ok((req_id, location)) => {
+            HttpResponse::redirect(location, vec![("X-SAML-Request-ID".to_owned(), req_id)])
+        }
+        Err(err) => HttpResponse::json(500, "Internal Server Error", &json!({"error": err})),
+    }
+}
+
+fn handle_saml_acs(appliance_dir: &Path, body: &[u8]) -> HttpResponse {
+    let (saml_response, repo_id) = match extract_saml_acs_params(body) {
+        Ok(v) => v,
+        Err(err) => return HttpResponse::json(400, "Bad Request", &json!({"error": err})),
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    match exchange_saml_assertion(appliance_dir, &saml_response, repo_id.as_deref(), now_ms) {
+        Ok(result) => HttpResponse::json(
+            200,
+            "OK",
+            &json!({
+                "schema": "pqvcs/saml-exchange-response/v1",
+                "identity": result.peer_identity,
+                "subject": result.subject,
+                "expires_at_ms": result.expires_at_ms,
+                "leaf_digest_hex": result.leaf_digest_hex,
+                "grants": result.grants,
+                "repository_ids": result.repository_ids,
+                "credentials_conf": result.credentials_conf,
+            }),
+        ),
+        Err(err) => {
+            let (code, reason) = if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_")
+            {
+                (403, "Forbidden")
+            } else {
+                (401, "Unauthorized")
+            };
+            HttpResponse::json(code, reason, &json!({"error": err}))
+        }
+    }
+}
+
+fn extract_saml_acs_params(body: &[u8]) -> Result<(String, Option<String>), String> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| "SAML ACS body must be valid UTF-8".to_owned())?
+        .trim();
+    if text.starts_with('{') {
+        let parsed: Value =
+            serde_json::from_str(text).map_err(|err| format!("invalid JSON body: {err}"))?;
+        let saml_resp = parsed
+            .get("saml_response")
+            .or_else(|| parsed.get("SAMLResponse"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing saml_response".to_owned())?
+            .to_owned();
+        let repo_id = parsed
+            .get("repository_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        return Ok((saml_resp, repo_id));
+    }
+
+    let mut saml_response: Option<String> = None;
+    let mut repo_id: Option<String> = None;
+    for pair in text.split('&').filter(|p| !p.is_empty()) {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = percent_decode(k)?;
+        let val = percent_decode(v)?;
+        match key.as_str() {
+            "SAMLResponse" => saml_response = Some(val),
+            "repository_id" if !val.trim().is_empty() => repo_id = Some(val),
+            _ => {}
+        }
+    }
+    let saml_resp = saml_response
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "missing SAMLResponse form field".to_owned())?;
+    Ok((saml_resp, repo_id))
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -689,16 +850,19 @@ fn verify_operator_bearer_auth(appliance_dir: &Path, authorization: Option<&str>
 }
 
 fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<(), String> {
-    let head = format!(
+    let mut head = format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
+         Content-Length: {}\r\n",
         resp.status,
         resp.reason,
         resp.content_type,
         resp.body.len()
     );
+    for (k, v) in &resp.extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
     stream
         .write_all(head.as_bytes())
         .and_then(|()| {

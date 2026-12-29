@@ -855,6 +855,9 @@ private_key_pkcs8_der_hex = {}\n",
         }],
         oidc: None,
         issued_credentials: Vec::new(),
+        scim_users: Vec::new(),
+        scim_groups: Vec::new(),
+        saml: None,
     };
     super::iam::save_iam_state(root, &iam_state)?;
     let iam_state_path = root.join(super::iam::IAM_STATE_FILE);
