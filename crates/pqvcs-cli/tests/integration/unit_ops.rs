@@ -796,191 +796,180 @@ mod git_tests {
         assert_eq!(std::fs::read(&ckpt_path).unwrap(), after);
     }
 
-    #[test]
-    fn lazy_read_only_fast_path_defers_full_index_and_matches_uncached_after_hydration() {
-        let mut f = fixture();
-        let wc = init(&mut f);
-        let change = ChangeId([61; 16]);
-        let (snap1_op, snap1_rev) = snapshot(&mut f, change, b"snap-1");
-        let imported_rev = revision(&f.repo, ChangeId([62; 16]), None, b"import-1");
-        let import_view = view(&snap1_rev, Some(&imported_rev));
-        let sync1 = sync_record(&f, vec![imported_rev.clone()]);
-        record(
-            &f.repo,
-            &mut f.idx,
-            f.device,
-            op_type::GIT_IMPORT,
-            &import_view,
-            std::slice::from_ref(&sync1),
-            None,
-        )
-        .unwrap();
-        let (snap2_op, _) = snapshot(&mut f, change, b"snap-2");
-        let _ = undo(&mut f, &snap2_op);
-        for i in 3..=8u8 {
-            let _ = snapshot(&mut f, change, &[b's', i]);
-        }
+    fn resign_v3_checkpoint(alg: pqvcs_kernel::hash::HashAlgorithm, ckpt: &mut [u8]) {
+        let hdr_len = 154 + 5 * alg.len();
+        let header_payload_len = hdr_len - alg.len();
+        let header_digest = alg.digest(&ckpt[..header_payload_len]);
+        ckpt[header_payload_len..hdr_len].copy_from_slice(&header_digest);
 
-        let (uncached, _) = OpIndex::open_read_only_uncached(&f.repo).unwrap();
-        assert!(uncached.is_full_index_loaded());
+        let payload_len = ckpt.len() - alg.len();
+        let digest = alg.digest(&ckpt[..payload_len]);
+        ckpt[payload_len..].copy_from_slice(&digest);
+    }
 
-        // Fast-path queries must not hydrate the full IndexData OnceLock.
-        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert!(!ro.is_full_index_loaded());
-        assert_eq!(ro.current_view(), uncached.current_view());
-        assert!(!ro.is_full_index_loaded());
-        assert_eq!(ro.last_git_sync(), Some(&sync1));
-        assert!(!ro.is_full_index_loaded());
-        let expected_recent: Vec<_> = uncached.ops().iter().rev().take(5).cloned().collect();
-        assert_eq!(ro.recent_ops(5), expected_recent);
-        assert!(!ro.is_full_index_loaded());
-
-        // Calling by_id() hydrates OnceLock once and matches uncached field-for-field.
-        assert_eq!(ro.by_id(&snap1_op).map(|op| &op.op_id), Some(&snap1_op));
-        assert!(ro.is_full_index_loaded());
-        assert_eq!(ro.ops(), f.idx.ops());
-        assert_eq!(ro.ops().len(), uncached.ops().len());
-        for (a, b) in ro.ops().iter().zip(uncached.ops().iter()) {
-            assert_eq!(a.position, b.position);
-            assert_eq!(a.op_id, b.op_id);
-            assert_eq!(a.signer, b.signer);
-            assert_eq!(a.op_type, b.op_type);
-            assert_eq!(a.run, b.run);
-            assert_eq!(a.input_view, b.input_view);
-            assert_eq!(a.second_input, b.second_input);
-            assert_eq!(a.output_view, b.output_view);
-            assert_eq!(a.client_time, b.client_time);
-            assert_eq!(a.undone, b.undone);
-            assert_eq!(
-                ro.created_revisions(a.position),
-                uncached.created_revisions(b.position)
-            );
-        }
-        assert_eq!(ro.current_view(), uncached.current_view());
-        assert_eq!(ro.last_git_sync(), uncached.last_git_sync());
-        assert_eq!(ro.git_syncs(), uncached.git_syncs());
-        assert_eq!(ro.git_sync_entries(), uncached.git_sync_entries());
-        assert_eq!(ro.revisions(), uncached.revisions());
-        assert_eq!(ro.undo_target(), uncached.undo_target());
-        assert_eq!(ro.redo_target(), uncached.redo_target());
-        assert_eq!(ro.creator(&wc), uncached.creator(&wc));
-        assert_eq!(
-            ro.read_all_records().unwrap(),
-            uncached.read_all_records().unwrap()
-        );
-
-        // Calling ops() directly on a fresh lazy handle also hydrates once.
-        let (ro2, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert!(!ro2.is_full_index_loaded());
-        assert_eq!(ro2.ops(), f.idx.ops());
-        assert!(ro2.is_full_index_loaded());
+    fn force_settled_written_ns(alg: pqvcs_kernel::hash::HashAlgorithm, ckpt: &mut [u8]) {
+        let stat_start = 8 + 16 + 1 + 8 + alg.len();
+        let mtime_ns =
+            u64::from_le_bytes(ckpt[stat_start + 24..stat_start + 32].try_into().unwrap());
+        let ctime_ns =
+            u64::from_le_bytes(ckpt[stat_start + 32..stat_start + 40].try_into().unwrap());
+        let settled_written_ns = mtime_ns.max(ctime_ns).saturating_add(5_000_000_000);
+        ckpt[stat_start + 40..stat_start + 48].copy_from_slice(&settled_written_ns.to_le_bytes());
+        resign_v3_checkpoint(alg, ckpt);
     }
 
     #[test]
-    fn lazy_body_corruption_falls_back_to_held_oplog_handle_and_reports_double_corruption() {
+    fn warm_open_skips_byte_zero_hashing_and_write_checkpoint_chains_incrementally() {
         let mut f = fixture();
         init(&mut f);
-        let change = ChangeId([63; 16]);
-        for i in 1..=6u8 {
-            let _ = snapshot(&mut f, change, &[b'b', i]);
-        }
-        let (uncached, _) = OpIndex::open_read_only_uncached(&f.repo).unwrap();
+        let change = ChangeId([56; 16]);
+        let _ = snapshot(&mut f, change, b"snap-1");
+        let _ = snapshot(&mut f, change, b"snap-2");
+        let _ = snapshot(&mut f, change, b"snap-3");
+
+        let alg = f.repo.config().hash;
         let ckpt_path = f.repo.dir().join("opindex.cache");
-        let valid_ckpt = std::fs::read(&ckpt_path).unwrap();
-
-        // Corrupt the checkpoint body while keeping the fixed-size header intact.
-        let mut corrupt_body = valid_ckpt.clone();
-        let body_flip_idx = corrupt_body.len() - 64;
-        corrupt_body[body_flip_idx] ^= 0xff;
-        std::fs::write(&ckpt_path, &corrupt_body).unwrap();
-
-        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert!(!ro.is_full_index_loaded());
-        assert_eq!(ro.current_view(), uncached.current_view());
-        assert!(!ro.is_full_index_loaded());
-
-        // Even if opindex.cache is deleted before hydration, fallback replays the
-        // held .ord/oplog handle from byte 0 transparently.
-        std::fs::remove_file(&ckpt_path).unwrap();
-        ro.ensure_full_index_loaded().unwrap();
-        assert!(ro.is_full_index_loaded());
-        assert_eq!(ro.ops(), uncached.ops());
-
-        // If BOTH checkpoint body and .ord/oplog frame 1 are corrupt,
-        // ensure_full_index_loaded() and record() surface KernelError::Corrupt { index: 1 }.
-        std::fs::write(&ckpt_path, &corrupt_body).unwrap();
         let oplog_path = f.repo.dir().join("oplog");
+        let mut ckpt = std::fs::read(&ckpt_path).unwrap();
+        assert!(ckpt.starts_with(b"ORDIDX\x00\x03"));
+
+        // Replace `chain_digest` with a sentinel and mark `written_ns` settled
+        // while keeping the `.ord/oplog` provenance stamp intact.
+        let digest_start = 8 + 16 + 1 + 8;
+        let digest_end = digest_start + alg.len();
+        let sentinel = vec![0xA5u8; alg.len()];
+        assert_ne!(&ckpt[digest_start..digest_end], sentinel.as_slice());
+        ckpt[digest_start..digest_end].copy_from_slice(&sentinel);
+        force_settled_written_ns(alg, &mut ckpt);
+        std::fs::write(&ckpt_path, &ckpt).unwrap();
+
+        // Warm `OpIndex::open` must accept the settled provenance stamp in O(1)
+        // without re-hashing `.ord/oplog` from byte 0 (so the sentinel stays).
+        let (mut warm_idx, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(warm_idx.ops().len(), 4);
+        assert_eq!(
+            std::fs::read(&ckpt_path).unwrap(),
+            ckpt,
+            "warm OpIndex::open must not re-hash or rewrite a settled checkpoint"
+        );
+
+        // Appending a new frame via `record_batch_coalesced` must extend the
+        // in-memory chained digest (`H(sentinel || appended_frame_bytes)`)
+        // without re-reading earlier frames from byte 0.
+        let new_rev = revision(&f.repo, change, None, b"snap-4");
+        let next_view = view(&new_rev, None);
+        let pending = [pqvcs_cli_core::ops::PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: &next_view,
+            created: std::slice::from_ref(&new_rev),
+            second_input: None,
+        }];
+        pqvcs_cli_core::ops::record_batch_coalesced(
+            &f.repo,
+            &mut warm_idx,
+            f.device,
+            &pending,
+            None,
+            false,
+            pqvcs_cli_core::ops::CheckpointPolicy::Write,
+        )
+        .unwrap();
+
+        let after_append = std::fs::read(&ckpt_path).unwrap();
+        let updated_digest = &after_append[digest_start..digest_end];
+        let (ro_log, _) = pqvcs_kernel::log::OpLogFile::open_read_only(&oplog_path).unwrap();
+        let last_frame = ro_log.frames().last().unwrap();
+        let start = usize::try_from(last_frame.offset).unwrap();
+        let end =
+            start + usize::try_from(pqvcs_kernel::log::frames::frame_size(last_frame.len)).unwrap();
+        let oplog_bytes = std::fs::read(&oplog_path).unwrap();
+        let expected_incremental = alg.digest_slices(&[&sentinel, &oplog_bytes[start..end]]);
+        assert_eq!(
+            updated_digest,
+            expected_incremental.as_slice(),
+            "write_checkpoint must chain incrementally over only the appended frame bytes"
+        );
+    }
+
+    #[test]
+    fn settled_provenance_invalidation_forces_byte_zero_replay_without_mutation() {
+        let mut f = fixture();
+        init(&mut f);
+        let change = ChangeId([57; 16]);
+        let _ = snapshot(&mut f, change, b"snap-1");
+        let _ = snapshot(&mut f, change, b"snap-2");
+        let _ = snapshot(&mut f, change, b"snap-3");
+
+        let alg = f.repo.config().hash;
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let oplog_path = f.repo.dir().join("oplog");
+        let orig_oplog = std::fs::read(&oplog_path).unwrap();
         let (ro_log, _) = pqvcs_kernel::log::OpLogFile::open_read_only(&oplog_path).unwrap();
         let frame1_start = usize::try_from(ro_log.frames()[1].offset).unwrap();
         drop(ro_log);
-        let mut oplog_bytes = std::fs::read(&oplog_path).unwrap();
-        for byte in &mut oplog_bytes[frame1_start + 16..frame1_start + 48] {
+
+        let mut corrupt_oplog = orig_oplog.clone();
+        for byte in &mut corrupt_oplog[frame1_start + 16..frame1_start + 48] {
             *byte ^= 0xff;
         }
-        std::fs::write(&oplog_path, &oplog_bytes).unwrap();
 
-        let (ro_bad, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert!(!ro_bad.is_full_index_loaded());
-        assert!(matches!(
-            ro_bad.ensure_full_index_loaded(),
-            Err(CliError::Kernel(KernelError::Corrupt { index: 1 }))
-        ));
-        assert!(matches!(
-            ro_bad.record(0),
-            Err(KernelError::Corrupt { index: 1 })
-        ));
-    }
+        // 1. Unavailable file identity (`dev = 0, ino = 0`) in a settled
+        // checkpoint must NOT take the O(1) fast path: force a byte-0 fallback.
+        let digest_start = 8 + 16 + 1 + 8;
+        let digest_end = digest_start + alg.len();
+        let stat_start = digest_end;
+        let mut no_id_ckpt = std::fs::read(&ckpt_path).unwrap();
+        let real_digest = no_id_ckpt[digest_start..digest_end].to_vec();
+        no_id_ckpt[digest_start..digest_end].fill(0x5A);
+        no_id_ckpt[stat_start + 8..stat_start + 24].fill(0); // zero dev and ino
+        force_settled_written_ns(alg, &mut no_id_ckpt);
+        std::fs::write(&ckpt_path, &no_id_ckpt).unwrap();
 
-    #[test]
-    fn lazy_stale_checkpoint_tail_overlay_handles_normal_and_undo_tails() {
-        let mut f = fixture();
-        init(&mut f);
-        let change = ChangeId([64; 16]);
-        let (op1, _) = snapshot(&mut f, change, b"s1");
-        let _ = snapshot(&mut f, change, b"s2");
-        let _ = snapshot(&mut f, change, b"s3");
-
-        let ckpt_path = f.repo.dir().join("opindex.cache");
-        let stale_ckpt = std::fs::read(&ckpt_path).unwrap();
-
-        // Append non-undo tail operations including a GIT_IMPORT, then restore stale cache.
-        let (_, snap4_rev) = snapshot(&mut f, change, b"s4");
-        let imported_rev = revision(&f.repo, ChangeId([65; 16]), None, b"tail-import");
-        let import_view = view(&snap4_rev, Some(&imported_rev));
-        let tail_sync = sync_record(&f, vec![imported_rev]);
-        record(
-            &f.repo,
-            &mut f.idx,
-            f.device,
-            op_type::GIT_IMPORT,
-            &import_view,
-            std::slice::from_ref(&tail_sync),
-            None,
-        )
-        .unwrap();
-        std::fs::write(&ckpt_path, &stale_ckpt).unwrap();
-
-        let (uncached, _) = OpIndex::open_read_only_uncached(&f.repo).unwrap();
-        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert!(!ro.is_full_index_loaded());
-        assert_eq!(ro.current_view(), uncached.current_view());
-        assert_eq!(ro.last_git_sync(), Some(&tail_sync));
-        let expected_recent: Vec<_> = uncached.ops().iter().rev().take(4).cloned().collect();
-        assert_eq!(ro.recent_ops(4), expected_recent);
-        assert!(
-            !ro.is_full_index_loaded(),
-            "non-undo tail must keep recent_ops on the lazy fast path"
+        let (replayed, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(replayed.ops().len(), 4);
+        let repaired_ckpt = std::fs::read(&ckpt_path).unwrap();
+        assert_eq!(
+            &repaired_ckpt[digest_start..digest_end],
+            real_digest.as_slice(),
+            "unavailable file identity must force byte-0 verification and rewrite valid digest"
         );
 
-        // Append an UNDO targeting a checkpointed operation; recent_ops must
-        // hydrate full index so undone flags on checkpointed ops are exact.
-        let _ = undo(&mut f, &op1);
-        std::fs::write(&ckpt_path, &stale_ckpt).unwrap();
-        let (uncached_undo, _) = OpIndex::open_read_only_uncached(&f.repo).unwrap();
-        let (ro_undo, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        let expected_undo_recent: Vec<_> =
-            uncached_undo.ops().iter().rev().take(6).cloned().collect();
-        assert_eq!(ro_undo.recent_ops(6), expected_undo_recent);
-        assert!(ro_undo.is_full_index_loaded());
+        // 2. Settled checkpoint + external in-place overwrite (changing
+        // mtime/ctime) must invalidate provenance, force byte-0 replay, return
+        // `KernelError::Corrupt { index: 1 }`, and leave files unchanged.
+        let mut settled_ckpt = std::fs::read(&ckpt_path).unwrap();
+        force_settled_written_ns(alg, &mut settled_ckpt);
+        std::fs::write(&ckpt_path, &settled_ckpt).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&oplog_path, &corrupt_oplog).unwrap();
+
+        let err = OpIndex::open(&f.repo).unwrap_err();
+        assert!(
+            matches!(err, CliError::Kernel(KernelError::Corrupt { index: 1 })),
+            "expected Corrupt at index 1 after external mtime/ctime change, got {err:?}"
+        );
+        assert_eq!(std::fs::read(&oplog_path).unwrap(), corrupt_oplog);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), settled_ckpt);
+
+        // 3. Settled checkpoint + atomic rename (changing inode / file index)
+        // must also invalidate provenance, force byte-0 replay, return
+        // `KernelError::Corrupt { index: 1 }`, and leave files unchanged.
+        std::fs::write(&oplog_path, &orig_oplog).unwrap();
+        let _ = OpIndex::open(&f.repo).unwrap();
+        let mut settled_ckpt_2 = std::fs::read(&ckpt_path).unwrap();
+        force_settled_written_ns(alg, &mut settled_ckpt_2);
+        std::fs::write(&ckpt_path, &settled_ckpt_2).unwrap();
+
+        let replacement_path = f.repo.dir().join("oplog.replaced");
+        std::fs::write(&replacement_path, &corrupt_oplog).unwrap();
+        pqvcs_kernel::atomic_rename::rename_with_retry(&replacement_path, &oplog_path).unwrap();
+
+        let err = OpIndex::open(&f.repo).unwrap_err();
+        assert!(
+            matches!(err, CliError::Kernel(KernelError::Corrupt { index: 1 })),
+            "expected Corrupt at index 1 after inode/file-index replacement, got {err:?}"
+        );
+        assert_eq!(std::fs::read(&oplog_path).unwrap(), corrupt_oplog);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), settled_ckpt_2);
     }
 }

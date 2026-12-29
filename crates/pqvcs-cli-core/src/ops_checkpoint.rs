@@ -3,8 +3,13 @@
 //!
 //! This file is strictly a derived cache with no format stability guarantee:
 //! it may be deleted at any time without data loss, and any version,
-//! repository, hash-algorithm, oplog-length, prefix-boundary, or checksum
-//! mismatch falls back transparently to streaming `.ord/oplog` from byte 0.
+//! repository, hash-algorithm, oplog-length, provenance-stamp,
+//! prefix-boundary, or checksum mismatch falls back transparently to streaming
+//! `.ord/oplog` from byte 0.
+//!
+//! Silent storage bit-rot that leaves OS file timestamps and identity
+//! unchanged is detected by `ord doctor` and `ord verify` (via
+//! [`OpIndex::open_read_only_uncached`]) rather than warm-cache writes.
 
 use std::collections::HashMap;
 use std::fs;
@@ -99,13 +104,11 @@ impl OpIndex {
             .log
             .file
             .as_ref()
-            .and_then(|file| file.metadata().ok())
-            .is_some_and(|meta| {
-                is_settled(
-                    OplogStatFingerprint::from_metadata(&meta),
-                    current_time_ns(),
-                )
-            });
+            .and_then(|file| {
+                let meta = file.metadata().ok()?;
+                OplogStatFingerprint::from_file(file, &meta)
+            })
+            .is_some_and(|stat| is_settled(stat, current_time_ns()));
         if settled {
             write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
             if let Some(state) = self.chain_state.as_mut() {
@@ -246,7 +249,13 @@ pub(crate) fn map_oplog_io(path: &std::path::Path, err: KernelError) -> CliError
 
 impl OpIndex {
     /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass,
-    /// resuming from `.ord/opindex.cache` when valid.
+    /// resuming from `.ord/opindex.cache` in O(1) when the open file handle matches the
+    /// settled v3 provenance stamp and boundary frame. Any external modification, replacement,
+    /// or unavailable file identity falls back to full byte-0 verification before appending.
+    ///
+    /// Silent storage bit-rot leaving OS file timestamps and identity unchanged is detected
+    /// by `ord doctor` and `ord verify` via [`Self::open_read_only_uncached`] rather than
+    /// warm-cache writes.
     /// Records with undecodable payloads or no output View fail with [`KernelError::Corrupt`].
     /// `GitSyncRecord` objects are hydrated lazily on demand.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
@@ -283,7 +292,12 @@ impl OpIndex {
                         repo.verify_opened_oplog_owner(&path, file, metadata)?;
                         if metadata.len() < ckpt.oplog_offset {
                             prefix_matches.set(false);
-                        } else if stat_matches_and_settled(ckpt_stat, ckpt_written_ns, metadata) {
+                        } else if stat_matches_and_settled(
+                            ckpt_stat,
+                            ckpt_written_ns,
+                            file,
+                            metadata,
+                        ) {
                             prefix_matches.set(true);
                         } else {
                             verified_racy_or_stale.set(true);

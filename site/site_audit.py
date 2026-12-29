@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Offline parity, CSS cascade, 404, and build audit gate for site/.
+
+Checks:
+  1. `node site/build.mjs` succeeds and produces `site/dist/worker.mjs`.
+  2. Status and preview honesty: forbids "1.0 format approved", hardcoded commit
+     snapshots, and unsupported compliance claims; requires early developer
+     preview, unfrozen draft format, and macOS ad-hoc signing notices.
+  3. Platform and install parity: requires Linux, macOS, and Windows plus
+     prebuilt v0.1.0-preview.N archives, Homebrew, collision-aware installer
+     scripts, GHCR container, and aws-lc-sys native build prerequisites.
+  4. Documentation links: verifies hosted mdBook links against docs/SUMMARY.md,
+     forbids raw GitHub blob links for hosted mdBook pages, and requires the
+     onboarding tutorial, five-minute proof demo, CLI command reference,
+     ord-tui, and ordinality-vscode entries.
+  5. Mobile CSS cascade: verifies @media (max-width: 36rem) sets nav ul with
+     justify-content: space-between and gap: 0 .25rem and is not overridden by
+     a later @media (max-width: 54rem) nav ul rule.
+  6. Worker runtime: verifies GET/HEAD 404 HTML responses, sitemap exclusion of
+     404, valid 200 HTML routes with no unexpanded template placeholders, and
+     405 for unsupported HTTP methods.
+
+Usage:
+    python3 site/site_audit.py
+    python3 site/site_audit.py --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SITE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SITE_DIR.parent
+REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+DOCS_URL = "https://ordinality-labs.github.io/ordinality"
+
+HTML_SOURCE_FILES = (
+    "home.html",
+    "workflow.html",
+    "try.html",
+    "docs.html",
+    "status.html",
+    "404.html",
+)
+
+FORBIDDEN_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("false 1.0 format approval claim", re.compile(r"1\.0\s+format\s+approved", re.IGNORECASE)),
+    ("stale 2026-12-20 snapshot date", re.compile(r"2026-12-20")),
+    ("hardcoded stale commit hash 65a673b8", re.compile(r"\b65a673b8\b", re.IGNORECASE)),
+    ("hardcoded stale commit hash d9228a2a", re.compile(r"\bd9228a2a", re.IGNORECASE)),
+    ("hardcoded GitHub tree commit snapshot", re.compile(r"/tree/[0-9a-f]{7,40}\b", re.IGNORECASE)),
+)
+
+FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("contradicts README prebuilt binaries", re.compile(r"no\s+published\s+prebuilt\s+binaries", re.IGNORECASE)),
+    ("contradicts README Intel macOS releases", re.compile(r"intel\s+macos\s+native\s+builds\s+are\s+not\s+supported", re.IGNORECASE)),
+)
+
+
+def _expand_templates(text: str) -> str:
+    return text.replace("{{repo}}", REPO_URL).replace("{{docs}}", DOCS_URL)
+
+
+def parse_summary_hosted_pages(summary_md: Path) -> set[str]:
+    """Return the set of hosted mdBook HTML paths derived from docs/SUMMARY.md."""
+    hosted: set[str] = set()
+    if not summary_md.is_file():
+        return hosted
+    content = summary_md.read_text(encoding="utf-8")
+    for match in re.finditer(r"\[[^\]]+\]\(([^)]+\.md)\)", content):
+        rel = match.group(1).strip()
+        if rel.startswith("http://") or rel.startswith("https://"):
+            continue
+        if rel.endswith("/README.md"):
+            hosted.add(rel[: -len("README.md")] + "index.html")
+        elif rel == "README.md":
+            hosted.add("index.html")
+        else:
+            hosted.add(rel[:-3] + ".html")
+    # pages.yml stages docs/prototypes/ under /prototypes/.
+    hosted.add("prototypes/index.html")
+    return hosted
+
+
+def audit_status_and_honesty(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    status_path = site_dir / "status.html"
+    if not status_path.is_file():
+        return ["missing site/status.html"]
+
+    for name in HTML_SOURCE_FILES + ("build.mjs",):
+        path = site_dir / name
+        if not path.is_file():
+            errors.append(f"missing site/{name}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for label, pattern in FORBIDDEN_STATUS_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"site/{name}: contains {label}")
+
+    status_text = status_path.read_text(encoding="utf-8").lower()
+    required_status_markers = (
+        ("early developer preview", "early developer preview notice"),
+        ("draft", "draft file format notice"),
+        ("not frozen", "unfrozen file format notice"),
+        ("ad-hoc signed", "macOS ad-hoc signing notice"),
+        ("notarized", "macOS notarization disclaimer"),
+        ("linux", "Linux platform mention"),
+        ("macos", "macOS platform mention"),
+        ("windows", "Windows platform mention"),
+    )
+    for needle, label in required_status_markers:
+        if needle not in status_text:
+            errors.append(f"site/status.html: missing {label} ({needle!r})")
+
+    return errors
+
+
+def audit_install_parity(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    try_path = site_dir / "try.html"
+    build_path = site_dir / "build.mjs"
+    if not try_path.is_file():
+        return ["missing site/try.html"]
+    if not build_path.is_file():
+        return ["missing site/build.mjs"]
+
+    try_text = try_path.read_text(encoding="utf-8")
+    try_lower = try_text.lower()
+    build_lower = build_path.read_text(encoding="utf-8").lower()
+
+    for label, pattern in FORBIDDEN_TRY_PATTERNS:
+        if pattern.search(try_text):
+            errors.append(f"site/try.html: {label}")
+
+    required_try_markers = (
+        ("linux", "Linux platform coverage"),
+        ("macos", "macOS platform coverage"),
+        ("windows", "Windows platform coverage"),
+        ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("aarch64-apple-darwin", "Apple Silicon macOS target"),
+        ("x86_64-apple-darwin", "Intel macOS target"),
+        ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
+        ("notarized", "macOS notarization disclaimer"),
+        ("brew tap ordinality-labs/tap", "Homebrew tap command"),
+        ("brew install ordinality", "Homebrew install command"),
+        ("scripts/install-ord.sh", "POSIX collision-aware installer script"),
+        ("scripts/install-ord.ps1", "Windows collision-aware installer script"),
+        ("ghcr.io/ordinality-labs/ordinality:preview", "GHCR evaluation container"),
+        ("aws-lc-sys", "aws-lc-sys native prerequisite mention"),
+        ("cmake", "cmake build prerequisite"),
+        ("c compiler", "C compiler build prerequisite"),
+    )
+    for needle, label in required_try_markers:
+        if needle not in try_lower:
+            errors.append(f"site/try.html: missing {label} ({needle!r})")
+
+    for platform in ("linux", "macos", "windows"):
+        if platform not in build_lower:
+            errors.append(f"site/build.mjs: missing {platform} metadata coverage")
+    for install_term in ("prebuilt", "homebrew", "ghcr"):
+        if install_term not in build_lower:
+            errors.append(f"site/build.mjs: missing {install_term!r} in page metadata")
+
+    return errors
+
+
+def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
+    errors: list[str] = []
+    docs_path = site_dir / "docs.html"
+    if not docs_path.is_file():
+        return ["missing site/docs.html"]
+
+    hosted_pages = parse_summary_hosted_pages(summary_md)
+    raw_html = docs_path.read_text(encoding="utf-8")
+    expanded = _expand_templates(raw_html)
+    hrefs = re.findall(r'href="([^"]+)"', expanded)
+
+    if not any(href.startswith(DOCS_URL) for href in hrefs):
+        errors.append(f"site/docs.html: no links point to hosted mdBook at {DOCS_URL}/")
+
+    required_hrefs = (
+        (f"{DOCS_URL}/guides/tutorial.html", "onboarding tutorial"),
+        (f"{DOCS_URL}/guides/five-minute-demo.html", "five-minute proof demo"),
+        (f"{DOCS_URL}/reference/cli-commands.html", "CLI command reference"),
+        (f"{DOCS_URL}/m2/index.html", "Local CLI guide"),
+        (f"{DOCS_URL}/m3/index.html", "Git colocation guide"),
+        (f"{DOCS_URL}/format-spec/index.html", "Core format specification"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
+    )
+    href_set = set(hrefs)
+    for expected, label in required_hrefs:
+        if expected not in href_set:
+            errors.append(f"site/docs.html: missing {label} link ({expected})")
+
+    blob_docs_prefix = f"{REPO_URL}/blob/main/docs/"
+    for href in hrefs:
+        if href.startswith(blob_docs_prefix):
+            rel_md = href[len(blob_docs_prefix) :]
+            if rel_md.endswith("/README.md"):
+                candidate = rel_md[: -len("README.md")] + "index.html"
+            elif rel_md.endswith(".md"):
+                candidate = rel_md[:-3] + ".html"
+            else:
+                candidate = rel_md
+            if candidate in hosted_pages:
+                errors.append(
+                    f"site/docs.html: links raw GitHub blob {href} instead of hosted mdBook {DOCS_URL}/{candidate}"
+                )
+        elif href.startswith(DOCS_URL + "/"):
+            rel_html = href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+            if rel_html and hosted_pages and rel_html not in hosted_pages:
+                errors.append(f"site/docs.html: hosted mdBook link {href} not found in docs/SUMMARY.md")
+
+    return errors
+
+
+def _extract_media_blocks(css_text: str) -> list[tuple[str, str]]:
+    """Return ordered list of (media_query, block_body) from CSS text."""
+    blocks: list[tuple[str, str]] = []
+    # Strip CSS block comments before scanning.
+    cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    idx = 0
+    length = len(cleaned)
+    while idx < length:
+        match = re.search(r"@media\s*([^{]+)\{", cleaned[idx:])
+        if not match:
+            break
+        query = re.sub(r"\s+", " ", match.group(1)).strip()
+        body_start = idx + match.end()
+        depth = 1
+        pos = body_start
+        while pos < length and depth > 0:
+            ch = cleaned[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            pos += 1
+        blocks.append((query, cleaned[body_start : pos - 1]))
+        idx = pos
+    return blocks
+
+
+def audit_mobile_css(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    css_path = site_dir / "site.css"
+    if not css_path.is_file():
+        return ["missing site/site.css"]
+
+    blocks = _extract_media_blocks(css_path.read_text(encoding="utf-8"))
+    narrow_index: int | None = None
+    narrow_nav_ok = False
+
+    for i, (query, body) in enumerate(blocks):
+        if "(max-width: 36rem)" in query:
+            nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
+            if nav_match:
+                narrow_index = i
+                decls = re.sub(r"\s+", " ", nav_match.group(1)).strip()
+                if "justify-content: space-between" in decls and "gap: 0 .25rem" in decls:
+                    narrow_nav_ok = True
+                else:
+                    errors.append(
+                        f"site/site.css: @media (max-width: 36rem) nav ul missing expected spacing ({decls})"
+                    )
+        elif "(max-width: 54rem)" in query and narrow_index is not None and i > narrow_index:
+            if re.search(r"\bnav\s+ul\s*\{", body):
+                errors.append(
+                    "site/site.css: @media (max-width: 54rem) defines nav ul after @media (max-width: 36rem), overriding narrow mobile navigation"
+                )
+
+    if narrow_index is None:
+        errors.append("site/site.css: missing @media (max-width: 36rem) nav ul rule")
+    elif not narrow_nav_ok and not any("36rem" in e for e in errors):
+        errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
+
+    return errors
+
+
+def audit_build_and_worker(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    build_script = site_dir / "build.mjs"
+    if not build_script.is_file():
+        return ["missing site/build.mjs"]
+
+    build_proc = subprocess.run(
+        ["node", str(build_script)],
+        cwd=str(site_dir.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if build_proc.returncode != 0:
+        detail = (build_proc.stderr or build_proc.stdout).strip()
+        return [f"node site/build.mjs failed (exit {build_proc.returncode}): {detail}"]
+
+    worker_path = site_dir / "dist" / "worker.mjs"
+    if not worker_path.is_file():
+        return ["site/dist/worker.mjs was not generated by site/build.mjs"]
+
+    node_probe = """
+import { pathToFileURL } from 'node:url';
+const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const worker = workerMod.default;
+const errors = [];
+
+async function check(path, method = 'GET') {
+  const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
+  const text = await res.text();
+  return { status: res.status, ct: res.headers.get('content-type') || '', allow: res.headers.get('allow') || '', text };
+}
+
+for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
+  const r = await check(route, 'GET');
+  if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
+  if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
+  if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
+}
+
+const nfGet = await check('/definitely-not-a-route', 'GET');
+if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
+if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
+if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
+if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
+
+const nfHead = await check('/definitely-not-a-route', 'HEAD');
+if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
+if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
+
+const direct404 = await check('/404.html', 'GET');
+if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+
+const sitemap = await check('/sitemap.xml', 'GET');
+if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
+if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+
+const method405 = await check('/', 'POST');
+if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
+
+console.log(JSON.stringify({ errors }));
+"""
+    probe_proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        cwd=str(site_dir.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe_proc.returncode != 0:
+        detail = (probe_proc.stderr or probe_proc.stdout).strip()
+        return [f"worker runtime probe failed (exit {probe_proc.returncode}): {detail}"]
+
+    try:
+        payload = json.loads(probe_proc.stdout)
+    except json.JSONDecodeError as exc:
+        return [f"worker runtime probe emitted invalid JSON: {exc}"]
+
+    for err in payload.get("errors", []):
+        errors.append(f"worker runtime: {err}")
+    return errors
+
+
+def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict[str, Any]:
+    if summary_md is None:
+        summary_md = site_dir.parent / "docs" / "SUMMARY.md"
+    checks = {
+        "status_and_honesty": audit_status_and_honesty(site_dir),
+        "install_parity": audit_install_parity(site_dir),
+        "docs_links": audit_docs_links(site_dir, summary_md),
+        "mobile_css": audit_mobile_css(site_dir),
+        "build_and_worker": audit_build_and_worker(site_dir),
+    }
+    all_errors = [err for errs in checks.values() for err in errs]
+    return {
+        "passed": not all_errors,
+        "error_count": len(all_errors),
+        "checks": checks,
+        "errors": all_errors,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    args = parser.parse_args(argv)
+
+    report = run_audit()
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for name, errs in report["checks"].items():
+            status = "PASS" if not errs else f"FAIL ({len(errs)})"
+            print(f"SITE AUDIT [{name}]: {status}")
+            for err in errs:
+                print(f"  FAIL: {err}", file=sys.stderr)
+        if not report["passed"]:
+            print(f"AUDIT FAILED: {report['error_count']} error(s)", file=sys.stderr)
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -177,7 +177,8 @@ pub(crate) fn encode_checkpoint(
     }
     let file = log.file.as_ref()?;
     let meta = file.metadata().ok()?;
-    let stat = OplogStatFingerprint::from_metadata(&meta);
+    let stat = OplogStatFingerprint::from_file(file, &meta)
+        .unwrap_or_else(OplogStatFingerprint::unavailable);
     let written_ns = current_time_ns();
     let chain_digest = match chain_state {
         Some(state) if state.oplog_offset == oplog_offset && state.digest.len() == alg.len() => {
