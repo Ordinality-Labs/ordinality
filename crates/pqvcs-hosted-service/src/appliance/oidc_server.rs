@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
+use super::jwks_cache::with_allowed_private_jwks_hosts;
 use super::observability::{
     render_prometheus_metrics, HttpMetrics, ReadinessChecker, SiemMetrics,
     DEFAULT_READYZ_CACHE_TTL, DEFAULT_SIEM_MAX_LAG_BYTES,
@@ -62,6 +63,7 @@ pub struct OidcExchangeServer {
     postgres_url: Option<String>,
     readyz_cache_ttl: Duration,
     siem_max_lag_bytes: u64,
+    allowed_private_jwks_hosts: Arc<[String]>,
     worker_count: usize,
     queue_capacity: usize,
 }
@@ -153,6 +155,7 @@ impl OidcExchangeServer {
             postgres_url: None,
             readyz_cache_ttl: DEFAULT_READYZ_CACHE_TTL,
             siem_max_lag_bytes: DEFAULT_SIEM_MAX_LAG_BYTES,
+            allowed_private_jwks_hosts: Arc::from([]),
             worker_count,
             queue_capacity,
         })
@@ -162,6 +165,14 @@ impl OidcExchangeServer {
     #[must_use]
     pub fn with_admin_auth(mut self, auth_config: AdminAuthConfig) -> Self {
         self.auth_config = Arc::new(auth_config);
+        self
+    }
+
+    /// Configures an explicit host-side allowlist of private JWKS hosts for
+    /// internal enterprise IdPs.
+    #[must_use]
+    pub fn with_allowed_private_jwks_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allowed_private_jwks_hosts = Arc::from(hosts);
         self
     }
 
@@ -257,6 +268,7 @@ impl OidcExchangeServer {
         let rx = Arc::new(Mutex::new(rx));
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
+        let allowed_private_jwks_hosts = self.allowed_private_jwks_hosts;
         let appliance_dir = self.appliance_dir;
         let http_metrics = Arc::new(HttpMetrics::new());
         let siem_metrics = siem_handle.as_ref().map(SiemForwarderHandle::metrics);
@@ -277,6 +289,7 @@ impl OidcExchangeServer {
                 let http_metrics = Arc::clone(&http_metrics);
                 let siem_metrics = siem_metrics.clone();
                 let readiness = Arc::clone(&readiness);
+                let allowed_private_jwks_hosts = Arc::clone(&allowed_private_jwks_hosts);
                 let appliance_dir = appliance_dir.as_path();
                 match thread::Builder::new()
                     .name(format!("oidc-exchange-worker-{index}"))
@@ -296,16 +309,18 @@ impl OidcExchangeServer {
                             break;
                         }
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            handle_tls_connection(
-                                stream,
-                                &tls_config,
-                                &auth_config,
-                                appliance_dir,
-                                &http_metrics,
-                                siem_metrics.as_deref(),
-                                &readiness,
-                                stop,
-                            );
+                            with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || {
+                                handle_tls_connection(
+                                    stream,
+                                    &tls_config,
+                                    &auth_config,
+                                    appliance_dir,
+                                    &http_metrics,
+                                    siem_metrics.as_deref(),
+                                    &readiness,
+                                    stop,
+                                );
+                            });
                         }));
                     }) {
                     Ok(handle) => workers.push(handle),
@@ -712,14 +727,10 @@ fn handle_http_connection(
                     )
                 }
                 Err(err) => {
-                    let (code, reason) =
-                        if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_") {
-                            (403, "Forbidden")
-                        } else {
-                            (401, "Unauthorized")
-                        };
+                    eprintln!("oidc-exchange error: {err}");
+                    let (code, reason, client_error) = sanitize_oidc_exchange_error(&err);
                     http_metrics.record(path, code);
-                    write_http_json(stream, code, reason, &json!({"error": err}))
+                    write_http_json(stream, code, reason, &json!({"error": client_error}))
                 }
             }
         }
@@ -742,6 +753,34 @@ fn handle_http_connection(
             http_metrics.record(path, 404);
             write_http_json(stream, 404, "Not Found", &json!({"error": "not found"}))
         }
+    }
+}
+
+fn extract_license_error_code(err: &str) -> Option<&str> {
+    let start = err.find("ERR_LICENSE_")?;
+    let tail = &err[start..];
+    let len = tail
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    (len > "ERR_LICENSE_".len()).then_some(&tail[..len])
+}
+
+fn sanitize_oidc_exchange_error(err: &str) -> (u16, &'static str, String) {
+    if let Some(license_code) = extract_license_error_code(err) {
+        (
+            403,
+            "Forbidden",
+            format!("{license_code}: OIDC token exchange denied"),
+        )
+    } else if err.contains("host-deny-scope") {
+        (
+            403,
+            "Forbidden",
+            "host-deny-scope: OIDC authentication denied".to_owned(),
+        )
+    } else {
+        (401, "Unauthorized", "OIDC authentication failed".to_owned())
     }
 }
 
@@ -947,17 +986,6 @@ fn write_http_json<S: Write>(
     reason: &str,
     body: &Value,
 ) -> Result<(), String> {
-    let payload = serde_json::to_vec(body).map_err(|err| format!("encode JSON: {err}"))?;
-    let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        payload.len()
-    );
-    stream
-        .write_all(resp.as_bytes())
-        .and_then(|()| stream.write_all(&payload))
-        .and_then(|()| stream.flush())
-        .map_err(|err| format!("write OIDC response: {err}"))
+    let payload = serde_json::to_string(body).map_err(|err| format!("encode JSON: {err}"))?;
+    write_http_text(stream, status, reason, "application/json", &payload)
 }

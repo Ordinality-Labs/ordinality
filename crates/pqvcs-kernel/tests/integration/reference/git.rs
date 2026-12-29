@@ -76,14 +76,6 @@ impl ObjectFormat {
             _ => None,
         }
     }
-
-    /// The Git_ID length in bytes.
-    pub fn digest_len(self) -> usize {
-        match self {
-            Self::Sha1 => 20,
-            Self::Sha256 => 32,
-        }
-    }
 }
 
 /// A Git object type, as written in a Git object header.

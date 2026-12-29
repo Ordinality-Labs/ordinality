@@ -370,6 +370,18 @@ fn parse_packet_parts(value: &Value) -> Result<PacketParts<'_>, AdapterError> {
     })
 }
 
+/// Evaluate one already-parsed public-release evidence packet value against
+/// exact externally supplied freeze object IDs.
+pub fn verify_public_release_value(
+    value: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<PublicReleaseVerification, AdapterError> {
+    let parts = parse_packet_parts(value)?;
+    evaluate_public_release_gate(FreezeTree { commit, tree }, &parts.packet())
+        .map_err(AdapterError::PublicReleaseGate)
+}
+
 /// Parse and evaluate one immutable public-release evidence packet against
 /// exact externally supplied freeze object IDs.
 pub fn verify_public_release_packet(
@@ -378,9 +390,7 @@ pub fn verify_public_release_packet(
     tree: &str,
 ) -> Result<PublicReleaseVerification, AdapterError> {
     let value = read_json_file(path)?;
-    let parts = parse_packet_parts(&value)?;
-    evaluate_public_release_gate(FreezeTree { commit, tree }, &parts.packet())
-        .map_err(AdapterError::PublicReleaseGate)
+    verify_public_release_value(&value, commit, tree)
 }
 
 #[cfg(test)]
