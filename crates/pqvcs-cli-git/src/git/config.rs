@@ -229,20 +229,21 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, true)
+    read_with_discovery(git, repo, true, true)
 }
 
 /// Reads the effective Git configuration immediately after `ord` created a
 /// fresh local `.git` directory with `git init`, skipping the redundant
 /// `git rev-parse --absolute-git-dir` ownership discovery probe.
 pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, false)
+    read_with_discovery(git, repo, false, true)
 }
 
-fn read_with_discovery(
+pub(crate) fn read_with_discovery(
     git: &Git,
     repo: &Repo,
     check_discovery: bool,
+    write_cache_on_miss: bool,
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = config_cache_path(repo);
@@ -253,6 +254,9 @@ fn read_with_discovery(
     {
         super::colocate::validate_supported_layout(&cache.config)?;
         return Ok(cache.config);
+    }
+    if !write_cache_on_miss {
+        return read_uncached_for(git, Some(repo));
     }
     read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
