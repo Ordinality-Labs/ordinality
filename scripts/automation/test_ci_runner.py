@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -37,45 +37,45 @@ FROM_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 @unittest.skipUnless(shutil.which("bash"), "sccache-probe.sh tests need bash")
 class SccacheProbeTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._class_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._class_tmp.cleanup)
+        cls._class_tmp_root = Path(cls._class_tmp.name)
+        cls._bin_dirs: dict[tuple[bool, bool, bool, bool], Path] = {}
+        cls._real_bash = shutil.which("bash")
+        # Git Bash resolves a Windows-path shebang poorly; use its own /usr/bin/bash.
+        cls._stub_bash = "/usr/bin/bash" if os.name == "nt" else cls._real_bash
+        cls._jq_path = shutil.which("jq")
 
-    def run_probe(
-        self,
-        stats_payload: str | None,
+    @classmethod
+    def _get_bin_dir(
+        cls,
         *,
-        stats_exit: int = 0,
-        start_server_exit: int = 0,
         include_jq: bool = True,
         include_python3: bool = True,
         sccache_present: bool = True,
         cc_present: bool = True,
-        extra_env: dict[str, str] | None = None,
-    ) -> tuple[dict[str, str], dict[str, str], subprocess.CompletedProcess[str]]:
-        bin_dir = self.tmp_root / f"bin_{len(list(self.tmp_root.iterdir()))}"
+    ) -> Path:
+        has_jq = bool(include_jq and cls._jq_path)
+        key = (has_jq, include_python3, sccache_present, cc_present)
+        if key in cls._bin_dirs:
+            return cls._bin_dirs[key]
+
+        bin_dir = cls._class_tmp_root / f"bin_{len(cls._bin_dirs)}"
         bin_dir.mkdir()
-        # Git Bash resolves a Windows-path shebang poorly; use its own /usr/bin/bash.
-        bash_bin = "/usr/bin/bash" if os.name == "nt" else shutil.which("bash")
-
         if cc_present:
-            write_executable(bin_dir / "cc", f"#!{bash_bin}\nexit 0\n")
-
+            write_executable(bin_dir / "cc", f"#!{cls._stub_bash}\nexit 0\n")
         if sccache_present:
-            payload_file = bin_dir / "stats.json"
-            if stats_payload is not None:
-                payload_file.write_text(stats_payload, encoding="utf-8")
             write_executable(
                 bin_dir / "sccache",
-                f"""#!{bash_bin}
+                f"""#!{cls._stub_bash}
 if [[ "${{1:-}}" == "--show-stats" ]]; then
-    if [[ -f "{payload_file}" ]]; then
-        printf '%s\\n' "$(<"{payload_file}")"
-    fi
-    exit {stats_exit}
+    [[ -n "${{TEST_SCCACHE_STATS_FILE:-}}" && -f "${{TEST_SCCACHE_STATS_FILE}}" ]] && printf '%s\\n' "$(<"${{TEST_SCCACHE_STATS_FILE}}")"
+    exit "${{TEST_SCCACHE_STATS_EXIT:-0}}"
 elif [[ "${{1:-}}" == "--start-server" ]]; then
-    exit {start_server_exit}
+    exit "${{TEST_SCCACHE_START_EXIT:-0}}"
 fi
 exit 0
 """,
@@ -83,10 +83,7 @@ exit 0
 
         # Windows cannot run extensionless symlinks (and WinGet's jq is an app-link),
         # so copy the resolved real binary as <name>.exe there.
-        for enabled, name, source in (
-            (include_jq and shutil.which("jq"), "jq", shutil.which("jq")),
-            (include_python3, "python3", sys.executable),
-        ):
+        for enabled, name, source in ((has_jq, "jq", cls._jq_path), (include_python3, "python3", sys.executable)):
             if not enabled:
                 continue
             if os.name == "nt" and name == "jq":
@@ -97,54 +94,115 @@ exit 0
             else:
                 os.symlink(source, bin_dir / name)
 
-        # Keep PATH minimal so we can reliably test jq-absent and python3-fallback paths.
-        github_env = bin_dir / "github_env"
-        github_output = bin_dir / "github_output"
-        github_env.write_text("", encoding="utf-8")
-        github_output.write_text("", encoding="utf-8")
-        env = {
-            "PATH": str(bin_dir),
-            "HOME": str(self.tmp_root),
-            "GITHUB_ENV": str(github_env),
-            "GITHUB_OUTPUT": str(github_output),
-        }
-        if extra_env:
-            env.update(extra_env)
+        cls._bin_dirs[key] = bin_dir
+        return bin_dir
 
-        result = subprocess.run([shutil.which("bash"), str(SCCACHE_PROBE)], env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return (
-            parse_kv(github_env.read_text(encoding="utf-8")),
-            parse_kv(github_output.read_text(encoding="utf-8")),
-            result,
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self._run_seq = 0
+
+    def run_probe_batch(
+        self,
+        cases: list[tuple[str | None, dict[str, str] | None]],
+        *,
+        stats_exit: int = 0,
+        start_server_exit: int = 0,
+        include_jq: bool = True,
+        include_python3: bool = True,
+        sccache_present: bool = True,
+        cc_present: bool = True,
+    ) -> list[tuple[dict[str, str], dict[str, str]]]:
+        bin_dir = self._get_bin_dir(
+            include_jq=include_jq, include_python3=include_python3, sccache_present=sccache_present, cc_present=cc_present
         )
+        self._run_seq += 1
+        batch_dir = self.tmp_root / f"run_{self._run_seq}"
+        batch_dir.mkdir()
+        probe_posix = shlex.quote(SCCACHE_PROBE.as_posix())
+        script_lines = [f"#!{self._stub_bash}"]
+        case_files: list[tuple[Path, Path, Path, Path, Path]] = []
+
+        for idx, (stats_payload, extra_env) in enumerate(cases):
+            case_dir = batch_dir / f"c{idx}"
+            case_dir.mkdir()
+            gh_env, gh_out = case_dir / "env", case_dir / "out"
+            stdout_f, stderr_f, rc_f = case_dir / "stdout", case_dir / "stderr", case_dir / "rc"
+            gh_env.write_text("", encoding="utf-8")
+            gh_out.write_text("", encoding="utf-8")
+            case_files.append((gh_env, gh_out, stdout_f, stderr_f, rc_f))
+
+            exports = [
+                f"export GITHUB_ENV={shlex.quote(gh_env.as_posix())} GITHUB_OUTPUT={shlex.quote(gh_out.as_posix())}",
+                f"export TEST_SCCACHE_STATS_EXIT={shlex.quote(str(stats_exit))} TEST_SCCACHE_START_EXIT={shlex.quote(str(start_server_exit))}",
+            ]
+            if sccache_present and stats_payload is not None:
+                payload_file = case_dir / "stats.json"
+                payload_file.write_text(stats_payload, encoding="utf-8")
+                exports.append(f"export TEST_SCCACHE_STATS_FILE={shlex.quote(payload_file.as_posix())}")
+            else:
+                exports.append("unset TEST_SCCACHE_STATS_FILE")
+            if extra_env:
+                exports.extend(f"export {k}={shlex.quote(v)}" for k, v in extra_env.items())
+
+            body = "; ".join([*exports, f"source {probe_posix}"])
+            script_lines.append(
+                f"{{ ( {body} ) >{shlex.quote(stdout_f.as_posix())} 2>{shlex.quote(stderr_f.as_posix())}; "
+                f"printf '%d\\n' \"$?\" >{shlex.quote(rc_f.as_posix())}; }} &"
+            )
+        script_lines.append("wait")
+
+        harness = batch_dir / "harness.sh"
+        harness.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
+        # Keep PATH minimal so we can reliably test jq-absent and python3-fallback paths.
+        res = subprocess.run([self._real_bash, str(harness)], env={"PATH": str(bin_dir), "HOME": str(self.tmp_root)}, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        outputs: list[tuple[dict[str, str], dict[str, str]]] = []
+        for gh_env, gh_out, stdout_f, stderr_f, rc_f in case_files:
+            rc = int(rc_f.read_text(encoding="utf-8").strip())
+            self.assertEqual(rc, 0, stdout_f.read_text(encoding="utf-8") + stderr_f.read_text(encoding="utf-8"))
+            outputs.append((parse_kv(gh_env.read_text(encoding="utf-8")), parse_kv(gh_out.read_text(encoding="utf-8"))))
+        return outputs
+
+    def run_probe(self, stats_payload: str | None, *, extra_env: dict[str, str] | None = None, **kwargs: object) -> tuple[dict[str, str], dict[str, str]]:
+        return self.run_probe_batch([(stats_payload, extra_env)], **kwargs)[0]
+
+    def _assert_enabled(self, gh_env: dict[str, str], gh_out: dict[str, str], cc: str | None = "sccache cc", aws_lc_cc: str | None = "sccache cc") -> None:
+        self.assertEqual(gh_out.get("enabled"), "true")
+        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
+        self.assertEqual(gh_env.get("CC"), cc)
+        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), aws_lc_cc)
+
+    def _assert_disabled(self, gh_env: dict[str, str], gh_out: dict[str, str], *, cleared_cc: bool = False) -> None:
+        self.assertEqual(gh_out.get("enabled"), "false")
+        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
+        self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        if cleared_cc:
+            self.assertEqual(gh_env.get("CC"), "")
+            self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "")
+        else:
+            self.assertNotIn("CC", gh_env)
+            self.assertNotIn("AWS_LC_SYS_CC", gh_env)
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
     def test_compact_json_with_jq_enables_sccache(self) -> None:
-        gh_env, gh_out, _ = self.run_probe(
+        gh_env, gh_out = self.run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
             include_jq=True, include_python3=False, extra_env={"SCCACHE_DIR": "/tmp/sccache"},
         )
-        self.assertEqual(gh_out.get("enabled"), "true")
-        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
-        self.assertEqual(gh_env.get("CC"), "sccache cc")
-        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
+        self._assert_enabled(gh_env, gh_out)
 
     @unittest.skipUnless(shutil.which("jq"), "requires jq")
     def test_pretty_printed_json_with_jq_enables_sccache(self) -> None:
         pretty = '{\n  "stats": {\n    "compile_requests": 0\n  },\n  "effective_cache_mode": "Local"\n}\n'
-        gh_env, gh_out, _ = self.run_probe(pretty, include_jq=True, include_python3=False)
-        self.assertEqual(gh_out.get("enabled"), "true")
-        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
-        self.assertEqual(gh_env.get("CC"), "sccache cc")
-        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
+        gh_env, gh_out = self.run_probe(pretty, include_jq=True, include_python3=False)
+        self._assert_enabled(gh_env, gh_out)
 
     def test_pretty_printed_json_python3_fallback_when_jq_absent(self) -> None:
-        gh_env, gh_out, _ = self.run_probe('{\n  "effective_cache_mode" :  "Local"\n}\n', include_jq=False, include_python3=True)
-        self.assertEqual(gh_out.get("enabled"), "true")
-        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
-        self.assertEqual(gh_env.get("CC"), "sccache cc")
-        self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "sccache cc")
+        gh_env, gh_out = self.run_probe('{\n  "effective_cache_mode" :  "Local"\n}\n', include_jq=False, include_python3=True)
+        self._assert_enabled(gh_env, gh_out)
 
     def test_live_sccache_cc_wrapping_modes(self) -> None:
         cases = (
@@ -158,66 +216,48 @@ exit 0
             ("gha_backend_skips_cc_and_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok"}, None, None),
             ("gha_backend_custom_cc_skips_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok", "CC": "clang"}, None, None),
         )
-        for label, payload, cc_present, extra_env, expected_cc, expected_aws_lc_cc in cases:
-            with self.subTest(case=label):
-                gh_env, gh_out, _ = self.run_probe(
-                    payload, include_jq=True, include_python3=True, cc_present=cc_present, extra_env=extra_env
-                )
-                self.assertEqual(gh_out.get("enabled"), "true")
-                self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "sccache")
-                self.assertEqual(gh_env.get("CC"), expected_cc)
-                self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), expected_aws_lc_cc)
+        for cc_present in (True, False):
+            group = [case for case in cases if case[2] is cc_present]
+            results = self.run_probe_batch(
+                [(payload, extra_env) for _, payload, _, extra_env, _, _ in group],
+                cc_present=cc_present,
+            )
+            for (label, _, _, _, expected_cc, expected_aws_lc_cc), (gh_env, gh_out) in zip(group, results, strict=True):
+                with self.subTest(case=label):
+                    self._assert_enabled(gh_env, gh_out, cc=expected_cc, aws_lc_cc=expected_aws_lc_cc)
 
     def test_null_or_empty_mode_disables_and_clears_wrappers(self) -> None:
-        for payload in ('{"effective_cache_mode":null}\n', '{"effective_cache_mode":""}\n', '{"effective_cache_mode":123}\n', '{}\n', '[]\n', 'not-json\n', ''):
-            for include_jq, include_py in ((True, False), (False, True)):
-                if include_jq and not shutil.which("jq"):
-                    continue
+        payloads = ('{"effective_cache_mode":null}\n', '{"effective_cache_mode":""}\n', '{"effective_cache_mode":123}\n', '{}\n', '[]\n', 'not-json\n', '')
+        for include_jq, include_py in ((True, False), (False, True)):
+            if include_jq and not self._jq_path:
+                continue
+            results = self.run_probe_batch([(p, None) for p in payloads], include_jq=include_jq, include_python3=include_py)
+            for payload, (gh_env, gh_out) in zip(payloads, results, strict=True):
                 with self.subTest(payload=payload, jq=include_jq, py=include_py):
-                    gh_env, gh_out, _ = self.run_probe(payload, include_jq=include_jq, include_python3=include_py)
-                    self.assertEqual(gh_out.get("enabled"), "false")
-                    self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
-                    self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
-                    self.assertNotIn("CC", gh_env)
-                    self.assertNotIn("AWS_LC_SYS_CC", gh_env)
+                    self._assert_disabled(gh_env, gh_out)
 
     def test_missing_sccache_disables_and_clears_wrappers(self) -> None:
-        gh_env, gh_out, _ = self.run_probe(None, sccache_present=False)
-        self.assertEqual(gh_out.get("enabled"), "false")
-        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
-        self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
-        self.assertNotIn("CC", gh_env)
-        self.assertNotIn("AWS_LC_SYS_CC", gh_env)
+        gh_env, gh_out = self.run_probe(None, sccache_present=False)
+        self._assert_disabled(gh_env, gh_out)
 
     def test_fallback_clears_sccache_cc_and_preserves_custom_cc(self) -> None:
-        for cc_val in ("sccache cc", "/usr/local/bin/sccache cc", "sccache", "/opt/bin/sccache", "  sccache gcc"):
-            for sccache_present, payload in ((True, '{"effective_cache_mode":null}\n'), (False, None)):
+        clear_vals = ("sccache cc", "/usr/local/bin/sccache cc", "sccache", "/opt/bin/sccache", "  sccache gcc")
+        preserve_vals = ("clang", "/usr/bin/clang", "ccache gcc", "clang -I/tmp/sccache")
+        present_results = self.run_probe_batch(
+            [('{"effective_cache_mode":null}\n', {"CC": v, "AWS_LC_SYS_CC": v}) for v in (*clear_vals, *preserve_vals)],
+            sccache_present=True,
+        )
+        absent_results = self.run_probe_batch(
+            [(None, {"CC": v, "AWS_LC_SYS_CC": v}) for v in clear_vals],
+            sccache_present=False,
+        )
+        for sccache_present, batch in ((True, present_results[: len(clear_vals)]), (False, absent_results)):
+            for cc_val, (gh_env, gh_out) in zip(clear_vals, batch, strict=True):
                 with self.subTest(clear_cc=cc_val, sccache_present=sccache_present):
-                    gh_env, gh_out, _ = self.run_probe(
-                        payload,
-                        include_jq=True,
-                        include_python3=True,
-                        sccache_present=sccache_present,
-                        extra_env={"CC": cc_val, "AWS_LC_SYS_CC": cc_val},
-                    )
-                    self.assertEqual(gh_out.get("enabled"), "false")
-                    self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
-                    self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
-                    self.assertEqual(gh_env.get("CC"), "")
-                    self.assertEqual(gh_env.get("AWS_LC_SYS_CC"), "")
-        for cc_val in ("clang", "/usr/bin/clang", "ccache gcc", "clang -I/tmp/sccache"):
+                    self._assert_disabled(gh_env, gh_out, cleared_cc=True)
+        for cc_val, (gh_env, gh_out) in zip(preserve_vals, present_results[len(clear_vals) :], strict=True):
             with self.subTest(preserve_cc=cc_val):
-                gh_env, gh_out, _ = self.run_probe(
-                    '{"effective_cache_mode":null}\n',
-                    include_jq=True,
-                    include_python3=True,
-                    extra_env={"CC": cc_val, "AWS_LC_SYS_CC": cc_val},
-                )
-                self.assertEqual(gh_out.get("enabled"), "false")
-                self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
-                self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
-                self.assertNotIn("CC", gh_env)
-                self.assertNotIn("AWS_LC_SYS_CC", gh_env)
+                self._assert_disabled(gh_env, gh_out)
 
 
 @unittest.skipUnless(shutil.which("bash"), "warm-cache.sh tests need bash")
@@ -307,6 +347,7 @@ class CiRunnerCoordinationTest(unittest.TestCase):
         self.top_output_file.write_text("COMMAND\nRunner.Listener\nRunner.Worker\n", encoding="utf-8")
         self.container_sleep_file = self.state_dir / "container_sleep"
         self.container_sleep_file.write_text("0\n", encoding="utf-8")
+        self.container_gate_file = self.state_dir / "container_gate"
         self.warm_delay_file = self.state_dir / "warm_delay"
         self.warm_delay_file.write_text("0\n", encoding="utf-8")
 
@@ -369,6 +410,10 @@ if [[ "$sub" == "image" && "${{1:-}}" == "exists" ]]; then
 fi
 if [[ "$sub" == "top" ]]; then
     cat "{self.top_output_file}"
+    gate_path="$(cat "{self.container_gate_file}" 2>/dev/null || true)"
+    if [[ -n "$gate_path" ]]; then
+        : > "$gate_path"
+    fi
     exit 0
 fi
 if [[ "$sub" == "stop" ]]; then
@@ -417,8 +462,17 @@ if [[ "$sub" == "run" ]]; then
         trap 'cleanup_sleep; exit 143' TERM INT
     fi
     sleep_secs="$(cat "{self.container_sleep_file}")"
+    gate_path="$(cat "{self.container_gate_file}" 2>/dev/null || true)"
     echo "run $*" >> "{self.podman_log}"
-    if [[ "$sleep_secs" != "0" ]]; then
+    if [[ -n "$gate_path" ]]; then
+        gate_deadline=$((SECONDS + 5))
+        while [[ ! -f "$gate_path" && "$SECONDS" -lt "$gate_deadline" ]]; do
+            sleep 0.005 </dev/null >/dev/null 2>&1 &
+            sleep_pid=$!
+            wait "$sleep_pid" || true
+            sleep_pid=""
+        done
+    elif [[ "$sleep_secs" != "0" ]]; then
         sleep "$sleep_secs" </dev/null >/dev/null 2>&1 &
         sleep_pid=$!
         wait "$sleep_pid" || true
@@ -438,42 +492,67 @@ exit 0
         env["PATH"] = f"{self.bin_dir}:{env['PATH']}"
         env["ORD_REPO"] = "owner/ordinality"
         env["ORD_CACHE_DIR"] = str(self.cache_dir)
-        env["ORD_REFRESH_CHECK_INTERVAL"] = "0.05"
+        env["ORD_REFRESH_CHECK_INTERVAL"] = "0.01"
         env["ORD_MAIN_POLL_INTERVAL"] = "0"
         return env
 
-    def _start_shared_lock_holder(self, hold_seconds: str) -> subprocess.Popen[bytes]:
+    @contextmanager
+    def _hold_shared_lock(self):
         import fcntl
+
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         lock_file = self.cache_dir / ".lock"
         lock_file.touch()
-        holder = subprocess.Popen(["flock", "-s", str(lock_file), "sleep", hold_seconds])
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            with open(lock_file, "ab") as handle:
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    return holder
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            if holder.poll() is not None:
-                self.fail(f"flock holder exited before acquiring {lock_file} (rc={holder.returncode})")
-            time.sleep(0.005)
-        holder.terminate()
-        holder.wait()
-        self.fail(f"flock holder did not acquire {lock_file} within 5s")
+        with open(lock_file, "ab") as lock_handle:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_SH)
+            try:
+                yield lock_handle
+            finally:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
-    def test_check_container_uses_overlay_mounts_and_never_rw(self) -> None:
+    def _run_while_holding_shared_lock_until_refresh_starts(self, args: list[str], timeout: float = 5.0) -> tuple[int, str, str]:
+        import fcntl
+
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8"
-        )
-        res = subprocess.run(
-            ["bash", str(RUN_SH), "--once"],
-            env=self.base_env(),
+        refresh_lock_file = self.cache_dir / ".refresh-lock"
+        refresh_lock_file.touch()
+        with self._hold_shared_lock():
+            proc = subprocess.Popen(
+                ["bash", str(RUN_SH), *args],
+                env=self.base_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + timeout
+            with open(refresh_lock_file, "ab") as refresh_handle:
+                while time.monotonic() < deadline:
+                    try:
+                        fcntl.flock(refresh_handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        break
+                    fcntl.flock(refresh_handle.fileno(), fcntl.LOCK_UN)
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.002)
+        stdout, stderr = proc.communicate(timeout=15)
+        return proc.returncode, stdout, stderr
+
+    def _write_warmed_sha(self, sha: str) -> None:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / ".warmed-sha").write_text(f"{sha}\n", encoding="utf-8")
+
+    def _run_sh(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(RUN_SH), *args],
+            env=self.base_env() if env is None else env,
             capture_output=True,
             text=True,
         )
+
+    def test_check_container_uses_overlay_mounts_and_never_rw(self) -> None:
+        self._write_warmed_sha("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        res = self._run_sh("--once")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         log = self.podman_log.read_text(encoding="utf-8")
         check_runs = [line for line in log.splitlines() if line.startswith("run ") and "warm-cache.sh" not in line]
@@ -483,96 +562,59 @@ exit 0
         self.assertNotIn(":rw", check_runs[0])
 
     def test_warm_cache_waits_for_active_container_and_updates_warmed_sha(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "0000000000000000000000000000000000000000\n", encoding="utf-8"
+        self._write_warmed_sha("0000000000000000000000000000000000000000")
+        rc, stdout, stderr = self._run_while_holding_shared_lock_until_refresh_starts(
+            ["--warm-cache", "--wait-timeout", "5"]
         )
-        holder = self._start_shared_lock_holder("0.15")
-        try:
-            res = subprocess.run(
-                ["bash", str(RUN_SH), "--warm-cache", "--wait-timeout", "5"],
-                env=self.base_env(),
-                capture_output=True,
-                text=True,
-            )
-        finally:
-            holder.wait()
-
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(
-            (self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )
+        self.assertEqual(rc, 0, stdout + stderr)
+        self.assertEqual((self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         log = self.podman_log.read_text(encoding="utf-8")
         self.assertIn("/home/runner/.cache/sccache:rw", log)
         self.assertIn("warm_done", log)
 
     def test_warm_cache_times_out_when_container_exceeds_wait_bound(self) -> None:
-        holder = self._start_shared_lock_holder("3")
-        try:
-            res = subprocess.run(
-                ["bash", str(RUN_SH), "--warm-cache", "--wait-timeout", "1"],
-                env=self.base_env(),
-                capture_output=True,
-                text=True,
-            )
-        finally:
-            holder.terminate()
-            holder.wait()
+        with self._hold_shared_lock():
+            for timeout_val in ("0.05", "0", "0.0"):
+                with self.subTest(timeout=timeout_val):
+                    res = self._run_sh("--warm-cache", "--wait-timeout", timeout_val)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("still in use", res.stderr)
 
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("still in use", res.stderr)
+    def test_wait_timeout_rejects_invalid_values(self) -> None:
+        for cli_args in (("--wait-timeout", ""), ("--wait-timeout=",), ("--wait-timeout", "-1"), ("--wait-timeout", "-0.5"), ("--wait-timeout", ".5"), ("--wait-timeout", "1."), ("--wait-timeout", "1.2.3"), ("--wait-timeout", "abc")):
+            with self.subTest(cli_args=cli_args):
+                res = self._run_sh("--warm-cache", *cli_args)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("wait timeout must be a non-negative number", res.stderr)
+
+        res = self._run_sh("--once", env={**self.base_env(), "ORD_MAIN_POLL_INTERVAL": "0.5"})
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("main poll interval must be a non-negative integer", res.stderr)
 
     def test_warm_cache_if_stale_skips_when_already_warm(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8"
-        )
-        res = subprocess.run(
-            ["bash", str(RUN_SH), "--warm-cache", "--if-stale", "--wait-timeout", "1"],
-            env=self.base_env(),
-            capture_output=True,
-            text=True,
-        )
+        self._write_warmed_sha("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        res = self._run_sh("--warm-cache", "--if-stale", "--wait-timeout", "1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("already warm", res.stdout)
         self.assertFalse(self.podman_log.exists())
 
     def test_runner_loop_drains_shared_lock_and_refreshes_warmed_sha(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "0000000000000000000000000000000000000000\n", encoding="utf-8"
+        self._write_warmed_sha("0000000000000000000000000000000000000000")
+        rc, stdout, stderr = self._run_while_holding_shared_lock_until_refresh_starts(
+            ["--once", "--wait-timeout", "5"]
         )
-        holder = self._start_shared_lock_holder("0.15")
-        try:
-            res = subprocess.run(
-                ["bash", str(RUN_SH), "--once", "--wait-timeout", "5"],
-                env=self.base_env(),
-                capture_output=True,
-                text=True,
-            )
-        finally:
-            holder.wait()
-
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(
-            (self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )
+        self.assertEqual(rc, 0, stdout + stderr)
+        self.assertEqual((self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
     def test_idle_container_stops_for_refresh_while_busy_container_finishes(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8"
-        )
+        self._write_warmed_sha("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         # First container is idle (Runner.Listener only) and sleeps 10s unless stopped.
         self.top_output_file.write_text("COMMAND\nRunner.Listener\n", encoding="utf-8")
         self.container_sleep_file.write_text("10\n", encoding="utf-8")
 
-        env = self.base_env()
         proc = subprocess.Popen(
             ["bash", str(RUN_SH), "--once", "--wait-timeout", "5"],
-            env=env,
+            env=self.base_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -584,11 +626,9 @@ exit 0
             while time.time() < deadline:
                 if self.podman_log.exists() and "run " in self.podman_log.read_text(encoding="utf-8"):
                     break
-                time.sleep(0.01)
+                time.sleep(0.002)
             self.container_sleep_file.write_text("0\n", encoding="utf-8")
-            self.remote_sha_file.write_text(
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8"
-            )
+            self.remote_sha_file.write_text("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
 
         t = threading.Thread(target=advance_main)
         t.start()
@@ -597,23 +637,18 @@ exit 0
 
         self.assertEqual(proc.returncode, 0, stdout + stderr)
         self.assertIn("stopping idle runner", stdout)
-        self.assertEqual(
-            (self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(),
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        )
+        self.assertEqual((self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 
     def test_busy_container_is_not_stopped_by_warm_cache_drain(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        (self.cache_dir / ".warmed-sha").write_text(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8"
-        )
-        # Busy container has Runner.Worker running and finishes in 0.25s.
+        self._write_warmed_sha("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        # Busy container has Runner.Worker running and exits once podman top observes it.
+        gate_file = self.state_dir / "busy_top_seen"
         self.top_output_file.write_text("COMMAND\nRunner.Listener\nRunner.Worker\n", encoding="utf-8")
-        self.container_sleep_file.write_text("0.25\n", encoding="utf-8")
+        self.container_gate_file.write_text(f"{gate_file}\n", encoding="utf-8")
 
         runner = subprocess.Popen(
             ["bash", str(RUN_SH), "--once"],
-            env=self.base_env(),
+            env={**self.base_env(), "ORD_MAIN_POLL_INTERVAL": "60"},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -624,28 +659,18 @@ exit 0
         while time.time() < deadline:
             if self.podman_log.exists() and "run " in self.podman_log.read_text(encoding="utf-8"):
                 break
-            time.sleep(0.01)
+            time.sleep(0.002)
 
-        self.remote_sha_file.write_text(
-            "cccccccccccccccccccccccccccccccccccccccc\n", encoding="utf-8"
-        )
-        warmer = subprocess.run(
-            ["bash", str(RUN_SH), "--warm-cache", "--wait-timeout", "5"],
-            env=self.base_env(),
-            capture_output=True,
-            text=True,
-        )
+        self.remote_sha_file.write_text("cccccccccccccccccccccccccccccccccccccccc\n", encoding="utf-8")
+        warmer = self._run_sh("--warm-cache", "--wait-timeout", "5")
         stdout, stderr = runner.communicate(timeout=10)
 
         self.assertEqual(runner.returncode, 0, stdout + stderr)
         self.assertEqual(warmer.returncode, 0, warmer.stdout + warmer.stderr)
+        self.assertTrue(gate_file.exists(), "expected podman top to run while busy container was active")
         self.assertNotIn("stopping idle runner", stdout)
-        log = self.podman_log.read_text(encoding="utf-8")
-        self.assertNotIn("stop ", log)
-        self.assertEqual(
-            (self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(),
-            "cccccccccccccccccccccccccccccccccccccccc",
-        )
+        self.assertNotIn("stop ", self.podman_log.read_text(encoding="utf-8"))
+        self.assertEqual((self.cache_dir / ".warmed-sha").read_text(encoding="utf-8").strip(), "cccccccccccccccccccccccccccccccccccccccc")
 
 
 from scripts import ci_runner_staleness as RS

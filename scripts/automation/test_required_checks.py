@@ -155,8 +155,8 @@ class RequiredChecksContractTest(unittest.TestCase):
             job_block = extract_workflow_job_block(check_text, job_id)
             self.assertEqual(
                 extract_job_property(job_block, "if"),
-                "always()",
-                f"check.yml job {job_id!r} must remain unconditional via if: always()",
+                "always() && !cancelled()",
+                f"check.yml job {job_id!r} must run on non-cancelled runs via if: always() && !cancelled()",
             )
             job_text = "\n".join(job_block)
             self.assertNotIn("checks: read", job_text)
