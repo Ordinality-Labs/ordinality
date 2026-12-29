@@ -224,7 +224,7 @@ your normal key store.
 
 If you prefer to step through standalone `ord`, Git colocation, and
 `pqvcs-sign` commands manually inside a temporary directory and disposable
-`PQVCS_KEY_DIR` (without touching your normal key stores), use one of the
+`ORD_KEY_DIR` (without touching your normal key stores), use one of the
 self-contained sessions below. For an automated runnable demo covering parallel
 workspaces, reusable `agent.profile.<name>.*` guardrails, scope refusal, proof
 verification, and `ord undo --run`, see
@@ -239,7 +239,7 @@ cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 ORD="$PWD/target/release-dist/ord"
 PQSIGN="$PWD/target/release-dist/pqvcs-sign"
 DEMO="$(mktemp -d)"
-export PQVCS_KEY_DIR="$DEMO/ord-keys"
+export ORD_KEY_DIR="$DEMO/ord-keys"
 
 mkdir "$DEMO/repo"
 cd "$DEMO/repo"
@@ -272,6 +272,7 @@ KEY_ID="$("$PQSIGN" keygen --out preview-key --json | python3 -c 'import json, s
 # Dispose of the repository and every disposable key created above.
 cd /
 rm -rf "$DEMO"
+unset ORD_KEY_DIR
 ```
 
 ### Native Windows PowerShell
@@ -285,7 +286,7 @@ $Ord = Join-Path $RepoRoot 'target\release-dist\ord.exe'
 $PqSign = Join-Path $RepoRoot 'target\release-dist\pqvcs-sign.exe'
 $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $Demo | Out-Null
-$env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'
+$env:ORD_KEY_DIR = Join-Path $Demo 'ord-keys'
 
 # Standalone evaluation without the Git bridge.
 $Standalone = Join-Path $Demo 'standalone'
@@ -320,7 +321,7 @@ $KeyId = (& $PqSign keygen --out preview-key --json | ConvertFrom-Json).data.key
 # Dispose of the repository and every disposable key created above.
 Set-Location $env:TEMP
 Remove-Item -Recurse -Force $Demo
-Remove-Item Env:PQVCS_KEY_DIR
+Remove-Item Env:ORD_KEY_DIR
 ```
 
 ## Preview limitations and scope
