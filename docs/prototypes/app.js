@@ -1138,11 +1138,7 @@
             var statusLabel =
               window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
                 ? window.OrdAriaState.diffLineStatusLabel(line.type)
-                : line.type === 'add'
-                  ? 'Added line '
-                  : line.type === 'del'
-                    ? 'Removed line '
-                    : '';
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
@@ -1153,8 +1149,7 @@
               sign = '+';
               num = line.newNum;
             }
-            var srLabelHtml = statusLabel
-              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+            var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
               '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
@@ -4716,7 +4711,7 @@
         ? window.OrdAriaState.bindMobileNavDrawer({
             trigger: '#toggle-mobile-nav-btn',
             panel: '#mobile-nav-drawer',
-            initialFocusEl: '#repo-selector',
+            initialFocusEl: '#repo-selector', toolsContainer: '.mobile-nav-drawer-tools', desktopAnchor: '.header-row-1-right',
             setOverlayOpen: setOverlayOpen
           })
         : null;

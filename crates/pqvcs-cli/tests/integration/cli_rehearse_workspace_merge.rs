@@ -721,3 +721,254 @@ fn merge_from_rehearsal_fails_closed_on_invalid_inputs_and_package_workspace_dri
         stderr(&pkg_stale)
     );
 }
+
+#[test]
+fn merge_from_rehearsal_scopes_drift_to_wave_and_supports_strict_all_candidates() {
+    let fx = setup_workspace_fixture("m9-ws-scoped-drift");
+
+    // Create two conflicting branches on `shared.txt`: `branch-a` lands in Wave 1
+    // (alongside `agent-b`), while `branch-b`, `agent-a`, and `agent-c` land in later waves.
+    for (name, content) in [
+        ("branch-a", b"branch-a\nline 2\nline 3\n".as_slice()),
+        ("branch-b", b"branch-b-v1\nline 2\nline 3\n".as_slice()),
+    ] {
+        ok(ord_command(&fx.ord, &["branch", "create", name]));
+        ok(ord_command(&fx.ord, &["switch", name]));
+        fs::write(fx.ord.work().join("shared.txt"), content).unwrap();
+        ok(ord_command(&fx.ord, &["save", "-m", name]));
+        ok(ord_command(&fx.ord, &["switch", "main"]));
+    }
+
+    let plan_path = fx.ord.work().parent().unwrap().join("plan.json");
+    let plan_out = ok(ord_command(
+        &fx.ord,
+        &["rehearse", "plan", "--json", "--base", "main"],
+    ));
+    fs::write(&plan_path, &plan_out.stdout).unwrap();
+
+    // Advance non-wave workspace (`agent-c`) and non-wave branch (`branch-b`) after planning.
+    fs::write(fx.ws_c.join("shared.txt"), b"gamma-moved\nline 2\nline 3\n").unwrap();
+    ok(ord_in(&fx.ord, &fx.ws_c, &["status"]));
+
+    ok(ord_command(&fx.ord, &["switch", "branch-b"]));
+    fs::write(
+        fx.ord.work().join("shared.txt"),
+        b"branch-b-v2\nline 2\nline 3\n",
+    )
+    .unwrap();
+    ok(ord_command(&fx.ord, &["save", "-m", "branch-b v2"]));
+    ok(ord_command(&fx.ord, &["switch", "main"]));
+
+    // 1. `--strict-all-candidates` without `--from-rehearsal` is rejected by CLI parsing.
+    let bad_cli = ord_command(&fx.ord, &["merge", "branch-b", "--strict-all-candidates"])
+        .output()
+        .unwrap();
+    assert!(!bad_cli.status.success());
+
+    // 2. `--strict-all-candidates` refuses Wave 1 when unrelated candidates moved, with zero mutations.
+    let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
+    let strict_res = ord_command(
+        &fx.ord,
+        &[
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+            "--strict-all-candidates",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(
+        !strict_res.status.success(),
+        "strict mode must refuse unrelated drift"
+    );
+    let strict_err = stderr(&strict_res);
+    assert!(
+        strict_err.contains("moved"),
+        "expected stale candidate error, got: {strict_err}"
+    );
+    assert_eq!(
+        oplog_before,
+        fs::read(fx.ord.work().join(".ord/oplog")).unwrap(),
+        "strict drift refusal must perform zero repository mutations"
+    );
+
+    // 3. Default scoped wave merge succeeds despite non-wave workspace and branch movement.
+    let land_res = ord_command(
+        &fx.ord,
+        &[
+            "merge",
+            "--from-rehearsal",
+            plan_path.to_str().unwrap(),
+            "--wave",
+            "1",
+            "-m",
+            "Land wave 1 alongside concurrent edits",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(land_res.status.success(), "{}", stderr(&land_res));
+    assert_eq!(
+        fs::read_to_string(fx.ord.work().join("shared.txt")).unwrap(),
+        "branch-a\nline 2\nline 3\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fx.ord.work().join("beta.txt")).unwrap(),
+        "from agent-b\n"
+    );
+    ok(ord_command(&fx.ord, &["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pqvcs_cli::commands::merge::MergeArgs;
+    use pqvcs_cli::commands::{
+        merge_from_rehearsal_with_terminal_for_test as merge_tty, RunContext,
+    };
+    use pqvcs_cli::test_env::EnvGuard;
+    use pqvcs_keystore::KeyStore;
+
+    let setup_plan = |name: &str| {
+        let fx = setup_workspace_fixture(name);
+        let plan = fx.ord.work().parent().unwrap().join("plan.json");
+        let out = ok(ord_command(
+            &fx.ord,
+            &["rehearse", "plan", "--json", "--base", "main"],
+        ));
+        fs::write(&plan, &out.stdout).unwrap();
+        let ctx = RunContext::resolve_from(&fx.ord.work(), &[], None).unwrap();
+        let ks = KeyStore::file(fx.ord.key_dir());
+        (fx, plan, ctx, ks)
+    };
+    let wave_args = |plan: &Path, message: Option<&str>, dry_run: bool| MergeArgs {
+        revisions: Vec::new(),
+        from_rehearsal: Some(plan.to_path_buf()),
+        wave: Some(1),
+        strict_all_candidates: false,
+        message: message.map(str::to_owned),
+        no_ff: false,
+        force: false,
+        dry_run,
+    };
+    let helper_dir = pqvcs_cli_test_support::TestDir::new("m9-ws-editor-helpers");
+    let ord_bin = pqvcs_cli_test_support::binary();
+    let write_script = |name: &str, body: &str| {
+        let p = helper_dir.path().join(name);
+        fs::write(&p, body).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+
+    let (fx, plan_path, ctx, ks) = setup_plan("m9-ws-editor");
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+
+    // 1. Empty message from $EDITOR aborts cleanly with zero oplog mutations.
+    let empty_script = write_script("empty.sh", "#!/bin/sh\nprintf '\\n# comment\\n' > \"$1\"\n");
+    env.set("EDITOR", empty_script.as_os_str());
+    let oplog_before = fs::read(fx.ord.work().join(".ord/oplog")).unwrap();
+    let err = merge_tty(&wave_args(&plan_path, None, false), &ctx, &ks, true).unwrap_err();
+    assert!(err.to_string().contains("empty"), "unexpected error: {err}");
+    assert_eq!(
+        oplog_before,
+        fs::read(fx.ord.work().join(".ord/oplog")).unwrap()
+    );
+
+    // 2. `--dry-run` never launches $EDITOR even on a TTY without `-m`.
+    let fail_marker = helper_dir.path().join("editor-invoked");
+    let fail_script = write_script(
+        "fail.sh",
+        &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", fail_marker.display()),
+    );
+    env.set("EDITOR", fail_script.as_os_str());
+    merge_tty(&wave_args(&plan_path, None, true), &ctx, &ks, true).unwrap();
+    assert!(!fail_marker.exists(), "--dry-run must not launch $EDITOR");
+
+    // 3. Interactive $EDITOR prompts with wave summary + parents, releases lock, and records entered message.
+    let template_dump = helper_dir.path().join("wave-template.txt");
+    let ok_script = write_script(
+        "ok.sh",
+        &format!(
+            "#!/bin/sh\nset -e\n\
+             cp \"$1\" '{}'\n\
+             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
+             printf 'Interactive wave 1 landing\\n# ignored\\n' > \"$1\"\n",
+            template_dump.display(),
+            fx.ord.key_dir().display(),
+            ord_bin.display(),
+            fx.ord.work().display(),
+        ),
+    );
+    env.set("EDITOR", ok_script.as_os_str());
+    merge_tty(&wave_args(&plan_path, None, false), &ctx, &ks, true).unwrap();
+
+    let template = fs::read_to_string(&template_dump).unwrap();
+    assert!(
+        template.contains("# Landing rehearsal wave 1:\n"),
+        "{template}"
+    );
+    assert!(template.contains("# Merging parents:\n"), "{template}");
+    let view = current_view(&fx.ord);
+    let repo = Repo::open(&fx.ord.work(), LockMode::Read).unwrap();
+    let merge_change =
+        Change::decode(&repo.store().get(view.branch(b"main").unwrap()).unwrap()).unwrap();
+    assert_eq!(merge_change.description, b"Interactive wave 1 landing");
+    ok(ord_command(&fx.ord, &["verify"]));
+
+    // 4. Wave member drift while $EDITOR is open aborts cleanly under write lock with zero merge op.
+    let (fx2, plan2, ctx2, ks2) = setup_plan("m9-ws-editor-drift");
+    let drift_script = write_script(
+        "drift.sh",
+        &format!(
+            "#!/bin/sh\nset -e\n\
+             printf 'drifted during editor\\n' > '{}'\n\
+             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
+             printf 'Should abort on post-editor drift\\n' > \"$1\"\n",
+            fx2.ws_a.join("alpha.txt").display(),
+            fx2.ord.key_dir().display(),
+            ord_bin.display(),
+            fx2.ws_a.display(),
+        ),
+    );
+    env.set("EDITOR", drift_script.as_os_str());
+    let err2 = merge_tty(&wave_args(&plan2, None, false), &ctx2, &ks2, true).unwrap_err();
+    assert!(
+        err2.to_string().contains("ord workspace 'agent-a' moved"),
+        "{err2}"
+    );
+    let repo2 = Repo::open(&fx2.ord.work(), LockMode::Read).unwrap();
+    let (idx2, _) = OpIndex::open_read_only(&repo2).unwrap();
+    assert_ne!(idx2.ops().last().unwrap().op_type, op_type::MERGE);
+
+    // 5. Non-TTY (`is_terminal = false`), `--json`, and `ORD_NON_INTERACTIVE=1` skip $EDITOR.
+    env.set("EDITOR", fail_script.as_os_str());
+    let (fx3, plan3, ctx3, ks3) = setup_plan("m9-ws-non-tty");
+    merge_tty(&wave_args(&plan3, None, false), &ctx3, &ks3, false).unwrap();
+    ok(ord_command(&fx3.ord, &["verify"]));
+
+    let (fx4, plan4, ctx4, ks4) = setup_plan("m9-ws-non-interactive");
+    env.set("ORD_NON_INTERACTIVE", "1");
+    merge_tty(&wave_args(&plan4, None, false), &ctx4, &ks4, true).unwrap();
+    env.remove("ORD_NON_INTERACTIVE");
+    ok(ord_command(&fx4.ord, &["verify"]));
+
+    let (fx5, plan5, ctx5, ks5) = setup_plan("m9-ws-json-no-editor");
+    merge_tty(
+        &wave_args(&plan5, None, false),
+        &ctx5.with_json(true),
+        &ks5,
+        true,
+    )
+    .unwrap();
+    assert!(
+        !fail_marker.exists(),
+        "non-interactive/--json must not launch $EDITOR"
+    );
+    ok(ord_command(&fx5.ord, &["verify"]));
+}

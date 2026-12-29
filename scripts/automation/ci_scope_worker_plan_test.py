@@ -2,6 +2,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import git
+except ModuleNotFoundError:
+    from harness_helpers import git
+
 ROOT = Path(__file__).resolve().parents[2]
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
@@ -213,6 +218,7 @@ class CiScopeWorkerPlanMixin:
             "scripts/automation/test_preview_release.py",
             "scripts/automation/test_release_distribution.py",
             "actions/fetch-preview-binary.sh",
+            ".gitattributes",
         )
         non_rust_lines = self._run_worker_plan("\n".join(non_rust_paths) + "\n")
         self.assertIn("fault=false", non_rust_lines)
@@ -253,7 +259,10 @@ class CiScopeWorkerPlanMixin:
             "scripts/generate_firewall_graph.py",
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
+            "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
+            "scripts/agent-workflows-doc-smoke.sh",
+            "actions/setup-rust-toolchain/action.yml",
         )
         for ci_path in scoped_ci_config_paths:
             with self.subTest(standalone_ci_config=ci_path):
@@ -267,24 +276,38 @@ class CiScopeWorkerPlanMixin:
                 self.assertFalse(mixed_plan.fail_closed, f"mixed {ci_path} should not fail closed")
                 self.assertEqual(mixed_plan.crates, ("pqvcs-bench",))
 
-        # CLI subprocess contract check on representative audited CI helper (standalone + mixed).
-        cli_standalone = self._run_worker_plan("scripts/check_fmt.py\n", use_subprocess=True)
-        self.assertIn("FAIL_CLOSED=0", cli_standalone)
-        self.assertIn("fault=false", cli_standalone)
-        self.assertIn("no_default=false", cli_standalone)
-        self.assertEqual([ln for ln in cli_standalone if ln.startswith("CRATE=")], [])
+        # CLI subprocess contract check on audited CI helpers and .gitattributes (standalone + mixed).
+        for sample_path in (
+            "scripts/check_fmt.py",
+            "scripts/agent-workflows-doc-smoke.sh",
+            "actions/setup-rust-toolchain/action.yml",
+            ".gitattributes",
+        ):
+            use_subproc = sample_path == "scripts/check_fmt.py"
+            with self.subTest(cli_worker_plan_path=sample_path):
+                cli_standalone = self._run_worker_plan(
+                    f"{sample_path}\n", use_subprocess=use_subproc
+                )
+                self.assertIn("FAIL_CLOSED=0", cli_standalone)
+                self.assertIn("fault=false", cli_standalone)
+                self.assertIn("no_default=false", cli_standalone)
+                self.assertIn("e5=false", cli_standalone)
+                self.assertIn("doctest=false", cli_standalone)
+                self.assertEqual([ln for ln in cli_standalone if ln.startswith("CRATE=")], [])
 
-        cli_mixed = self._run_worker_plan(
-            "crates/pqvcs-bench/src/lib.rs\nscripts/check_fmt.py\n",
-            use_subprocess=True,
-        )
-        self.assertIn("FAIL_CLOSED=0", cli_mixed)
-        self.assertIn("fault=false", cli_mixed)
-        self.assertIn("no_default=false", cli_mixed)
-        self.assertEqual(
-            [ln for ln in cli_mixed if ln.startswith("CRATE=")],
-            ["CRATE=pqvcs-bench"],
-        )
+                cli_mixed = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{sample_path}\n",
+                    use_subprocess=use_subproc,
+                )
+                self.assertIn("FAIL_CLOSED=0", cli_mixed)
+                self.assertIn("fault=false", cli_mixed)
+                self.assertIn("no_default=false", cli_mixed)
+                self.assertIn("e5=false", cli_mixed)
+                self.assertIn("doctest=false", cli_mixed)
+                self.assertEqual(
+                    [ln for ln in cli_mixed if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-bench"],
+                )
 
         # Workspace-wide lint config files must continue to fail closed in compute_worker_plan.
         for lint_cfg in ("rustfmt.toml", "clippy.toml"):
@@ -295,6 +318,71 @@ class CiScopeWorkerPlanMixin:
                         ROOT, ["crates/pqvcs-bench/src/lib.rs", lint_cfg]
                     ).fail_closed
                 )
+
+    def test_local_rust_flags_parity_with_non_secondary_ci_configs(self) -> None:
+        graph = self._ci_scope_graph
+        tracked_non_crate = [
+            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
+        ]
+        self.assertGreater(len(tracked_non_crate), 0)
+
+        expected_ci_only_paths = sorted(
+            p
+            for p in tracked_non_crate
+            if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
+            and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
+        )
+        self.assertEqual(len(expected_ci_only_paths), 20)
+
+        actual_local_rust_false_ci_paths: list[str] = []
+        for path in tracked_non_crate:
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            if scoped["rust"] == "true" and scoped["local_rust"] == "false":
+                self.assertEqual(scoped["local_rust_workspace"], "false", path)
+                actual_local_rust_false_ci_paths.append(path)
+
+        self.assertEqual(
+            sorted(actual_local_rust_false_ci_paths),
+            expected_ci_only_paths,
+            "Tracked CI-only paths with rust=true and local_rust=false in scripts/ci-scope.sh "
+            "must match NON_SECONDARY_CI_CONFIG_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
+        )
+
+        # Verify standalone and mixed classification for all 20 CI-only files and .gitattributes.
+        gitattr_out = self.run_classify_stdin(".gitattributes\n", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual(
+            (gitattr_out["rust"], gitattr_out["local_rust"], gitattr_out["local_rust_workspace"]),
+            ("false", "false", "false"),
+        )
+        for path in [*expected_ci_only_paths, ".gitattributes"]:
+            with self.subTest(mixed_local_rust_path=path):
+                mixed = self.run_classify_stdin(
+                    f"crates/pqvcs-bench/src/lib.rs\n{path}\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(
+                    (mixed["local_rust"], mixed["local_rust_workspace"], mixed["affected_crates"]),
+                    ("true", "false", "pqvcs-bench"),
+                )
+
+        # Verify true workspace-wide local Rust triggers and fail-closed inputs stay local_rust_workspace=true.
+        for ws_input in (
+            "Cargo.toml\n",
+            "Cargo.lock\n",
+            ".cargo/config.toml\n",
+            "rust-toolchain.toml\n",
+            "rustfmt.toml\n",
+            "clippy.toml\n",
+            "scripts/check.sh\n",
+            "scripts/check.ps1\n",
+            ".github/workflows/check.yml\n",
+            "__unlisted_local_rust_sentinel__/file.txt\n",
+            "",
+        ):
+            with self.subTest(workspace_local_trigger=ws_input.strip() or "<empty>"):
+                out = self.run_classify_stdin(ws_input, mode="check", include_metadata=True)
+                self.assertEqual((out["local_rust"], out["local_rust_workspace"]), ("true", "true"))
 
     def test_worker_plan_and_scope_helm_vscode_ord_tui(self) -> None:
         allowlisted_cases = (

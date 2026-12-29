@@ -56,10 +56,18 @@ case "$_cargo_env_os" in
                 *[[:space:]=]/[dD][eE][bB][uU][gG]:*|*[[:space:]=]/[dD][eE][bB][uU][gG][[:space:]]*)
                     ;;
                 *)
+                    case " $_cargo_env_msvc_rustflags " in
+                        *[[:space:]=]/[oO][pP][tT]:*|*[[:space:]=]/[oO][pP][tT][[:space:]]*)
+                            _cargo_env_msvc_extra_flags="-C link-arg=/DEBUG:NONE"
+                            ;;
+                        *)
+                            _cargo_env_msvc_extra_flags="-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF"
+                            ;;
+                    esac
                     if [ -n "$_cargo_env_msvc_rustflags" ]; then
-                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_rustflags -C link-arg=/DEBUG:NONE"
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_rustflags $_cargo_env_msvc_extra_flags"
                     else
-                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/DEBUG:NONE"
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_extra_flags"
                     fi
                     ;;
             esac
@@ -112,9 +120,10 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then
     esac
 fi
 
-# Wrap aws-lc-sys C compilation with sccache whenever a live sccache server is
-# active and no explicit AWS_LC_SYS_CC override (including empty opt-out) is set.
-if [ -z "${AWS_LC_SYS_CC+x}" ]; then
+# Wrap C compilation (cc-rs crates such as zstd-sys and aws-lc-sys) with sccache
+# whenever a live non-GHA sccache server is active and no explicit CC / AWS_LC_SYS_CC
+# override (including empty opt-out) is set.
+if { [ -z "${CC+x}" ] || [ -z "${AWS_LC_SYS_CC+x}" ]; } && [ "${SCCACHE_GHA_ENABLED:-}" != "true" ]; then
     _cargo_env_sccache_opt_out=0
     if [ -n "${RUSTC_WRAPPER+x}" ] && [ -z "${RUSTC_WRAPPER}" ]; then
         _cargo_env_sccache_opt_out=1
@@ -153,23 +162,34 @@ if [ -z "${AWS_LC_SYS_CC+x}" ]; then
                     ;;
             esac
             if [ -n "$_cargo_env_sccache" ]; then
-                if [ -n "${CC:-}" ]; then
-                    _cargo_env_cc_first="${CC#"${CC%%[![:space:]]*}"}"
-                    _cargo_env_cc_first="${_cargo_env_cc_first%%[[:space:]]*}"
-                    case "$_cargo_env_cc_first" in
-                        sccache|*/sccache|sccache.exe|*/sccache.exe)
-                            export AWS_LC_SYS_CC="$CC"
-                            ;;
-                        *)
-                            export AWS_LC_SYS_CC="$_cargo_env_sccache $CC"
-                            ;;
-                    esac
-                elif command -v cc >/dev/null 2>&1; then
-                    export AWS_LC_SYS_CC="$_cargo_env_sccache cc"
-                elif command -v clang >/dev/null 2>&1; then
-                    export AWS_LC_SYS_CC="$_cargo_env_sccache clang"
-                elif command -v gcc >/dev/null 2>&1; then
-                    export AWS_LC_SYS_CC="$_cargo_env_sccache gcc"
+                _cargo_env_default_cc=""
+                if [ -z "${CC+x}" ] || [ -z "${CC:-}" ]; then
+                    if command -v cc >/dev/null 2>&1; then
+                        _cargo_env_default_cc="cc"
+                    elif command -v clang >/dev/null 2>&1; then
+                        _cargo_env_default_cc="clang"
+                    elif command -v gcc >/dev/null 2>&1; then
+                        _cargo_env_default_cc="gcc"
+                    fi
+                fi
+                if [ -z "${CC+x}" ] && [ -n "$_cargo_env_default_cc" ]; then
+                    export CC="$_cargo_env_sccache $_cargo_env_default_cc"
+                fi
+                if [ -z "${AWS_LC_SYS_CC+x}" ]; then
+                    if [ -n "${CC:-}" ]; then
+                        _cargo_env_cc_first="${CC#"${CC%%[![:space:]]*}"}"
+                        _cargo_env_cc_first="${_cargo_env_cc_first%%[[:space:]]*}"
+                        case "$_cargo_env_cc_first" in
+                            sccache|*/sccache|sccache.exe|*/sccache.exe)
+                                export AWS_LC_SYS_CC="$CC"
+                                ;;
+                            *)
+                                export AWS_LC_SYS_CC="$_cargo_env_sccache $CC"
+                                ;;
+                        esac
+                    elif [ -n "$_cargo_env_default_cc" ]; then
+                        export AWS_LC_SYS_CC="$_cargo_env_sccache $_cargo_env_default_cc"
+                    fi
                 fi
             fi
         fi
@@ -177,5 +197,6 @@ if [ -z "${AWS_LC_SYS_CC+x}" ]; then
 fi
 
 unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin \
-    _cargo_env_msvc_rustflags _cargo_env_sccache_opt_out _cargo_env_sccache _cargo_env_cc_first
+    _cargo_env_msvc_rustflags _cargo_env_msvc_extra_flags _cargo_env_sccache_opt_out \
+    _cargo_env_sccache _cargo_env_default_cc _cargo_env_cc_first
 unset -f _cargo_env_mold_link_works _cargo_env_sccache_live

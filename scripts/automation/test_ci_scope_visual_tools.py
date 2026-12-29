@@ -91,6 +91,24 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         self.assertEqual(flags["ord_tui"], "true")
         self.assertEqual(flags["vscode_extension"], "true")
 
+    def test_pqvcs_cli_subcrates_trigger_vscode_extension_scope(self) -> None:
+        for path in (
+            "crates/pqvcs-cli-mutate/src/commands/switch.rs",
+            "crates/pqvcs-cli-mutate/src/commands/rebase.rs",
+            "crates/pqvcs-cli-inspect/src/commands/status.rs",
+        ):
+            with self.subTest(path=path):
+                flags = classify_paths([path])
+                self.assertEqual(flags["vscode_extension"], "true")
+
+        for path in (
+            "crates/pqvcs-cli-mutate/tests/switch_test.rs",
+            "crates/pqvcs-cli-test-support/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                flags = classify_paths([path])
+                self.assertEqual(flags["vscode_extension"], "false")
+
     def test_docs_only_skips_both_visual_tools(self) -> None:
         flags = classify_paths(["README.md", "docs/README.md"])
         self.assertEqual(flags["ord_tui"], "false")
@@ -134,6 +152,16 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("path: target/debug/ord", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
+                self.assertIn("uses: ./actions/setup-ci-tools", body)
+                self.assertLess(
+                    body.index("uses: ./actions/setup-ci-tools"),
+                    body.index("run: scripts/sccache-probe.sh"),
+                )
+                self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+                self.assertIn("- name: Restore target cache", body)
+                self.assertIn("key: rust-target-build-", body)
+                self.assertIn("- name: Restore source mtimes from target cache", body)
+                self.assertNotIn("- name: Save target cache", body)
                 self.assertIn(
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
@@ -150,7 +178,12 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         vscode_body = extract_job_body(text, "linux_vscode_extension")
         for step_name in (
             "Setup pinned Rust toolchain",
+            "Setup CI tools",
+            "Configure sccache",
             "Cache Cargo registry and tools",
+            "Configure mold",
+            "Restore target cache",
+            "Restore source mtimes from target cache",
             "Build ord CLI binary",
         ):
             step_match = re.search(
@@ -161,9 +194,12 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             self.assertIsNotNone(step_match, f"missing step {step_name} in linux_vscode_extension")
             assert step_match is not None
             self.assertIn(
-                "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                 step_match.group(1),
             )
+
+        prune_body = extract_job_body(text, "prune_target_caches")
+        self.assertIn("linux_ord_tui", prune_body)
 
     def test_linux_gate_enforces_visual_tool_results_across_scenarios(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
