@@ -31,48 +31,55 @@ class CiScopeMacosContractsMixin:
                 out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_rust"], expected_macos_rust)
 
-        smoke_out = self.run_classify_stdin(
-            "scripts/agent-workflows-doc-smoke.sh\n",
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(
-            {
-                k: smoke_out[k]
-                for k in (
-                    "rust",
-                    "linux_rust",
-                    "linux_rust_static",
-                    "cli_smoke",
-                    "windows_rust",
-                    "macos_rust",
-                    "macos_specific",
-                    "local_rust",
-                    "local_rust_workspace",
-                    "static_scripts",
-                    "deps",
+        for cli_smoke_path in (
+            "scripts/agent-workflows-doc-smoke.sh",
+            "scripts/site_try_smoke.py",
+            "site/try.html",
+            "site/docs.html",
+        ):
+            with self.subTest(cli_smoke_path=cli_smoke_path):
+                smoke_out = self.run_classify_stdin(
+                    f"{cli_smoke_path}\n",
+                    mode="check",
+                    include_metadata=True,
                 )
-            },
-            {
-                "rust": "false",
-                "linux_rust": "false",
-                "linux_rust_static": "false",
-                "cli_smoke": "true",
-                "windows_rust": "false",
-                "macos_rust": "false",
-                "macos_specific": "false",
-                "local_rust": "false",
-                "local_rust_workspace": "false",
-                "static_scripts": "false",
-                "deps": "false",
-            },
-        )
-        self.assertEqual(
-            self.classify_graph_in_process(
-                ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
-            ),
-            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
-        )
+                self.assertEqual(
+                    {
+                        k: smoke_out[k]
+                        for k in (
+                            "rust",
+                            "linux_rust",
+                            "linux_rust_static",
+                            "cli_smoke",
+                            "windows_rust",
+                            "macos_rust",
+                            "macos_specific",
+                            "local_rust",
+                            "local_rust_workspace",
+                            "static_scripts",
+                            "deps",
+                        )
+                    },
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "linux_rust_static": "false",
+                        "cli_smoke": "true",
+                        "windows_rust": "false",
+                        "macos_rust": "false",
+                        "macos_specific": "false",
+                        "local_rust": "false",
+                        "local_rust_workspace": "false",
+                        "static_scripts": "false",
+                        "deps": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.classify_graph_in_process(
+                        ["crates/pqvcs-bench/src/lib.rs", cli_smoke_path]
+                    ),
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
         repo, base_sha = self.init_repo()
