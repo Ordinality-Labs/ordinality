@@ -496,10 +496,6 @@ impl StageOneMatch {
             help_level,
         }
     }
-}
-
-#[cfg(test)]
-impl StageOneMatch {
     pub(super) fn top(self) -> TopCommand {
         self.top
     }
@@ -507,7 +503,10 @@ impl StageOneMatch {
     pub(super) fn child(self) -> Option<NestedChild> {
         self.child
     }
+}
 
+#[cfg(test)]
+impl StageOneMatch {
     pub(super) fn help_level(self) -> HelpLevel {
         self.help_level
     }
@@ -823,6 +822,7 @@ pub(super) fn build_version_command() -> ClapCommand {
         .override_usage("ord [OPTIONS] <COMMAND>")
 }
 
+#[cfg(test)]
 pub(super) fn build_root_error_command(color: clap::ColorChoice) -> ClapCommand {
     apply_clap_color(
         ClapCommand::new("ord").override_usage("ord [OPTIONS] <COMMAND>"),

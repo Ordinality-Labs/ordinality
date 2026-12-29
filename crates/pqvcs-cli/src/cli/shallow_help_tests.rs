@@ -661,8 +661,12 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
     let in_proc = super::run_in_process(&cwd, ["--json", "--quiet", "status"]);
     assert_eq!(in_proc.exit_code, expected_conflict.exit_code());
     assert!(in_proc.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&in_proc.stderr),
-        expected_conflict.to_string()
+    let stderr = String::from_utf8(in_proc.stderr).unwrap();
+    assert!(
+        stderr.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"invalid_usage\",\"message\":\"--json can't be combined with --quiet\""
+        ),
+        "unexpected --json --quiet stderr: {stderr}"
     );
+    assert!(stderr.ends_with("}}\n"), "unexpected stderr: {stderr}");
 }

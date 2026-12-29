@@ -29,6 +29,7 @@ mod cli_hooks_gating;
 mod cli_hosted;
 mod cli_init;
 mod cli_json;
+mod cli_json_early_errors;
 mod cli_key;
 mod cli_local_metadata_unification;
 mod cli_lock_timeout;
