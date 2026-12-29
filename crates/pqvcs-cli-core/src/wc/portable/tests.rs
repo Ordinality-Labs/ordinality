@@ -1,8 +1,8 @@
 #[cfg(not(windows))]
 use super::exact_utf16_units;
 use super::{
-    is_hfs_repository_alias, is_windows_reserved_device, portability_warnings,
-    windows_name_problem, Path, PathBuf, Problem,
+    is_any_repository_alias, is_hfs_repository_alias, is_windows_reserved_device,
+    portability_warnings, windows_name_problem, Path, PathBuf, Problem,
 };
 
 #[cfg(not(windows))]
