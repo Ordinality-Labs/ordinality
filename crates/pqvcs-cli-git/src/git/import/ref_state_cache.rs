@@ -6,16 +6,15 @@
 //! opening loose ref files and fall back to `fast_files_state_with_mapping` on
 //! any miss, mismatch, racy timestamp, or corrupt cache.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockMode, Repo};
-use pqvcs_cli_core::wc::state::{unix_fingerprint_settled_threshold_ns, FAST_PATH_MARGIN_NS};
-use pqvcs_kernel::git::ObjectFormat;
+use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
@@ -25,15 +24,20 @@ use super::super::MAX_GIT_CONFIG_BYTES;
 
 mod baseline;
 mod codec;
+mod stat;
 
 pub(crate) use baseline::{
     capture_or_load_pre_export_baseline, refresh_after_export, ExportRefreshMode, PreExportBaseline,
 };
 use codec::{decode_cache, encode_cache};
+use stat::{
+    entry_matches_optional, entry_matches_present, stat_optional, stat_present, PlatformIdentity,
+    StatFingerprint,
+};
 
 /// Magic header and internal draft format version for `.ord/git/ref-state-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
-const CACHE_MAGIC: &[u8; 8] = b"ORDREF\x00\x01";
+const CACHE_MAGIC: &[u8; 8] = b"ORDREF\x00\x02";
 
 /// Maximum size in bytes of `.ord/git/ref-state-cache`.
 const MAX_REF_STATE_CACHE_BYTES: u64 = 4 * 1024 * 1024;
@@ -46,13 +50,6 @@ const MAX_CACHED_REF_DIRS: usize = 4096;
 
 /// Maximum directory nesting depth under `refs/` when capturing the cache.
 const MAX_REF_DIR_DEPTH: usize = 64;
-
-/// Nanoseconds per second for detecting coarse whole-second timestamps.
-const NANOS_PER_SEC: u64 = 1_000_000_000;
-
-/// Sub-second racy-timestamp margin on Windows NTFS (50 ms, well above the
-/// ~15.6 ms system clock quantum used by `GetSystemTimeAsFileTime`).
-const WINDOWS_SUBSECOND_MARGIN_NS: u64 = 50_000_000;
 
 /// Maximum bounded settle wait before giving up and leaving the cache unsettled
 /// (5 ms on Unix, 60 ms on Windows NTFS — strictly below the 2 s coarse margin).
@@ -152,64 +149,6 @@ fn record_miss() {
     CACHE_MISSES.with(|c| c.set(c.get().saturating_add(1)));
 }
 
-/// Platform-specific file or directory identity metadata.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlatformIdentity {
-    Unix {
-        dev: u64,
-        ino: u64,
-        ctime_ns: u64,
-        mode: u32,
-    },
-    Windows {
-        volume_serial: u32,
-        file_index: u64,
-        creation_time_ns: u64,
-        file_attributes: u32,
-    },
-}
-
-/// Metadata fingerprint for a single file or directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StatFingerprint {
-    size: u64,
-    mtime_ns: u64,
-    identity: PlatformIdentity,
-}
-
-impl StatFingerprint {
-    /// Returns the timestamp (`written_ns`) at or after which this entry is
-    /// considered settled past the filesystem clock quantum, or `None` if
-    /// `mtime_ns == 0` or the threshold overflows.
-    fn settled_threshold_ns(&self) -> Option<u64> {
-        if self.mtime_ns == 0 {
-            return None;
-        }
-        match self.identity {
-            PlatformIdentity::Unix { ctime_ns, .. } => {
-                unix_fingerprint_settled_threshold_ns(self.mtime_ns, ctime_ns)
-            }
-            PlatformIdentity::Windows { .. } => {
-                let margin = if !self.mtime_ns.is_multiple_of(NANOS_PER_SEC) {
-                    WINDOWS_SUBSECOND_MARGIN_NS
-                } else {
-                    FAST_PATH_MARGIN_NS
-                };
-                self.mtime_ns.checked_add(margin)
-            }
-        }
-    }
-
-    /// Returns `true` when this entry's timestamp is strictly settled past the
-    /// filesystem clock quantum relative to `written_ns`.
-    fn is_settled(&self, written_ns: u64) -> bool {
-        if written_ns == 0 {
-            return false;
-        }
-        self.settled_threshold_ns().is_some_and(|t| written_ns >= t)
-    }
-}
-
 /// Decoded contents of `.ord/git/ref-state-cache`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RefStateCache {
@@ -223,6 +162,7 @@ struct RefStateCache {
     active_loose_ref: Option<(Vec<u8>, Option<StatFingerprint>)>,
     packed_refs: Option<StatFingerprint>,
     dirs: Vec<(Vec<u8>, Option<StatFingerprint>)>,
+    raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
 }
 
 impl RefStateCache {
@@ -281,14 +221,26 @@ pub(crate) fn validate(
     git_dir: &Path,
     common_dir: &Path,
 ) -> bool {
-    let hit = validate_inner(repo, latest_sync_id, object_format, git_dir, common_dir);
+    validate_with_raw_tags(repo, latest_sync_id, object_format, git_dir, common_dir).is_some()
+}
+
+/// Validates `.ord/git/ref-state-cache` in strictly read-only mode and returns
+/// the cached `raw_tag_oids` map on a hit.
+pub(crate) fn validate_with_raw_tags(
+    repo: &Repo,
+    latest_sync_id: &ObjectId,
+    object_format: ObjectFormat,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> Option<BTreeMap<Vec<u8>, GitId>> {
+    let raw_tag_oids = validate_inner(repo, latest_sync_id, object_format, git_dir, common_dir);
     #[cfg(debug_assertions)]
-    if hit {
+    if raw_tag_oids.is_some() {
         record_hit();
     } else {
         record_miss();
     }
-    hit
+    raw_tag_oids
 }
 
 fn validate_inner(
@@ -297,20 +249,18 @@ fn validate_inner(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
-) -> bool {
+) -> Option<BTreeMap<Vec<u8>, GitId>> {
     let path = cache_path(repo);
     let Ok(BoundedFile::Bytes(bytes)) = read_bounded(&path, MAX_REF_STATE_CACHE_BYTES) else {
-        return false;
+        return None;
     };
-    let Some(cache) = decode_cache(repo, &bytes) else {
-        return false;
-    };
+    let cache = decode_cache(repo, &bytes)?;
     if cache.object_format != object_format
         || cache.sync_id != *latest_sync_id
         || cache.git_dir != git_dir.as_os_str().as_encoded_bytes()
         || cache.common_dir != common_dir.as_os_str().as_encoded_bytes()
     {
-        return false;
+        return None;
     }
 
     // 1. Validate `.git/config` (shared in `common_dir`).
@@ -320,7 +270,7 @@ fn validate_inner(
         &cache.config_stat,
         cache.written_ns,
     ) {
-        return false;
+        return None;
     }
 
     // 2. Validate per-worktree `HEAD` (in `git_dir`).
@@ -330,16 +280,14 @@ fn validate_inner(
         &cache.head_stat,
         cache.written_ns,
     ) {
-        return false;
+        return None;
     }
 
     // 3. Validate the active loose ref targeted by `HEAD` when attached.
     if let Some((ref rel_path, expected)) = cache.active_loose_ref {
-        let Some(ref_path) = join_safe_rel_path(common_dir, rel_path) else {
-            return false;
-        };
+        let ref_path = join_safe_rel_path(common_dir, rel_path)?;
         if !entry_matches_optional(&ref_path, false, expected.as_ref(), cache.written_ns) {
-            return false;
+            return None;
         }
     }
 
@@ -350,36 +298,44 @@ fn validate_inner(
         cache.packed_refs.as_ref(),
         cache.written_ns,
     ) {
-        return false;
+        return None;
     }
 
     // 5. Validate every recorded directory under the 4 managed ref roots.
     for (rel_path, expected) in &cache.dirs {
-        let Some(dir_path) = join_safe_rel_path(common_dir, rel_path) else {
-            return false;
-        };
+        let dir_path = join_safe_rel_path(common_dir, rel_path)?;
         if !entry_matches_optional(&dir_path, true, expected.as_ref(), cache.written_ns) {
-            return false;
+            return None;
         }
     }
 
-    true
+    Some(cache.raw_tag_oids)
 }
 
 /// Captures and atomically writes `.ord/git/ref-state-cache` after a write-side
 /// Git sync, import, or export completes.
 ///
 /// No-op when `repo` does not hold [`LockMode::Write`] or when no `GitSyncRecord`
-/// has been recorded yet. Removes any stale cache file if the repository uses
-/// `reftable`, has an unreadable `.git/config`, or cannot be safely fingerprinted.
+/// has been recorded yet. Removes any stale cache file if `raw_tag_oids` is
+/// `None`, or if the repository uses `reftable`, has an unreadable `.git/config`,
+/// or cannot be safely fingerprinted.
 pub(crate) fn refresh_after_write(
     repo: &Repo,
     idx: &OpIndex,
     git_dir: &Path,
     common_dir: &Path,
     object_format: ObjectFormat,
+    raw_tag_oids: Option<&BTreeMap<Vec<u8>, GitId>>,
 ) {
-    refresh_after_write_with_settled(repo, idx, git_dir, common_dir, object_format, true);
+    refresh_after_write_with_settled(
+        repo,
+        idx,
+        git_dir,
+        common_dir,
+        object_format,
+        raw_tag_oids,
+        true,
+    );
 }
 
 /// Captures and atomically writes `.ord/git/ref-state-cache` after a write-side
@@ -396,16 +352,27 @@ pub(crate) fn refresh_after_write_with_settled(
     git_dir: &Path,
     common_dir: &Path,
     object_format: ObjectFormat,
+    raw_tag_oids: Option<&BTreeMap<Vec<u8>, GitId>>,
     settled: bool,
 ) {
     if repo.lock_mode() != LockMode::Write {
         return;
     }
+    let Some(raw_tag_oids) = raw_tag_oids else {
+        let _ = fs::remove_file(cache_path(repo));
+        return;
+    };
     let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
         return;
     };
-    let Some(cache) = capture_cache(latest_sync_id, object_format, git_dir, common_dir, settled)
-    else {
+    let Some(cache) = capture_cache(
+        latest_sync_id,
+        object_format,
+        git_dir,
+        common_dir,
+        raw_tag_oids,
+        settled,
+    ) else {
         let _ = fs::remove_file(cache_path(repo));
         return;
     };
@@ -421,45 +388,16 @@ fn write_cache(repo: &Repo, cache: &RefStateCache) {
     let _ = atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE);
 }
 
-/// Checks whether `.ord/git/ref-state-cache` already exists, decodes cleanly,
-/// matches the current sync point and Git directories, and has settled
-/// timestamps — without re-statting `.git` ref paths on disk.
-///
-/// Used by write-side `import` immediately after a full Git ref scan already
-/// confirmed `same_state == true`.
-fn is_header_current_and_settled(
-    repo: &Repo,
-    latest_sync_id: &ObjectId,
-    object_format: ObjectFormat,
-    git_dir: &Path,
-    common_dir: &Path,
-) -> bool {
-    let path = cache_path(repo);
-    let Ok(BoundedFile::Bytes(bytes)) = read_bounded(&path, MAX_REF_STATE_CACHE_BYTES) else {
-        return false;
-    };
-    let Some(cache) = decode_cache(repo, &bytes) else {
-        return false;
-    };
-    cache.object_format == object_format
-        && cache.sync_id == *latest_sync_id
-        && cache.git_dir == git_dir.as_os_str().as_encoded_bytes()
-        && cache.common_dir == common_dir.as_os_str().as_encoded_bytes()
-        && cache.all_entries_settled()
-}
-
-/// Refreshes `.ord/git/ref-state-cache` on a write-side no-op sync only if the
-/// existing cache is missing, corrupt, mismatched, or racy.
-///
-/// Assumes the caller has just scanned Git refs and confirmed `same_state` is
-/// true, so it skips the on-disk `.git` `stat` validation performed by
-/// [`validate`].
+/// Refreshes `.ord/git/ref-state-cache` on a write-side no-op sync if the
+/// existing cache is missing, corrupt, mismatched, stale on disk, racy, or
+/// differs in `raw_tag_oids`.
 pub(crate) fn refresh_if_needed(
     repo: &Repo,
     idx: &OpIndex,
     git_dir: &Path,
     common_dir: &Path,
     object_format: ObjectFormat,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
 ) {
     if repo.lock_mode() != LockMode::Write {
         return;
@@ -467,15 +405,28 @@ pub(crate) fn refresh_if_needed(
     let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
         return;
     };
-    if is_header_current_and_settled(repo, latest_sync_id, object_format, git_dir, common_dir) {
+    if validate_inner(repo, latest_sync_id, object_format, git_dir, common_dir)
+        .is_some_and(|cached_raw_tags| cached_raw_tags == *raw_tag_oids)
+    {
         return;
     }
-    refresh_after_write(repo, idx, git_dir, common_dir, object_format);
+    refresh_after_write(
+        repo,
+        idx,
+        git_dir,
+        common_dir,
+        object_format,
+        Some(raw_tag_oids),
+    );
 }
 
 /// Resolves colocated bridge config and Git dirs and refreshes
 /// `.ord/git/ref-state-cache` after a write-side export completes.
-pub(crate) fn refresh_after_repo_write(repo: &Repo, idx: &OpIndex) {
+pub(crate) fn refresh_after_repo_write(
+    repo: &Repo,
+    idx: &OpIndex,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
+) {
     if repo.lock_mode() != LockMode::Write {
         return;
     }
@@ -488,6 +439,7 @@ pub(crate) fn refresh_after_repo_write(repo: &Repo, idx: &OpIndex) {
             &git_dirs.git_dir,
             &git_dirs.common_dir,
             bridge.object_format,
+            Some(raw_tag_oids),
         );
     }
 }
@@ -500,10 +452,17 @@ fn capture_cache(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
     settled: bool,
 ) -> Option<RefStateCache> {
-    let mut cache =
-        capture_cache_first_pass(latest_sync_id, object_format, git_dir, common_dir, settled)?;
+    let mut cache = capture_cache_first_pass(
+        latest_sync_id,
+        object_format,
+        git_dir,
+        common_dir,
+        raw_tag_oids,
+        settled,
+    )?;
     if settled {
         settle_cache_if_needed(&mut cache, git_dir, common_dir);
     }
@@ -516,10 +475,18 @@ fn capture_cache_first_pass(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
     settled: bool,
 ) -> Option<RefStateCache> {
-    capture_cache_first_pass_with_head(latest_sync_id, object_format, git_dir, common_dir, settled)
-        .map(|(cache, _)| cache)
+    capture_cache_first_pass_with_head(
+        latest_sync_id,
+        object_format,
+        git_dir,
+        common_dir,
+        raw_tag_oids,
+        settled,
+    )
+    .map(|(cache, _)| cache)
 }
 
 /// First-pass metadata capture returning both the cache snapshot and the parsed
@@ -529,8 +496,16 @@ fn capture_cache_first_pass_with_head(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
     settled: bool,
 ) -> Option<(RefStateCache, HeadLink)> {
+    if !raw_tag_oids
+        .iter()
+        .all(|(name, id)| !name.is_empty() && id.format() == object_format)
+    {
+        return None;
+    }
+
     // Capture `written_ns` BEFORE statting any files or directories so that any
     // concurrent modification during capture produces an mtime >= written_ns and
     // is rejected by the racy-timestamp guard. When `settled` is `false`, record
@@ -576,6 +551,7 @@ fn capture_cache_first_pass_with_head(
             active_loose_ref,
             packed_refs,
             dirs,
+            raw_tag_oids: raw_tag_oids.clone(),
         },
         head_link,
     ))
@@ -863,125 +839,4 @@ fn join_safe_rel_path(base: &Path, rel: &[u8]) -> Option<PathBuf> {
         }
     }
     Some(out)
-}
-
-fn entry_matches_present(
-    path: &Path,
-    expect_dir: bool,
-    expected: &StatFingerprint,
-    written_ns: u64,
-) -> bool {
-    if !expected.is_settled(written_ns) {
-        return false;
-    }
-    stat_present(path, expect_dir).is_some_and(|actual| actual == *expected)
-}
-
-fn entry_matches_optional(
-    path: &Path,
-    expect_dir: bool,
-    expected: Option<&StatFingerprint>,
-    written_ns: u64,
-) -> bool {
-    match expected {
-        Some(expected_stat) => entry_matches_present(path, expect_dir, expected_stat, written_ns),
-        None => matches!(stat_optional(path, expect_dir), Some(None)),
-    }
-}
-
-/// Stats `path` without following symlinks/reparse points, returning `None` if
-/// absent, wrong file type, symlink/reparse point, or unsupported platform.
-fn stat_present(path: &Path, expect_dir: bool) -> Option<StatFingerprint> {
-    match stat_optional(path, expect_dir) {
-        Some(Some(stat)) => Some(stat),
-        _ => None,
-    }
-}
-
-/// Stats `path` without following symlinks/reparse points.
-/// - `Some(Some(stat))`: exists with expected type (`expect_dir`).
-/// - `Some(None)`: `NotFound` (or `NotADirectory` along a missing parent).
-/// - `None`: symlink, reparse point, wrong file type, or I/O error.
-#[cfg(unix)]
-#[allow(clippy::unnecessary_cast)]
-fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<StatFingerprint>> {
-    use std::os::unix::fs::MetadataExt;
-
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err)
-            if err.kind() == io::ErrorKind::NotFound
-                || err.kind() == io::ErrorKind::NotADirectory =>
-        {
-            return Some(None);
-        }
-        Err(_) => return None,
-    };
-    if meta.file_type().is_symlink() {
-        return None;
-    }
-    if expect_dir {
-        if !meta.is_dir() {
-            return None;
-        }
-    } else if !meta.is_file() {
-        return None;
-    }
-    let mtime_ns = pqvcs_cli_core::wc::state::mtime_ns(&meta);
-    let ctime_sec = meta.ctime();
-    let ctime_nsec = meta.ctime_nsec();
-    let ctime_ns = if ctime_sec < 0 || ctime_nsec < 0 {
-        0
-    } else {
-        (ctime_sec as u64)
-            .checked_mul(NANOS_PER_SEC)
-            .and_then(|s| s.checked_add(ctime_nsec as u64))
-            .unwrap_or(0)
-    };
-    Some(Some(StatFingerprint {
-        size: meta.len(),
-        mtime_ns,
-        identity: PlatformIdentity::Unix {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            ctime_ns,
-            mode: meta.mode(),
-        },
-    }))
-}
-
-#[cfg(windows)]
-fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<StatFingerprint>> {
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
-
-    let info = match pqvcs_cli_core::windows_file_info::entry_info_for_path(path) {
-        Ok(Some(info)) => info,
-        Ok(None) => return None,
-        Err(err)
-            if err.kind() == io::ErrorKind::NotFound
-                || err.kind() == io::ErrorKind::NotADirectory =>
-        {
-            return Some(None);
-        }
-        Err(_) => return None,
-    };
-    let is_dir = (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if is_dir != expect_dir {
-        return None;
-    }
-    Some(Some(StatFingerprint {
-        size: info.size,
-        mtime_ns: info.mtime_ns,
-        identity: PlatformIdentity::Windows {
-            volume_serial: info.volume_serial,
-            file_index: info.file_index,
-            creation_time_ns: info.creation_time_ns,
-            file_attributes: info.file_attributes,
-        },
-    }))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn stat_optional(_path: &Path, _expect_dir: bool) -> Option<Option<StatFingerprint>> {
-    None
 }

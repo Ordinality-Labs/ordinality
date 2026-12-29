@@ -33,7 +33,10 @@ pub mod helpers;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
+mod ops_checkpoint_codec;
 mod ops_checkpoint_guard;
+#[cfg(test)]
+mod ops_checkpoint_tests;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;
