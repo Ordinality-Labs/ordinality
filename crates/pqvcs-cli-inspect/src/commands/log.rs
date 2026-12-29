@@ -74,8 +74,9 @@ pub(super) use format::{
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
 use format::{
-    ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
-    revision_patch_lines, CachedReadStore, ObservedIdentity,
+    collect_html_export_files, ensure_git_sync_record, normalize_op_type, render_local_operation,
+    resolve_git_operation_info, revision_patch_lines, CachedReadStore, ChangeStatus,
+    ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -738,7 +739,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
         let folding = self.repo.config().name_folding();
-        if want_details {
+        if want_details && query.format == LogFormat::Text {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
@@ -843,6 +844,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
+            let files_by_rev = collect_html_export_files(
+                query.format,
+                self.repo,
+                ordered,
+                changes,
+                &mut tree_cache,
+                query.stat,
+            )?;
             let input = ExportInput {
                 format: query.format,
                 ordered,
@@ -854,6 +863,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy,
+                files_by_rev: files_by_rev.as_ref(),
             };
             return Ok(render_export_format(&input, self));
         }
@@ -1298,37 +1308,6 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
             fields.push(utf8_or_escape(&workload).into_owned());
         }
         Ok(Some(fields))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ChangeStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-    Conflicted,
-}
-
-impl ChangeStatus {
-    fn code(self) -> char {
-        match self {
-            Self::Added => 'A',
-            Self::Modified => 'M',
-            Self::Deleted => 'D',
-            Self::Renamed => 'R',
-            Self::Conflicted => 'C',
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Deleted => "deleted",
-            Self::Renamed => "renamed",
-            Self::Conflicted => "conflicted",
-        }
     }
 }
 

@@ -66,6 +66,10 @@ pub(super) const CSS: &str = r#"
   --copied-bg: #f0fdf4;
   --copied-fg: #166534;
   --copied-border: #15803d;
+  --lineage-ancestor: #0f766e;
+  --lineage-ancestor-bg: #f0fdfa;
+  --lineage-descendant: #9a3412;
+  --lineage-descendant-bg: #fff7ed;
   --radius-sm: 2px;
   --radius-md: 4px;
   --target-size-min: 24px;
@@ -138,6 +142,10 @@ pub(super) const CSS: &str = r#"
     --copied-bg: #052e16;
     --copied-fg: #86efac;
     --copied-border: #4ade80;
+    --lineage-ancestor: #5eead4;
+    --lineage-ancestor-bg: #042f2e;
+    --lineage-descendant: #fbbf24;
+    --lineage-descendant-bg: #451a03;
   }
 }
 :root[data-theme="dark"] {
@@ -205,6 +213,10 @@ pub(super) const CSS: &str = r#"
   --copied-bg: #052e16;
   --copied-fg: #86efac;
   --copied-border: #4ade80;
+  --lineage-ancestor: #5eead4;
+  --lineage-ancestor-bg: #042f2e;
+  --lineage-descendant: #fbbf24;
+  --lineage-descendant-bg: #451a03;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
@@ -245,48 +257,30 @@ body { display: flex; flex-direction: column; }
 .dag-node.kind-conflicted .node-card { stroke: var(--card-border-conflict); }
 .dag-node.kind-agent .node-card { stroke: var(--card-border-agent); }
 .dag-node.kind-regular .node-card { stroke: var(--card-border-regular); }
-.run-cluster-frame.run-accent-0 { stroke: var(--run-accent-0); }
-.run-cluster-frame.run-accent-1 { stroke: var(--run-accent-1); }
-.run-cluster-frame.run-accent-2 { stroke: var(--run-accent-2); }
-.run-cluster-frame.run-accent-3 { stroke: var(--run-accent-3); }
-.run-cluster-frame.run-accent-4 { stroke: var(--run-accent-4); }
-.run-cluster-frame.run-accent-5 { stroke: var(--run-accent-5); }
-.run-cluster-pill.run-accent-0 { fill: var(--run-pill-bg-0); }
-.run-cluster-pill.run-accent-1 { fill: var(--run-pill-bg-1); }
-.run-cluster-pill.run-accent-2 { fill: var(--run-pill-bg-2); }
-.run-cluster-pill.run-accent-3 { fill: var(--run-pill-bg-3); }
-.run-cluster-pill.run-accent-4 { fill: var(--run-pill-bg-4); }
-.run-cluster-pill.run-accent-5 { fill: var(--run-pill-bg-5); }
+.run-cluster-frame.run-accent-0 { stroke: var(--run-accent-0); } .run-cluster-frame.run-accent-1 { stroke: var(--run-accent-1); } .run-cluster-frame.run-accent-2 { stroke: var(--run-accent-2); }
+.run-cluster-frame.run-accent-3 { stroke: var(--run-accent-3); } .run-cluster-frame.run-accent-4 { stroke: var(--run-accent-4); } .run-cluster-frame.run-accent-5 { stroke: var(--run-accent-5); }
+.run-cluster-pill.run-accent-0 { fill: var(--run-pill-bg-0); } .run-cluster-pill.run-accent-1 { fill: var(--run-pill-bg-1); } .run-cluster-pill.run-accent-2 { fill: var(--run-pill-bg-2); }
+.run-cluster-pill.run-accent-3 { fill: var(--run-pill-bg-3); } .run-cluster-pill.run-accent-4 { fill: var(--run-pill-bg-4); } .run-cluster-pill.run-accent-5 { fill: var(--run-pill-bg-5); }
 .run-cluster-pill-text { fill: var(--run-pill-fg); }
-.card-change { fill: var(--text); }
-.card-rev { fill: var(--muted); }
-.card-refs-conflict { fill: var(--ref-conflict); }
-.card-refs-agent { fill: var(--badge-agent-fg); }
-.card-refs-default { fill: var(--ref-default); }
-.card-refs.run-accent-0 { fill: var(--run-accent-0); }
-.card-refs.run-accent-1 { fill: var(--run-accent-1); }
-.card-refs.run-accent-2 { fill: var(--run-accent-2); }
-.card-refs.run-accent-3 { fill: var(--run-accent-3); }
-.card-refs.run-accent-4 { fill: var(--run-accent-4); }
-.card-refs.run-accent-5 { fill: var(--run-accent-5); }
-.card-desc { fill: var(--desc-text); }
-.card-desc-empty { fill: var(--desc-empty); }
+.card-change { fill: var(--text); } .card-rev { fill: var(--muted); }
+.card-refs-conflict { fill: var(--ref-conflict); } .card-refs-agent { fill: var(--badge-agent-fg); } .card-refs-default { fill: var(--ref-default); }
+.card-refs.run-accent-0 { fill: var(--run-accent-0); } .card-refs.run-accent-1 { fill: var(--run-accent-1); } .card-refs.run-accent-2 { fill: var(--run-accent-2); }
+.card-refs.run-accent-3 { fill: var(--run-accent-3); } .card-refs.run-accent-4 { fill: var(--run-accent-4); } .card-refs.run-accent-5 { fill: var(--run-accent-5); }
+.card-desc { fill: var(--desc-text); } .card-desc-empty { fill: var(--desc-empty); }
 .dag-node { cursor: pointer; }
 .dag-node:hover .node-card { stroke: var(--accent); stroke-width: 2; }
 .dag-node.selected .node-card { stroke: var(--accent); stroke-width: 2.4; fill: var(--card-selected-bg); }
+.dag-node.lineage-ancestor .node-card { stroke: var(--lineage-ancestor); stroke-width: 2; fill: var(--lineage-ancestor-bg); }
+.dag-node.lineage-descendant .node-card { stroke: var(--lineage-descendant); stroke-width: 2; fill: var(--lineage-descendant-bg); }
+.dag-edge.lineage-ancestor { stroke: var(--lineage-ancestor); stroke-width: 3; }
+.dag-edge.lineage-descendant { stroke: var(--lineage-descendant); stroke-width: 3; }
+.dag-node.lineage-dimmed, .dag-edge.lineage-dimmed { opacity: 0.22; }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible,
-.controls input:focus-visible,
-.controls button:focus-visible,
-.copy-btn:focus-visible,
-.parent-btn:focus-visible,
-.badge.run:focus-visible,
-.cli-copy-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible,
+.copy-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible,
+.badge.run:focus-visible, .cli-copy-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend {
   position: absolute; left: 14px; bottom: 14px; display: flex; gap: 12px; align-items: center;
@@ -343,6 +337,37 @@ body { display: flex; flex-direction: column; }
   font-family: var(--mono); font-size: 12px;
 }
 .parent-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
+.changed-files-list { display: flex; flex-direction: column; gap: 6px; }
+.file-row { display: flex; align-items: center; gap: 6px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px 6px; }
+.file-status { min-width: 20px; justify-content: center; padding: 2px 5px; }
+.file-status-A { background: var(--badge-branch-bg); color: var(--badge-branch-fg); }
+.file-status-M { background: var(--badge-remote-bg); color: var(--badge-remote-fg); }
+.file-status-D { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
+.file-status-C { background: var(--badge-tag-bg); color: var(--badge-tag-fg); }
+.file-btn {
+  flex: 1; min-width: var(--target-size-min); min-height: var(--target-size-min);
+  text-align: left; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text); font-family: var(--mono); font-size: 11.5px;
+  padding: 2px 4px; cursor: pointer; overflow-wrap: anywhere;
+}
+.file-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
+.file-stat { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.shortcut-guide {
+  position: absolute; top: 14px; right: 14px; z-index: 10; width: 320px; max-width: calc(100% - 28px);
+  background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-md);
+  padding: 12px 14px; color: var(--text);
+}
+.shortcut-guide[hidden] { display: none; }
+.shortcut-guide-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.shortcut-guide-title { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.shortcut-list { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.shortcut-list dt, .shortcut-list dd { margin: 0; }
+.shortcut-list dd { color: var(--muted); text-align: right; }
+.shortcut-list kbd {
+  font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--text);
+  background: var(--surface-subtle); border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 1px 5px;
+}
 .cli-actions {
   border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px;
   display: flex; flex-direction: column; gap: 8px;
@@ -385,6 +410,9 @@ pub(super) const JS: &str = r#"
   var matchCountEl = document.getElementById('match-count');
   var zoomLabel = document.getElementById('zoom-label');
   var themeToggle = document.getElementById('theme-toggle');
+  var helpToggle = document.getElementById('help-toggle');
+  var helpClose = document.getElementById('help-close');
+  var shortcutGuide = document.getElementById('shortcut-guide');
   var detailBody = document.getElementById('detail-body');
   if (!svg || !canvas || !viewport) return;
 
@@ -567,83 +595,110 @@ pub(super) const JS: &str = r#"
 
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    ta.style.top = '0';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    try {
-      document.execCommand('copy');
-    } catch (_err) {
-      // Ignore copy errors in restricted contexts.
-    }
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { document.execCommand('copy'); } catch (_err) {}
     document.body.removeChild(ta);
   }
-
   function copyText(text, btn) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(function () {
-        showCopied(btn);
-      }).catch(function () {
-        fallbackCopy(text);
-        showCopied(btn);
-      });
-    } else {
-      fallbackCopy(text);
-      showCopied(btn);
-    }
+      navigator.clipboard.writeText(text).then(function () { showCopied(btn); }).catch(function () { fallbackCopy(text); showCopied(btn); });
+    } else { fallbackCopy(text); showCopied(btn); }
   }
-
   function shellSafeArg(val) {
     var s = String(val == null ? '' : val);
-    if (/^[A-Za-z0-9._:@\/-]+$/.test(s)) return s;
-    return "'" + s.replace(/'/g, "'\\''") + "'";
+    return /^[A-Za-z0-9._:@\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
   }
-
   function makeCliActionRow(cmd, ariaLabel) {
-    var row = document.createElement('div');
-    row.className = 'cli-action-row';
-    var code = document.createElement('code');
-    code.className = 'cli-cmd';
-    code.textContent = cmd;
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'copy-btn cli-copy-btn';
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.textContent = 'Copy';
+    var row = document.createElement('div'); row.className = 'cli-action-row';
+    var code = document.createElement('code'); code.className = 'cli-cmd'; code.textContent = cmd;
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn cli-copy-btn';
+    btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy';
     btn.addEventListener('click', function () { copyText(cmd, btn); });
-    row.appendChild(code);
-    row.appendChild(btn);
-    return row;
+    row.appendChild(code); row.appendChild(btn); return row;
+  }
+  function makeCopyableKvValue(value, ariaLabel) {
+    var row = document.createElement('div'); row.className = 'kv-row';
+    var val = document.createElement('div'); val.className = 'kv-val'; val.textContent = value;
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn';
+    btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy';
+    btn.addEventListener('click', function () { copyText(value, btn); });
+    row.appendChild(val); row.appendChild(btn); return row;
   }
 
-  function makeCopyableKvValue(value, ariaLabel) {
-    var row = document.createElement('div');
-    row.className = 'kv-row';
-    var val = document.createElement('div');
-    val.className = 'kv-val';
-    val.textContent = value;
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'copy-btn';
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.textContent = 'Copy';
-    btn.addEventListener('click', function () { copyText(value, btn); });
-    row.appendChild(val);
-    row.appendChild(btn);
-    return row;
+  function setGuideOpen(open) {
+    if (!shortcutGuide) return;
+    shortcutGuide.hidden = !open;
+    if (helpToggle) helpToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && helpClose) helpClose.focus();
+    else if (!open && helpToggle && shortcutGuide.contains(document.activeElement)) helpToggle.focus();
+  }
+  if (helpToggle) helpToggle.addEventListener('click', function () { setGuideOpen(shortcutGuide && shortcutGuide.hidden); });
+  if (helpClose) helpClose.addEventListener('click', function () { setGuideOpen(false); });
+
+  function collectLineage(startIdx, field) {
+    var seen = {};
+    var queue = [startIdx];
+    while (queue.length) {
+      var cur = nodes[queue.shift()];
+      var list = (cur && cur[field]) || [];
+      for (var i = 0; i < list.length; i++) {
+        var nextIdx = list[i].idx;
+        if (!seen[nextIdx]) {
+          seen[nextIdx] = true;
+          queue.push(nextIdx);
+        }
+      }
+    }
+    return seen;
+  }
+
+  function makeLinkButtons(items, emptyText) {
+    var wrap = document.createElement('div');
+    wrap.className = 'badges';
+    if (!items || !items.length) {
+      var none = document.createElement('span');
+      none.className = 'detail-empty';
+      none.textContent = emptyText;
+      wrap.appendChild(none);
+    } else {
+      items.forEach(function (item) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'parent-btn';
+        btn.textContent = item.change + ' ' + item.rev;
+        btn.addEventListener('click', function () { selectNode(item.idx); centerNode(item.idx); });
+        wrap.appendChild(btn);
+      });
+    }
+    return wrap;
   }
 
   function selectNode(idx) {
     selectedIdx = idx;
+    var ancestors = collectLineage(idx, 'parents');
+    var descendants = collectLineage(idx, 'children');
     var allNodes = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < allNodes.length; i++) {
       var nIdx = Number(allNodes[i].getAttribute('data-idx'));
-      allNodes[i].classList.toggle('selected', nIdx === idx);
+      var isSel = nIdx === idx;
+      var isAnc = !!ancestors[nIdx];
+      var isDesc = !!descendants[nIdx];
+      allNodes[i].classList.toggle('selected', isSel);
+      allNodes[i].classList.toggle('lineage-ancestor', isAnc);
+      allNodes[i].classList.toggle('lineage-descendant', isDesc);
+      allNodes[i].classList.toggle('lineage-dimmed', !(isSel || isAnc || isDesc));
+    }
+    var allEdges = svg.querySelectorAll('.dag-edge');
+    for (var e = 0; e < allEdges.length; e++) {
+      var from = Number(allEdges[e].getAttribute('data-from'));
+      var to = Number(allEdges[e].getAttribute('data-to'));
+      var isAncEdge = (from === idx || !!ancestors[from]) && !!ancestors[to];
+      var isDescEdge = !!descendants[from] && (to === idx || !!descendants[to]);
+      allEdges[e].classList.toggle('lineage-ancestor', isAncEdge);
+      allEdges[e].classList.toggle('lineage-descendant', isDescEdge);
+      allEdges[e].classList.toggle('lineage-dimmed', !(isAncEdge || isDescEdge));
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
@@ -699,27 +754,47 @@ pub(super) const JS: &str = r#"
     desc.textContent = node.description || '(no description)';
     addKv(detailBody, 'Description', desc);
 
-    var parentsWrap = document.createElement('div');
-    parentsWrap.className = 'badges';
-    if (!node.parents.length) {
-      var none = document.createElement('span');
-      none.className = 'detail-empty';
-      none.textContent = 'Root revision (no displayed parents)';
-      parentsWrap.appendChild(none);
+    addKv(detailBody, 'Parents', makeLinkButtons(node.parents, 'Root revision (no displayed parents)'));
+    addKv(detailBody, 'Children', makeLinkButtons(node.children, 'Leaf revision (no displayed children)'));
+
+    var filesWrap = document.createElement('div');
+    filesWrap.className = 'changed-files-list';
+    var nodeFiles = node.files || [];
+    if (!nodeFiles.length) {
+      var noFiles = document.createElement('span');
+      noFiles.className = 'detail-empty';
+      noFiles.textContent = 'No changed files recorded';
+      filesWrap.appendChild(noFiles);
     } else {
-      node.parents.forEach(function (p) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'parent-btn';
-        btn.textContent = p.change + ' ' + p.rev;
-        btn.addEventListener('click', function () {
-          selectNode(p.idx);
-          centerNode(p.idx);
+      nodeFiles.forEach(function (f) {
+        var row = document.createElement('div');
+        row.className = 'file-row';
+        row.appendChild(makeBadge(f.status, 'file-status file-status-' + f.status));
+        var pathBtn = document.createElement('button');
+        pathBtn.type = 'button';
+        pathBtn.className = 'file-btn';
+        pathBtn.textContent = f.path;
+        pathBtn.title = 'Filter revisions touching ' + f.path;
+        pathBtn.addEventListener('click', function () {
+          if (searchInput) { searchInput.value = f.path; applyFilters(); }
         });
-        parentsWrap.appendChild(btn);
+        row.appendChild(pathBtn);
+        if (f.stat) {
+          var statEl = document.createElement('span');
+          statEl.className = 'file-stat';
+          statEl.textContent = f.stat;
+          row.appendChild(statEl);
+        }
+        filesWrap.appendChild(row);
       });
+      if (node.filesOverflow > 0) {
+        var more = document.createElement('span');
+        more.className = 'detail-empty';
+        more.textContent = '+' + node.filesOverflow + ' more ' + (node.filesOverflow === 1 ? 'file' : 'files') + ' omitted';
+        filesWrap.appendChild(more);
+      }
     }
-    addKv(detailBody, 'Parents', parentsWrap);
+    addKv(detailBody, 'Changed Files', filesWrap);
 
     var cliSection = document.createElement('div');
     cliSection.className = 'cli-actions';
@@ -762,8 +837,9 @@ pub(super) const JS: &str = r#"
 
       var okSearch = true;
       if (q) {
+        var filePaths = (n.files || []).map(function (f) { return f.path; });
         var hay = [n.change, n.rev, n.description, n.runId || '', n.signer || '', n.timestamp || '']
-          .concat(n.branches, n.tags, n.remotes)
+          .concat(n.branches, n.tags, n.remotes, filePaths)
           .join(' ')
           .toLowerCase();
         okSearch = hay.indexOf(q) !== -1;
@@ -825,6 +901,11 @@ pub(super) const JS: &str = r#"
     var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable);
 
     if (e.key === 'Escape') {
+      if (shortcutGuide && !shortcutGuide.hidden) {
+        e.preventDefault();
+        setGuideOpen(false);
+        return;
+      }
       if (target === searchInput) {
         if (searchInput.value) {
           searchInput.value = '';
@@ -866,6 +947,9 @@ pub(super) const JS: &str = r#"
     } else if (e.key === 'f' || e.key === 'F') {
       e.preventDefault();
       fitView();
+    } else if (e.key === '?') {
+      e.preventDefault();
+      setGuideOpen(shortcutGuide && shortcutGuide.hidden);
     }
   });
 
