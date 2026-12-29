@@ -1097,27 +1097,25 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     let rec = &op.rec;
     let t = rec.operation_type;
     // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
-    let (inputs, (min_created, max_created), agent): (usize, (usize, Option<usize>), Option<bool>) =
-        match t {
-            op_type::INIT => (0, (1, Some(1)), Some(false)),
-            op_type::SNAPSHOT
-            | op_type::RESTORE
-            | op_type::RESCUE
-            | op_type::GIT_IMPORT
-            | op_type::GIT_EXPORT
-            | op_type::SWITCH => (1, (1, Some(1)), None),
-            op_type::SAVE | op_type::STASH_PUSH => (1, (2, Some(2)), None),
-            op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
-            op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
-            op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => {
-                (2, (1, Some(1)), None)
-            }
-            op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
-            op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
-            op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
-            op_type::WORKSPACE => (1, (0, Some(1)), None),
-            _ => return Err(format!("unknown operation type {t}")),
-        };
+    let (inputs, (min_created, max_created), agent) = match t {
+        op_type::INIT => (0, (1, Some(1)), Some(false)),
+        op_type::SNAPSHOT
+        | op_type::RESTORE
+        | op_type::RESCUE
+        | op_type::GIT_IMPORT
+        | op_type::GIT_EXPORT
+        | op_type::SWITCH => (1, (1, Some(1)), None),
+        op_type::SAVE => (1, (2, None), None),
+        op_type::STASH_PUSH => (1, (2, Some(2)), None),
+        op_type::UNDO | op_type::OP_RESTORE | op_type::STASH_DROP => (2, (0, Some(0)), None),
+        op_type::RUN_START | op_type::RUN_END => (1, (0, Some(0)), Some(true)),
+        op_type::UNDO_RUN | op_type::UNDO_SELECTIVE | op_type::STASH_POP => (2, (1, Some(1)), None),
+        op_type::RUN_CLOSED => (2, (0, Some(1)), Some(false)),
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => (1, (1, None), None),
+        op_type::TAG | op_type::BRANCH => (1, (0, Some(0)), None),
+        op_type::WORKSPACE => (1, (0, Some(1)), None),
+        _ => return Err(format!("unknown operation type {t}")),
+    };
     if (position == 0) != (t == op_type::INIT) {
         return Err("init must be the first operation, and only the first".into());
     }
