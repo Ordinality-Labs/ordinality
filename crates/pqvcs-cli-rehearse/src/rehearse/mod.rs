@@ -28,6 +28,9 @@ pub(crate) mod plan_render;
 pub(crate) mod plan_types;
 pub(crate) mod render;
 pub(crate) mod saved;
+pub(crate) mod saved_parse;
+#[cfg(test)]
+mod saved_tests;
 pub(crate) mod types;
 pub(crate) mod waves;
 
