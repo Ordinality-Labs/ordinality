@@ -413,7 +413,6 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
-                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_E5_RESULT": "skipped",
                     "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",

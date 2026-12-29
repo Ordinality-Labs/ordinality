@@ -159,7 +159,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_shard", "linux_refusals"):
+        for job_name in ("linux_build", "linux_shard"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -460,7 +460,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
                 "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
@@ -482,7 +481,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
-                LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
                 LINUX_CLI_SMOKE_RESULT="success",
             )
@@ -905,7 +903,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
-                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             }
@@ -924,7 +921,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
-                LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
                 LINUX_CLI_SMOKE_RESULT="success",
             )
