@@ -15,6 +15,7 @@
 
 use std::ffi::OsString;
 
+use clap::error::ErrorKind;
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 mod nested;
@@ -609,7 +610,6 @@ pub(super) fn build_shallow_error_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .mut_args(|arg| arg.global(false))
         .version(version::CLAP_VERSION)
-        .disable_help_subcommand(true)
         .arg_required_else_help(true)
         .subcommand_required(true);
     for top in TopCommand::ALL {
@@ -619,14 +619,18 @@ pub(super) fn build_shallow_error_command() -> ClapCommand {
         }
         root = root.subcommand(sub);
     }
-    root.subcommand(
-        ClapCommand::new("help").disable_help_flag(true).arg(
-            clap::Arg::new("subcommand")
-                .num_args(0..)
-                .trailing_var_arg(true)
-                .allow_hyphen_values(true),
-        ),
-    )
+    root
+}
+
+fn has_help_for_known_command(args: &[OsString]) -> bool {
+    args.get(1..).unwrap_or_default().windows(2).any(|pair| {
+        pair.first().and_then(|arg| arg.to_str()) == Some("help")
+            && pair
+                .get(1)
+                .and_then(|arg| arg.to_str())
+                .and_then(TopCommand::from_name)
+                .is_some()
+    })
 }
 
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
@@ -775,7 +779,16 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         }
     }
     let shallow_err_cmd = apply_clap_color(build_shallow_error_command(), clap_color);
-    let _matches = shallow_err_cmd.try_get_matches_from(args)?;
+    match shallow_err_cmd.try_get_matches_from(args) {
+        Ok(_) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) || (err.kind() == ErrorKind::InvalidSubcommand
+                && has_help_for_known_command(args)) => {}
+        Err(err) => return Err(err),
+    }
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
