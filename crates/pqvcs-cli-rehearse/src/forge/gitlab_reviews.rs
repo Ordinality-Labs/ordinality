@@ -34,6 +34,52 @@ pub(crate) fn build_discussions_api_args(target: &ForgeTarget, number: u64) -> V
     args
 }
 
+pub(crate) fn build_discussion_reply_args(
+    target: &ForgeTarget,
+    number: u64,
+    discussion_id: &str,
+    body: &str,
+) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let encoded_repo = target.repo.replace('/', "%2F");
+    args.extend([
+        format!(
+            "projects/{encoded_repo}/merge_requests/{number}/discussions/{discussion_id}/notes"
+        ),
+        "--method".to_owned(),
+        "POST".to_owned(),
+        "-f".to_owned(),
+        format!("body={body}"),
+    ]);
+    args
+}
+
+pub(crate) fn build_discussion_resolve_args(
+    target: &ForgeTarget,
+    number: u64,
+    discussion_id: &str,
+    resolved: bool,
+) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let encoded_repo = target.repo.replace('/', "%2F");
+    args.extend([
+        format!("projects/{encoded_repo}/merge_requests/{number}/discussions/{discussion_id}"),
+        "--method".to_owned(),
+        "PUT".to_owned(),
+        "-F".to_owned(),
+        format!("resolved={resolved}"),
+    ]);
+    args
+}
+
 pub(crate) fn parse_gitlab_reviews(
     approvals_stdout: &str,
     discussions_stdout: &str,
@@ -185,7 +231,16 @@ pub(crate) fn parse_gitlab_discussions_json(
                         .to_owned(),
                 })
                 .collect();
+            let id = disc_obj
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
             threads.push(InlineThread {
+                id,
                 path,
                 line,
                 is_resolved,
