@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::error::ScopeViolationDisposition;
 
 #[test]
 fn path_conflicted_diagnostic_shell_quotes_escaped_path_in_hint() {
@@ -103,4 +104,58 @@ fn config_error_diagnostic_does_not_recommend_config_list() {
         hint.contains("ord config path"),
         "Config error hint should mention 'ord config path': {hint}"
     );
+}
+
+#[test]
+fn agent_scope_violation_diagnostic_hints_match_disposition() {
+    let kept = CliError::AgentScopeViolation {
+        paths: vec!["src/secrets/key.txt".to_owned()],
+        allow_patterns: vec!["src/**".to_owned()],
+        deny_patterns: vec!["src/secrets/**".to_owned()],
+        disposition: ScopeViolationDisposition::Kept,
+    }
+    .diagnostic();
+    let kept_hint = kept.hint.as_deref().expect("kept hint");
+    assert_eq!(
+        kept_hint,
+        "rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'"
+    );
+
+    let pending = CliError::AgentScopeViolation {
+        paths: vec!["src/secrets/key.txt".to_owned()],
+        allow_patterns: vec!["src/**".to_owned()],
+        deny_patterns: vec!["src/secrets/**".to_owned()],
+        disposition: ScopeViolationDisposition::PendingRevert,
+    }
+    .diagnostic();
+    let pending_hint = pending.hint.as_deref().expect("pending hint");
+    assert!(
+        pending_hint.contains("ord agent will automatically revert rejected path(s)"),
+        "{pending_hint}"
+    );
+    assert!(
+        pending_hint.contains("--on-scope-violation keep"),
+        "{pending_hint}"
+    );
+    assert!(!pending_hint.contains("kept on disk"), "{pending_hint}");
+    assert!(!pending_hint.contains("ord restore"), "{pending_hint}");
+
+    let reverted = CliError::AgentScopeViolation {
+        paths: vec!["src/secrets/key.txt".to_owned()],
+        allow_patterns: vec!["src/**".to_owned()],
+        deny_patterns: vec!["src/secrets/**".to_owned()],
+        disposition: ScopeViolationDisposition::Reverted,
+    }
+    .diagnostic();
+    let reverted_hint = reverted.hint.as_deref().expect("reverted hint");
+    assert!(
+        reverted_hint.contains("automatically reverted on disk"),
+        "{reverted_hint}"
+    );
+    assert!(
+        reverted_hint.contains("--on-scope-violation keep"),
+        "{reverted_hint}"
+    );
+    assert!(!reverted_hint.contains("kept on disk"), "{reverted_hint}");
+    assert!(!reverted_hint.contains("ord restore"), "{reverted_hint}");
 }

@@ -655,21 +655,33 @@ pub(super) fn rescue_parent(
     Ok(wc.unwrap_or(view.working_copy))
 }
 
-/// Constructs a checkout [`TreeCache`] with configured blob budgets and warms
-/// `.ord/tree-stats.cache` when `from` does not already have cached root stats.
+/// Constructs a checkout [`TreeCache`] with configured blob budgets, optional
+/// pre-warmed tree and blob caches, and warms `.ord/tree-stats.cache` when
+/// `from` does not already have cached root stats.
 pub(super) fn warm_tree_cache<'a>(
-    repo: &'a pqvcs_cli_core::repo::Repo,
+    store: &'a dyn pqvcs_kernel::store::ObjectStore,
+    repo: &pqvcs_cli_core::repo::Repo,
     cached_trees: Option<crate::wc::tree::CachedTrees>,
+    cached_blobs: Option<crate::wc::tree::CachedBlobs>,
     from: &ObjectId,
     blob_budget: usize,
     max_blob_bytes: usize,
 ) -> TreeCache<'a> {
-    let store = repo.store();
-    let mut cache = match cached_trees {
-        Some(cached) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
+    let mut cache = match (cached_trees, cached_blobs) {
+        (Some(trees), Some(blobs)) => {
+            TreeCache::with_cached_trees_and_blobs(store, trees, blobs, blob_budget, max_blob_bytes)
         }
-        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+        (Some(trees), None) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, trees, blob_budget, max_blob_bytes)
+        }
+        (None, Some(blobs)) => TreeCache::with_cached_trees_and_blobs(
+            store,
+            crate::wc::tree::CachedTrees::empty(),
+            blobs,
+            blob_budget,
+            max_blob_bytes,
+        ),
+        (None, None) => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
     };
     if cache.cached_root_stats(from).is_none() {
         cache.load_local_stats(repo);
