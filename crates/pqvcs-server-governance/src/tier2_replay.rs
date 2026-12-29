@@ -28,9 +28,9 @@ use pqvcs_server_ops::dag_bases::{
     maximal_common_bases, DagBaseError, DagBaseErrorKind, DagLimits, DagLookup,
 };
 use pqvcs_server_ops::merge::{
-    merge_base_set, BaseSnapshot, MergeError, MergeErrorKind, MergeInput, MergeLimits,
-    MergeOutcome, MergedEntry, MergedTree, TreeEntry, TreeObjectMode, TreeSnapshot,
-    MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+    is_supported_merge_engine_version as supported_ver, merge_base_set, BaseSnapshot, MergeError,
+    MergeErrorKind, MergeInput, MergeLimits, MergeOutcome, MergedEntry, MergedTree, TreeEntry,
+    TreeObjectMode, TreeSnapshot, MERGE_ENGINE_ID,
 };
 use pqvcs_server_ops::merge_conflict::MergeConflictHash;
 use pqvcs_wire::policy::Policy;
@@ -898,7 +898,7 @@ where
     record
         .encode()
         .map_err(|_| ReplayError::new(ReplayErrorKind::MalformedRecord, ReplayPosition::Record))?;
-    if record.engine_id != MERGE_ENGINE_ID || record.engine_version != MERGE_ENGINE_VERSION {
+    if record.engine_id != MERGE_ENGINE_ID || !supported_ver(record.engine_version) {
         return fail(ReplayErrorKind::EngineMismatch, ReplayPosition::Record);
     }
     let algorithm = input.trusted.hash_algorithm;
