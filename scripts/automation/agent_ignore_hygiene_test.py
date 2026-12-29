@@ -28,6 +28,7 @@ try:
         find_large_unignored_docs_dirs,
         is_ignored_by_patterns,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
         total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
@@ -47,6 +48,7 @@ except ModuleNotFoundError:
         find_large_unignored_docs_dirs,
         is_ignored_by_patterns,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
         total_unignored_docs_bytes,
         total_unignored_repo_bytes,
     )
@@ -54,6 +56,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 IGNORE_PATH = ROOT / ".ignore"
 SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
+SPANNERCG_JSON_PATH = ROOT / "spannercg.json"
 DOCS_DIR = ROOT / "docs"
 
 REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
@@ -188,11 +191,17 @@ class AgentIgnoreHygieneMixin:
             + SITE_SEARCHABLE_SOURCE_PATHS
         )
 
-        for label, ignore_file in (
-            (".ignore", IGNORE_PATH),
-            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        for label, patterns in (
+            (".ignore", parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))),
+            (
+                ".spannercgignore",
+                parse_ignore_patterns(SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8")),
+            ),
+            (
+                "spannercg.json",
+                parse_spannercg_json_excludes(SPANNERCG_JSON_PATH.read_text(encoding="utf-8")),
+            ),
         ):
-            patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
             for entry in REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES:
                 with self.subTest(ignore_file=label, required_pattern=entry):
                     self.assertIn(
@@ -563,3 +572,20 @@ class AgentIgnoreHygieneMixin:
                     ("editors/vscode/package.json", oversized_manifest),
                 ],
             )
+
+    def test_parse_spannercg_json_excludes_rejects_malformed_configs(self) -> None:
+        self.assertEqual(
+            parse_spannercg_json_excludes('{"exclude": ["docs/m4/**", "!docs/m4/gen_wire_table.py"]}'),
+            ["docs/m4/**", "!docs/m4/gen_wire_table.py"],
+        )
+        for label, raw in (
+            ("invalid_json", "{not-json"),
+            ("top_level_list", '["Cargo.lock"]'),
+            ("missing_exclude", "{}"),
+            ("empty_exclude", '{"exclude": []}'),
+            ("non_string_entry", '{"exclude": ["Cargo.lock", 123]}'),
+            ("blank_entry", '{"exclude": ["Cargo.lock", "   "]}'),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError):
+                    parse_spannercg_json_excludes(raw)
