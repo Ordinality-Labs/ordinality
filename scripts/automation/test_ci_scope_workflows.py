@@ -205,14 +205,13 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             linux_static_body,
         )
         self.assertIn(
-            'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"',
+            'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}"',
             linux_static_body,
         )
         rust_guarded_steps = (
             "Setup pinned Rust toolchain",
             "Setup CI tools",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore AWS-LC static prefix",
             "Restore target cache",
             "Restore source mtimes from target cache",
@@ -223,6 +222,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Save target cache",
             "Save cargo-deny advisory-db cache",
         )
+        self.assertNotRegex(workflow_text, r"- name: Configure mold|CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold")
         for step_name in rust_guarded_steps:
             with self.subTest(linux_static_step=step_name):
                 step_match = re.search(
@@ -252,7 +252,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
-        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
         for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))

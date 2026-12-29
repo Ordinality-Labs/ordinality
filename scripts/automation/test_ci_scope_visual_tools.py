@@ -407,7 +407,8 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                     body.index("uses: ./actions/setup-ci-tools"),
                     body.index("run: scripts/sccache-probe.sh"),
                 )
-                self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+                self.assertNotIn("- name: Configure mold", body)
+                self.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
                 self.assertIn("- name: Restore target cache", body)
                 self.assertIn("key: rust-target-build-", body)
                 self.assertIn("- name: Restore source mtimes from target cache", body)
@@ -441,7 +442,6 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "Setup CI tools",
             "Configure sccache",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore target cache",
             "Restore source mtimes from target cache",
             "Build ord CLI binary",
@@ -494,6 +494,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "SCOPE_ORD_TUI": "false",
             "SCOPE_VSCODE_EXTENSION": "false",
             "SCOPE_PULUMI": "false",
+            "SCOPE_SITE": "false",
             "SCOPE_APPLIANCE_CONTAINER": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
@@ -505,6 +506,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "LINUX_DOCS_STATIC_RESULT": "skipped",
             "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
             "LINUX_PULUMI_RESULT": "skipped",
+            "LINUX_SITE_RESULT": "skipped",
             "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
             "LINUX_BUILD_RESULT": "skipped",
             "LINUX_STATIC_RESULT": "skipped",

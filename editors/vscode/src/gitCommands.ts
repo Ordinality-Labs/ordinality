@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { registerAgentCommands } from "./agentCommands";
+import { registerHistoryCommands } from "./historyCommands";
 import { OrdClient } from "./ordClient";
 import { WorkspaceManager } from "./workspaceManager";
 
@@ -7,6 +9,16 @@ export interface GitCommandDeps {
   getClient: (repoRoot?: string) => OrdClient | undefined;
   refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
+}
+
+export function registerWorkflowParityCommands(
+  deps: GitCommandDeps
+): vscode.Disposable[] {
+  return [
+    ...registerGitCommands(deps),
+    ...registerHistoryCommands(deps),
+    ...registerAgentCommands(deps),
+  ];
 }
 
 export function registerGitCommands(deps: GitCommandDeps): vscode.Disposable[] {

@@ -267,3 +267,35 @@ export function buildOpShowArgs(
   return args;
 }
 
+export function buildGitSyncArgs(options?: {
+  allowUnavailable?: boolean;
+}): string[] {
+  const args = ["git", "sync"];
+  if (options?.allowUnavailable) {
+    args.push("--allow-unavailable");
+  }
+  return args;
+}
+
+export function buildAgentCheckpointListArgs(runId?: string): string[] {
+  const args = ["agent", "checkpoint", "list"];
+  if (runId) {
+    args.push("--run", runId);
+  }
+  return args;
+}
+
+export function resolveExecInvocation(
+  executablePath: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath
+): { command: string; args: string[] } {
+  if (platform === "win32" && /\.(?:m|c)?js$/i.test(executablePath)) {
+    return {
+      command: execPath,
+      args: [executablePath, ...args],
+    };
+  }
+  return { command: executablePath, args };
+}

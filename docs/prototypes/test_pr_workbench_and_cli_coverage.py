@@ -79,7 +79,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["tag"]),
-            {"delete", "list", "set"},
+            {"delete", "list", "set", "show", "verify"},
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["key"]),

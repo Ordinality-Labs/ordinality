@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -170,11 +172,138 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "@google-cloud/spannercg@0.1.19",
             '--scip "$scip_dir"',
             ".spannercgignore",
+            "HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}",
+            "service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}",
+            "SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}",
+            "SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}",
+            "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
             self.assertIn(expected, wf_text)
+        self.assertNotIn("GCP_WIF_SERVICE_ACCOUNT", wf_text)
         # Root Cargo.toml does not absorb standalone sidecars, and pinned rust-toolchain.toml / .gitignore remain intact.
         root_cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         for sidecar in ("ord-mcp", "ord-tui", "sentry-telemetry"):
             self.assertNotIn(f"sidecars/{sidecar}", root_cargo_toml)
         self.assertIn('channel = "1.100.1"', (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
         self.assertIn("*.scip", (ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _extract_scip_gate_bash_script() -> str:
+        wf_text = (ROOT / ".github" / "workflows" / "spannercg-scip-index.yml").read_text(encoding="utf-8")
+        lines = wf_text.splitlines()
+        in_gate = False
+        in_run = False
+        script_lines: list[str] = []
+        run_indent = 0
+        for line in lines:
+            if not in_gate:
+                if line.strip() == "- name: Check SpannerCG WIF credentials":
+                    in_gate = True
+                continue
+            if not in_run:
+                if line.strip() == "run: |":
+                    in_run = True
+                    run_indent = len(line) - len(line.lstrip())
+                continue
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent <= run_indent:
+                break
+            script_lines.append(line[run_indent + 2 :])
+        assert script_lines, "failed to extract Check SpannerCG WIF credentials bash script"
+        return "\n".join(script_lines) + "\n"
+
+    def test_scip_index_workflow_gate_requires_index_sa_and_skips_cleanly_on_push(self) -> None:
+        if os.name == "nt":
+            self.skipTest("bash workflow gate execution test is POSIX-only")
+        gate_script = self._extract_scip_gate_bash_script()
+        cases = (
+            (
+                "push_missing_index_sa_skips_cleanly",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_INDEX_SA": "false",
+                },
+                0,
+                "enabled=false",
+                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
+            ),
+            (
+                "push_enforced_missing_index_sa_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_INDEX_SA": "false",
+                },
+                1,
+                "enabled=false",
+                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
+            ),
+            (
+                "schedule_missing_index_sa_fails_closed",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_INDEX_SA": "false",
+                },
+                1,
+                "enabled=false",
+                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
+            ),
+            (
+                "workflow_dispatch_missing_both_fails_closed",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_INDEX_SA": "false",
+                },
+                1,
+                "enabled=false",
+                ("GCP_WIF_PROVIDER", "GCP_WIF_INDEX_SERVICE_ACCOUNT"),
+            ),
+            (
+                "push_with_provider_and_index_sa_enables_publish",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_INDEX_SA": "true",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+        )
+        for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                gh_out = Path(tmp) / "github_output.txt"
+                gh_summary = Path(tmp) / "github_step_summary.md"
+                gh_out.write_text("", encoding="utf-8")
+                gh_summary.write_text("", encoding="utf-8")
+                env = {
+                    **os.environ,
+                    **extra_env,
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GITHUB_STEP_SUMMARY": str(gh_summary),
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", gate_script],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, expected_rc, f"{label}: {proc.stdout}\n{proc.stderr}")
+                out_text = gh_out.read_text(encoding="utf-8")
+                self.assertIn(expected_enabled, out_text, f"{label}: {out_text}")
+                summary_text = gh_summary.read_text(encoding="utf-8")
+                for missing_var in expected_missing:
+                    self.assertIn(missing_var, summary_text, f"{label}: {summary_text}")
+                    self.assertIn(missing_var, proc.stdout, f"{label}: {proc.stdout}")

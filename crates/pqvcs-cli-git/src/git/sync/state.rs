@@ -86,6 +86,7 @@ pub(super) fn resolve_git_and_config(
 pub(super) fn derive_post_export_state(
     observed: &GitState,
     updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
     planned_head: &HeadState,
 ) -> GitState {
     let mut refs = observed.refs.clone();
@@ -94,7 +95,12 @@ pub(super) fn derive_post_export_state(
         raw_tag_oids.remove(&update.name);
         match &update.new {
             Some(new) => {
-                refs.insert(update.name.clone(), new.clone());
+                if let Some(peeled) = peeled_targets.get(&update.name) {
+                    refs.insert(update.name.clone(), peeled.clone());
+                    raw_tag_oids.insert(update.name.clone(), new.clone());
+                } else {
+                    refs.insert(update.name.clone(), new.clone());
+                }
             }
             None => {
                 refs.remove(&update.name);
@@ -112,6 +118,7 @@ pub(super) fn derive_post_export_state(
         head_commit,
         refs,
         raw_tag_oids,
+        skipped_non_commit_tags: Vec::new(),
     }
 }
 
@@ -163,6 +170,7 @@ pub(super) fn copy_state(state: &GitState) -> GitState {
         head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
+        skipped_non_commit_tags: state.skipped_non_commit_tags.clone(),
     }
 }
 
@@ -185,6 +193,7 @@ pub(crate) fn state_from_sync_with_raw_tags(
         head_commit: None,
         refs: sync.refs().iter().cloned().collect(),
         raw_tag_oids,
+        skipped_non_commit_tags: Vec::new(),
     })
 }
 
@@ -325,6 +334,7 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         head_commit: marker.before_head_commit.clone().flatten(),
         refs,
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     })
 }
 
@@ -353,12 +363,17 @@ pub(super) fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
         .collect()
 }
 
-pub(super) fn planned_refs(observed: &GitState, updates: &[RefUpdate]) -> BTreeMap<Vec<u8>, GitId> {
+pub(super) fn planned_refs(
+    observed: &GitState,
+    updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
+) -> BTreeMap<Vec<u8>, GitId> {
     let mut refs = observed.refs.clone();
     for update in updates {
         match &update.new {
             Some(new) => {
-                refs.insert(update.name.clone(), new.clone());
+                let target = peeled_targets.get(&update.name).unwrap_or(new);
+                refs.insert(update.name.clone(), target.clone());
             }
             None => {
                 refs.remove(&update.name);

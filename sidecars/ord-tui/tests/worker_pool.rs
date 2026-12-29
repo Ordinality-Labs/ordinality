@@ -1,41 +1,30 @@
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 //! Integration tests for the `std::thread` worker pool:
 //! non-blocking quit with child cleanup, Blame/Agents debouncing,
 //! concurrent ProofAndWaves execution with incremental rendering,
 //! and superseded in-flight child cancellation.
 
-#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-#[cfg(unix)]
-use ratatui::backend::TestBackend;
-#[cfg(unix)]
-use ratatui::Terminal;
+use ratatui::{backend::TestBackend, Terminal};
 
-use ord_tui::app::{App, Tab};
-#[cfg(unix)]
-use ord_tui::app::{TabLoadState, SELECTION_DEBOUNCE};
+use ord_tui::app::{App, Tab, TabLoadState, SELECTION_DEBOUNCE};
 use ord_tui::client::OrdClient;
 use ord_tui::model::{ProofIds, ProofShowData, RehearsePlanData, RehearseTotals, VerifyData};
-#[cfg(unix)]
 use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
 
-#[cfg(unix)]
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-#[cfg(unix)]
 fn ctrl(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
 }
 
-#[cfg(unix)]
 fn render_to_string(app: &App) -> String {
     let backend = TestBackend::new(120, 32);
     let mut terminal = Terminal::new(backend).expect("create test terminal");

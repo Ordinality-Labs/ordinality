@@ -1,6 +1,5 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { registerAgentCommands } from "./agentCommands";
 import { ConflictCodeLensProvider } from "./conflictCodeLens";
 import {
   formatDescribeAppliedMessage,
@@ -12,8 +11,7 @@ import {
   formatSwitchDryRunMessage,
 } from "./dialogFormatting";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
-import { registerGitCommands } from "./gitCommands";
-import { registerHistoryCommands } from "./historyCommands";
+import { registerWorkflowParityCommands } from "./gitCommands";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -799,33 +797,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
 
     ...registerRecoveryCommands({
-      workspaceManager,
-      getClient,
-      getActiveRoot,
-      refreshAll: refreshRepositoryMutation,
-      showError,
+      workspaceManager, getClient, getActiveRoot, refreshAll: refreshRepositoryMutation, showError,
     }),
-
-    ...registerGitCommands({
-      workspaceManager,
-      getClient,
-      refreshAll: refreshRepositoryMutation,
-      showError,
-    }),
-
-    ...registerHistoryCommands({
-      workspaceManager,
-      getClient,
-      refreshAll: refreshRepositoryMutation,
-      showError,
-    }),
-
-    ...registerAgentCommands({
-      workspaceManager,
-      getClient,
-      refreshAll: refreshRepositoryMutation,
-      showError,
-    }),
+    ...registerWorkflowParityCommands({ workspaceManager, getClient, refreshAll: refreshRepositoryMutation, showError }),
 
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
