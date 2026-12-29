@@ -208,9 +208,9 @@ echo "unexpected gh args: $*" >&2
 exit 1
 "#,
         );
-        let env: &[(&str, &OsStr)] = &[
-            ("ORD_GH", slow_gh.as_os_str()),
-            ("NO_COLOR", OsStr::new("1")),
+        let env: &[(&str, Option<&OsStr>)] = &[
+            ("ORD_GH", Some(slow_gh.as_os_str())),
+            ("NO_COLOR", Some(OsStr::new("1"))),
         ];
 
         // 1. Interactive TTY `ord pr create --stack` (>150ms) emits lowercase phases with counts.
