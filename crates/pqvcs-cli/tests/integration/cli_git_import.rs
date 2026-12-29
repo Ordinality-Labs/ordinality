@@ -11,10 +11,10 @@ mod tests {
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::store::ObjectStore;
 
-    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use pqvcs_cli_test_support::git::git;
+    use crate::cli_git_colocate::{git_ok, git_sync_ids};
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, init_git, RepoTemplate,
+        colocated_repo, colocated_with_save_repo, git, init_git, ok_ord_in_process,
+        run_ord_in_process_with_env, RepoTemplate,
     };
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
@@ -25,9 +25,14 @@ mod tests {
 
     fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
         fs::write(ord.work().join("ord-side.txt"), "ord side\n").unwrap();
-        let mut save = ord_command(ord, &["save", "-m", "ord side"]);
-        save.env("ORD_GIT", ord.dir().join("missing-git"));
-        let saved = ok(save);
+        let missing_git = ord.dir().join("missing-git");
+        let saved = run_ord_in_process_with_env(
+            ord,
+            &ord.work(),
+            ["save", "-m", "ord side"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
+        assert!(saved.status.success(), "{saved:?}");
         assert!(stderr(&saved).contains("git not found"), "{saved:?}");
 
         fs::write(ord.work().join("git-side.txt"), "git side\n").unwrap();
@@ -36,7 +41,7 @@ mod tests {
         let commit = git(ord, ["commit", "-q", "-m", git_message]);
         assert!(commit.status.success(), "{commit:?}");
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"])
+        ok_ord_in_process(ord, &["git", "sync"])
     }
 
     #[test]
@@ -293,8 +298,8 @@ mod tests {
         // Create both a branch `v1` and a tag `v1` at the same synced base commit.
         let checkout = git(&ord, ["checkout", "-q", "-b", "v1"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        ok(ord_command(&ord, &["tag", "set", "v1"]));
-        ok(ord_command(&ord, &["git", "sync"]));
+        ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
         let base_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
             .unwrap()
             .trim()
@@ -302,12 +307,18 @@ mod tests {
 
         // Advance branch `v1` and tag `v1` in Ordinality without exporting to Git.
         fs::write(ord.work().join("ord-v1.txt"), "ord v1\n").unwrap();
-        let mut ord_save = ord_command(&ord, &["save", "-m", "ord v1"]);
-        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_save);
-        let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", "v1"]);
-        ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_tag);
+        let missing_git = ord.dir().join("missing-git");
+        let missing_env = [("ORD_GIT", Some(missing_git.as_os_str()))];
+        let ord_save =
+            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "ord v1"], &missing_env);
+        assert!(ord_save.status.success(), "{ord_save:?}");
+        let ord_tag = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["tag", "set", "--force", "v1"],
+            &missing_env,
+        );
+        assert!(ord_tag.status.success(), "{ord_tag:?}");
 
         // On the Git side, create a diverging commit for tag `v1` and another for branch `v1`.
         assert!(git(&ord, ["checkout", "-q", "--detach", &base_oid])
@@ -337,7 +348,7 @@ mod tests {
             .trim()
             .to_owned();
 
-        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let sync = ok_ord_in_process(&ord, &["git", "sync"]);
         let out = stdout(&sync);
         let err = stderr(&sync);
 
@@ -390,9 +401,9 @@ mod tests {
         let ord = colocated_with_save_repo("git-import-tag-drift-edge-cases");
 
         // Create two synced tags `v-del` and `v-anc` at the base commit.
-        ok(ord_command(&ord, &["tag", "set", "v-del"]));
-        ok(ord_command(&ord, &["tag", "set", "v-anc"]));
-        ok(ord_command(&ord, &["git", "sync"]));
+        ok_ord_in_process(&ord, &["tag", "set", "v-del"]);
+        ok_ord_in_process(&ord, &["tag", "set", "v-anc"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
 
         // Create a synced commit A on main so it's in the mapping, then advance Ordinality
         // to commit B (a child of A) without exporting to Git.
@@ -403,15 +414,25 @@ mod tests {
             .to_owned();
 
         fs::write(ord.work().join("b.txt"), "b\n").unwrap();
-        let mut ord_save = ord_command(&ord, &["save", "-m", "commit B"]);
-        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_save);
+        let missing_git = ord.dir().join("missing-git");
+        let missing_env = [("ORD_GIT", Some(missing_git.as_os_str()))];
+        let ord_save = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["save", "-m", "commit B"],
+            &missing_env,
+        );
+        assert!(ord_save.status.success(), "{ord_save:?}");
 
         // In Ordinality (without Git), move both tags to commit B.
         for tag_name in ["v-del", "v-anc"] {
-            let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", tag_name]);
-            ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
-            ok(ord_tag);
+            let ord_tag = run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["tag", "set", "--force", tag_name],
+                &missing_env,
+            );
+            assert!(ord_tag.status.success(), "{ord_tag:?}");
         }
 
         // In Git, delete `v-del` and move `v-anc` to commit A (an ancestor of commit B).
@@ -420,7 +441,7 @@ mod tests {
             .status
             .success());
 
-        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let sync = ok_ord_in_process(&ord, &["git", "sync"]);
         let out = stdout(&sync);
         let err = stderr(&sync);
         assert!(!out.contains("Parked refs:"), "{out}");
@@ -429,5 +450,158 @@ mod tests {
         // Both tags point to commit B in Git after export.
         assert_eq!(git_ok(&ord, &["show", "refs/tags/v-del:b.txt"]), b"b\n");
         assert_eq!(git_ok(&ord, &["show", "refs/tags/v-anc:b.txt"]), b"b\n");
+    }
+
+    #[test]
+    fn coalesced_import_and_snapshot_chains_ops_reconciles_head_and_persists_wc_state() {
+        use pqvcs_cli::head::{self, LocalHead};
+        use pqvcs_cli::wc::state::WcState;
+        use pqvcs_kernel::history::{Change, View};
+        use pqvcs_kernel::record::op_type;
+
+        let ord = colocated_with_save_repo("git-import-coalesced-snapshot");
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+
+        // Switch Git to a new branch, commit a file, and leave a dirty working-copy edit
+        // so `ord status --json` must run both GIT_IMPORT and SNAPSHOT in one coalesced batch.
+        assert!(git(&ord, ["checkout", "-q", "-b", "feat/coalesce"])
+            .status
+            .success());
+        fs::write(ord.work().join("committed.txt"), "from git\n").unwrap();
+        assert!(git(&ord, ["add", "committed.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "branch commit"])
+            .status
+            .success());
+        fs::write(ord.work().join("dirty.txt"), "dirty working copy\n").unwrap();
+
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let ops = index.ops();
+        assert!(ops.len() >= 2, "expected at least 2 ops, got {}", ops.len());
+        let import_op = &ops[ops.len() - 2];
+        let snap_op = &ops[ops.len() - 1];
+
+        assert_eq!(import_op.op_type, op_type::GIT_IMPORT);
+        assert_eq!(snap_op.op_type, op_type::SNAPSHOT);
+        // SNAPSHOT's input view must chain directly from GIT_IMPORT's output view.
+        assert_eq!(
+            snap_op.input_view.as_ref(),
+            Some(&import_op.output_view),
+            "SNAPSHOT must chain from GIT_IMPORT's output view"
+        );
+        // Signed oplog records must chain previous op IDs in order.
+        let records = index.read_all_records().unwrap();
+        let snap_signed = records[snap_op.position].to_signed().unwrap();
+        let snap_record: pqvcs_kernel::record::LocalOperationRecord =
+            snap_signed.decode_record().unwrap();
+        assert_eq!(
+            snap_record.previous,
+            import_op.op_id.digest(),
+            "SNAPSHOT record.previous must reference GIT_IMPORT op ID"
+        );
+
+        // `.ord/head` must have adopted `feat/coalesce` and recorded the transition
+        // against the GIT_IMPORT op ID (not the SNAPSHOT op ID).
+        assert_eq!(
+            head::read(&repo).unwrap(),
+            Some(LocalHead::Attached(b"feat/coalesce".to_vec()))
+        );
+        let head_contents = fs::read_to_string(repo.workspace_dir().join("head")).unwrap();
+        assert!(
+            head_contents.contains(&import_op.op_id.render()),
+            "expected .ord/head history to contain GIT_IMPORT op ID {}, got: {head_contents}",
+            import_op.op_id.render()
+        );
+        assert!(
+            !head_contents.contains(&snap_op.op_id.render()),
+            "expected .ord/head history not to reference SNAPSHOT op ID {}",
+            snap_op.op_id.render()
+        );
+
+        // Final WcState must be persisted with both the imported and dirty files
+        // and its base_tree must match the SNAPSHOT working-copy tree.
+        let wc_state = WcState::load(&repo).unwrap();
+        assert!(wc_state.records.contains_key(b"committed.txt".as_slice()));
+        assert!(wc_state.records.contains_key(b"dirty.txt".as_slice()));
+        let snap_view = View::decode(&repo.store().get(&snap_op.output_view).unwrap()).unwrap();
+        let snap_wc_id = repo.workspace_working_copy(&snap_view).unwrap();
+        let snap_wc = Change::decode(&repo.store().get(snap_wc_id).unwrap()).unwrap();
+        assert_eq!(wc_state.base_tree.as_ref(), Some(&snap_wc.tree));
+        assert_eq!(repo.read_wc_rev().unwrap().as_ref(), Some(snap_wc_id));
+    }
+
+    #[test]
+    fn scan_error_before_barrier_one_leaves_oplog_and_head_unchanged() {
+        use pqvcs_cli::head::{self, LocalHead};
+
+        let ord = colocated_with_save_repo("git-import-scan-error-rollback");
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+
+        // Record baseline oplog length, op count, and `.ord/head` before the external Git commit.
+        let (ops_before, oplog_len_before, head_before) = {
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+            let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+            let oplog_len = fs::metadata(repo.dir().join("oplog")).unwrap().len();
+            let current_head = head::read(&repo).unwrap();
+            (index.ops().len(), oplog_len, current_head)
+        };
+        assert_eq!(head_before, Some(LocalHead::Attached(b"main".to_vec())));
+
+        // Create a new Git branch and commit so stage_import_before_snapshot stages a full
+        // GIT_IMPORT (including a `.ord/head` transition to `feat/rollback`).
+        assert!(git(&ord, ["checkout", "-q", "-b", "feat/rollback"])
+            .status
+            .success());
+        fs::write(ord.work().join("rollback.txt"), "should not commit\n").unwrap();
+        assert!(git(&ord, ["add", "rollback.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "branch commit"])
+            .status
+            .success());
+
+        // Trigger a deterministic failure during the working-copy scan setup after
+        // `stage_import_before_snapshot` has staged objects into the shared batch,
+        // before Barrier 1 (`batch.finish()`) runs: enable sparse-checkout and
+        // corrupt `.git/index` so `git_wc_rules` (`index::sparse_paths`) fails.
+        let git_info = ord.work().join(".git").join("info");
+        fs::create_dir_all(&git_info).unwrap();
+        fs::write(git_info.join("sparse-checkout"), "/*\n").unwrap();
+        assert!(git(&ord, ["config", "core.sparseCheckout", "true"])
+            .status
+            .success());
+        let git_index = ord.work().join(".git").join("index");
+        let saved_index = fs::read(&git_index).unwrap();
+        fs::write(&git_index, b"CORRUPT_INDEX").unwrap();
+
+        let failed = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["status", "--json"]);
+        assert!(
+            !failed.status.success(),
+            "expected status to fail before Barrier 1, got: {failed:?}"
+        );
+
+        // Verify `.ord/oplog` and `.ord/head` are completely unchanged and no stray temp files
+        // were left behind by the dropped `FsStoreBatch`.
+        {
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+            let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+            assert_eq!(index.ops().len(), ops_before);
+            assert_eq!(
+                fs::metadata(repo.dir().join("oplog")).unwrap().len(),
+                oplog_len_before
+            );
+            assert_eq!(head::read(&repo).unwrap(), head_before);
+        }
+
+        // Restore `.git/index` and confirm a subsequent `ord status --json` succeeds cleanly.
+        fs::write(&git_index, saved_index).unwrap();
+        let recovered = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        assert!(recovered.status.success(), "{recovered:?}");
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        assert_eq!(
+            head::read(&repo).unwrap(),
+            Some(LocalHead::Attached(b"feat/rollback".to_vec()))
+        );
     }
 }

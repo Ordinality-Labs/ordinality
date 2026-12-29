@@ -19,12 +19,13 @@ use super::super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
     reachable_children, resolve_single, rev_prefix,
 };
-use super::{build_rebase_plan, replay_revision, RebaseArgs, RebasePlan};
+use super::{build_rebase_plan, replay_revision_with_cache, RebaseArgs, RebasePlan};
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// `(affected_revisions, target_parents_map)` for a splice rewrite.
 type SpliceGraph = (HashSet<ObjectId>, HashMap<ObjectId, Vec<ObjectId>>);
@@ -150,9 +151,11 @@ pub(super) fn compute_splice_rebase(
     }
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     for rev_id in order {
         let change = load_change(store, &rev_id)?;
@@ -163,16 +166,34 @@ pub(super) fn compute_splice_rebase(
                 .map(|p| rewritten.get(&p).cloned().unwrap_or(p))
                 .collect(),
         );
-        let (new_id, conflicts) =
-            replay_revision(&mut cache, hash_alg, &rev_id, &change, mapped_parents, now)?;
+        let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
+            &mut cache,
+            hash_alg,
+            &rev_id,
+            &change,
+            mapped_parents,
+            now,
+            res_cache.as_ref(),
+        )?;
         rewritten.insert(rev_id, new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id, conflicts));
         }
+        auto_resolved_paths.extend(auto_resolved);
     }
 
-    build_rebase_plan(repo, store, view, &rewritten, created, conflicted_revs)
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
+    build_rebase_plan(
+        repo,
+        store,
+        view,
+        &rewritten,
+        created,
+        conflicted_revs,
+        auto_resolved_paths,
+    )
 }
 
 fn plan_single_rev_splice(

@@ -12,7 +12,7 @@ fn undo_run_dry_run_stat_patch_and_color_preview() {
     let prefix = run_hex_prefix(&info);
 
     // Plain --dry-run --stat emits zero ANSI bytes and includes diffstat + summary.
-    let stat_out = ord.run(["undo", "--run", &prefix, "--dry-run", "--stat"]);
+    let stat_out = ord.run_in_process(["undo", "--run", &prefix, "--dry-run", "--stat"]);
     assert_eq!(
         stat_out.status.code(),
         Some(0),
@@ -28,7 +28,7 @@ fn undo_run_dry_run_stat_patch_and_color_preview() {
     assert!(stat_text.contains("5 files changed,"), "{stat_text}");
 
     // --dry-run --patch emits unified diff hunks.
-    let patch_out = ord.run(["undo", "--run", &prefix, "--dry-run", "--patch"]);
+    let patch_out = ord.run_in_process(["undo", "--run", &prefix, "--dry-run", "--patch"]);
     assert_eq!(
         patch_out.status.code(),
         Some(0),
@@ -47,7 +47,7 @@ fn undo_run_dry_run_stat_patch_and_color_preview() {
     );
 
     // --color=always styles both preview action verbs and stat/patch output.
-    let color_out = ord.run([
+    let color_out = ord.run_in_process([
         "--color=always",
         "undo",
         "--run",
@@ -126,7 +126,7 @@ fn undo_run_cli_subprocess_smoke_applies_undo_with_yes() {
     let info = standard_run(&ord, [0x78; 16]);
     let prefix = run_hex_prefix(&info);
 
-    let out = ord.run(["undo", "--run", &prefix, "--yes"]);
+    let out = ord.run_in_process(["undo", "--run", &prefix, "--yes"]);
     assert_eq!(
         out.status.code(),
         Some(0),

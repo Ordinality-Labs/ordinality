@@ -31,17 +31,17 @@ use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgor
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
 use super::diff::PatchRenderMode;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
-use super::tree_path::{self, TreeEntry};
+use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
@@ -55,15 +55,20 @@ use crate::term::{
     MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
-use crate::wc::state::Entry;
-use crate::wc::tree::{EmptyDirs, TreeCache};
+use crate::wc::tree::TreeCache;
 
+mod follow;
 mod format;
 mod stream;
 mod template;
 
+use follow::{
+    follow_revision_file_details, follow_revision_patch_lines, matches_paths,
+    revision_file_details, FollowRevInfo,
+};
 use template::LOG_AFTER_HELP;
 
+pub(crate) use format::read_workload;
 pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
@@ -72,10 +77,7 @@ use format::{
     ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
     revision_patch_lines, CachedReadStore, ObservedIdentity,
 };
-pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
-
-use super::rev_order::ensure_change_cached;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -162,6 +164,20 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
+    /// Follow file history across renames (requires a single PATH).
+    #[arg(long, conflicts_with = "ops")]
+    pub follow: bool,
+    /// Detect renamed files (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'M',
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100),
+        conflicts_with = "ops"
+    )]
+    pub find_renames: Option<u8>,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -176,6 +192,18 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
         ));
+    }
+    if args.follow {
+        if args.ops {
+            return Err(CliError::InvalidUsage(
+                "--follow cannot be combined with --ops".to_owned(),
+            ));
+        }
+        if args.paths.len() != 1 {
+            return Err(CliError::InvalidUsage(
+                "--follow requires exactly one PATH".to_owned(),
+            ));
+        }
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -258,9 +286,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let template = if ctx.is_json() {
         None
     } else if let Some(raw) = args.template.as_deref() {
-        Some(LogTemplate::parse_cli(raw)?)
+        Some(LogTemplate::resolve_cli(raw, &prefs.template_aliases())?)
     } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-        Some(LogTemplate::parse(raw)?)
+        Some(LogTemplate::resolve_config(raw, &prefs.template_aliases())?)
     } else {
         None
     };
@@ -283,6 +311,8 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         patch: args.patch,
         patch_mode,
         reverse: args.reverse,
+        follow: args.follow,
+        find_renames: args.find_renames,
         json: ctx.is_json(),
         paths: &paths,
     };
@@ -310,6 +340,8 @@ struct RevisionQuery<'a> {
     patch: bool,
     patch_mode: PatchRenderMode,
     reverse: bool,
+    follow: bool,
+    find_renames: Option<u8>,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -401,7 +433,7 @@ struct OperationDetails {
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
-    store: &'a S,
+    pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,
@@ -542,7 +574,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads the Git revision-to-commit mapping read-only, reusing
     /// `.ord/git/mapping-cache` in O(1) when current.
-    fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
+    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
         self.ensure_git_mapping_inner(None)
     }
 
@@ -688,15 +720,24 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
     ) -> Result<String, CliError> {
         if query.json {
-            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+            return self.render_revisions_json(
+                ordered,
+                effective_parents,
+                changes,
+                view,
+                query,
+                follow_info,
+            );
         }
 
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
+        let folding = self.repo.config().name_folding();
         if want_details {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
@@ -704,29 +745,58 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
+                let rev_follow = follow_info.and_then(|map| map.get(id));
                 let mut details = if query.stat || query.name_status {
-                    revision_file_details(
-                        self.repo,
-                        &change,
-                        changes,
-                        &mut tree_cache,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
+                    if let Some(info) = rev_follow {
+                        follow_revision_file_details(
+                            self.store,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            info,
+                            folding,
+                            query.name_status,
+                            query.stat,
+                            style,
+                        )?
+                    } else {
+                        revision_file_details(
+                            self.repo,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            query.name_status,
+                            query.stat,
+                            style,
+                        )?
+                    }
                 } else {
                     Vec::new()
                 };
                 if query.patch {
-                    let patch_lines = revision_patch_lines(
-                        self.repo,
-                        self.store,
-                        &change,
-                        changes,
-                        &patch_filters,
-                        style,
-                        query.patch_mode,
-                    )?;
+                    let patch_lines = if let Some(info) = rev_follow {
+                        follow_revision_patch_lines(
+                            self.store,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            info,
+                            folding,
+                            style,
+                            query.patch_mode,
+                        )?
+                    } else {
+                        revision_patch_lines(
+                            self.repo,
+                            self.store,
+                            &change,
+                            changes,
+                            &patch_filters,
+                            query.find_renames,
+                            style,
+                            query.patch_mode,
+                        )?
+                    };
                     details.extend(patch_lines);
                 }
                 details_map.insert(id.clone(), details);
@@ -1199,56 +1269,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 }
 
-/// Whether `id` changed at least one path in `paths` relative to every parent.
-fn matches_paths(
-    repo: &Repo,
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    changes: &mut HashMap<ObjectId, Change>,
-    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<bool, CliError> {
-    let Some((tree, parents)) = changes
-        .get(id)
-        .map(|change| (change.tree.clone(), change.parents.clone()))
-    else {
-        return Ok(false);
-    };
-    let here = cached_lookup_paths(repo, &tree, paths, path_cache)?;
-    if parents.is_empty() {
-        return Ok(here.iter().any(Option::is_some));
-    }
-    for parent_id in &parents {
-        ensure_change_cached(store, parent_id, changes)?;
-        let Some(parent_tree) = changes.get(parent_id).map(|p| p.tree.clone()) else {
-            continue;
-        };
-        let before = cached_lookup_paths(repo, &parent_tree, paths, path_cache)?;
-        if !here.iter().zip(&before).any(|(h, b)| h != b) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Looks up every requested path in `root`, caching results by tree ID.
-fn cached_lookup_paths(
-    repo: &Repo,
-    root: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<Vec<TreeEntry>, CliError> {
-    if let Some(entries) = cache.get(root) {
-        return Ok(entries.clone());
-    }
-    let entries: Vec<TreeEntry> = paths
-        .iter()
-        .map(|names| tree_path::lookup(repo, root, names))
-        .collect::<Result<_, _>>()?;
-    cache.insert(root.clone(), entries.clone());
-    Ok(entries)
-}
-
 impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
     fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
         let signer = self.revision_signer(id);
@@ -1286,6 +1306,7 @@ enum ChangeStatus {
     Added,
     Modified,
     Deleted,
+    Renamed,
     Conflicted,
 }
 
@@ -1295,6 +1316,7 @@ impl ChangeStatus {
             Self::Added => 'A',
             Self::Modified => 'M',
             Self::Deleted => 'D',
+            Self::Renamed => 'R',
             Self::Conflicted => 'C',
         }
     }
@@ -1304,6 +1326,7 @@ impl ChangeStatus {
             Self::Added => "added",
             Self::Modified => "modified",
             Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
             Self::Conflicted => "conflicted",
         }
     }
@@ -1317,136 +1340,6 @@ fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
     }
 }
 
-/// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
-/// comparing against its first parent (or an empty tree for root revisions).
-fn revision_file_details(
-    repo: &Repo,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    tree_cache: &mut TreeCache<'_>,
-    show_name_status: bool,
-    show_stat: bool,
-    style: Style,
-) -> Result<Vec<String>, CliError> {
-    let diff = if let Some(parent_id) = change.parents.first() {
-        let parent_tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = repo.store().get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if parent_tree == change.tree {
-            return Ok(Vec::new());
-        }
-        tree_cache.diff_trees_with(&parent_tree, &change.tree, EmptyDirs::Omit)?
-    } else {
-        tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?
-    };
-
-    struct ChangedFile<'a> {
-        path: &'a [u8],
-        status: ChangeStatus,
-        before: Option<&'a Entry>,
-        after: Option<&'a Entry>,
-    }
-
-    let mut changed: Vec<ChangedFile<'_>> = Vec::new();
-    for (path, entry) in &diff {
-        let b = entry.old.as_ref();
-        let a = entry.new.as_ref();
-        if b == a {
-            continue;
-        }
-        let status = match (b, a) {
-            (None, Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
-            (None, Some(_)) => ChangeStatus::Added,
-            (Some(_), None) => ChangeStatus::Deleted,
-            (Some(_), Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
-            (Some(_), Some(_)) => ChangeStatus::Modified,
-            (None, None) => continue,
-        };
-        changed.push(ChangedFile {
-            path: path.as_slice(),
-            status,
-            before: b,
-            after: a,
-        });
-    }
-
-    if changed.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut lines = Vec::new();
-    if show_name_status {
-        for item in &changed {
-            lines.push(format!("{} {}", item.status.code(), escape(item.path)));
-        }
-    }
-
-    if show_stat {
-        let mut entries_stat: Vec<(String, StatCounts)> = Vec::with_capacity(changed.len());
-        let mut max_name_len = 0usize;
-        let mut total_ins = 0usize;
-        let mut total_del = 0usize;
-        for item in &changed {
-            let escaped = escape(item.path);
-            max_name_len = max_name_len.max(escaped.len()).min(60);
-            let counts = compute_stat_counts(repo, item.before, item.after)?;
-            if let StatCounts::Text {
-                insertions,
-                deletions,
-            } = counts
-            {
-                total_ins = total_ins.saturating_add(insertions);
-                total_del = total_del.saturating_add(deletions);
-            }
-            entries_stat.push((escaped, counts));
-        }
-        for (escaped, counts) in entries_stat {
-            match counts {
-                StatCounts::Text {
-                    insertions,
-                    deletions,
-                } => {
-                    let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions, style);
-                    if bar.is_empty() {
-                        lines.push(format!("{escaped:<max_name_len$} | {total}"));
-                    } else {
-                        lines.push(format!("{escaped:<max_name_len$} | {total} {bar}"));
-                    }
-                }
-                StatCounts::Binary => {
-                    lines.push(format!("{escaped:<max_name_len$} | Bin"));
-                }
-            }
-        }
-        let file_count = changed.len();
-        let file_word = if file_count == 1 { "file" } else { "files" };
-        let ins_word = if total_ins == 1 {
-            "insertion"
-        } else {
-            "insertions"
-        };
-        let del_word = if total_del == 1 {
-            "deletion"
-        } else {
-            "deletions"
-        };
-        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
-        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
-        lines.push(format!(
-            "{file_count} {file_word} changed, {ins_part}, {del_part}"
-        ));
-    }
-
-    Ok(lines)
-}
-
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
 /// (UTC), or `ms:<n>` when it is past the year 9999.
 pub(crate) fn format_time(ms: u64) -> String {
@@ -1454,7 +1347,6 @@ pub(crate) fn format_time(ms: u64) -> String {
 }
 
 mod json_output;
-use json_output::{compute_stat_counts, StatCounts};
 #[cfg(test)]
 mod tests;
 

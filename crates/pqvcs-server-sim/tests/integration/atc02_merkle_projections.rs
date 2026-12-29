@@ -3,6 +3,8 @@
 //! The test keys and signatures here are deterministic test vectors generated
 //! in memory. They are not credentials and never leave the test process.
 
+use std::sync::LazyLock;
+
 use aws_lc_rs::digest;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{FenceToken, PublishMode, StorageFs, StoragePath};
@@ -14,7 +16,7 @@ use pqvcs_server_proofs::bounded_proof_harness::{merkle_root_oracle, HarnessLimi
 use pqvcs_server_proofs::merkle_projection::{
     materialize_projection, merkle_root_from_leaf_hashes, rebuild_verified_tiles, LeafCut,
     ProjectedRecord, ProjectionError, ProjectionInput, ProjectionInstaller, ProjectionPaths,
-    ProjectionPublishMode, ProjectionPublishOutcome, MERKLE_TILE_HASHES,
+    ProjectionPublishMode, ProjectionPublishOutcome, RebuiltMerkle, MERKLE_TILE_HASHES,
 };
 use pqvcs_server_proofs::projected_carrier::CarrierKind;
 use pqvcs_server_proofs::proof_preimage::{PreimageForm, PreimageItem};
@@ -229,20 +231,39 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-fn candidate_head_bytes(records: &[ProjectedRecord], cut: &LeafCut) -> Vec<u8> {
-    rebuild_verified_tiles(records, cut, NativeHash::Sha384, &TestHasher)
-        .expect("rebuild candidate")
-        .head
-        .encode()
-        .expect("encode head")
+struct SharedFixture {
+    built: Vec<BuiltRecord>,
+    projected: Vec<ProjectedRecord>,
+    tile_cut: LeafCut,
+    tile_rebuilt: RebuiltMerkle,
+    tile_head_bytes: Vec<u8>,
 }
+
+static SHARED_FIXTURE: LazyLock<SharedFixture> = LazyLock::new(|| {
+    let built = build_records(MERKLE_TILE_HASHES + 1);
+    let projected = records(&built);
+    let tile_slice = &projected[..MERKLE_TILE_HASHES];
+    let tile_cut = cut_for(tile_slice);
+    let tile_rebuilt =
+        rebuild_verified_tiles(tile_slice, &tile_cut, NativeHash::Sha384, &TestHasher)
+            .expect("rebuild shared tile fixture");
+    let tile_head_bytes = tile_rebuilt.head.encode().expect("encode shared head");
+    SharedFixture {
+        built,
+        projected,
+        tile_cut,
+        tile_rebuilt,
+        tile_head_bytes,
+    }
+});
 
 #[test]
 fn at09_positive_materializes_reference_head_and_rebuilds_verified_tile_at_exact_cut() {
-    let built = build_records(MERKLE_TILE_HASHES + 1);
-    let projected = records(&built);
-    let cut = cut_for(&projected);
-    let rebuilt = rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher)
+    let fixture = &*SHARED_FIXTURE;
+    let built = &fixture.built;
+    let projected = &fixture.projected;
+    let cut = cut_for(projected);
+    let rebuilt = rebuild_verified_tiles(projected, &cut, NativeHash::Sha384, &TestHasher)
         .expect("exact cut rebuild");
     assert_eq!(rebuilt.tiles.len(), 1);
     assert_eq!(rebuilt.tiles[0].bytes.len(), MERKLE_TILE_HASHES * WIDTH);
@@ -281,7 +302,7 @@ fn at09_positive_materializes_reference_head_and_rebuilds_verified_tile_at_exact
     let mut installer = make_installer(SimFs::new());
     let outcome = installer
         .publish_exact_cut(
-            &projected,
+            projected,
             &cut,
             ProjectionPublishMode::Initialize,
             &TestHasher,
@@ -323,7 +344,7 @@ fn at09_positive_materializes_reference_head_and_rebuilds_verified_tile_at_exact
         .expect("head metadata");
     let retry = installer
         .publish_exact_cut(
-            &projected,
+            projected,
             &cut,
             ProjectionPublishMode::Initialize,
             &TestHasher,
@@ -341,7 +362,7 @@ fn at09_positive_materializes_reference_head_and_rebuilds_verified_tile_at_exact
 
 #[test]
 fn at09_mutants_wrong_signed_references_fail_exactly() {
-    let built = build_record(0, vec![0; WIDTH]);
+    let built = &SHARED_FIXTURE.built[0];
     let hasher = TestHasher;
     let materialize = |pb: &ProjectionBody, preimage: &PreimageItem| {
         materialize_projection(
@@ -409,9 +430,9 @@ fn at09_mutants_wrong_signed_references_fail_exactly() {
 
 #[test]
 fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
-    let built = build_records(3);
-    let projected = records(&built);
-    let cut = cut_for(&projected);
+    let fixture = &*SHARED_FIXTURE;
+    let projected = &fixture.projected[..3];
+    let cut = cut_for(projected);
 
     let mut installer = make_installer(SimFs::new());
     let short = &projected[..2];
@@ -425,7 +446,7 @@ fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
     wrong_cut.root[0] ^= 1;
     assert!(matches!(
         installer.publish_exact_cut(
-            &projected,
+            projected,
             &wrong_cut,
             ProjectionPublishMode::Initialize,
             &TestHasher,
@@ -436,7 +457,7 @@ fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
 
     installer
         .publish_exact_cut(
-            &projected,
+            projected,
             &cut,
             ProjectionPublishMode::Initialize,
             &TestHasher,
@@ -451,26 +472,22 @@ fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
     // A backend or operator that wrongly replaces a no-replace tile does not
     // make the projection accept it: exact retry reads the winner and refuses.
     let rebuilt =
-        rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
+        rebuild_verified_tiles(projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
     if rebuilt.tiles.is_empty() {
         // Three leaves have no full immutable tile, so use a 256-leaf cut for
         // this mutation leg.
-        let built_wide = build_records(MERKLE_TILE_HASHES);
-        let wide = records(&built_wide);
-        let wide_cut = cut_for(&wide);
+        let wide = &fixture.projected[..MERKLE_TILE_HASHES];
+        let wide_cut = &fixture.tile_cut;
         let mut wide_installer = make_installer(SimFs::new());
         wide_installer
             .publish_exact_cut(
-                &wide,
-                &wide_cut,
+                wide,
+                wide_cut,
                 ProjectionPublishMode::Initialize,
                 &TestHasher,
             )
             .expect("publish tile cut");
-        let wide_rebuilt =
-            rebuild_verified_tiles(&wide, &wide_cut, NativeHash::Sha384, &TestHasher)
-                .expect("rebuild wide");
-        let tile = &wide_rebuilt.tiles[0];
+        let tile = &fixture.tile_rebuilt.tiles[0];
         let tile_path = paths().tile_path(&tile.digest).expect("tile path");
         let metadata = wide_installer
             .storage()
@@ -496,8 +513,8 @@ fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
             .to_vec();
         assert!(matches!(
             wide_installer.publish_exact_cut(
-                &wide,
-                &wide_cut,
+                wide,
+                wide_cut,
                 ProjectionPublishMode::Initialize,
                 &TestHasher,
             ),
@@ -516,33 +533,28 @@ fn at09_mutants_wrong_cut_or_mutated_immutable_tile_fail_without_head_update() {
 
 #[test]
 fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
-    let built = build_records(MERKLE_TILE_HASHES);
-    let projected = records(&built);
-    let cut = cut_for(&projected);
-    let candidate_head = candidate_head_bytes(&projected, &cut);
-    let rebuilt =
-        rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
+    let fixture = &*SHARED_FIXTURE;
+    let projected = &fixture.projected[..MERKLE_TILE_HASHES];
+    let cut = &fixture.tile_cut;
+    let rebuilt = &fixture.tile_rebuilt;
+    let candidate_head = &fixture.tile_head_bytes;
     let tile_path = paths()
         .tile_path(&rebuilt.tiles[0].digest)
         .expect("tile path");
 
     let seed = SimFs::new();
     let runs = seed
-        .enumerate_distinct_crashes({
-            let projected = projected.clone();
-            let cut = cut.clone();
-            move |fs| {
-                let mut current = make_installer(std::mem::take(fs));
-                current
-                    .publish_exact_cut(
-                        &projected,
-                        &cut,
-                        ProjectionPublishMode::Initialize,
-                        &TestHasher,
-                    )
-                    .expect("crash-enumerated publish completes");
-                *fs = current.into_storage();
-            }
+        .enumerate_distinct_crashes(move |fs| {
+            let mut current = make_installer(std::mem::take(fs));
+            current
+                .publish_exact_cut(
+                    projected,
+                    cut,
+                    ProjectionPublishMode::Initialize,
+                    &TestHasher,
+                )
+                .expect("crash-enumerated publish completes");
+            *fs = current.into_storage();
         })
         .expect("enumerate projection publish crash points");
     assert!(
@@ -557,8 +569,8 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
         let mut retry = make_installer(crashed);
         let outcome = retry
             .publish_exact_cut(
-                &projected,
-                &cut,
+                projected,
+                cut,
                 ProjectionPublishMode::Initialize,
                 &TestHasher,
             )
@@ -594,11 +606,11 @@ fn atc02_crash_before_or_after_every_publish_operation_exact_retry_converges() {
 
 #[test]
 fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
-    let built = build_records(MERKLE_TILE_HASHES);
-    let all = records(&built);
+    let fixture = &*SHARED_FIXTURE;
+    let all = &fixture.projected[..MERKLE_TILE_HASHES];
     let initial = &all[..MERKLE_TILE_HASHES - 1];
     let initial_cut = cut_for(initial);
-    let final_cut = cut_for(&all);
+    let final_cut = &fixture.tile_cut;
 
     let mut installer = make_installer(SimFs::new());
     let first = installer
@@ -624,8 +636,8 @@ fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
         .expect("initial metadata");
 
     let stale = installer.publish_exact_cut(
-        &all,
-        &final_cut,
+        all,
+        final_cut,
         ProjectionPublishMode::ReplaceExpected {
             generation: receipt.generation + 1,
             fence: receipt.fence,
@@ -648,8 +660,7 @@ fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
         Some(metadata_before)
     );
     // The refused stale generation stopped before creating the first immutable tile.
-    let final_rebuilt = rebuild_verified_tiles(&all, &final_cut, NativeHash::Sha384, &TestHasher)
-        .expect("final rebuild");
+    let final_rebuilt = &fixture.tile_rebuilt;
     let tile_path = paths()
         .tile_path(&final_rebuilt.tiles[0].digest)
         .expect("tile path");
@@ -657,8 +668,8 @@ fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
 
     let second = installer
         .publish_exact_cut(
-            &all,
-            &final_cut,
+            all,
+            final_cut,
             ProjectionPublishMode::ReplaceExpected {
                 generation: receipt.generation,
                 fence: receipt.fence,
@@ -675,12 +686,11 @@ fn atc02_stale_generation_cannot_publish_and_leaves_committed_head_unchanged() {
 
 #[test]
 fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
-    let built = build_records(MERKLE_TILE_HASHES);
-    let projected = records(&built);
-    let cut = cut_for(&projected);
-    let head_bytes = candidate_head_bytes(&projected, &cut);
-    let rebuilt =
-        rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
+    let fixture = &*SHARED_FIXTURE;
+    let projected = &fixture.projected[..MERKLE_TILE_HASHES];
+    let cut = &fixture.tile_cut;
+    let rebuilt = &fixture.tile_rebuilt;
+    let head_bytes = &fixture.tile_head_bytes;
     let tile_path = paths()
         .tile_path(&rebuilt.tiles[0].digest)
         .expect("tile path");
@@ -688,7 +698,7 @@ fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
     let mut installer = make_installer(SimFs::new());
     installer
         .storage_mut()
-        .publish(paths().head(), &head_bytes, PublishMode::NoReplace)
+        .publish(paths().head(), head_bytes, PublishMode::NoReplace)
         .expect("inject matching head without its tile");
     let (generation, fence) = installer
         .storage()
@@ -707,8 +717,8 @@ fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
     };
 
     let stale_generation = installer.publish_exact_cut(
-        &projected,
-        &cut,
+        projected,
+        cut,
         ProjectionPublishMode::ReplaceExpected {
             generation: generation + 1,
             fence,
@@ -725,8 +735,8 @@ fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
     assert_no_writes(&installer);
 
     let stale_fence = installer.publish_exact_cut(
-        &projected,
-        &cut,
+        projected,
+        cut,
         ProjectionPublishMode::ReplaceExpected {
             generation,
             fence: FenceToken::new(fence.get() + 1),
@@ -741,8 +751,8 @@ fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
     assert_no_writes(&installer);
 
     let exact_retry = installer.publish_exact_cut(
-        &projected,
-        &cut,
+        projected,
+        cut,
         ProjectionPublishMode::ReplaceExpected { generation, fence },
         &TestHasher,
     );

@@ -8,11 +8,11 @@ use std::process::Output;
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use pqvcs_cli_test_support::git::{ok, ord_command};
+use pqvcs_cli_test_support::git::{ok_ord_in_process, run_ord_in_process};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    ord_command(ord, args).output().unwrap()
+    run_ord_in_process(ord, args)
 }
 
 fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
@@ -22,18 +22,18 @@ fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
 
 #[test]
 fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard() {
-    let ord = OrdHarness::new("switch-dirty-guard-carry-discard");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("switch-dirty-guard-carry-discard");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("notes.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("shared.txt"), b"line1\nline2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
     // Create divergent branch `other`.
-    ok(ord_command(&ord, &["switch", "-c", "other"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "other"]);
     fs::write(ord.work().join("other.txt"), b"from other\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "other commit"]));
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["save", "-m", "other commit"]);
+    ok_ord_in_process(&ord, &["switch", "main"]);
 
     // Make unsaved edit on `main`.
     fs::write(ord.work().join("notes.txt"), b"unsaved draft\n").unwrap();
@@ -74,7 +74,7 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     assert!(stderr(&dry_err_json).contains("\"kind\":\"switch_error\""));
 
     // Already-snapshotted unsaved edits (after `ord status`) are still guarded.
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     let oplog_after_status = fs::read(ord.work().join(".ord/oplog")).unwrap();
     let still_refused = run_ord(&ord, &["switch", "-c", "feat"]);
     assert_eq!(still_refused.status.code(), Some(1));
@@ -85,10 +85,10 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     );
 
     // Dry-run `--carry` and `--discard` preview without mutating state.
-    let dry_carry = stdout(&ok(ord_command(
+    let dry_carry = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--carry", "--dry-run"],
-    )));
+    ));
     assert!(
         dry_carry.contains("would switch to branch other"),
         "{dry_carry}"
@@ -98,10 +98,10 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
         "{dry_carry}"
     );
 
-    let dry_carry_json = stdout(&ok(ord_command(
+    let dry_carry_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--carry", "--dry-run", "--json"],
-    )));
+    ));
     assert!(
         dry_carry_json.contains("\"carried_edits\":true"),
         "{dry_carry_json}"
@@ -115,10 +115,10 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
         "{dry_carry_json}"
     );
 
-    let dry_discard = stdout(&ok(ord_command(
+    let dry_discard = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--discard", "--dry-run"],
-    )));
+    ));
     assert!(
         dry_discard.contains("would discard unsaved edits"),
         "{dry_discard}"
@@ -126,10 +126,10 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     assert!(dry_discard.contains("ord restore --from "), "{dry_discard}");
     assert!(dry_discard.contains("ord undo"), "{dry_discard}");
 
-    let dry_discard_json = stdout(&ok(ord_command(
+    let dry_discard_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--discard", "--dry-run", "--json"],
-    )));
+    ));
     assert!(
         dry_discard_json.contains("\"carried_edits\":false"),
         "{dry_discard_json}"
@@ -149,10 +149,10 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     assert_eq!(fs::read(ord.work().join(".ord/head")).unwrap(), head_before);
 
     // `ord switch -c feat --carry` creates `feat` at `@-` and preserves unsaved edits on disk.
-    let create_carry = stdout(&ok(ord_command(
+    let create_carry = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "-c", "feat", "--carry", "--json"],
-    )));
+    ));
     assert!(
         create_carry.contains("\"created_branch\":true"),
         "{create_carry}"
@@ -176,7 +176,7 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     );
 
     // Non-conflicting `--carry` onto divergent branch `other` merges cleanly.
-    let carry_other = stdout(&ok(ord_command(&ord, &["switch", "other", "--carry"])));
+    let carry_other = stdout(&ok_ord_in_process(&ord, &["switch", "other", "--carry"]));
     assert!(
         carry_other.contains("switched to branch other"),
         "{carry_other}"
@@ -191,7 +191,7 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     );
 
     // Undo restores `feat` with unsaved edits intact.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"feat".to_vec()))
@@ -202,7 +202,7 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     );
 
     // `--discard` switches cleanly, prints orphan warning + recovery hints, and allows recovery via `ord restore --from`.
-    let discard_out = stdout(&ok(ord_command(&ord, &["switch", "other", "--discard"])));
+    let discard_out = stdout(&ok_ord_in_process(&ord, &["switch", "other", "--discard"]));
     assert!(
         discard_out.contains("switched to branch other"),
         "{discard_out}"
@@ -224,20 +224,17 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
         .nth(1)
         .and_then(|s| s.split('\'').next())
         .expect("recovery hint should contain change id");
-    ok(ord_command(
-        &ord,
-        &["restore", "--from", orphan_id, "notes.txt"],
-    ));
+    ok_ord_in_process(&ord, &["restore", "--from", orphan_id, "notes.txt"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("notes.txt")).unwrap(),
         "unsaved draft\n"
     );
 
     // `--discard --json` reports `orphaned_change_id` and `orphaned_revision`.
-    let discard_json = stdout(&ok(ord_command(
+    let discard_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "main", "--discard", "--json"],
-    )));
+    ));
     assert!(
         discard_json.contains("\"carried_edits\":false"),
         "{discard_json}"
@@ -253,7 +250,7 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     assert!(discard_json.contains("\"conflicts\":[]"), "{discard_json}");
 
     // Clean switch emits `carried_edits:false`, null orphan fields, and empty conflicts.
-    let clean_json = stdout(&ok(ord_command(&ord, &["switch", "other", "--json"])));
+    let clean_json = stdout(&ok_ord_in_process(&ord, &["switch", "other", "--json"]));
     assert!(
         clean_json.contains("\"carried_edits\":false"),
         "{clean_json}"
@@ -268,35 +265,35 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     );
     assert!(clean_json.contains("\"conflicts\":[]"), "{clean_json}");
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn switch_carry_surfaces_conflicts_in_resolve_dry_run_and_json() {
-    let ord = OrdHarness::new("switch-carry-conflicts");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("switch-carry-conflicts");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("conflict.txt"), b"base\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "other"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "other"]);
     fs::write(ord.work().join("conflict.txt"), b"other side\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "other change"]));
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["save", "-m", "other change"]);
+    ok_ord_in_process(&ord, &["switch", "main"]);
 
     // Conflicting unsaved edit on `main`.
     fs::write(ord.work().join("conflict.txt"), b"local unsaved\n").unwrap();
 
     // Dry-run `--carry` reports the conflict in both human and JSON output without mutating.
-    let dry_human = stdout(&ok(ord_command(
+    let dry_human = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--carry", "--dry-run"],
-    )));
+    ));
     assert!(dry_human.contains("would create 1 conflict"), "{dry_human}");
-    let dry_json = stdout(&ok(ord_command(
+    let dry_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--carry", "--dry-run", "--json"],
-    )));
+    ));
     assert!(dry_json.contains("\"carried_edits\":true"), "{dry_json}");
     assert!(
         dry_json.contains("\"conflicts\":[\"conflict.txt\"]"),
@@ -304,21 +301,21 @@ fn switch_carry_surfaces_conflicts_in_resolve_dry_run_and_json() {
     );
 
     // Live `--carry` records the conflict and surfaces it in `ord resolve --list`.
-    let live_json = stdout(&ok(ord_command(
+    let live_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "other", "--carry", "--json"],
-    )));
+    ));
     assert!(live_json.contains("\"carried_edits\":true"), "{live_json}");
     assert!(
         live_json.contains("\"conflicts\":[\"conflict.txt\"]"),
         "{live_json}"
     );
 
-    let resolve_list = stdout(&ok(ord_command(&ord, &["resolve", "--list"])));
+    let resolve_list = stdout(&ok_ord_in_process(&ord, &["resolve", "--list"]));
     assert!(resolve_list.contains("conflict.txt"), "{resolve_list}");
 
     // Undo cleanly reverses the conflicted carry switch.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("conflict.txt")).unwrap(),
         "local unsaved\n"
@@ -328,5 +325,5 @@ fn switch_carry_surfaces_conflicts_in_resolve_dry_run_and_json() {
         Some(LocalHead::Attached(b"main".to_vec()))
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }

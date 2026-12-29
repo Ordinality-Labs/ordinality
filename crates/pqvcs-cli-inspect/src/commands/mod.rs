@@ -14,6 +14,7 @@ pub mod log;
 pub mod log_export;
 pub(crate) mod log_export_html;
 pub mod op;
+pub(crate) mod op_restore;
 pub mod orphan;
 pub mod provenance;
 pub mod range_diff;
@@ -26,6 +27,7 @@ pub mod verify_output;
 pub mod verify_repair;
 pub(crate) mod verify_repair_pack;
 pub mod version;
+pub(crate) mod wc_overlay;
 pub mod who;
 
 pub(crate) use crate::tree_path;

@@ -64,7 +64,7 @@ fn shelve_push_list_show_pop_lifecycle_and_verify() {
     write(&ord, "auth.txt", b"line 1\nline 2 edited\nline 3\n");
     write(&ord, "new_file.txt", b"brand new\n");
 
-    let push_out = ok(ord.run(["shelve", "push", "feature-wip", "-m", "auth refactor"]));
+    let push_out = ok(ord.run_in_process(["shelve", "push", "feature-wip", "-m", "auth refactor"]));
     let push_text = stdout(&push_out);
     assert!(push_text.contains("[feature-wip]"), "stdout={push_text}");
     assert!(push_text.contains("auth refactor"), "stdout={push_text}");
@@ -76,16 +76,16 @@ fn shelve_push_list_show_pop_lifecycle_and_verify() {
     assert!(!ord.work().join(".ord/shelves/feature-wip.json").exists());
 
     // ord verify passes cleanly.
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // ord shelve list and ord stash list both show the unified named stash.
-    let list_out = ok(ord.run(["shelve", "list"]));
+    let list_out = ok(ord.run_in_process(["shelve", "list"]));
     let list_text = stdout(&list_out);
     assert!(list_text.contains("feature-wip"), "{list_text}");
     assert!(list_text.contains("auth refactor"), "{list_text}");
 
     // ord shelve show displays the diff between base_tree and stash_tree.
-    let show_out = ok(ord.run(["shelve", "show", "feature-wip"]));
+    let show_out = ok(ord.run_in_process(["shelve", "show", "feature-wip"]));
     let show_text = stdout(&show_out);
     assert!(show_text.contains("feature-wip"), "{show_text}");
     assert!(show_text.contains("Message:  auth refactor"), "{show_text}");
@@ -93,15 +93,18 @@ fn shelve_push_list_show_pop_lifecycle_and_verify() {
     assert!(show_text.contains("new_file.txt"), "{show_text}");
 
     // ord shelve pop reapplies cleanly and removes it from the active stash stack.
-    let pop_out = ok(ord.run(["shelve", "pop", "feature-wip"]));
+    let pop_out = ok(ord.run_in_process(["shelve", "pop", "feature-wip"]));
     let pop_text = stdout(&pop_out);
     assert!(pop_text.contains("popped"), "{pop_text}");
     assert!(pop_text.contains("feature-wip"), "{pop_text}");
     assert_eq!(read(&ord, "auth.txt"), b"line 1\nline 2 edited\nline 3\n");
     assert_eq!(read(&ord, "new_file.txt"), b"brand new\n");
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
 
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -115,20 +118,23 @@ fn shelve_push_path_scoped_and_reapply() {
     write(&ord, "a.txt", b"a-wip\n");
     write(&ord, "b.txt", b"b-wip\n");
 
-    ok(ord.run(["shelve", "push", "only-a", "a.txt"]));
+    ok(ord.run_in_process(["shelve", "push", "only-a", "a.txt"]));
 
     // a.txt restored to @-, b.txt kept dirty.
     assert_eq!(read(&ord, "a.txt"), b"a-base\n");
     assert_eq!(read(&ord, "b.txt"), b"b-wip\n");
-    let show_text = stdout(&ok(ord.run(["shelve", "show", "only-a"])));
+    let show_text = stdout(&ok(ord.run_in_process(["shelve", "show", "only-a"])));
     assert!(show_text.contains("a.txt"), "{show_text}");
     assert!(!show_text.contains("b.txt"), "{show_text}");
 
     // Popping merges a.txt back without losing b.txt's edit.
-    ok(ord.run(["shelve", "pop", "only-a"]));
+    ok(ord.run_in_process(["shelve", "pop", "only-a"]));
     assert_eq!(read(&ord, "a.txt"), b"a-wip\n");
     assert_eq!(read(&ord, "b.txt"), b"b-wip\n");
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
 }
 
 #[test]
@@ -148,7 +154,7 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
         "shared.txt",
         b"line 1 from shelf\nline 2\nline 3\nline 4\nline 5\n",
     );
-    ok(ord.run(["shelve", "push", "clean-shelf"]));
+    ok(ord.run_in_process(["shelve", "push", "clean-shelf"]));
 
     // Advance base with an urgent fix on line 5.
     write(
@@ -159,13 +165,16 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     save(&ord, "urgent fix");
 
     // Pop merges non-overlapping edits cleanly and drops the stash.
-    let pop_clean = ok(ord.run(["shelve", "pop", "clean-shelf"]));
+    let pop_clean = ok(ord.run_in_process(["shelve", "pop", "clean-shelf"]));
     assert!(
         stdout(&pop_clean).contains("popped") && stdout(&pop_clean).contains("clean-shelf"),
         "{}",
         stdout(&pop_clean)
     );
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
     assert_eq!(
         read(&ord, "shared.txt"),
         b"line 1 from shelf\nline 2\nline 3\nline 4\nline 5 urgent fix\n"
@@ -178,7 +187,7 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
         "shared.txt",
         b"line 1 shelf conflict\nline 2\nline 3\nline 4\nline 5 urgent fix\n",
     );
-    ok(ord.run(["shelve", "push", "conflict-shelf"]));
+    ok(ord.run_in_process(["shelve", "push", "conflict-shelf"]));
 
     // Modify line 1 differently and save.
     write(
@@ -189,12 +198,12 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     save(&ord, "diverge line 1");
 
     // Pop encounters a conflict: keeps the stash entry and records EntryKind::Conflict.
-    let pop_conflict = ok(ord.run(["shelve", "pop", "conflict-shelf"]));
+    let pop_conflict = ok(ord.run_in_process(["shelve", "pop", "conflict-shelf"]));
     let pop_text = stdout(&pop_conflict);
     assert!(pop_text.contains("1 conflicted path"), "{pop_text}");
     assert!(pop_text.contains("kept"), "{pop_text}");
     assert!(
-        stdout(&ok(ord.run(["shelve", "list"]))).contains("conflict-shelf"),
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))).contains("conflict-shelf"),
         "conflict-shelf should remain active after conflicted pop"
     );
 
@@ -211,27 +220,30 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     assert!(is_conflict, "expected EntryKind::Conflict for shared.txt");
 
     // ord resolve --list sees the conflict and ord resolve resolves it.
-    let resolve_list = ok(ord.run(["resolve", "--list"]));
+    let resolve_list = ok(ord.run_in_process(["resolve", "--list"]));
     assert!(
         stdout(&resolve_list).contains("shared.txt"),
         "{}",
         stdout(&resolve_list)
     );
-    ok(ord.run(["resolve", "--take", "current", "shared.txt"]));
+    ok(ord.run_in_process(["resolve", "--take", "current", "shared.txt"]));
     assert_eq!(
         read(&ord, "shared.txt"),
         b"line 1 main conflict\nline 2\nline 3\nline 4\nline 5 urgent fix\n"
     );
 
     // Drop the preserved stash after resolving.
-    ok(ord.run(["shelve", "drop", "conflict-shelf"]));
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["shelve", "drop", "conflict-shelf"]));
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
 fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
-    let ord = OrdHarness::new("shelve-gc-roots");
+    let ord = OrdHarness::shared("shelve-gc-roots");
     init_repo(&ord);
     write(&ord, "a.txt", b"a-v1\n");
     write(&ord, "b.txt", b"b-v1\n");
@@ -240,7 +252,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     // Signed stash survives GC because it is referenced by the signed operation log.
     write(&ord, "a.txt", b"a-shelved-1\n");
     write(&ord, "b.txt", b"b-dirty-1\n");
-    ok(ord.run(["shelve", "push", "keep-me", "a.txt"]));
+    ok(ord.run_in_process(["shelve", "push", "keep-me", "a.txt"]));
 
     // Also create a legacy `.ord/shelves/legacy-drop.json` referencing a standalone tree
     // not referenced by the oplog, and verify GC retains it while active and reclaims after drop.
@@ -280,14 +292,14 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     // Run GC while both signed stash and legacy shelf are active.
-    ok(ord.run(["gc", "--force"]));
-    let show_after_gc = ok(ord.run(["shelve", "show", "keep-me"]));
+    ok(ord.run_in_process(["gc", "--force"]));
+    let show_after_gc = ok(ord.run_in_process(["shelve", "show", "keep-me"]));
     assert!(
         stdout(&show_after_gc).contains("+a-shelved-1"),
         "{}",
         stdout(&show_after_gc)
     );
-    let show_legacy = ok(ord.run(["stash", "show", "legacy-drop"]));
+    let show_legacy = ok(ord.run_in_process(["stash", "show", "legacy-drop"]));
     assert!(
         stdout(&show_legacy).contains("+legacy-only-content"),
         "{}",
@@ -295,7 +307,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     );
 
     // `ord stash clear` clears signed stashes without deleting legacy `.ord/shelves/*.json`.
-    ok(ord.run(["stash", "clear"]));
+    ok(ord.run_in_process(["stash", "clear"]));
     assert!(
         legacy_manifest.is_file(),
         "ord stash clear must not delete legacy shelf manifests"
@@ -306,9 +318,9 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         assert!(repo.store().get(&legacy_tree).is_ok());
     }
-    ok(ord.run(["shelve", "drop", "legacy-drop"]));
+    ok(ord.run_in_process(["shelve", "drop", "legacy-drop"]));
     assert!(!legacy_manifest.exists());
-    let gc_out = ok(ord.run(["gc", "--force", "--json"]));
+    let gc_out = ok(ord.run_in_process(["gc", "--force", "--json"]));
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     assert!(
         repo.store().get(&legacy_tree).is_err(),
@@ -345,7 +357,7 @@ fn shelve_damaged_or_unknown_version_manifest_errors_with_path() {
         vec!["shelve", "pop", "future"],
         vec!["gc"],
     ] {
-        let out = ord.run(&cmd);
+        let out = ord.run_in_process(&cmd);
         assert_ne!(out.status.code(), Some(0), "cmd={cmd:?} should fail");
         let err = stderr(&out);
         assert!(err.contains("future.json"), "cmd={cmd:?} err={err}");
@@ -356,7 +368,7 @@ fn shelve_damaged_or_unknown_version_manifest_errors_with_path() {
     fs::remove_file(&unknown_path).unwrap();
     let broken_path = shelves_dir.join("broken.json");
     fs::write(&broken_path, b"{corrupt").unwrap();
-    let out = ord.run(["shelve", "list"]);
+    let out = ord.run_in_process(["shelve", "list"]);
     assert_ne!(out.status.code(), Some(0));
     let err = stderr(&out);
     assert!(err.contains("broken.json"), "err={err}");
@@ -373,7 +385,7 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());
 
     // push --dry-run --json makes zero mutations.
-    let dry_push = ok(ord.run([
+    let dry_push = ok(ord.run_in_process([
         "shelve",
         "push",
         "wip",
@@ -393,27 +405,27 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_before);
 
     // Real push --json.
-    let push_out = ok(ord.run(["shelve", "push", "wip", "-m", "draft", "--json"]));
+    let push_out = ok(ord.run_in_process(["shelve", "push", "wip", "-m", "draft", "--json"]));
     let push_s = stdout(&push_out);
     assert!(push_s.contains("\"ok\":true"), "{push_s}");
     assert!(push_s.contains("\"dry_run\":false"), "{push_s}");
     assert!(push_s.contains("\"name\":\"wip\""), "{push_s}");
 
     // list --json.
-    let list_out = ok(ord.run(["shelve", "list", "--json"]));
+    let list_out = ok(ord.run_in_process(["shelve", "list", "--json"]));
     let list_s = stdout(&list_out);
     assert!(list_s.contains("\"ok\":true"), "{list_s}");
     assert!(list_s.contains("\"label\":\"wip\""), "{list_s}");
 
     // show --json.
-    let show_out = ok(ord.run(["shelve", "show", "wip", "--json"]));
+    let show_out = ok(ord.run_in_process(["shelve", "show", "wip", "--json"]));
     let show_s = stdout(&show_out);
     assert!(show_s.contains("\"ok\":true"), "{show_s}");
     assert!(show_s.contains("\"files\":["), "{show_s}");
 
     // apply --dry-run --json makes zero mutations.
     let ops_after_push = inspect(&ord, |_, idx| idx.ops().len());
-    let dry_apply = ok(ord.run(["shelve", "apply", "wip", "--dry-run", "--json"]));
+    let dry_apply = ok(ord.run_in_process(["shelve", "apply", "wip", "--dry-run", "--json"]));
     let dry_apply_s = stdout(&dry_apply);
     assert!(dry_apply_s.contains("\"ok\":true"), "{dry_apply_s}");
     assert!(dry_apply_s.contains("\"dry_run\":true"), "{dry_apply_s}");
@@ -421,32 +433,32 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_after_push);
 
     // pop --dry-run --json makes zero mutations.
-    let dry_pop = ok(ord.run(["shelve", "pop", "wip", "--dry-run", "--json"]));
+    let dry_pop = ok(ord.run_in_process(["shelve", "pop", "wip", "--dry-run", "--json"]));
     let dry_pop_s = stdout(&dry_pop);
     assert!(dry_pop_s.contains("\"ok\":true"), "{dry_pop_s}");
     assert!(dry_pop_s.contains("\"would_drop\":true"), "{dry_pop_s}");
 
     // drop --dry-run --json makes zero mutations.
-    let dry_drop = ok(ord.run(["shelve", "drop", "wip", "--dry-run", "--json"]));
+    let dry_drop = ok(ord.run_in_process(["shelve", "drop", "wip", "--dry-run", "--json"]));
     let dry_drop_s = stdout(&dry_drop);
     assert!(dry_drop_s.contains("\"ok\":true"), "{dry_drop_s}");
     assert!(dry_drop_s.contains("\"dropped\":false"), "{dry_drop_s}");
 
     // Real apply --json keeps stash.
-    let apply_out = ok(ord.run(["shelve", "apply", "wip", "--json"]));
+    let apply_out = ok(ord.run_in_process(["shelve", "apply", "wip", "--json"]));
     let apply_s = stdout(&apply_out);
     assert!(apply_s.contains("\"ok\":true"), "{apply_s}");
     assert!(apply_s.contains("\"dropped\":false"), "{apply_s}");
     assert_eq!(read(&ord, "doc.txt"), b"hello wip\n");
 
     // Real drop --json removes stash.
-    let drop_out = ok(ord.run(["shelve", "drop", "wip", "--json"]));
+    let drop_out = ok(ord.run_in_process(["shelve", "drop", "wip", "--json"]));
     let drop_s = stdout(&drop_out);
     assert!(drop_s.contains("\"ok\":true"), "{drop_s}");
     assert!(drop_s.contains("\"dropped\":true"), "{drop_s}");
 
     // Error envelope on missing stash.
-    let missing = ord.run(["shelve", "show", "wip", "--json"]);
+    let missing = ord.run_in_process(["shelve", "show", "wip", "--json"]);
     assert_ne!(missing.status.code(), Some(0));
     let err_s = stderr(&missing);
     assert!(
@@ -465,7 +477,7 @@ fn shelve_name_validation_rejects_traversal_and_reserved_names() {
     write(&ord, "f.txt", b"v2\n");
 
     for bad in ["../escape", "a/b", "CON", "nul.txt", ".hidden"] {
-        let out = ord.run(["shelve", "push", bad]);
+        let out = ord.run_in_process(["shelve", "push", bad]);
         assert_ne!(out.status.code(), Some(0), "bad name {bad:?} should fail");
     }
     assert!(!ord.work().join(".ord/escape.json").exists());
@@ -473,10 +485,10 @@ fn shelve_name_validation_rejects_traversal_and_reserved_names() {
 
 #[test]
 fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
-    let ord = OrdHarness::new("shelve-git-in-progress");
-    ok(ord.run(["init", "--git"]));
+    let ord = OrdHarness::shared("shelve-git-in-progress");
+    ok(ord.run_in_process(["init", "--git"]));
     write(&ord, "f.txt", b"v1\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
     write(&ord, "f.txt", b"v2\n");
 
     // Simulate an active Git merge in progress.
@@ -487,18 +499,21 @@ fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
     .unwrap();
 
     // Push refused without --force.
-    let refused = ord.run(["shelve", "push", "blocked"]);
+    let refused = ord.run_in_process(["shelve", "push", "blocked"]);
     assert_ne!(refused.status.code(), Some(0));
     assert!(
         stderr(&refused).contains("is in progress"),
         "{}",
         stderr(&refused)
     );
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
 
     // Push succeeds with --force.
-    ok(ord.run(["shelve", "push", "blocked", "--force"]));
-    assert!(stdout(&ok(ord.run(["shelve", "list"]))).contains("blocked"));
+    ok(ord.run_in_process(["shelve", "push", "blocked", "--force"]));
+    assert!(stdout(&ok(ord.run_in_process(["shelve", "list"]))).contains("blocked"));
 
     // Apply, pop, and drop are also refused without --force.
     for cmd in [
@@ -506,14 +521,17 @@ fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
         ["shelve", "pop", "blocked"],
         ["shelve", "drop", "blocked"],
     ] {
-        let out = ord.run(cmd);
+        let out = ord.run_in_process(cmd);
         assert_ne!(out.status.code(), Some(0), "cmd={cmd:?} should be refused");
         assert!(stderr(&out).contains("is in progress"), "{}", stderr(&out));
     }
 
     // Drop succeeds with --force.
-    ok(ord.run(["shelve", "drop", "blocked", "--force"]));
-    assert_eq!(stdout(&ok(ord.run(["shelve", "list"]))), "no stashes\n");
+    ok(ord.run_in_process(["shelve", "drop", "blocked", "--force"]));
+    assert_eq!(
+        stdout(&ok(ord.run_in_process(["shelve", "list"]))),
+        "no stashes\n"
+    );
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -546,15 +564,19 @@ fn shelve_styling_parity_empty_hint_and_quiet_mode() {
     save(&ord, "base");
 
     // Empty list emits dim empty-state hint with strip_ansi(colored) == plain.
-    let empty_plain = stdout(&ok(ord.run(["--color=never", "shelve", "list"])));
-    let empty_color = stdout(&ok(ord.run(["--color=always", "shelve", "list"])));
+    let empty_plain = stdout(&ok(ord.run_in_process(["--color=never", "shelve", "list"])));
+    let empty_color = stdout(&ok(ord.run_in_process([
+        "--color=always",
+        "shelve",
+        "list",
+    ])));
     assert_eq!(empty_plain, "no stashes\n");
     assert!(empty_color.contains('\x1b'));
     assert_eq!(strip_ansi(&empty_color), empty_plain);
 
     write(&ord, "f.txt", b"v2\n");
     write(&ord, "g.txt", b"new\n");
-    let push_color = stdout(&ok(ord.run([
+    let push_color = stdout(&ok(ord.run_in_process([
         "--color=always",
         "shelve",
         "push",
@@ -567,13 +589,13 @@ fn shelve_styling_parity_empty_hint_and_quiet_mode() {
     assert!(strip_ansi(&push_color).contains("[styled-shelf]:"));
 
     // List renders styled names, timestamps, file counts, and matches plain when stripped.
-    let list_plain = stdout(&ok(ord.run([
+    let list_plain = stdout(&ok(ord.run_in_process([
         "--color=never",
         "--time=utc",
         "shelve",
         "list",
     ])));
-    let list_color = stdout(&ok(ord.run([
+    let list_color = stdout(&ok(ord.run_in_process([
         "--color=always",
         "--time=utc",
         "shelve",
@@ -585,7 +607,7 @@ fn shelve_styling_parity_empty_hint_and_quiet_mode() {
     assert!(list_plain.contains("2 files"), "{list_plain}");
 
     // Show renders styled headers and matches plain when stripped.
-    let show_plain = stdout(&ok(ord.run([
+    let show_plain = stdout(&ok(ord.run_in_process([
         "--color=never",
         "--time=utc",
         "shelve",
@@ -593,7 +615,7 @@ fn shelve_styling_parity_empty_hint_and_quiet_mode() {
         "styled-shelf",
         "--stat",
     ])));
-    let show_color = stdout(&ok(ord.run([
+    let show_color = stdout(&ok(ord.run_in_process([
         "--color=always",
         "--time=utc",
         "shelve",
@@ -610,6 +632,11 @@ fn shelve_styling_parity_empty_hint_and_quiet_mode() {
     );
 
     // Quiet mode suppresses human mutation output.
-    let drop_quiet = stdout(&ok(ord.run(["--quiet", "shelve", "drop", "styled-shelf"])));
+    let drop_quiet = stdout(&ok(ord.run_in_process([
+        "--quiet",
+        "shelve",
+        "drop",
+        "styled-shelf",
+    ])));
     assert!(drop_quiet.is_empty(), "quiet drop stdout={drop_quiet}");
 }

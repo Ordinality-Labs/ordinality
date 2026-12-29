@@ -699,6 +699,7 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
         deletes: vec![b"src/mod_0000/file_0001.rs".to_vec()],
         base_tree: None,
         summary_flags: 0,
+        base_tree_stats: None,
     };
     loaded.written_ms = 11_000;
     loaded.records.apply_delta(
@@ -795,6 +796,7 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
             deletes: Vec::new(),
             base_tree: None,
             summary_flags: 0,
+            base_tree_stats: None,
         };
         loaded2.written_ms = 2_000 + i as u64;
         loaded2.records.insert(p, r);
@@ -884,6 +886,7 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
         deletes: vec![b"src/mod_0000/file_0000.rs".to_vec()],
         base_tree: None,
         summary_flags: 0,
+        base_tree_stats: None,
     };
     loaded.written_ms = 2_000;
     loaded.records.insert(b"conf2".to_vec(), conflict_rec);

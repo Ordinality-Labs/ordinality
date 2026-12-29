@@ -3,26 +3,23 @@
 
 #[cfg(unix)]
 mod unix_pr_stack_batching_tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
 
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{
+        colocated_with_bare_origin, colocated_with_remote, git_ok, ok_ord_in_process,
+        run_ord_in_process_with_env,
+    };
+    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
 
-    fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(&ord, &["remote", "add", "origin", remote_url]);
-        ord
-    }
-
-    fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
-        ord_command(ord, args).output().unwrap()
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
     }
 
     fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
@@ -36,28 +33,33 @@ mod unix_pr_stack_batching_tests {
         fs::read_to_string(path).unwrap_or_default()
     }
 
-    fn init_bare_remote(dir: &TestDir, name: &str) -> PathBuf {
-        let bare = dir.path().join(name);
-        fs::create_dir_all(&bare).unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "--bare", "--initial-branch=main"])
-            .current_dir(&bare)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git init --bare failed");
-        bare
+    fn prepare_barrier_dir(parent: &Path, name: &str) -> PathBuf {
+        let dir = parent.join(name);
+        fs::create_dir_all(dir.join("active")).unwrap();
+        dir
+    }
+
+    fn read_peak_concurrency(phase_dir: &Path) -> (usize, usize) {
+        let contents = read_log(&phase_dir.join("counts.log"));
+        let counts: Vec<usize> = contents
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                line.trim()
+                    .parse::<usize>()
+                    .unwrap_or_else(|e| panic!("invalid count {line:?} in {phase_dir:?}: {e}"))
+            })
+            .collect();
+        let peak = counts.iter().copied().max().unwrap_or(0);
+        (peak, counts.len())
     }
 
     fn build_five_branch_stack(ord: &OrdHarness) {
         for i in 1..=5 {
             let branch = format!("feat/s{i}");
-            assert!(run_ord(ord, &["switch", "-c", &branch]).status.success());
+            ok_ord_in_process(ord, &["switch", "-c", &branch]);
             fs::write(ord.work().join(format!("s{i}.txt")), format!("layer {i}\n")).unwrap();
-            assert!(
-                run_ord(ord, &["save", "-m", &format!("Add layer {i}\n\nBody {i}")])
-                    .status
-                    .success()
-            );
+            ok_ord_in_process(ord, &["save", "-m", &format!("Add layer {i}\n\nBody {i}")]);
         }
     }
 
@@ -67,18 +69,14 @@ mod unix_pr_stack_batching_tests {
             ("github", "ORD_GH", "git@github.com:acme/widgets.git"),
             ("gitlab", "ORD_GLAB", "https://gitlab.com/org/widgets.git"),
         ] {
-            let ord = make_colocated_with_remote(&format!("pr-batch-{forge}"), remote_url);
+            let ord = colocated_with_remote(&format!("pr-batch-{forge}"), remote_url);
 
             // 3-branch stack: main -> feat/s1 -> feat/s2 -> feat/s3.
             for i in 1..=3 {
                 let branch = format!("feat/s{i}");
-                assert!(run_ord(&ord, &["switch", "-c", &branch]).status.success());
+                ok_ord_in_process(&ord, &["switch", "-c", &branch]);
                 fs::write(ord.work().join(format!("s{i}.txt")), format!("layer {i}\n")).unwrap();
-                assert!(
-                    run_ord(&ord, &["save", "-m", &format!("Layer {i}\n\nBody {i}")])
-                        .status
-                        .success()
-                );
+                ok_ord_in_process(&ord, &["save", "-m", &format!("Layer {i}\n\nBody {i}")]);
             }
 
             let tools = TestDir::new_executable(&format!("pr-batch-{forge}-tools"));
@@ -184,10 +182,11 @@ exit 1
             let tool_bin = write_executable(&tools, "fake-forge.sh", &script);
 
             // Case 1: fewer than 100 open PRs/MRs -> exactly 1 list call, 0 per-head calls.
-            let under_limit = ord_command(&ord, &["pr", "create", "--stack", "--json"])
-                .env(env_key, &tool_bin)
-                .output()
-                .unwrap();
+            let under_limit = run_ord_with_env(
+                &ord,
+                &["pr", "create", "--stack", "--json"],
+                &[(env_key, Some(tool_bin.as_os_str()))],
+            );
             assert!(
                 under_limit.status.success(),
                 "forge={forge} stdout={} stderr={}",
@@ -219,11 +218,14 @@ exit 1
             // page, and feat/s3 does not exist yet -> 1 batched list + find_by_head ONLY for
             // feat/s2 and feat/s3 (never feat/s1), and only feat/s3 is created (no duplicate for s2).
             fs::remove_file(&log_file).unwrap();
-            let at_limit = ord_command(&ord, &["pr", "create", "--stack", "--json"])
-                .env(env_key, &tool_bin)
-                .env("SATURATE_100", "1")
-                .output()
-                .unwrap();
+            let at_limit = run_ord_with_env(
+                &ord,
+                &["pr", "create", "--stack", "--json"],
+                &[
+                    (env_key, Some(tool_bin.as_os_str())),
+                    ("SATURATE_100", Some(OsStr::new("1"))),
+                ],
+            );
             assert!(
                 at_limit.status.success(),
                 "forge={forge} stdout={} stderr={}",
@@ -275,10 +277,7 @@ exit 1
 
     #[test]
     fn cli_pr_create_stack_and_sync_achieve_parallel_speedup_on_five_branch_stack() {
-        let remote_dir = TestDir::new("pr-speedup-remote");
-        let bare = init_bare_remote(&remote_dir, "origin.git");
-        let ord = make_colocated_with_remote("pr-speedup", bare.to_str().unwrap());
-        git_ok(&ord, &["push", "-u", "origin", "main"]);
+        let (ord, _bare) = colocated_with_bare_origin("pr-speedup");
         build_five_branch_stack(&ord);
         git_ok(
             &ord,
@@ -287,22 +286,53 @@ exit 1
             ],
         );
 
-        // Simulated per-call latency: 200 ms.
-        // Serial baseline for `pr create --stack` on 5 branches:
-        //   5 find_by_head + 5 create + 5 edit = 15 calls * 200 ms = 3000 ms.
-        // With batched list (1) + 4-worker parallel create (2 waves) + 4-worker parallel edit (2 waves):
-        //   5 waves * 200 ms = ~1000 ms (>= 2.5x faster than 3000 ms).
+        // Verify bounded parallel execution (2..=4 overlapping workers) without
+        // artificial sleeps using a deterministic per-phase directory barrier.
         let tools = TestDir::new_executable("pr-speedup-tools");
+        let create_phase = prepare_barrier_dir(tools.path(), "create-phase");
+        let edit_phase = prepare_barrier_dir(tools.path(), "edit-phase");
         let gh_create = write_executable(
             &tools,
             "fake-gh-create.sh",
-            r#"#!/bin/sh
+            &format!(
+                r#"#!/bin/sh
 set -eu
-sleep 0.2
+barrier_phase() {{
+  phase_dir="$1"
+  worker_dir="$phase_dir/active/worker.$$"
+  mkdir "$worker_dir"
+  trap 'rm -rf "$worker_dir"' EXIT INT TERM
+  max_n=0
+  ticks=0
+  while :; do
+    n=0
+    for d in "$phase_dir"/active/worker.*; do
+      [ -d "$d" ] && n=$((n + 1))
+    done
+    if [ "$n" -gt "$max_n" ]; then
+      max_n="$n"
+    fi
+    if [ "$n" -ge 2 ]; then
+      : > "$phase_dir/gate"
+      break
+    fi
+    if [ -f "$phase_dir/gate" ]; then
+      break
+    fi
+    if [ "$ticks" -ge 100 ]; then
+      : > "$phase_dir/gate"
+      break
+    fi
+    ticks=$((ticks + 1))
+    sleep 0.01
+  done
+  printf '%s\n' "$max_n" >> "$phase_dir/counts.log"
+}}
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
+  barrier_phase "{create_phase}"
   head_arg=""
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--head" ]; then
@@ -317,15 +347,18 @@ if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then
+  barrier_phase "{edit_phase}"
   exit 0
 fi
 echo "unexpected gh args: $*" >&2
 exit 1
 "#,
+                create_phase = create_phase.display(),
+                edit_phase = edit_phase.display(),
+            ),
         );
 
-        let create_start = Instant::now();
-        let create_out = ord_command(
+        let create_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -337,11 +370,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh_create)
-        .output()
-        .unwrap();
-        let create_elapsed = create_start.elapsed();
+            &[("ORD_GH", Some(gh_create.as_os_str()))],
+        );
         assert!(
             create_out.status.success(),
             "stdout={} stderr={}",
@@ -360,22 +390,60 @@ exit 1
             positions.windows(2).all(|w| w[0] < w[1]),
             "expected deterministic bottom-to-top JSON order: {create_json}"
         );
-        let create_serial_ms = 15.0 * 200.0;
-        let create_speedup = create_serial_ms / create_elapsed.as_secs_f64() / 1000.0;
+        let (create_peak, create_calls) = read_peak_concurrency(&create_phase);
+        assert_eq!(create_calls, 5, "expected 5 parallel pr create calls");
         assert!(
-            create_speedup >= 2.5,
-            "expected >= 2.5x speedup for pr create --stack, got {create_speedup:.2}x (elapsed={create_elapsed:?})"
+            (2..=4).contains(&create_peak),
+            "expected pr create peak concurrency in 2..=4, got {create_peak}"
+        );
+        let (edit_peak, edit_calls) = read_peak_concurrency(&edit_phase);
+        assert_eq!(edit_calls, 5, "expected 5 parallel pr edit calls");
+        assert!(
+            (2..=4).contains(&edit_peak),
+            "expected pr create stack-link edit peak concurrency in 2..=4, got {edit_peak}"
         );
 
         // Now test `ord pr sync` on the 5-branch stack where s1 is MERGED and s2..s5 all have
-        // drifted base_ref on the forge (so 5 find_by_head + 4 update_base = 9 serial calls = 1800 ms;
-        // with 4 workers: 2 waves of find_by_head + 1 wave of update_base = 3 waves = ~600 ms -> ~3x).
+        // drifted base_ref on the forge (5 parallel find_by_head + 4 parallel update_base).
+        let sync_list_phase = prepare_barrier_dir(tools.path(), "sync-list-phase");
+        let sync_edit_phase = prepare_barrier_dir(tools.path(), "sync-edit-phase");
         let gh_sync = write_executable(
             &tools,
             "fake-gh-sync.sh",
-            r#"#!/bin/sh
+            &format!(
+                r#"#!/bin/sh
 set -eu
-sleep 0.2
+barrier_phase() {{
+  phase_dir="$1"
+  worker_dir="$phase_dir/active/worker.$$"
+  mkdir "$worker_dir"
+  trap 'rm -rf "$worker_dir"' EXIT INT TERM
+  max_n=0
+  ticks=0
+  while :; do
+    n=0
+    for d in "$phase_dir"/active/worker.*; do
+      [ -d "$d" ] && n=$((n + 1))
+    done
+    if [ "$n" -gt "$max_n" ]; then
+      max_n="$n"
+    fi
+    if [ "$n" -ge 2 ]; then
+      : > "$phase_dir/gate"
+      break
+    fi
+    if [ -f "$phase_dir/gate" ]; then
+      break
+    fi
+    if [ "$ticks" -ge 100 ]; then
+      : > "$phase_dir/gate"
+      break
+    fi
+    ticks=$((ticks + 1))
+    sleep 0.01
+  done
+  printf '%s\n' "$max_n" >> "$phase_dir/counts.log"
+}}
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
   head_arg=""
   while [ "$#" -gt 0 ]; do
@@ -386,6 +454,9 @@ if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
     fi
     shift
   done
+  if [ -n "$head_arg" ]; then
+    barrier_phase "{sync_list_phase}"
+  fi
   case "$head_arg" in
     feat/s1) printf '101\tLayer 1\tMERGED\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/101\t\n' ;;
     feat/s2) printf '102\tLayer 2\tOPEN\talice\tfeat/s1\tfeat/s2\taaaa\thttps://github.com/acme/widgets/pull/102\t\n' ;;
@@ -396,15 +467,18 @@ if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then
+  barrier_phase "{sync_edit_phase}"
   exit 0
 fi
 echo "unexpected gh args: $*" >&2
 exit 1
 "#,
+                sync_list_phase = sync_list_phase.display(),
+                sync_edit_phase = sync_edit_phase.display(),
+            ),
         );
 
-        let sync_start = Instant::now();
-        let sync_out = ord_command(
+        let sync_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -416,11 +490,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh_sync)
-        .output()
-        .unwrap();
-        let sync_elapsed = sync_start.elapsed();
+            &[("ORD_GH", Some(gh_sync.as_os_str()))],
+        );
         assert!(
             sync_out.status.success(),
             "stdout={} stderr={}",
@@ -443,11 +514,20 @@ exit 1
             retarget_positions.windows(2).all(|w| w[0] < w[1]),
             "expected deterministic retarget order in JSON: {sync_json}"
         );
-        let sync_serial_ms = 9.0 * 200.0;
-        let sync_speedup = sync_serial_ms / sync_elapsed.as_secs_f64() / 1000.0;
+        let (sync_list_peak, sync_list_calls) = read_peak_concurrency(&sync_list_phase);
+        assert_eq!(
+            sync_list_calls, 5,
+            "expected 5 parallel pr list --head calls"
+        );
         assert!(
-            sync_speedup >= 2.5,
-            "expected >= 2.5x speedup for pr sync, got {sync_speedup:.2}x (elapsed={sync_elapsed:?})"
+            (2..=4).contains(&sync_list_peak),
+            "expected pr sync list peak concurrency in 2..=4, got {sync_list_peak}"
+        );
+        let (sync_edit_peak, sync_edit_calls) = read_peak_concurrency(&sync_edit_phase);
+        assert_eq!(sync_edit_calls, 4, "expected 4 parallel pr edit calls");
+        assert!(
+            (2..=4).contains(&sync_edit_peak),
+            "expected pr sync edit peak concurrency in 2..=4, got {sync_edit_peak}"
         );
     }
 }

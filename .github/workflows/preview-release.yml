@@ -113,6 +113,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
@@ -154,13 +155,13 @@ jobs:
             fi
           done
           ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
-          if [ "$ord_size" -gt 15728640 ]; then
-            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+          if [ "$ord_size" -gt 14680064 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 14680064)" >&2
             exit 1
           fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 5505024 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
+          if [ "$sign_size" -gt 4194304 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4194304)" >&2
             exit 1
           fi
       - name: Package Linux archives
@@ -171,16 +172,26 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-linux stage
-          mkdir -p dist-linux stage/ord stage/pqvcs-sign stage/ord-tui
+          mkdir -p dist-linux stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
-          tar -C stage/ord -czf "dist-linux/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          for cmd_name in ord ordinality; do
+            "target/${TARGET}/release-dist/ord" completions bash --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.bash"
+            "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
+            "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
+            "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
+            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+          done
+          tar -C stage/ord -czf "dist-linux/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
           install -m 0755 "target/${TARGET}/release-dist/pqvcs-sign" stage/pqvcs-sign/pqvcs-sign
           install -m 0644 LICENSE stage/pqvcs-sign/LICENSE
           install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
-          tar -C stage/pqvcs-sign -czf "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign/completions \
+            --man-dir stage/pqvcs-sign/share/man/man1
+          tar -C stage/pqvcs-sign -czf "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
 
           install -m 0755 "sidecars/ord-tui/target/${TARGET}/release/ord-tui" stage/ord-tui/ord-tui
           install -m 0644 LICENSE stage/ord-tui/LICENSE
@@ -223,6 +234,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
@@ -243,16 +255,26 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-macos stage
-          mkdir -p dist-macos stage/ord stage/pqvcs-sign stage/ord-tui
+          mkdir -p dist-macos stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
-          tar -C stage/ord -czf "dist-macos/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          for cmd_name in ord ordinality; do
+            "target/${TARGET}/release-dist/ord" completions bash --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.bash"
+            "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
+            "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
+            "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
+            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+          done
+          tar -C stage/ord -czf "dist-macos/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
           install -m 0755 "target/${TARGET}/release-dist/pqvcs-sign" stage/pqvcs-sign/pqvcs-sign
           install -m 0644 LICENSE stage/pqvcs-sign/LICENSE
           install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
-          tar -C stage/pqvcs-sign -czf "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign/completions \
+            --man-dir stage/pqvcs-sign/share/man/man1
+          tar -C stage/pqvcs-sign -czf "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
 
           install -m 0755 "sidecars/ord-tui/target/${TARGET}/release/ord-tui" stage/ord-tui/ord-tui
           install -m 0644 LICENSE stage/ord-tui/LICENSE
@@ -284,6 +306,8 @@ jobs:
         uses: ./actions/cargo-registry-cache
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
+        env:
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
@@ -308,12 +332,30 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord, stage/pqvcs-sign, stage/ord-tui | Out-Null
-          Copy-Item target/aarch64-pc-windows-msvc/release-dist/ord.exe, LICENSE, NOTICE -Destination stage/ord/
-          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist-windows-arm64/ord-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          $ordBin = 'target/aarch64-pc-windows-msvc/release-dist/ord.exe'
+          Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
+          foreach ($cmdName in @('ord', 'ordinality')) {
+            foreach ($spec in @(
+              @{ Shell = 'bash'; File = "$cmdName.bash" },
+              @{ Shell = 'zsh'; File = "_$cmdName" },
+              @{ Shell = 'fish'; File = "$cmdName.fish" },
+              @{ Shell = 'powershell'; File = "_$cmdName.ps1" }
+            )) {
+              $out = (& $ordBin completions $spec.Shell --command-name $cmdName) -join "`n"
+              if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
+              [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
+            }
+            & $ordBin completions --command-name $cmdName --man-dir stage/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "ord completions --man-dir for $cmdName failed" }
+          }
+          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist-windows-arm64/ord-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
 
           Copy-Item target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe, LICENSE, NOTICE -Destination stage/pqvcs-sign/
-          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist-windows-arm64/pqvcs-sign-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+          & cargo run --locked -p pqvcs-sign-assets -- --completions-dir stage/pqvcs-sign/completions --man-dir stage/pqvcs-sign/share/man/man1
+          if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
+          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE, stage/pqvcs-sign/completions, stage/pqvcs-sign/share -DestinationPath "dist-windows-arm64/pqvcs-sign-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
 
           Copy-Item sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe, LICENSE, NOTICE -Destination stage/ord-tui/
           Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-arm64/ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
@@ -374,6 +416,8 @@ jobs:
         uses: ./actions/cargo-registry-cache
       - name: Record deterministic release-dist build
         shell: pwsh
+        env:
+          AWS_LC_SYS_SMALL: "1"
         run: |
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
@@ -424,6 +468,37 @@ jobs:
           path: |
             dist-windows/ord.exe
             dist-windows/pqvcs-sign.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Generate Windows x86_64 completions and man1 assets (env a)
+        if: matrix.env == 'a'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          New-Item -ItemType Directory -Force -Path dist-windows-assets/ord/completions, dist-windows-assets/ord/share/man/man1, dist-windows-assets/pqvcs-sign/completions, dist-windows-assets/pqvcs-sign/share/man/man1 | Out-Null
+          foreach ($cmdName in @('ord', 'ordinality')) {
+            foreach ($spec in @(
+              @{ Shell = 'bash'; File = "$cmdName.bash" },
+              @{ Shell = 'zsh'; File = "_$cmdName" },
+              @{ Shell = 'fish'; File = "$cmdName.fish" },
+              @{ Shell = 'powershell'; File = "_$cmdName.ps1" }
+            )) {
+              $out = (& .\dist-windows\ord.exe completions $spec.Shell --command-name $cmdName) -join "`n"
+              if ($LASTEXITCODE -ne 0) { throw "ord.exe completions $($spec.Shell) for $cmdName failed" }
+              [IO.File]::WriteAllText((Join-Path (Resolve-Path dist-windows-assets/ord/completions) $spec.File), "$out`n", $utf8NoBom)
+            }
+            & .\dist-windows\ord.exe completions --command-name $cmdName --man-dir dist-windows-assets/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "ord.exe completions --man-dir for $cmdName failed" }
+          }
+          & cargo run --locked -p pqvcs-sign-assets -- --completions-dir dist-windows-assets/pqvcs-sign/completions --man-dir dist-windows-assets/pqvcs-sign/share/man/man1
+          if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
+      - name: Upload Windows x86_64 completions and man1 assets (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-windows-assets
+          path: dist-windows-assets
           retention-days: 1
           if-no-files-found: error
       - name: Build and package Windows x86_64 ord-tui (env a)
@@ -506,15 +581,13 @@ jobs:
       - name: Compare repro records
         uses: ./actions/compare-repro-records
 
-  publish_release:
-    name: package, attest, and publish preview prerelease
+  package_release:
+    name: verify and package preview release assets
     needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro, build_vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -530,6 +603,11 @@ jobs:
         with:
           name: preview-windows-binaries
           path: windows-binaries
+      - name: Download Windows completions and man1 assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-windows-assets
+          path: windows-assets
       - name: Download verified Windows checksums
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -546,14 +624,15 @@ jobs:
             sha256sum -c ../repro-checksums/repro-sha256sums.txt
           )
 
-          python3 - "$TAG" "windows-binaries" "release-assets" <<'PY'
+          python3 - "$TAG" "windows-binaries" "windows-assets" "release-assets" <<'PY'
           import sys
           import zipfile
           from pathlib import Path
 
           tag = sys.argv[1]
           bin_dir = Path(sys.argv[2])
-          out_dir = Path(sys.argv[3])
+          assets_root = Path(sys.argv[3])
+          out_dir = Path(sys.argv[4])
           out_dir.mkdir(parents=True, exist_ok=True)
 
           for tool in ("ord", "pqvcs-sign"):
@@ -564,6 +643,13 @@ jobs:
                   ("LICENSE", Path("LICENSE"), 0o644 << 16),
                   ("NOTICE", Path("NOTICE"), 0o644 << 16),
               ]
+              tool_assets = assets_root / tool
+              for sub in ("completions", "share"):
+                  sub_dir = tool_assets / sub
+                  if sub_dir.is_dir():
+                      for file_path in sorted(p for p in sub_dir.rglob("*") if p.is_file()):
+                          rel = file_path.relative_to(tool_assets).as_posix()
+                          entries.append((rel, file_path, 0o644 << 16))
               with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for arcname, src_path, mode in entries:
                       info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
@@ -606,6 +692,7 @@ jobs:
           - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
           - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\`, \`ord-tui-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` \`ord.exe\` and \`pqvcs-sign.exe\` binaries are verified bit-identical across two isolated Windows build environments)
           - **VS Code extension (all platforms):** \`ordinality-vscode-${TAG}.vsix\` (install locally via \`code --install-extension ordinality-vscode-${TAG}.vsix\`)
+          - **Native PKCS#11 HSM support:** Prebuilt \`pqvcs-sign\` binaries support the external \`PQVCS_PKCS11_HELPER\` bridge by default; operators requiring direct in-process PKCS#11 shared-library loading via \`cryptoki\` should build from source with \`cargo build --locked --profile release-dist -p pqvcs-sign --features pkcs11\`.
 
           ### Verify checksums
 
@@ -634,6 +721,50 @@ jobs:
           Pin \`actions/sign\` and \`actions/verify-proof\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). Both actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
           EOF
           cat "$notes_file"
+      - name: Upload verified preview release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-release-bundle
+          path: release-assets/*
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload preview release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  publish_release:
+    name: attest and publish preview prerelease
+    needs: [resolve, package_release]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified preview release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-release-bundle
+          path: release-assets
+      - name: Download preview release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-release-notes
+          path: ${{ runner.temp }}
+      - name: Verify release bundle checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum -c SHA256SUMS
+          )
       - name: Attest build provenance for SHA256SUMS
         if: needs.resolve.outputs.publish == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -666,16 +797,13 @@ jobs:
               release-assets/*
           fi
 
-  publish_container:
-    name: build and publish GHCR evaluation container
-    needs: [resolve, publish_release]
+  build_container:
+    name: build and smoke-test GHCR evaluation container
+    needs: [resolve, package_release]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -699,6 +827,43 @@ jobs:
           container_sign_json="$(docker run --rm "${image}:${TAG}" pqvcs-sign --version --json)"
           printf '%s\n' "$container_sign_json"
           grep -Fq '"https_transport":true' <<< "$container_sign_json"
+      - name: Export evaluation container archive
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ordinality-labs/ordinality"
+          mkdir -p "${RUNNER_TEMP}/container-archive"
+          docker save "${image}:${TAG}" "${image}:preview" | gzip -1 > "${RUNNER_TEMP}/container-archive/ordinality-image.tar.gz"
+      - name: Upload evaluation container archive
+        if: needs.resolve.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-evaluation-container-image
+          path: ${{ runner.temp }}/container-archive/ordinality-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  publish_container:
+    name: publish and attest GHCR evaluation container
+    needs: [resolve, publish_release, build_container]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download evaluation container archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-evaluation-container-image
+          path: ${{ runner.temp }}/container-archive
       - name: Push image to GHCR
         id: push
         if: needs.resolve.outputs.publish == 'true'
@@ -710,6 +875,7 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality"
+          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-image.tar.gz"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           docker push "${image}:${TAG}"
           docker push "${image}:preview"
@@ -723,22 +889,17 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-  publish_appliance_container:
-    name: build and publish GHCR self-hosted appliance container
-    needs: [resolve, publish_release]
+  build_appliance_container:
+    name: build and smoke-test GHCR self-hosted appliance container
+    needs: [resolve, package_release]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and smoke-test appliance container
         shell: bash
         env:
@@ -747,17 +908,51 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker buildx build \
-            --load \
+          docker build \
             -f deploy/appliance/Dockerfile \
-            --cache-from "type=gha,scope=appliance-container" \
-            --cache-to "type=gha,mode=max,scope=appliance-container" \
             --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
             --label "org.opencontainers.image.version=${TAG}" \
             -t "${image}:${TAG}" \
             -t "${image}:preview" \
             .
           docker run --rm --entrypoint /usr/local/bin/pqvcs-appliance "${image}:${TAG}" --help
+      - name: Export appliance container archive
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ordinality-labs/ordinality-appliance"
+          mkdir -p "${RUNNER_TEMP}/container-archive"
+          docker save "${image}:${TAG}" "${image}:preview" | gzip -1 > "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
+      - name: Upload appliance container archive
+        if: needs.resolve.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-appliance-container-image
+          path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  publish_appliance_container:
+    name: publish and attest GHCR self-hosted appliance container
+    needs: [resolve, publish_release, build_appliance_container]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download appliance container archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-appliance-container-image
+          path: ${{ runner.temp }}/container-archive
       - name: Push appliance image to GHCR
         id: push
         if: needs.resolve.outputs.publish == 'true'
@@ -769,6 +964,7 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
+          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           docker push "${image}:${TAG}"
           docker push "${image}:preview"
@@ -781,3 +977,59 @@ jobs:
           subject-name: ghcr.io/ordinality-labs/ordinality-appliance
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  publish_vscode_preview:
+    name: publish preview VS Code extension (Marketplace & Open VSX)
+    needs: [resolve, build_vscode, publish_release]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Download preview VS Code extension package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-archive-vscode
+          path: dist-vscode
+      - name: Install extension publishing dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd editors/vscode
+          npm ci
+      - name: Publish pre-release to VS Code Marketplace
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${VSCE_PAT:-}" ]]; then
+            echo "::notice::VSCE_PAT is not configured; skipping VS Code Marketplace pre-release publish for ${TAG}."
+            exit 0
+          fi
+          vsix="${GITHUB_WORKSPACE}/dist-vscode/ordinality-vscode-${TAG}.vsix"
+          (
+            cd editors/vscode
+            npx --no-install vsce publish --pre-release --packagePath "${vsix}" --pat "${VSCE_PAT}"
+          )
+      - name: Publish pre-release to Open VSX
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OVSX_PAT:-}" ]]; then
+            echo "::notice::OVSX_PAT is not configured; skipping Open VSX pre-release publish for ${TAG}."
+            exit 0
+          fi
+          npx --yes ovsx@0.10.10 publish --pre-release "dist-vscode/ordinality-vscode-${TAG}.vsix" --pat "${OVSX_PAT}"

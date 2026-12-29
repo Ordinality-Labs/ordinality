@@ -316,8 +316,84 @@
         return;
       }
 
+      if (
+        cmdHead === 'stash' ||
+        cmdHead === 'shelve' ||
+        cmdHead === 'sparse' ||
+        cmdHead === 'bisect' ||
+        cmdHead === 'workspace'
+      ) {
+        var fullCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
+          window.OrdWorkingCopy.executeCommand(fullCmd);
+        } else {
+          appendCliLog(displayCmd, 'Executed ' + fullCmd + ' (local fixture preview).');
+          announceStatus(fullCmd + ' exited 0.');
+        }
+        return;
+      }
+
+      if (cmdHead === 'pr' || cmdHead === 'rehearse') {
+        var prCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
+        if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.executeCommand === 'function') {
+          window.OrdPrWorkbench.executeCommand(prCmd);
+        } else {
+          appendCliLog(displayCmd, 'Executed ' + prCmd + ' (local fixture preview).');
+          announceStatus(prCmd + ' exited 0.');
+        }
+        return;
+      }
+
+      if (cmdHead === 'clone') {
+        var repoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
+        var repoBranch = (state.data.repo && state.data.repo.branch) || 'main';
+        var urlArg = args.find(function (a) { return a.indexOf('-') !== 0; });
+        var cloneUrl = urlArg || 'https://github.com/' + repoName + '.git';
+        var cleanPath = cloneUrl.replace(/\.git$/, '').replace(/\/+$/, '');
+        var slashIdx = cleanPath.lastIndexOf('/');
+        var dirName = slashIdx === -1 ? cleanPath : cleanPath.slice(slashIdx + 1);
+        var cloneOut =
+          'Planned colocated clone: ' + cloneUrl + ' -> ./' + dirName + '\n' +
+          '+ init .ord/ colocated store alongside .git/\n' +
+          '~ map refs/heads/' + repoBranch + ' -> refs/ord/heads/' + repoBranch + '\n' +
+          'Ready (0 network writes in static preview).';
+        var dryCloneCmd = document.getElementById('dry-run-cmd');
+        var dryCloneOut = document.getElementById('dry-run-output');
+        if (dryCloneCmd) dryCloneCmd.textContent = displayCmd;
+        if (dryCloneOut) dryCloneOut.textContent = cloneOut;
+        appendCliLog(displayCmd, cloneOut);
+        announceStatus('Previewed ord clone colocated bootstrap for ' + repoName + '.');
+        return;
+      }
+
+      if (cmdHead === 'pull') {
+        var pullRepoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
+        var pullBranch = (state.data.repo && state.data.repo.branch) || 'main';
+        var pullOut =
+          'Dry-run pull from origin/' + pullBranch + ' (' + pullRepoName + ') -> refs/ord/heads/' + pullBranch + '\n' +
+          '+ fast-forward 2 upstream commits (a4f9d21..c81e04f)\n' +
+          '~ refs/heads/' + pullBranch + ' == refs/ord/heads/' + pullBranch + ' (0 conflicts, 0 objects written)';
+        var dryPullCmd = document.getElementById('dry-run-cmd');
+        var dryPullOut = document.getElementById('dry-run-output');
+        if (dryPullCmd) dryPullCmd.textContent = displayCmd;
+        if (dryPullOut) dryPullOut.textContent = pullOut;
+        appendCliLog(displayCmd, pullOut);
+        announceStatus('Previewed ord pull --dry-run upstream synchronization for ' + pullRepoName + '.');
+        return;
+      }
+
+      var activeProofPath =
+        (state.data.proofBundles &&
+          state.data.proofBundles[0] &&
+          state.data.proofBundles[0].filePath) ||
+        '.ord/proofs/pcc_8f2a9c41.ocp';
+      var activeRepoName = (state.data.repo && state.data.repo.name) || 'my-team/app-repo';
       var helpOut =
-        'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify .ord/proofs/pcc_8f2a9c41.ocp';
+        'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify ' +
+        activeProofPath +
+        ' | ord stash list | ord shelve show | ord sparse list | ord bisect status | ord workspace list | ord pr list | ord rehearse pr 1786 | ord clone https://github.com/' +
+        activeRepoName +
+        '.git | ord pull --dry-run';
       appendCliLog(displayCmd, helpOut);
       announceStatus(helpOut);
     }

@@ -6,8 +6,8 @@ use pqvcs_evidence_gate_adapter::portable::{
     PortableInventoryPurpose, PortableObjectKind, PortablePolicyExpectation, PortablePolicyPin,
     PortablePublicationPin, PortableReviewExpectation, PortableRosterPin, PortableScope,
     PortableWitnessExpectation, INVENTORY_CONTRACT_SCHEMA, MAX_ARCHIVE_OBJECTS_PER_PROOF,
-    MAX_CONTROL_MESSAGE_BYTES, MAX_EXPORT_OBJECTS, POLICY_CONTRACT_SCHEMA, REVIEW_CONTRACT_SCHEMA,
-    WITNESS_CONTRACT_SCHEMA,
+    MAX_CONTROL_JSON_DEPTH, MAX_CONTROL_MESSAGE_BYTES, MAX_EXPORT_OBJECTS, POLICY_CONTRACT_SCHEMA,
+    REVIEW_CONTRACT_SCHEMA, WITNESS_CONTRACT_SCHEMA,
 };
 use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_proofs::change_proof::{decode as decode_proof, sha384};
@@ -329,27 +329,28 @@ fn inventory_entries() -> Vec<Value> {
     ]
 }
 
+const OVERLIMIT_REPORTS_ARRAY_TAIL: &str =
+    r#"],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#;
+const OVERLIMIT_REPORTS_OBJECT_TAIL: &str =
+    r#"],"reports":{},"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#;
+
 fn write_export_proof_entry(out: &mut String, id_byte: u8, index: usize, object_count: usize) {
     use std::fmt::Write as _;
 
     let proof_id = hex48(id_byte);
     let proof_digest = hex48(id_byte + 1);
-    let dep_sha = hex48(0x44);
     let object_name = format!("proofs/{index:02}/change.ocp");
     let _ = write!(
         out,
         r#"{{"proofIdHex":"{proof_id}","proofDigestHex":"{proof_digest}","byteLength":128,"objectName":"{object_name}","objects":["#
     );
-    for dependency in 0..object_count.saturating_sub(1) {
-        let _ = write!(
-            out,
-            r#"{{"name":"objects/{index:02}/{dependency:04}.bin","kind":"dependency","sha384Hex":"{dep_sha}","byteLength":1}},"#
-        );
+    for idx in 0..object_count {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('0');
     }
-    let _ = write!(
-        out,
-        r#"{{"name":"{object_name}","kind":"proof","sha384Hex":"{proof_id}","byteLength":128}}]}}"#
-    );
+    out.push_str("]}");
 }
 
 fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
@@ -367,7 +368,7 @@ fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
 
         let scope_str = serde_json::to_string(&scope_json()).unwrap();
         let outcome_str = serde_json::to_string(&outcome_json()).unwrap();
-        let mut buf = String::with_capacity(MAX_EXPORT_OBJECTS * 192 + 2048);
+        let mut buf = String::with_capacity(MAX_EXPORT_OBJECTS * 2 + 2048);
         buf.push_str(r#"{"schema":""#);
         buf.push_str(INVENTORY_CONTRACT_SCHEMA);
         buf.push_str(r#"","scope":"#);
@@ -381,9 +382,8 @@ fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
             }
             write_export_proof_entry(&mut buf, 0x41 + index as u8, index, count);
         }
-        buf.push_str(
-            r#"],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#,
-        );
+        buf.push_str(OVERLIMIT_REPORTS_ARRAY_TAIL);
+        assert!(buf.len() >= MAX_EXPORT_OBJECTS * 2);
         (buf.into_bytes(), multi_ids)
     })
 }
@@ -596,6 +596,104 @@ fn portable_inventory_overlimit_guard_preserves_error_precedence() {
             },
         ),
         "duplicate object key",
+    );
+}
+
+#[test]
+fn portable_inventory_streaming_guard_covers_depth_non_object_and_non_array_fallbacks() {
+    let scope = scope();
+    let single_id = [[0x41; 48]];
+    let expected = PortableInventoryExpectation {
+        scope: &scope,
+        purpose: PortableInventoryPurpose::Export,
+        inventory_revision: 12,
+        proof_ids: &single_id,
+    };
+    let min_guard_bytes = MAX_EXPORT_OBJECTS * 2;
+
+    // Non-object root (array) large enough to enter the streaming guard falls back cleanly.
+    let mut array_root = String::with_capacity(min_guard_bytes + 16);
+    array_root.push('[');
+    for idx in 0..MAX_EXPORT_OBJECTS {
+        if idx > 0 {
+            array_root.push(',');
+        }
+        array_root.push('0');
+    }
+    array_root.push_str(",0]");
+    assert!(array_root.len() >= min_guard_bytes);
+    expect_shape(
+        parse_inventory_contract(array_root.as_bytes(), &expected),
+        "expected object",
+    );
+
+    // Non-object scalar root (string) large enough to enter the streaming guard falls back cleanly.
+    let mut string_root = String::with_capacity(min_guard_bytes + 4);
+    string_root.push('"');
+    string_root.push_str(&"a".repeat(min_guard_bytes));
+    string_root.push('"');
+    expect_shape(
+        parse_inventory_contract(string_root.as_bytes(), &expected),
+        "expected object",
+    );
+
+    // Depth-limit violation inside a skipped array large enough to enter the streaming guard.
+    let mut deep_payload = String::with_capacity(min_guard_bytes + 128);
+    deep_payload.push_str(&"[".repeat(MAX_CONTROL_JSON_DEPTH + 1));
+    deep_payload.push('"');
+    deep_payload.push_str(&"x".repeat(min_guard_bytes));
+    deep_payload.push('"');
+    deep_payload.push_str(&"]".repeat(MAX_CONTROL_JSON_DEPTH + 1));
+    expect_shape(
+        parse_inventory_contract(deep_payload.as_bytes(), &expected),
+        "nesting depth exceeds adapter limit",
+    );
+
+    // Non-array `proofs` (object) on a payload large enough to enter the streaming guard.
+    let mut non_array_proofs = inventory_message("export", Vec::new());
+    non_array_proofs["proofs"] = json!({"unexpected": "x".repeat(min_guard_bytes)});
+    let non_array_proofs_bytes = serde_json::to_vec(&non_array_proofs).unwrap();
+    assert!(non_array_proofs_bytes.len() >= min_guard_bytes);
+    expect_shape(
+        parse_inventory_contract(&non_array_proofs_bytes, &expected),
+        "missing array field proofs",
+    );
+
+    // Non-array `reports` on an overlimit-sized payload fast-rejects without parsing
+    // proof descriptors (compact `0` elements would fail as descriptor shape if the
+    // fast path fell back), while preserving header pin precedence.
+    let (overlimit_bytes, multi_ids) = overlimit_export_inventory_fixture();
+    let overlimit_str = std::str::from_utf8(overlimit_bytes).unwrap();
+    let prefix = overlimit_str
+        .strip_suffix(OVERLIMIT_REPORTS_ARRAY_TAIL)
+        .expect("overlimit fixture ends with reports array tail");
+    let mut non_array_reports =
+        String::with_capacity(prefix.len() + OVERLIMIT_REPORTS_OBJECT_TAIL.len());
+    non_array_reports.push_str(prefix);
+    non_array_reports.push_str(OVERLIMIT_REPORTS_OBJECT_TAIL);
+    expect_shape(
+        parse_inventory_contract(
+            non_array_reports.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 12,
+                proof_ids: multi_ids,
+            },
+        ),
+        "missing array field reports",
+    );
+    expect_shape(
+        parse_inventory_contract(
+            non_array_reports.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 13,
+                proof_ids: multi_ids,
+            },
+        ),
+        "inventory revision pin mismatch",
     );
 }
 

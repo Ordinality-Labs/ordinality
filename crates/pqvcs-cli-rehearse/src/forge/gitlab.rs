@@ -6,12 +6,15 @@ use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
+use crate::forge::gitlab_reviews::{
+    build_approvals_api_args, build_discussions_api_args, parse_gitlab_reviews,
+};
 use crate::forge::{
     parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
     validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeAdapter, ForgeKind, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
+    ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -33,23 +36,24 @@ impl GitLabAdapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::env::apply_to_command(&mut command);
-        let output = command
-            .output()
-            .map_err(|error| CliError::Forge(format!("glab could not be started: {error}")))?;
+        let output = command.output().map_err(|error| {
+            CliError::Forge(format!(
+                "glab could not be started: {}",
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let first = stderr.lines().next().unwrap_or("no message").trim();
-            return Err(CliError::Forge(format!("glab failed: {first}")));
+            return Err(crate::forge::format_forge_command_failure(
+                "glab",
+                output.status,
+                &output.stderr,
+            ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
 impl ForgeAdapter for GitLabAdapter {
-    fn kind(&self) -> ForgeKind {
-        ForgeKind::GitLab
-    }
-
     fn list(
         &self,
         target: &ForgeTarget,
@@ -253,22 +257,6 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn update_base(
-        &self,
-        target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
-    ) -> Result<ChangeRequestView, CliError> {
-        self.edit(
-            target,
-            &EditChangeRequest {
-                number,
-                base_ref: Some(base_ref.to_owned()),
-                ..EditChangeRequest::default()
-            },
-        )
-    }
-
     fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -393,6 +381,16 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let approvals_args = build_approvals_api_args(target, number);
+        let approvals_stdout = self.run(&approvals_args)?;
+        let discussions_args = build_discussions_api_args(target, number);
+        let discussions_stdout = self.run(&discussions_args)?;
+        parse_gitlab_reviews(&approvals_stdout, &discussions_stdout)
+    }
+
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
@@ -405,9 +403,6 @@ impl ForgeAdapter for GitLabAdapter {
         let mut argv = vec!["glab".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::UpdateBase { number, base_ref } => {
-                argv.extend(build_update_base_args(target, number, base_ref));
-            }
             PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
@@ -440,17 +435,6 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
         args.push("--draft".to_owned());
     }
     args
-}
-
-fn build_update_base_args(target: &ForgeTarget, number: u64, base_ref: &str) -> Vec<String> {
-    build_edit_args(
-        target,
-        &EditChangeRequest {
-            number,
-            base_ref: Some(base_ref.to_owned()),
-            ..EditChangeRequest::default()
-        },
-    )
 }
 
 fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
@@ -893,7 +877,7 @@ mod tests {
     #[test]
     fn plans_gitlab_commands_for_dry_run() {
         let target = ForgeTarget {
-            kind: ForgeKind::GitLab,
+            kind: crate::forge::ForgeKind::GitLab,
             host: Some("gitlab.corp.example".to_owned()),
             repo: "team/app".to_owned(),
         };

@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -12,8 +17,14 @@ try:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_visual_tools_cache_and_ci_tools_contract,
     )
-except ImportError:
+except ModuleNotFoundError:
+    from harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -22,6 +33,7 @@ except ImportError:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_visual_tools_cache_and_ci_tools_contract,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,29 +81,6 @@ def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[P
         for pattern in ("*.yml", "*.yaml"):
             files.extend(p for p in base.rglob(pattern) if p.is_file())
     return sorted(set(files))
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], start_idx: int, base_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[start_idx + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= base_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_steps(text: str) -> list[StepInfo]:
@@ -347,13 +336,13 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
+        "linux_cli_smoke",
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
         "linux_ord_tui",
         "linux_vscode_extension",
         "macos_clippy",
-        "macos_extra_checks",
         "macos_secondary",
     }
     for job_name in sorted(save_producers | readonly_consumers):
@@ -542,37 +531,27 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         check_path = ROOT / ".github" / "workflows" / "check.yml"
         workflow_text = check_path.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         assert_secondary_jobs_restore_cargo_nextest_cache(self)
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only(self)
 
-        windows_static = job_body("windows_static")
+        windows_static = extract_workflow_job_body(workflow_text, "windows_static")
         self.assertNotIn("cargo-nextest", windows_static)
 
-        windows_build = job_body("windows_build")
+        windows_build = extract_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
         for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
-            body = job_body(guarded_job)
+            body = extract_workflow_job_body(workflow_text, guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
                 "steps.prune_target_cache.outputs.should_save == 'true'",
                 body,
             )
 
-        windows_shard = job_body("windows_shard")
+        windows_shard = extract_workflow_job_body(workflow_text, "windows_shard")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_shard,
@@ -868,17 +847,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertEqual(body.count('cache: "false"'), 3)
                 self.assertIn("needs.scope.outputs.cache_bucket", body)
                 self.assertNotIn("${{ github.sha }}", body)
-                for hook in (
-                    'python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .',
-                    'python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
-                    'python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
-                ):
-                    self.assertIn(hook, body)
+                for hook in ('--restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .', '--prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"', '--target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"'):
+                    self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
                 save_if = (
-                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                    "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
                     " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
                 )
                 self.assertEqual(body.count(save_if), 3)
+                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Configure mold", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
+                    m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
+                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
                 self.assertLess(body.index("- name: Restore verify-proof target cache"), body.index("- name: Restore source mtimes from verify-proof target cache"))
                 self.assertLess(body.index("- name: Restore source mtimes from verify-proof target cache"), body.index("- name: Prepare verify-proof target cache pruning"))
@@ -945,6 +923,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
+                self.assertLess(body.index("- name: Restore sidecar target cache"), body.index("- name: Export GitHub Actions cache env"))
+                self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
+                self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
+                self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
@@ -992,6 +974,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             strip_yaml_scalar,
             CARGO_REGISTRY_CACHE_ACTION,
         )
+
+    def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
+        assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
 
 
 if __name__ == "__main__":

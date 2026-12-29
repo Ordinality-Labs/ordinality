@@ -39,7 +39,7 @@ pub(super) fn evaluate_guard(
     // Run the shared read-only orphan scanner before any packing or deletion.
     let orphan_report = {
         let idx = super::super::open_index_read_only(repo)?;
-        orphan::scan_repo(repo, &idx, LockProbeStatus::Available)?
+        orphan::scan_repo(repo, &idx, LockProbeStatus::Available, None)?
     };
     let blocking_orphans: Vec<OrphanItem> = orphan_report
         .blocking_items()
@@ -78,7 +78,7 @@ pub(super) fn evaluate_guard(
 pub(super) fn in_agent_env() -> bool {
     [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        .any(|name| pqvcs_cli_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 pub(super) fn format_gc_blocked(report: &OrphanReport) -> String {
@@ -128,9 +128,10 @@ pub(super) fn record_force_rescue(
     let scanned_change =
         Change::decode(&repo.store().get(&snap_rev)?).map_err(KernelError::from)?;
     let view = load_view(repo.store(), &view_id)?;
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
     let rescue_change = Change {
         id: ChangeId::random()?,
-        parents: vec![view.working_copy.clone()],
+        parents: vec![active_wc],
         predecessors: Vec::new(),
         tree: scanned_change.tree,
         description: RESCUE_DESCRIPTION.to_vec(),

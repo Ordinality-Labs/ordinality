@@ -9,17 +9,35 @@
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./pr-workbench.css">
+  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="app-shell wb-shell">
     <!-- Unified Flat 1280px Two-Row Top Navigation Bar -->
     <header class="topbar unified-header wb-topbar" data-purpose="unified-desktop-header">
-      <!-- Row 1: Wordmark & Compact Action Controls -->
+      <!-- Row 1: Wordmark, Tools & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
           <a class="wordmark brand" href="#working-copy"><span class="wordmark-mark" aria-hidden="true">Ø</span><span>Ordinality</span></a>
+        </div>
+        <div class="mobile-nav-drawer-tools">
+          <div class="repo-selector-wrap">
+            <span aria-hidden="true" class="divider-v"></span>
+            <label class="sr-only" for="repo-selector">Repository</label>
+            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+            </select>
+            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div>
+          </div>
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+            <div class="command-palette-wrap">
+              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
+            </div>
+          </form>
         </div>
         <div class="header-row-1-right wb-topbar-group">
           <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
@@ -28,6 +46,7 @@
               <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
             </svg>
           </button>
+          <button type="button" class="doctor-toggle-btn" id="toggle-doctor-btn" aria-label="Toggle Repo Doctor diagnostics drawer" aria-controls="repo-doctor-drawer" aria-expanded="false" title="Open Repo Doctor diagnostics"><svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v6M5 8h6"></path></svg><span>Repo Doctor</span></button>
           <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-controls="settings-popover" aria-expanded="false" title="Workbench info">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
               <circle cx="8" cy="8" r="2.2"></circle>
@@ -41,23 +60,6 @@
       </div>
       <!-- Collapsible Mobile Drawer (Inline on Desktop > 960px) -->
       <div class="mobile-nav-drawer" id="mobile-nav-drawer" data-purpose="collapsible-navigation-drawer">
-        <div class="mobile-nav-drawer-tools">
-          <div class="repo-selector-wrap">
-            <span aria-hidden="true" class="divider-v"></span>
-            <label class="sr-only" for="repo-selector">Repository</label>
-            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
-              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
-              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
-              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-          </div>
-          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
-            <div class="command-palette-wrap">
-              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
-              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
-            </div>
-          </form>
-        </div>
 
         <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
         <div class="header-row-2">
@@ -118,6 +120,8 @@
         <button type="submit" class="btn btn-sm btn-primary" id="cli-run-btn">Run</button>
       </form>
     </aside>
+    <!-- Right-Side Repo Doctor Diagnostics Drawer (mounted by repo-doctor.js) -->
+    <aside class="doctor-drawer" id="repo-doctor-drawer" aria-label="Repo Doctor diagnostics"></aside>
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
       <h2 class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</h2>
@@ -142,12 +146,10 @@
                 <h2 class="section-heading">Working Copy</h2>
                 <span class="wc-change-counter" id="wc-change-counter">2 modified</span>
               </div>
-              <ul
-                class="file-tree-list"
-                data-purpose="file-tree-list"
-                id="file-tree-list"
-                aria-label="Working copy files"
-              ></ul>
+              <div class="sparse-filter-strip" id="sparse-filter-strip" data-purpose="sparse-filter-strip"><span class="sparse-summary-text" id="sparse-summary-text">SPARSE: src/auth/**</span><div class="sparse-strip-right"><span class="sparse-filtered-count" id="sparse-filtered-count">1 filtered</span><button type="button" class="wb-ctrl-btn" id="sparse-edit-toggle" aria-expanded="false" aria-controls="sparse-editor-panel">Edit</button></div></div>
+              <div class="sparse-editor-panel" id="sparse-editor-panel" hidden></div>
+              <ul class="file-tree-list" data-purpose="file-tree-list" id="file-tree-list" aria-label="Working copy files"></ul>
+              <div class="patch-shelf-section" id="patch-shelf-section" data-purpose="patch-shelf"></div>
               <div class="file-tree-footer">
                 <span id="wc-head-label">HEAD: #4091</span>
                 <span id="wc-sync-label">.git synced</span>
@@ -172,7 +174,7 @@
                 <div class="hunk-patch-actions" role="group" aria-label="Patch hunk selection commands">
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
-                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button>
+                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button><button type="button" class="btn-patch-cmd btn-patch-cmd-primary" id="btn-absorb-dry-run" data-patch-cmd="ord absorb --dry-run" aria-label="Preview ord absorb --dry-run target routing for selected hunks">ord absorb --dry-run</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord stash push">ord stash push</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord shelve push wip-hunks">ord shelve push</button>
                 </div>
               </div>
               <!-- Inline Unified Diff View -->
@@ -189,12 +191,7 @@
           </div>
           <!-- Bottom Interactive Action Graph & Timeline (1280px) -->
           <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
-            <div class="graph-header">
-              <h2 class="section-heading">Action Graph &amp; Timeline</h2>
-              <span class="selected-revision-summary" id="selected-revision-summary">
-                Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)
-              </span>
-            </div>
+            <div class="graph-header"><div class="graph-header-left"><h2 class="section-heading">Action Graph &amp; Timeline</h2><button type="button" class="wb-ctrl-btn" id="bisect-mode-toggle" aria-pressed="false" aria-controls="bisect-controls">Bisect Mode: OFF</button><div class="bisect-controls" id="bisect-controls" role="group" aria-label="Bisect controls" hidden></div></div><div class="graph-header-controls"><span class="selected-revision-summary" id="selected-revision-summary">Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)</span><div class="graph-header-actions" role="group" aria-label="Revision history actions"><button type="button" class="btn-graph-cmd" id="btn-graph-rebase" data-graph-action="rebase" aria-label="Preview ord rebase for selected revision">ord rebase</button><button type="button" class="btn-graph-cmd" id="btn-graph-range-diff" data-graph-action="range-diff" aria-label="Run ord range-diff for selected revision">ord range-diff</button></div></div></div>
             <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
               <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
                 <!-- Connector Edges -->
@@ -237,17 +234,7 @@
             <!-- Draggable Timeline Scrubber Bar -->
             <div class="timeline-scrubber-bar" data-purpose="timeline-scrubber-bar">
               <label class="scrubber-label" for="timeline-scrubber">SCRUBBER</label>
-              <input
-                aria-label="Timeline revision scrubber"
-                aria-valuetext="Rev 3 of 4, #4091 Agent Run #8f2a"
-                class="timeline-scrubber"
-                id="timeline-scrubber"
-                max="3"
-                min="0"
-                step="1"
-                type="range"
-                value="2"
-              >
+              <input aria-label="Timeline revision scrubber" aria-valuetext="Rev 3 of 4, #4091 Agent Run #8f2a" class="timeline-scrubber" id="timeline-scrubber" max="3" min="0" step="1" type="range" value="2">
               <span class="scrubber-readout" id="scrubber-readout">Rev 3 / 4 (#4091)</span>
             </div>
           </section>
@@ -321,7 +308,7 @@
           </section>
           <!-- 3. Right Offline Proof & Receipt Pane (compact 260px, collapsible) -->
           <aside class="resolver-right wb-rail" id="resolver-proof-rail" aria-label="Offline Proof and Receipt">
-            <div>
+            <div class="resolver-proof-body">
               <div class="rail-header">
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
@@ -334,22 +321,21 @@
                 </div>
                 <div class="proof-rail-status" id="resolver-proof-verify-status" aria-live="polite">Verified offline: PASS</div>
               </div>
-              <div class="kv-table">
-                <div class="kv-row">
-                  <span class="kv-label">PCC Bundle ID</span>
-                  <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
+              <div class="receipt-list">
+                <div class="receipt-row receipt-row-split">
+                  <div class="receipt-row-stack"><span class="receipt-row-label">PCC Bundle ID</span><span class="receipt-row-val" id="resolver-proof-id">pcc_8f2a9c41</span></div>
+                  <button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-bundle-btn">Copy</button>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature check</span>
-                  <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-sig-btn" aria-expanded="false" aria-controls="resolver-proof-sig-detail"><span class="receipt-row-title">ML-DSA-87 + ECDSA P-384 signature check</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span><span class="receipt-row-chevron" id="resolver-proof-sig-chevron" aria-hidden="true">&#9662;</span></span></button>
+                  <div class="receipt-row-detail" id="resolver-proof-sig-detail" hidden>Key: agent-runner-04 &middot; Verified offline</div>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">SHA-384 tree hash match</span>
-                  <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-action" id="resolver-proof-hash-action">Inspect</span></span></button>
+                  <div class="receipt-row-detail" id="resolver-proof-hash-detail" hidden>matches working-copy snapshot</div>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">Local warrant scope</span>
-                  <span class="kv-val" id="resolver-proof-scope">src/auth/*</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-scope-btn"><span class="receipt-row-stack"><span class="receipt-row-label">Local warrant scope</span><span class="receipt-row-val" id="resolver-proof-scope">src/auth/*</span></span><span class="receipt-row-link">Open Scope &rarr;</span></button>
                 </div>
               </div>
               <div class="attestation-box">
@@ -1223,6 +1209,7 @@
               </div>
             </aside>
           </div>
+          <section class="card trust-lower-bar" id="key-lifecycle-bar" aria-label="Key Lifecycle and Trust Manifest"></section>
         </div>
       </section>
 
@@ -1292,6 +1279,7 @@
               </div>
             </aside>
           </div>
+          <section class="card hosted-lower-bar" id="hosted-sync-bar" aria-label="Hosted Enrollment and Opt-in TLS Sync"></section>
         </div>
       </section>
       <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord rehearse pr) -->
@@ -1322,15 +1310,13 @@
   <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
-  <script src="./hunk-selection.js"></script>
+  <script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script>
-  <script src="./view-agent-ops.js"></script>
-  <script src="./view-trust-hosted.js"></script>
-  <script src="./cli-drawer.js"></script>
-  <script src="./app.js"></script>
-  <script src="./pr-workbench.js"></script>
+  <script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted.js"></script>
+  <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./app.js"></script>
+  <script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script>
 </body>
 </html>

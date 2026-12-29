@@ -10,6 +10,13 @@ export interface ManagedOrdRepo {
   readonly scm?: OrdinalityScmProvider;
 }
 
+export interface WorkspaceRefreshCallbacks {
+  onWorkingCopyChanged?: (repoRoot: string) => void;
+  onRepoStateChanged?: (repoRoot: string) => void;
+  onActiveRepoChanged?: (repoRoot: string | undefined) => void;
+  onWorkspaceFoldersChanged?: () => void;
+}
+
 export function findOrdRepoRoot(startDir: string): string | undefined {
   let current = path.resolve(startDir);
   while (true) {
@@ -31,7 +38,7 @@ export function findOrdRepoRoot(startDir: string): string | undefined {
 export class WorkspaceManager implements vscode.Disposable {
   private readonly vscodeApi: typeof vscode;
   private readonly createClientImpl: (repoDir: string) => OrdClient | undefined;
-  private readonly onDidChangeReposCallback: () => void;
+  private readonly refreshCallbacks: WorkspaceRefreshCallbacks;
   private readonly repos = new Map<string, ManagedOrdRepo>();
   private readonly disposables: vscode.Disposable[] = [];
   private activeRepoRoot?: string;
@@ -39,11 +46,19 @@ export class WorkspaceManager implements vscode.Disposable {
   constructor(
     vscodeApi: typeof vscode,
     createClientImpl: (repoDir: string) => OrdClient | undefined,
-    onDidChangeRepos: () => void
+    onRefresh: WorkspaceRefreshCallbacks | (() => void)
   ) {
     this.vscodeApi = vscodeApi;
     this.createClientImpl = createClientImpl;
-    this.onDidChangeReposCallback = onDidChangeRepos;
+    this.refreshCallbacks =
+      typeof onRefresh === "function"
+        ? {
+            onWorkingCopyChanged: () => onRefresh(),
+            onRepoStateChanged: () => onRefresh(),
+            onActiveRepoChanged: () => onRefresh(),
+            onWorkspaceFoldersChanged: () => onRefresh(),
+          }
+        : onRefresh;
 
     this.syncWorkspaceFolders();
 
@@ -51,7 +66,7 @@ export class WorkspaceManager implements vscode.Disposable {
       this.disposables.push(
         vscodeApi.workspace.onDidChangeWorkspaceFolders(() => {
           this.syncWorkspaceFolders();
-          this.onDidChangeReposCallback();
+          this.refreshCallbacks.onWorkspaceFoldersChanged?.();
         })
       );
     }
@@ -65,7 +80,7 @@ export class WorkspaceManager implements vscode.Disposable {
           const matched = this.getRepoRootForUri(editor.document.uri);
           if (matched && matched !== this.activeRepoRoot) {
             this.activeRepoRoot = matched;
-            this.onDidChangeReposCallback();
+            this.refreshCallbacks.onActiveRepoChanged?.(matched);
           }
         })
       );
@@ -102,7 +117,17 @@ export class WorkspaceManager implements vscode.Disposable {
               root,
               name,
               () => this.createClient(root),
-              this.onDidChangeReposCallback
+              (changedRoot, repoStateChanged) => {
+                if (repoStateChanged) {
+                  if (this.refreshCallbacks.onRepoStateChanged) {
+                    this.refreshCallbacks.onRepoStateChanged(changedRoot);
+                  } else {
+                    this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
+                  }
+                } else {
+                  this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
+                }
+              }
             )
           : undefined;
         this.repos.set(root, { root, name, scm });
@@ -162,7 +187,22 @@ export class WorkspaceManager implements vscode.Disposable {
         }
       }
     }
-    return best;
+    if (best) {
+      return best;
+    }
+    if (typeof this.vscodeApi.workspace.getWorkspaceFolder === "function") {
+      const folder = this.vscodeApi.workspace.getWorkspaceFolder(uri);
+      if (folder?.uri?.fsPath) {
+        const found = findOrdRepoRoot(folder.uri.fsPath);
+        if (found) {
+          const rel = path.relative(found, target);
+          if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+            return found;
+          }
+        }
+      }
+    }
+    return undefined;
   }
 
   public async resolveTargetRepoRoot(
@@ -211,6 +251,14 @@ export class WorkspaceManager implements vscode.Disposable {
       return undefined;
     }
     return this.createClientImpl(targetRoot);
+  }
+
+  public async refreshScm(repoRoot?: string): Promise<void> {
+    if (repoRoot) {
+      await this.getScmProvider(repoRoot)?.refresh();
+      return;
+    }
+    await this.refreshAllScm();
   }
 
   public async refreshAllScm(): Promise<void> {

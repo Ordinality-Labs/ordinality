@@ -13,7 +13,7 @@ use pqvcs_keystore::KeyStoreError;
 
 use super::*;
 
-fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, require_hint: bool) {
+pub(super) fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, require_hint: bool) {
     assert!(!diag.summary.is_empty(), "{label}: empty summary");
     if require_hint {
         let hint = diag.hint.as_deref().unwrap_or("");
@@ -585,6 +585,16 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("AgentNoVerify", CliError::AgentNoVerify, true),
+        (
+            "AgentRemoteActionBlocked",
+            CliError::AgentRemoteActionBlocked {
+                action: "ord git push".to_owned(),
+                policy: "prompt".to_owned(),
+                reason: "interactive confirmation is unavailable in non-interactive mode"
+                    .to_owned(),
+            },
+            true,
+        ),
         ("AgentGcForce", CliError::AgentGcForce, true),
         (
             "GcBlocked",
@@ -738,10 +748,26 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::Integrate("rebase conflict".to_owned()),
             true,
         ),
+        (
+            "RebaseExecFailed",
+            CliError::RebaseExecFailed {
+                command: "cargo test".to_owned(),
+                status: Some(1),
+            },
+            true,
+        ),
         ("Apply", CliError::Apply("corrupt patch".to_owned()), true),
         (
             "Editor",
             CliError::Editor("editor exited 1".to_owned()),
+            true,
+        ),
+        (
+            "InteractiveRequired",
+            CliError::interactive_required(
+                "ord restore -p/--patch requires an interactive terminal",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            ),
             true,
         ),
         ("Tag", CliError::Tag("invalid tag name".to_owned()), true),
@@ -928,7 +954,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 83);
+    assert_eq!(cases.len(), 86);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

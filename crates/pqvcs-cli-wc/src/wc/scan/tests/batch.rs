@@ -2,30 +2,7 @@ use super::*;
 
 #[test]
 fn small_file_batching_uses_put_batch_and_validates_store_responses() {
-    use std::cell::{Cell, RefCell};
-
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        batch_sizes: RefCell<Vec<usize>>,
-        single_puts: Cell<usize>,
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.single_puts.set(self.single_puts.get() + 1);
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            self.batch_sizes.borrow_mut().push(encoded.len());
-            self.inner.put_batch(encoded)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let f = setup();
     let total_files = SMALL_BATCH_MAX_FILES * 2 + 12;
@@ -37,11 +14,7 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
     }
 
     let batch = f.repo.store().batch();
-    let counting = CountingStore {
-        inner: &batch,
-        batch_sizes: RefCell::new(Vec::new()),
-        single_puts: Cell::new(0),
-    };
+    let counting = CountingStore::new(&batch);
     let scan = scan_revision_with_store_and_rules(
         &f.repo,
         &f.idx,
@@ -53,12 +26,17 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
         None,
     )
     .unwrap();
-    let sizes = counting.batch_sizes.borrow().clone();
+    let sizes = counting.put_batch_sizes();
+    let single_puts = counting.single_put_count();
     batch.finish().unwrap();
 
     assert_eq!(
         sizes,
         vec![SMALL_BATCH_MAX_FILES, SMALL_BATCH_MAX_FILES, 12]
+    );
+    assert!(
+        single_puts < total_files,
+        "small files must be flushed via put_batch rather than single puts (got {single_puts} single puts for {total_files} files)"
     );
     assert!(scan.changed.is_some());
     assert_eq!(scan.state.records.len(), total_files);

@@ -14,13 +14,13 @@ class CiScopeMacosContractsMixin:
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
             ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
             ("docs/onramp/README.md\n", "false"),
@@ -42,19 +42,27 @@ class CiScopeMacosContractsMixin:
                 for k in (
                     "rust",
                     "linux_rust",
+                    "linux_rust_static",
+                    "cli_smoke",
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
+                    "local_rust",
+                    "local_rust_workspace",
                     "static_scripts",
                     "deps",
                 )
             },
             {
-                "rust": "true",
-                "linux_rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "linux_rust_static": "false",
+                "cli_smoke": "true",
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
+                "local_rust": "false",
+                "local_rust_workspace": "false",
                 "static_scripts": "false",
                 "deps": "false",
             },
@@ -63,7 +71,7 @@ class CiScopeMacosContractsMixin:
             self.classify_graph_in_process(
                 ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
             ),
-            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
         )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
@@ -90,14 +98,14 @@ class CiScopeMacosContractsMixin:
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
-        for output_name in ("macos_rust", "macos_secondary_lanes", "macos_specific"):
+        for output_name in ("macos_rust", "macos_fault", "macos_no_default", "macos_secondary_lanes", "macos_specific"):
             self.assertIn(f"{output_name}: ${{{{ steps.scope.outputs.{output_name} }}}}", scope_body)
 
         for path, exp_specific in (
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
@@ -112,7 +120,7 @@ class CiScopeMacosContractsMixin:
         macos_clippy_body = self._extract_check_workflow_job_body(workflow_text, "macos_clippy")
         macos_secondary_body = self._extract_check_workflow_job_body(workflow_text, "macos_secondary")
         macos_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_shard")
-        macos_extra_checks_body = self._extract_check_workflow_job_body(workflow_text, "macos_extra_checks")
+        self.assertNotIn("  macos_extra_checks:\n", workflow_text)
         macos_body = self._extract_check_workflow_job_body(workflow_text, "macos")
 
         for macos_runner_body in (
@@ -120,7 +128,6 @@ class CiScopeMacosContractsMixin:
             macos_clippy_body,
             macos_secondary_body,
             macos_shard_body,
-            macos_extra_checks_body,
         ):
             self.assertIn("runs-on: macos-15", macos_runner_body)
             self.assertNotIn("mold", macos_runner_body)
@@ -137,35 +144,48 @@ class CiScopeMacosContractsMixin:
             "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
             "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
-        for job_body, subcmd, suffix in (
-            (macos_build_body, "cargo build", ""),
-            (macos_clippy_body, "cargo clippy", " -- -D warnings"),
+        for job_body, subcmd, targets_flags, suffix in (
+            (macos_build_body, "cargo build", "--lib --bins --tests", ""),
+            (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
             self.assertIn("MACOS_TESTED_PACKAGES:", job_body)
             self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
+                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags} --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
                 job_body,
             )
             self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples{suffix}',
+                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags}{suffix}',
                 job_body,
             )
             for crate in macos_tested_crates:
                 self.assertIn(f"-p {crate}", job_body)
+        self.assertNotIn("--examples", macos_build_body)
+        self.assertNotIn(
+            'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_build_body,
+        )
         for token in (
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
+            "macos-pqvcs-sign-https-archive.tar.zst",
             "compression-level: 0", "rust-target-macosbuild-",
+            "target/debug/pqvcs-sign", "target/debug/ord",
+            "${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst",
+            "${{ runner.temp }}/pqvcs-sign", "${{ runner.temp }}/ord",
+            "--features https-transport",
+            'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
             self.assertIn(token, macos_build_body)
-        for offloaded_token in (
-            "brew install bash",
-            "scripts/onramp-action-test.sh",
-            "./actions/verify-proof/run.sh",
-            "--features https-transport",
+        for forbidden in (
+            "actions/download-artifact",
+            "Restore Homebrew Bash 4+ cache",
+            "Save Homebrew Bash 4+ cache",
+            "Smoke-test pqvcs-sign locally on macOS",
+            "Smoke-test actions/verify-proof locally on macOS",
+            "Test pqvcs-sign (--features https-transport)",
         ):
-            self.assertNotIn(offloaded_token, macos_build_body)
+            self.assertNotIn(forbidden, macos_build_body)
         self.assertIn(
             "- name: Package macOS default-feature nextest archive",
             macos_build_body,
@@ -183,7 +203,25 @@ class CiScopeMacosContractsMixin:
             1,
             "macos_build must upload archive and test list immediately after packaging",
         )
+        self.assertLess(
+            macos_build_body.index("- name: Upload macOS nextest archive"),
+            macos_build_body.index("- name: Prune stale target artifacts"),
+        )
+        between_upload_and_prune = macos_build_body[
+            macos_build_body.index("- name: Upload macOS nextest archive"):
+            macos_build_body.index("- name: Prune stale target artifacts")
+        ]
+        self.assertEqual(
+            between_upload_and_prune.count("- name: "),
+            1,
+            "macos_build must proceed directly to target cache pruning after uploading archives",
+        )
+        self.assertLess(
+            macos_build_body.index("- name: Prune stale target artifacts"),
+            macos_build_body.index("- name: Save target cache"),
+        )
 
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_build_body)
         self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
@@ -194,17 +232,38 @@ class CiScopeMacosContractsMixin:
 
         for snippet in (
             "needs: [scope]",
+            "ORD_BUILD_COMMIT: ci-build",
+            "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
             "--no-default-features",
             "--features fault-injection",
         ):
             self.assertIn(snippet, macos_secondary_body)
+        self.assertNotIn("needs.scope.outputs.macos_rust == 'true'", macos_secondary_body)
 
         for snippet in (
             "needs: [scope, macos_build]",
             "shard: [1, 2, 3, 4]",
             "fail-fast: false",
+            "Restore Homebrew Bash 4+ cache",
+            "Save Homebrew Bash 4+ cache",
+            "if: matrix.shard == 4 && runner.environment == 'github-hosted'",
+            "/opt/homebrew/Cellar/ncurses",
+            "Smoke-test pqvcs-sign locally on macOS",
+            "Smoke-test actions/verify-proof locally on macOS",
+            "Test pqvcs-sign (--features https-transport)",
+            'sign_bin="${RUNNER_TEMP}/pqvcs-sign"',
+            'chmod +x "$sign_bin"',
+            'ord_bin="${RUNNER_TEMP}/ord"',
+            'chmod +x "$ord_bin"',
+            "scripts/onramp-action-test.sh default",
+            "scripts/onramp-action-test.sh strict",
+            "./actions/verify-proof/run.sh",
+            "pqvcs/proof-verify-result/v1",
+            "pqvcs/proof-refusal/v1",
+            'macos-pqvcs-sign-https-archive.tar.zst',
+            "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/linux-shard-weights.json",
             "cargo-nextest nextest run",
@@ -213,6 +272,18 @@ class CiScopeMacosContractsMixin:
             "--profile ci-weighted-shard",
         ):
             self.assertIn(snippet, macos_shard_body)
+        self.assertLess(
+            macos_shard_body.index("- name: Activate bundled cargo-nextest"),
+            macos_shard_body.index("- name: Restore Homebrew Bash 4+ cache"),
+        )
+        self.assertLess(
+            macos_shard_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
+            macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
+        )
+        self.assertLess(
+            macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
+            macos_shard_body.index("- name: Test pqvcs-sign (--features https-transport)"),
+        )
         for forbidden in (
             "cargo nextest run",
             "rust-target-",
@@ -222,29 +293,13 @@ class CiScopeMacosContractsMixin:
             self.assertNotIn(forbidden, macos_shard_body)
 
         for snippet in (
-            "needs: [scope, macos_build]",
-            "Restore Homebrew Bash 4+ cache",
-            "Save Homebrew Bash 4+ cache",
-            "/opt/homebrew/Cellar/ncurses",
-            "name: macos-nextest-archive",
-            "target/debug/pqvcs-sign",
-            "target/debug/ord",
-            "scripts/onramp-action-test.sh default",
-            "scripts/onramp-action-test.sh strict",
-            "./actions/verify-proof/run.sh",
-            "pqvcs/proof-verify-result/v1",
-            "pqvcs/proof-refusal/v1",
-            "--features https-transport",
-        ):
-            self.assertIn(snippet, macos_extra_checks_body)
-
-        for snippet in (
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
-            "needs: [scope, macos_build, macos_clippy, macos_shard, macos_extra_checks, macos_secondary]",
+            "needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]",
             "if: always()",
         ):
             self.assertIn(snippet, macos_body)
+        self.assertNotIn("macos_extra_checks", macos_body)
 
         prune_body = self._extract_check_workflow_job_body(workflow_text, "prune_target_caches")
         for dep in ("macos_build", "macos_clippy", "macos_secondary"):
@@ -276,31 +331,32 @@ class CiScopeMacosContractsMixin:
             "MACOS_BUILD_RESULT": "success",
             "MACOS_CLIPPY_RESULT": "success",
             "MACOS_SHARD_RESULT": "success",
-            "MACOS_EXTRA_CHECKS_RESULT": "success",
             "MACOS_SECONDARY_RESULT": "success",
         }
         for case_name, overrides, expected_rc in (
             ("all_pass", {}, 0),
             ("secondary_disabled_and_skipped", {"SCOPE_FAULT": "false", "SCOPE_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": "[]", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("secondary_required_but_skipped_fails", {"MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("build_failed_fails", {"MACOS_BUILD_RESULT": "failure"}, 1),
             ("shard_failed_fails", {"MACOS_SHARD_RESULT": "failure"}, 1),
-            ("extra_checks_failed_fails", {"MACOS_EXTRA_CHECKS_RESULT": "failure"}, 1),
-            ("extra_checks_skipped_fails", {"MACOS_EXTRA_CHECKS_RESULT": "skipped"}, 1),
             ("clippy_failed_fails", {"MACOS_CLIPPY_RESULT": "failure"}, 1),
-            ("non_rust_skipped_passes", {"SCOPE_MACOS_RUST": "false", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("draft_skip_passes", {"EVENT_NAME": "pull_request", "SCOPE_SKIP": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("non_rust_skipped_passes", {"SCOPE_MACOS_RUST": "false", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("draft_skip_passes", {"EVENT_NAME": "pull_request", "SCOPE_SKIP": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("missing_flags_fail_closed", {"SCOPE_FAULT": "", "SCOPE_NO_DEFAULT": ""}, 1),
-            ("pr_routine_clippy_pass", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_routine_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_routine_clippy_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "failure", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_cache_pruning_skipped_build_passes", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_cache_pruning_pass", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_cache_pruning_fail", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "failure", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_clippy_pass", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("pr_routine_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_clippy_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "failure", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_skipped_build_passes", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("pr_cache_pruning_pass", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_fail", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "failure", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("pr_full_ci_pass", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}, 0),
             ("pr_full_ci_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_SHARD_RESULT": "skipped"}, 1),
-            ("pr_full_ci_extra_checks_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_EXTRA_CHECKS_RESULT": "skipped"}, 1),
+            ("pr_full_ci_build_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_BUILD_RESULT": "skipped"}, 1),
             ("pr_macos_specific_pass", {"EVENT_NAME": "pull_request", "SCOPE_MACOS_SPECIFIC": "true"}, 0),
+            ("decoupled_macos_fault_only_passes_with_primary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "success"}, 0),
+            ("decoupled_macos_fault_only_fails_when_secondary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("decoupled_macos_fault_only_fails_when_secondary_failed", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "failure"}, 1),
         ):
             with self.subTest(macos_gate=case_name):
                 res = subprocess.run(

@@ -1,65 +1,15 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::{ancestors_of_bounded_cached, ancestors_of_cached};
 use crate::commands::integrate::discover_stack_branches_with_cache;
 
-struct CountingStore {
-    inner: MemoryStore,
-    reads: Mutex<HashMap<ObjectId, usize>>,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            reads: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn reset_counts(&self) {
-        self.reads.lock().expect("lock").clear();
-    }
-
-    fn total_reads(&self) -> usize {
-        self.reads.lock().expect("lock").values().sum()
-    }
-
-    fn reads_for(&self, id: &ObjectId) -> usize {
-        self.reads
-            .lock()
-            .expect("lock")
-            .get(id)
-            .copied()
-            .unwrap_or(0)
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        let mut reads = self.reads.lock().expect("lock");
-        let entry = reads.entry(id.clone()).or_insert(0);
-        *entry = entry.saturating_add(1);
-        drop(reads);
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
-
-fn empty_tree(store: &CountingStore) -> ObjectId {
+fn empty_tree(store: &CountingStore<MemoryStore>) -> ObjectId {
     let tree = Tree::new(Vec::new()).expect("empty tree");
     store
         .put(&tree.encode().expect("encode tree"))
@@ -67,7 +17,7 @@ fn empty_tree(store: &CountingStore) -> ObjectId {
 }
 
 fn commit(
-    store: &CountingStore,
+    store: &CountingStore<MemoryStore>,
     tree: &ObjectId,
     parents: Vec<ObjectId>,
     desc: &str,
@@ -88,7 +38,7 @@ fn commit(
 
 #[test]
 fn ancestors_of_bounded_cached_stops_at_boundary_on_linear_and_diamond_dags() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     // Build a 150-commit trunk history.
@@ -118,7 +68,7 @@ fn ancestors_of_bounded_cached_stops_at_boundary_on_linear_and_diamond_dags() {
     assert_eq!(trunk_anc.len(), 150);
 
     // Reset counts and walk from `merge` bounded by `trunk_anc`.
-    store.reset_counts();
+    store.reset();
     let bounded = ancestors_of_bounded_cached(&store, [merge.clone()], &trunk_anc, &mut cache)
         .expect("bounded walk");
     assert_eq!(
@@ -127,13 +77,13 @@ fn ancestors_of_bounded_cached_stops_at_boundary_on_linear_and_diamond_dags() {
         "bounded walk must return exact stack subgraph above trunk"
     );
     assert_eq!(
-        store.total_reads(),
+        store.get_count(),
         4,
         "only the 4 commits above trunk should be read"
     );
     for t in &trunk_commits {
         assert_eq!(
-            store.reads_for(t),
+            store.get_count_for(t),
             0,
             "commits at or below trunk must not be decoded during bounded walk"
         );
@@ -142,7 +92,7 @@ fn ancestors_of_bounded_cached_stops_at_boundary_on_linear_and_diamond_dags() {
 
 #[test]
 fn discover_stack_branches_with_cache_decodes_each_reachable_change_at_most_once() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     let mut trunk = commit(&store, &tree, Vec::new(), "root", 1);
@@ -180,7 +130,7 @@ fn discover_stack_branches_with_cache_decodes_each_reachable_change_at_most_once
     branches.push((b"stack/3".to_vec(), s3.clone()));
 
     let view = View::new(wc.clone(), branches).expect("view");
-    store.reset_counts();
+    store.reset();
 
     let discovered =
         discover_stack_branches_with_cache(&store, &view, &wc, &[trunk], false, |name| {
@@ -200,7 +150,7 @@ fn discover_stack_branches_with_cache_decodes_each_reachable_change_at_most_once
     // Every reachable Change (120 trunk + 45 unrelated + 4 stack + 1 wc = 170)
     // must be read from the store at most once.
     assert_eq!(
-        store.total_reads(),
+        store.get_count(),
         170,
         "shared Change cache must decode each reachable Change at most once"
     );

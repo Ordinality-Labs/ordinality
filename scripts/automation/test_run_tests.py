@@ -228,7 +228,6 @@ class WeightedLptBatchingTest(unittest.TestCase):
             *(f"test_fast_suite.FastSuiteTest.test_case_{idx:02d}" for idx in range(16)),
             "test_ci_scope_treeless_fallback.CiScopeTreelessFallbackTest.test_treeless_git_fallback_on_300_file_compare_ceiling",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests",
-            "test_required_checks.RulesetSyncContractTest.test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config",
             "test_githooks_pre_push.PrePushHooksTest.test_pre_push_targets_owning_automation_module_and_fails_open",
             "test_worker_overlap.WorkerOverlapBehaviorTests.test_check_sh_worker_overlaps_static_with_clippy_propagates_failures_and_skips_naming_guard",
@@ -471,6 +470,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             suite_dir = Path(tmp)
             shutil.copy2(AUTOMATION_DIR / "run_tests.py", suite_dir / "run_tests.py")
+            shutil.copy2(AUTOMATION_DIR / "path_maps.py", suite_dir / "path_maps.py")
             (suite_dir / "test_one.py").write_text(
                 "import unittest\n\n\nclass OneTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
                 encoding="utf-8",
@@ -490,6 +490,24 @@ class WeightedLptBatchingTest(unittest.TestCase):
             self.assertIn("OK", targeted.stderr)
             self.assertIn("Ran 1 test", targeted.stderr)
 
+            printed = subprocess.run(
+                [sys.executable, str(suite_dir / "run_tests.py"), "--paths-stdin", "--print-modules"],
+                input="scripts/automation/test_one.py\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(printed.returncode, 0, printed.stdout + printed.stderr)
+            self.assertEqual(printed.stdout.strip(), "test_one")
+
+            by_modules = subprocess.run(
+                [sys.executable, str(suite_dir / "run_tests.py"), "--modules", "test_one", "-j", "2"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(by_modules.returncode, 0, by_modules.stdout + by_modules.stderr)
+            self.assertIn("OK", by_modules.stderr)
+            self.assertIn("Ran 1 test", by_modules.stderr)
+
             failing = subprocess.run(
                 [sys.executable, str(suite_dir / "run_tests.py"), "--start-method", "spawn", "-j", "2"],
                 capture_output=True,
@@ -498,6 +516,32 @@ class WeightedLptBatchingTest(unittest.TestCase):
             self.assertNotEqual(failing.returncode, 0)
             self.assertIn("FAIL: test_fail", failing.stderr)
             self.assertIn("FAILED (failures=1)", failing.stderr)
+
+    def test_path_maps_reexport_and_module_formatting_and_parsing(self) -> None:
+        try:
+            from scripts.automation import path_maps
+        except ModuleNotFoundError:
+            import path_maps
+
+        self.assertIs(run_tests.CI_SCOPE_MODULES, path_maps.CI_SCOPE_MODULES)
+        self.assertIs(run_tests.GITHOOKS_MODULES, path_maps.GITHOOKS_MODULES)
+        self.assertIs(run_tests.EXACT_PATH_MODULES, path_maps.EXACT_PATH_MODULES)
+        self.assertIs(run_tests.PREFIX_PATH_MODULES, path_maps.PREFIX_PATH_MODULES)
+
+        discovered = ["test_a", "test_b", "test_c"]
+        self.assertEqual(run_tests.format_selected_modules(["test_a"], discovered), "test_a")
+        self.assertEqual(run_tests.format_selected_modules(["test_b", "test_a"], discovered), "test_a,test_b")
+        self.assertEqual(run_tests.format_selected_modules(discovered, discovered), "all")
+        self.assertEqual(run_tests.format_selected_modules([], discovered), "all")
+        self.assertEqual(
+            run_tests.format_selected_modules(["test_a", "test_b"], discovered, max_length=10),
+            "all",
+        )
+
+        self.assertEqual(run_tests.parse_modules_arg("test_b,test_a", discovered), ["test_a", "test_b"])
+        self.assertEqual(run_tests.parse_modules_arg("all", discovered), discovered)
+        self.assertEqual(run_tests.parse_modules_arg("", discovered), discovered)
+        self.assertEqual(run_tests.parse_modules_arg("test_a,test_missing", discovered), discovered)
 
 
 @unittest.skipUnless(
@@ -585,6 +629,85 @@ class GitHooksTemplateCacheTest(unittest.TestCase):
             res_stdin = subprocess.run([str(shim), "-"], input="print('from-stdin')\n", capture_output=True, text=True, check=False)
             self.assertEqual(res_stdin.returncode, 0, res_stdin.stderr)
             self.assertEqual(res_stdin.stdout.strip(), "from-stdin")
+
+
+class SelectModulesRatchetTest(unittest.TestCase):
+    def test_selects_file_size_ratchet_for_tracked_automation_test_and_source_files(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        self.assertIn("test_file_size_ratchet", discovered)
+
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_agent_navigation_hygiene.py"],
+                discovered,
+            ),
+            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
+        )
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/agent_navigation_hygiene_support.py"],
+                discovered,
+            ),
+            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
+        )
+
+    def test_omits_file_size_ratchet_for_untracked_paths(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        selected_docs = run_tests.select_modules_for_paths(
+            ["README.md", "AGENTS.md"],
+            discovered,
+        )
+        self.assertNotIn("test_file_size_ratchet", selected_docs)
+        self.assertEqual(
+            selected_docs,
+            [
+                "test_agent_navigation_hygiene",
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_stitch_snapshot",
+            ],
+        )
+
+        selected_workflow = run_tests.select_modules_for_paths(
+            ["README.md", ".github/workflows/privacy-guard.yml"],
+            discovered,
+        )
+        self.assertNotIn("test_file_size_ratchet", selected_workflow)
+        self.assertEqual(
+            selected_workflow,
+            [
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_required_checks",
+                "test_workflow_concurrency",
+            ],
+        )
+
+    def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
+        synthetic_discovered = ["test_one", "test_two"]
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_one.py"],
+                synthetic_discovered,
+            ),
+            ["test_one"],
+        )
+
+    def test_preserves_fail_open_behavior(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        for paths in (
+            [],
+            [""],
+            ["scripts/automation/run_tests.py"],
+            ["scripts/automation/unmapped_helper.py"],
+            ["scripts/automation/test_deleted_module.py"],
+            ["docs/architecture.md"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(
+                    run_tests.select_modules_for_paths(paths, discovered),
+                    discovered,
+                )
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ use crate::helpers::{load_change_from_store, load_view};
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op;
 use crate::ops::{IndexedOp, OpIndex, PendingOp};
-use crate::repo::LockMode;
+use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
@@ -60,7 +60,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare_selective(repo.store(), &idx, args, None)
+    let prepared = prepare_selective(&repo, repo.store(), &idx, args, None)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if ctx.is_json() {
@@ -192,8 +192,13 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
 /// Read-only preview of `ord undo --op <prefix> --selective --dry-run`.
 fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
-        let prepared =
-            prepare_selective(state.overlay, state.idx, args, state.simulated_view.clone())?;
+        let prepared = prepare_selective(
+            state.repo,
+            state.overlay,
+            state.idx,
+            args,
+            state.simulated_view.clone(),
+        )?;
         let style = ctx.presentation().style();
         if let Some(plan) = prepared
             .plans
@@ -235,6 +240,7 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
 /// Resolves a single operation, computes its before and after Trees, and plans
 /// every path change for selective single-operation undo. Read-only.
 fn prepare_selective(
+    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -258,8 +264,8 @@ fn prepare_selective(
     } else {
         let before_view = target.input_view.as_ref().ok_or(CliError::NothingToUndo)?;
         (
-            view_root_tree(store, before_view)?,
-            view_root_tree(store, &target.output_view)?,
+            view_root_tree(repo, store, before_view)?,
+            view_root_tree(repo, store, &target.output_view)?,
         )
     };
     let mut tree_cache = TreeCache::new(store);
@@ -274,7 +280,8 @@ fn prepare_selective(
             load_view(store, current_view_id)?
         }
     };
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let current_wc = repo.workspace_working_copy(&current_view)?;
+    let current_change = load_change_from_store(store, current_wc)?;
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,

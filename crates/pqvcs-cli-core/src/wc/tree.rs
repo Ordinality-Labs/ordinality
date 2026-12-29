@@ -11,7 +11,9 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::{DecodeError, KernelError};
+#[cfg(test)]
+use pqvcs_kernel::DecodeError;
+use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;
@@ -35,6 +37,10 @@ pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
+mod stats_index;
+pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
+#[cfg(test)]
+pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -43,66 +49,6 @@ pub struct TreeStats {
     pub(crate) entries: usize,
     pub(crate) path_bytes: usize,
     pub(crate) max_depth: usize,
-}
-
-impl TreeStats {
-    /// Merges one entry (and optional child subtree stats) into this node's stats.
-    pub fn add_entry(&mut self, name_len: usize, child: Option<Self>) -> Result<(), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if let Some(child) = child {
-            let child_depth = child
-                .max_depth
-                .checked_add(1)
-                .filter(|&d| d < MAX_DEPTH)
-                .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
-            if child_depth > self.max_depth {
-                self.max_depth = child_depth;
-            }
-        }
-        self.entries = self
-            .entries
-            .checked_add(1)
-            .filter(|&n| n <= MAX_ENTRIES)
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        self.path_bytes = self
-            .path_bytes
-            .checked_add(name_len)
-            .filter(|&n| n <= MAX_PATH_BYTES)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        if let Some(child) = child {
-            self.entries = self
-                .entries
-                .checked_add(child.entries)
-                .filter(|&n| n <= MAX_ENTRIES)
-                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-            self.path_bytes = child
-                .entries
-                .checked_mul(name_len.saturating_add(1))
-                .and_then(|extra| extra.checked_add(child.path_bytes))
-                .and_then(|total| self.path_bytes.checked_add(total))
-                .filter(|&n| n <= MAX_PATH_BYTES)
-                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        }
-        Ok(())
-    }
-
-    /// Validates these stats when mounted at `depth` and `prefix_len`.
-    pub fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if depth.saturating_add(self.max_depth) >= MAX_DEPTH {
-            return Err(exceeded("working-copy tree depth limit").into());
-        }
-        if self.entries > MAX_ENTRIES {
-            return Err(exceeded("working-copy tree entry limit").into());
-        }
-        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-        self.entries
-            .checked_mul(sep_prefix_len)
-            .and_then(|extra| extra.checked_add(self.path_bytes))
-            .filter(|&n| n <= MAX_PATH_BYTES)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        Ok(())
-    }
 }
 
 /// Controls whether empty directories are omitted or kept during tree flattening.
@@ -340,6 +286,7 @@ pub struct TreeCache<'a> {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
+    pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
@@ -377,6 +324,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
             stats: BoundedLruMap::new(max_entries),
+            stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -398,6 +346,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
+            stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -408,7 +357,7 @@ impl<'a> TreeCache<'a> {
     }
 
     pub(super) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
-        self.stats.insert(id, stats);
+        self.record_computed_stats(id, stats);
     }
 
     pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
@@ -420,7 +369,7 @@ impl<'a> TreeCache<'a> {
         id: ObjectId,
         summary: SubtreeConflictSummary,
     ) {
-        self.conflict_summaries.insert(id, summary);
+        self.record_conflict_summary(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
@@ -1639,6 +1588,8 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod budget_memo_tests;
+#[cfg(test)]
+mod delta_budget_tests;
 mod patch;
 mod splice;
 #[cfg(test)]

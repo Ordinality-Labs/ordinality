@@ -1,0 +1,652 @@
+/* Core Workbench Controls: Workspace Selector, Sparse Filter, Patch Shelf, and Bisect Mode.
+ * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, WCAG 2.2 AA contrast & >= 24px targets.
+ */
+
+/* ── Top Header Workspace Selector & Popover ───────────────────────────── */
+
+.workspace-selector-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.workspace-selector-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 9px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.workspace-selector-btn:hover {
+  background: var(--surface);
+  border-color: var(--control-border-hover);
+}
+
+.workspace-selector-btn[aria-expanded="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.workspace-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 45;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-popover[hidden] {
+  display: none;
+}
+
+.workspace-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.workspace-root-readout {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.workspace-item.is-active {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt-border);
+}
+
+.workspace-switch-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--target-size-min, 24px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.workspace-item-meta {
+  font-size: 10.5px;
+  color: var(--ink-subtle);
+}
+
+.workspace-stale-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--warn);
+  background: var(--warn-tint);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+}
+
+.workspace-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.workspace-add-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+.workspace-text-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--target-size-min, 24px);
+  padding: 3px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
+.workspace-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* ── Shared Compact Control Button (>= 24px target floor) ──────────────── */
+
+.wb-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-size-min, 24px);
+  min-width: var(--target-size-min, 24px);
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.wb-ctrl-btn:hover {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.wb-ctrl-btn.is-active {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+
+.wb-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-size-min, 24px);
+  min-width: var(--target-size-min, 24px);
+  padding: 2px 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cobalt);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.wb-link-btn:hover {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt-border);
+}
+
+/* ── Left Rail Sparse Filter Strip & Collapsible Editor ────────────────── */
+
+.sparse-filter-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px 5px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 11px;
+}
+
+.sparse-summary-text {
+  font-family: var(--font-mono);
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sparse-strip-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sparse-filtered-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-subtle);
+}
+
+.sparse-editor-panel {
+  padding: 8px 10px 8px 12px;
+  background: var(--surface-low);
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sparse-editor-panel[hidden] {
+  display: none;
+}
+
+.sparse-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sparse-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-row.is-sparse-filtered {
+  background: var(--surface);
+}
+
+.file-row.is-sparse-filtered .file-name {
+  color: var(--ink-subtle);
+}
+
+.file-row.is-sparse-filtered .file-badge {
+  color: var(--ink-subtle);
+  background: var(--surface-low);
+  border-color: var(--border-strong);
+}
+
+/* ── Left Rail Collapsible Patch Shelf ─────────────────────────────────── */
+
+.patch-shelf-section {
+  margin-top: auto;
+  border-top: 1px solid var(--hairline);
+  background: var(--panel);
+}
+
+.patch-shelf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 10px 4px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.patch-shelf-toggle {
+  flex: 1;
+  min-height: var(--target-size-min, 24px);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  text-align: left;
+}
+
+.patch-shelf-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.patch-shelf-body[hidden] {
+  display: none;
+}
+
+.patch-shelf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.patch-shelf-item {
+  border-bottom: 1px solid var(--hairline);
+  padding: 4px 10px 4px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.patch-shelf-item:last-child {
+  border-bottom: 0;
+}
+
+.patch-shelf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.patch-shelf-name-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.patch-shelf-name-btn:hover {
+  color: var(--cobalt);
+}
+
+.patch-shelf-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.patch-shelf-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 2px;
+}
+
+.patch-shelf-empty {
+  padding: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-subtle);
+}
+
+/* ── Action Graph Header Bisect Mode Bar ───────────────────────────────── */
+
+.graph-header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bisect-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bisect-controls[hidden] {
+  display: none;
+}
+
+.bisect-status-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  margin-left: 4px;
+}
+
+.dag-bisect-badge-text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .workspace-selector-wrap {
+    width: 100%;
+  }
+
+  .workspace-selector-btn {
+    width: 100%;
+  }
+
+  .workspace-popover {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
+/* ── Inline Steppers, Chips & Action Buttons (WCAG 2.2 SC 2.5.8 >= 24px) ── */
+
+.inline-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--control-border, #64748B);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.stepper-btn {
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
+  padding: 0 5px;
+  border: none;
+  border-right: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.stepper-btn:first-child {
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+}
+
+.stepper-btn:last-child {
+  border-right: none;
+  border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
+}
+
+.stepper-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
+}
+
+.stepper-btn:hover:not(:disabled) {
+  background: var(--surface-low);
+}
+
+.stepper-btn:disabled {
+  color: var(--ink-subtle);
+  cursor: not-allowed;
+}
+
+.inline-link-btn {
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: right;
+}
+
+.inline-link-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  text-decoration: underline;
+}
+
+.inline-copy-btn {
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
+  padding: 2px 6px;
+  border: 1px solid var(--control-border, #64748B);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: right;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.inline-copy-btn:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border-hover, #475569);
+}
+
+.inline-copy-btn.is-revealed {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.scope-chip-btn,
+.policy-toggle-chip,
+.inline-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
+  padding: 2px 7px;
+  border: 1px solid var(--control-border, #64748B);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.scope-chip-btn:hover,
+.policy-toggle-chip:hover,
+.inline-chip-btn:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border-hover, #475569);
+}
+
+.scope-chip-btn.is-active,
+.policy-toggle-chip.is-active,
+.inline-chip-btn.is-active {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.policy-toggle-chip.is-off {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.badge-btn {
+  cursor: pointer;
+  border: 1px solid var(--control-border, #64748B);
+}
+
+.badge-btn:hover {
+  border-color: var(--accent);
+}
+
+.deny-rule-btn.is-disabled-rule {
+  background: var(--surface);
+  color: var(--ink-muted);
+  border-style: dashed;
+}
+
+.blame-rev-btn {
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blame-rev-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  text-decoration: underline;
+}
+
+.blame-rev-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}

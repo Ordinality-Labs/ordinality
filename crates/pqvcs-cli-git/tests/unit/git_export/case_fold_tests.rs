@@ -43,6 +43,7 @@ fn plan_refs_allows_case_only_branch_rename_and_preserves_head_on_ignorecase_fil
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
     let mut resolved = HashMap::new();
@@ -164,6 +165,7 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
     let mut resolved = HashMap::new();
@@ -247,6 +249,7 @@ fn plan_refs_allows_case_mismatched_df_swap_on_ignorecase_files() {
             head_commit: None,
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats: None,
         };
         let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
         let mut resolved = HashMap::new();
@@ -328,6 +331,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -370,6 +374,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -415,6 +420,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
             head_commit: None,
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats: None,
         };
         plan_refs(
             &scratch.fixture.repo,
@@ -491,6 +497,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -534,6 +541,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -576,6 +584,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -673,6 +682,7 @@ fn plan_refs_case_fold_exact_descendant_does_not_mask_case_only_sibling() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -718,6 +728,7 @@ fn plan_refs_case_fold_exact_descendant_does_not_mask_case_only_sibling() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,
@@ -828,6 +839,7 @@ fn plan_refs_case_fold_preserves_earliest_winner_and_high_ref_count_parity() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     plan_refs(
         &scratch.fixture.repo,

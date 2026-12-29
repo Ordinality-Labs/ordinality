@@ -1,12 +1,13 @@
 //! Batch-staging and coalesced flush helpers for Git export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 
 use super::super::attributes::AttributesLoader;
@@ -17,7 +18,7 @@ use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
 use super::super::tree_summary_cache::TreeSummaryCache;
-use super::{load_from, plan_refs, planned, ExportReport, Exporter, Objects};
+use super::{load_from, plan_refs, planned, ExportReport, ExportStatHints, Exporter, Objects};
 use crate::bridge_context::DesiredHead;
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -62,6 +63,7 @@ pub(crate) fn export_with_config_and_head(
             head_commit: None,
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats: None,
         });
     };
     let batch = repo.store().batch();
@@ -96,7 +98,7 @@ pub(crate) fn stage_export_with_batch(
     cfg: &GitConfig,
     observed: Option<GitState>,
     desired_head: Option<&DesiredHead>,
-    batch: &pqvcs_kernel::store::FsStoreBatch,
+    batch: &pqvcs_kernel_store::FsStoreBatch,
     view: &View,
     snapshot_tree: Option<&SnapshotTreeState>,
 ) -> Result<(ExportReport, LooseWriter, Option<CatFile>), CliError> {
@@ -111,6 +113,7 @@ pub(crate) fn stage_export_with_batch(
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let active_wc = repo.workspace_working_copy(view)?;
     let wc: Change = load_from(batch, active_wc)?;
@@ -155,14 +158,16 @@ pub(crate) fn stage_export_with_batch(
         written: HashMap::new(),
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats_by_commit: HashMap::new(),
     };
+    let working_copies: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
     for revision in wc
         .parents
         .iter()
         .chain(view.branches().iter().map(|(_, id)| id))
         .chain(view.tags().iter().map(|(_, id)| id))
     {
-        exporter.resolve(revision, active_wc)?;
+        exporter.resolve(revision, &working_copies)?;
     }
     plan_refs(
         repo,
@@ -190,6 +195,14 @@ pub(crate) fn stage_export_with_batch(
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
     report.commits = std::mem::take(&mut exporter.commits);
+    if let Some(head_commit) = &report.head_commit
+        && let Some(entries) = exporter.verified_stats_by_commit.remove(head_commit)
+    {
+        report.verified_stats = Some(ExportStatHints {
+            commit: head_commit.clone(),
+            entries,
+        });
+    }
     Ok((report, exporter.objects.writer, exporter.objects.reader))
 }
 
@@ -199,7 +212,7 @@ pub(crate) fn stage_export_with_batch(
 pub(crate) fn flush_export_batch_and_writer(
     repo: &Repo,
     git: &Git,
-    batch: pqvcs_kernel::store::FsStoreBatch,
+    batch: pqvcs_kernel_store::FsStoreBatch,
     writer: LooseWriter,
 ) -> Result<(), CliError> {
     let _ =
@@ -220,7 +233,7 @@ pub(crate) fn flush_export_batch_and_writer(
 pub(crate) fn flush_export_batch_and_writer_with_hook<F>(
     repo: &Repo,
     git: &Git,
-    batch: pqvcs_kernel::store::FsStoreBatch,
+    batch: pqvcs_kernel_store::FsStoreBatch,
     writer: Option<LooseWriter>,
     has_hook: bool,
     publish_hook: F,

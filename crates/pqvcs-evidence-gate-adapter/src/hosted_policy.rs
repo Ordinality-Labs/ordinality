@@ -14,7 +14,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_wire::hosted_policy::{
     evaluate_hosted_policy_boundary, HostedPolicyBoundaryAcceptance, HostedPolicyDecisionFacts,
-    HostedPolicyExpected, HostedPolicyReleaseFacts,
+    HostedPolicyError, HostedPolicyErrorKind, HostedPolicyExpected, HostedPolicyReleaseFacts,
 };
 use serde_json::Value;
 
@@ -157,6 +157,19 @@ pub fn evaluate_hosted_policy_response(
         .ok_or_else(|| shape("decision", "missing object"))?;
     exact_keys(decision_value, "decision", &["storedRecordHex"])?;
     let decision_bytes = lowercase_hex_field(decision_value, "decision", "storedRecordHex")?;
+
+    if network_required {
+        return Err(AdapterError::HostedPolicy(HostedPolicyError {
+            kind: HostedPolicyErrorKind::NetworkRequired,
+            position: "local acceptance",
+        }));
+    }
+    if retention_required {
+        return Err(AdapterError::HostedPolicy(HostedPolicyError {
+            kind: HostedPolicyErrorKind::RetentionRequired,
+            position: "local acceptance",
+        }));
+    }
 
     let (_signed_release, release_record) = verified_stored::<HostedPolicyRelease>(
         &release_bytes,

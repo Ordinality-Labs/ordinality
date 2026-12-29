@@ -17,18 +17,22 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+mod diagnostic;
 mod git_excludes;
 mod pattern;
+
+pub use diagnostic::{IgnoreRuleMatch, IgnoreTracer};
 
 #[cfg(test)]
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 #[cfg(all(test, windows))]
 use git_excludes::system_config_file;
-use git_excludes::user_excludes_file;
 #[cfg(all(test, unix))]
 use git_excludes::ExcludesSetting;
 #[cfg(test)]
-use git_excludes::{configured_excludes_file, default_excludes_file, strip_comment, unquote};
+use git_excludes::{
+    configured_excludes_file, default_excludes_file, strip_comment, unquote, user_excludes_file,
+};
 use pattern::{file_patterns, FoldedBytes, Pattern, PatternKind, SegMatcher, SegsBuf};
 
 /// Which of Git's repository-wide exclude files a pattern came from.
@@ -501,27 +505,30 @@ impl IgnoreRules {
 /// The exclude files Git contributes to the Repository at `root`, lowest
 /// precedence first, or `None` when `root` has no Colocated_Git.
 ///
-/// A Repository is colocated when `<root>/.git` is a directory and colocation
-/// wrote `<ord_dir>/git/config` (Requirement 4.4). Until it did, no Repository
-/// is colocated and a Snapshot reads no Git file at all.
+/// A Repository is colocated when `<root>/.git` is a valid Git directory or
+/// linked worktree gitfile and colocation wrote `<ord_dir>/git/config`
+/// (Requirement 4.4). Until it did, no Repository is colocated and a Snapshot
+/// reads no Git file at all.
 pub fn git_excludes(root: &Path, ord_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !crate::helpers::is_real_dir(&root.join(".git"))
-        || !crate::helpers::is_real_file(&ord_dir.join("git").join("config"))
-    {
+    if !crate::helpers::is_real_file(&ord_dir.join("git").join("config")) {
         return None;
     }
-    Some(exclude_file_list(root, user_excludes_file(root)))
+    let git_dirs = crate::git_dirs::resolve_git_dirs(root).ok()?;
+    Some(exclude_file_list(
+        &git_dirs,
+        git_excludes::user_excludes_file_with_dirs(Some(&git_dirs)),
+    ))
 }
 
-fn exclude_file_list(root: &Path, excludes_file: Option<PathBuf>) -> Vec<(ExcludeSource, PathBuf)> {
+fn exclude_file_list(
+    git_dirs: &crate::git_dirs::ResolvedGitDirs,
+    excludes_file: Option<PathBuf>,
+) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
     if let Some(path) = excludes_file {
         files.push((ExcludeSource::ExcludesFile, path));
     }
-    files.push((
-        ExcludeSource::InfoExclude,
-        root.join(".git").join("info").join("exclude"),
-    ));
+    files.push((ExcludeSource::InfoExclude, git_dirs.info_exclude_path()));
     files
 }
 

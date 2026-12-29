@@ -10,6 +10,7 @@ use crate::change_proof::{
     evaluate_at_with_objects_and_witness, projected_envelope_digest, ProofVerdict, ProofVersion,
     RefusalCode,
 };
+use pqvcs_wire::base64::encode_standard;
 use pqvcs_wire::hosted_witness::{WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin};
 use pqvcs_wire::rec_codec::{put_b, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
 use pqvcs_wire::roster_transition::{RosterTransition, SignedTransitionPackage};
@@ -22,29 +23,6 @@ fn from_hex(hex: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(std::str::from_utf8(&bytes[i..i + 2]).unwrap(), 16).unwrap())
         .collect()
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 fn sign_mldsa(pair: &PqdsaKeyPair, payload: &[u8]) -> Vec<u8> {
@@ -80,7 +58,7 @@ fn sign_c2sp_note(
     publisher_key: &Ed25519KeyPair,
     witnesses: &[(&str, &Ed25519KeyPair)],
 ) -> Vec<u8> {
-    let body = format!("{origin}\n{tree_size}\n{}\n", base64_encode(tree_root));
+    let body = format!("{origin}\n{tree_size}\n{}\n", encode_standard(tree_root));
     let mut note = String::new();
     note.push_str(&body);
     note.push('\n');
@@ -92,7 +70,7 @@ fn sign_c2sp_note(
     pub_payload.extend_from_slice(pub_sig.as_ref());
     note.push_str(&format!(
         "\u{2014} {publisher_name} {}\n",
-        base64_encode(&pub_payload)
+        encode_standard(&pub_payload)
     ));
 
     for (w_name, w_key) in witnesses {
@@ -103,7 +81,7 @@ fn sign_c2sp_note(
         w_payload.extend_from_slice(w_sig.as_ref());
         note.push_str(&format!(
             "\u{2014} {w_name} {}\n",
-            base64_encode(&w_payload)
+            encode_standard(&w_payload)
         ));
     }
     note.into_bytes()

@@ -6,7 +6,7 @@
 //! 3. Remove stale Bridge-owned `.git/index.lock` files (carrying the
 //!    `ord-index-lock/v1` header) while `.ord/lock` is idle; foreign Git lock
 //!    files (`.git/{index,HEAD,packed-refs}.lock`) are never auto-deleted.
-//! 4. Prune missing native-path linked workspace entries under `.ord/workspaces/`.
+//! 4. Prune unregistered missing native-path linked workspace entries under `.ord/workspaces/`.
 //!
 //! Refuses automatic repair for active writer contention (`LockProbeStatus::WriterActive`),
 //! foreign Git lock files, foreign OS paths, missing primary roots, and
@@ -14,25 +14,29 @@
 //! `.ord/lock` availability before unlinking any lock file, then re-runs the
 //! read-only doctor scan after repairs complete.
 
+mod apply;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
+use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
 
+use self::apply::{apply_repair, ApplyOutcome};
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::{collect_diagnostics, emit_report, DoctorArgs, DoctorSnapshot};
 use crate::commands::{open_index_read_only, RunContext};
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::colocate;
 use crate::git::index::lock as git_index_lock;
+use crate::helpers::load_view;
 use crate::json::Json;
 use crate::ops::OpIndex;
-use crate::repo::{flush_dir, LockMode, LockProbeStatus, Repo};
+use crate::repo::{LockMode, LockProbeStatus, Repo};
 
 const SHORT_ID_LEN: usize = 8;
 
@@ -49,7 +53,7 @@ enum PlannedRepair {
     StaleGitLock {
         lock_name: &'static str,
         lock_path: PathBuf,
-        dot_git: PathBuf,
+        parent_dir: PathBuf,
     },
     MissingLinkedWorkspace {
         ws_id: String,
@@ -177,6 +181,10 @@ pub(super) struct RepairSummary {
 }
 
 impl RepairSummary {
+    pub(super) fn repaired_count(&self) -> usize {
+        self.repaired.len()
+    }
+
     pub(super) fn to_json(&self) -> Json {
         Json::Object(vec![
             ("dry_run", Json::Bool(self.dry_run)),
@@ -253,9 +261,11 @@ impl RepairSummary {
 }
 
 pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let snapshot = collect_diagnostics(ctx);
+    let mut progress = ProgressReporter::new(ctx);
+    let snapshot = collect_diagnostics(ctx, Some(&mut progress));
 
     let Some(repo) = snapshot.opened_repo.as_ref() else {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: args.dry_run,
             cancelled: false,
@@ -277,6 +287,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     );
 
     if args.dry_run {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: true,
             cancelled: false,
@@ -288,6 +299,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 
     if plan.repairable.is_empty() {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: false,
             cancelled: false,
@@ -298,7 +310,9 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         return emit_report(ctx, &snapshot, Some(&summary), args.strict);
     }
 
+    progress.clear();
     if !confirm_fix(ctx, args.yes, &plan.repairable)? {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: false,
             cancelled: true,
@@ -313,6 +327,9 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     let mut skipped = plan.skipped;
     let planned = plan.repairable.clone();
     let mut pack_repairs = Vec::new();
+    let total_repairs = u64::try_from(plan.repairable.len()).unwrap_or(u64::MAX);
+    let mut completed_repairs: u64 = 0;
+    progress.phase_with_count("applying repairs...", 0, Some(total_repairs));
 
     for item in &plan.repairable {
         if matches!(item, PlannedRepair::RebuildPackIndex { .. }) {
@@ -335,6 +352,8 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
                 });
             }
         }
+        completed_repairs = completed_repairs.saturating_add(1);
+        progress.set_count(completed_repairs, Some(total_repairs));
     }
 
     // Drop the initial non-blocking Repo handle before acquiring a write lock
@@ -342,6 +361,11 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     drop(snapshot);
 
     if !pack_repairs.is_empty() {
+        progress.phase_with_count(
+            "rebuilding pack indexes...",
+            completed_repairs,
+            Some(total_repairs),
+        );
         let write_repo = ctx.open_repo(LockMode::Write)?;
         for item in &pack_repairs {
             if let PlannedRepair::RebuildPackIndex { pack_path, .. } = item {
@@ -351,11 +375,14 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
                     kind: item.kind(),
                     action: item.action(),
                 });
+                completed_repairs = completed_repairs.saturating_add(1);
+                progress.set_count(completed_repairs, Some(total_repairs));
             }
         }
     }
 
-    let after: DoctorSnapshot = collect_diagnostics(ctx);
+    let after: DoctorSnapshot = collect_diagnostics(ctx, Some(&mut progress));
+    progress.finish();
     let summary = RepairSummary {
         dry_run: false,
         cancelled: false,
@@ -497,10 +524,9 @@ fn build_repair_plan(
     //    are auto-repairable when `.ord/lock` is idle; foreign Git locks use
     //    `O_CREAT | O_EXCL` without advisory locks and are never auto-removed.
     if colocate::is_colocated(repo)
-        && let Ok(dot_git) = colocate::validate_dot_git(repo.root())
+        && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root())
     {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+        for (lock_name, lock_path, parent_dir) in git_dirs.lock_paths() {
             let Ok(meta) = fs::symlink_metadata(&lock_path) else {
                 continue;
             };
@@ -529,7 +555,7 @@ fn build_repair_plan(
                             plan.repairable.push(PlannedRepair::StaleGitLock {
                                 lock_name,
                                 lock_path,
-                                dot_git: dot_git.clone(),
+                                parent_dir: parent_dir.to_path_buf(),
                             });
                         }
                     }
@@ -595,18 +621,24 @@ fn build_repair_plan(
     // 5. Corrupt or missing pack indexes — index-independent (rebuilt under LockMode::Write).
     add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
 
-    if let Err(err) = idx {
-        plan.skipped.push(SkippedItem {
-            id: "oplog_index".to_owned(),
-            reason: format!("not auto-repaired by doctor: could not open oplog index ({err})"),
-            next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
-        });
-        return plan;
-    }
+    let idx = match idx {
+        Ok(idx) => idx,
+        Err(err) => {
+            plan.skipped.push(SkippedItem {
+                id: "oplog_index".to_owned(),
+                reason: format!("not auto-repaired by doctor: could not open oplog index ({err})"),
+                next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
+            });
+            return plan;
+        }
+    };
 
     // 6. Linked workspace entries under `.ord/workspaces/`.
     let workspaces_dir = repo.dir().join("workspaces");
     if let Ok(entries) = fs::read_dir(&workspaces_dir) {
+        let current_view = idx
+            .current_view()
+            .and_then(|view_id| load_view(repo.store(), view_id).ok());
         let mut dirs: Vec<(String, PathBuf)> = entries
             .flatten()
             .filter_map(|e| {
@@ -650,9 +682,31 @@ fn build_repair_plan(
                 continue;
             }
             if !Path::new(recorded).is_dir() {
+                handled_ids.insert(id.clone());
+                let Some(view) = current_view.as_ref() else {
+                    plan.skipped.push(SkippedItem {
+                        id,
+                        reason: "refused: could not load current repository view to verify workspace registration"
+                            .to_owned(),
+                        next: "run 'ord verify --repair --dry-run' or 'ord verify --repair' before pruning workspace metadata"
+                            .to_owned(),
+                    });
+                    continue;
+                };
+                if view.workspace(ws_id.as_bytes()).is_some() {
+                    plan.skipped.push(SkippedItem {
+                        id,
+                        reason: "refused: linked workspace is still registered in repository view"
+                            .to_owned(),
+                        next: format!(
+                            "run 'ord workspace forget {}'",
+                            shell_quote(&escape(ws_id.as_bytes()))
+                        ),
+                    });
+                    continue;
+                }
                 let is_real_dir =
                     fs::symlink_metadata(&ws_dir).is_ok_and(|meta| meta.file_type().is_dir());
-                handled_ids.insert(id.clone());
                 if is_real_dir {
                     plan.repairable.push(PlannedRepair::MissingLinkedWorkspace {
                         ws_id,
@@ -707,235 +761,37 @@ fn build_repair_plan(
     plan
 }
 
-enum ApplyOutcome {
-    Repaired,
-    SkippedRace { reason: String, next: String },
-}
-
-fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliError> {
-    match item {
-        PlannedRepair::MissingRepoLock {
-            workspace_dir,
-            lock_path,
-        } => match File::create_new(lock_path) {
-            Ok(file) => {
-                file.sync_all()
-                    .map_err(|source| CliError::io(lock_path, source))?;
-                flush_dir(workspace_dir)?;
-                Ok(ApplyOutcome::Repaired)
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(ApplyOutcome::SkippedRace {
-                reason: "skipped: .ord/lock was already recreated by another process".to_owned(),
-                next: "re-run 'ord doctor' to verify lock status".to_owned(),
-            }),
-            Err(source) => Err(CliError::io(lock_path, source)),
-        },
-        PlannedRepair::StaleAgentRunLock {
-            run_hex,
-            active_path,
-        } => {
-            let meta = match fs::symlink_metadata(active_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: "skipped: stale run lock was already removed".to_owned(),
-                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                    });
-                }
-                Err(source) => return Err(CliError::io(active_path, source)),
-            };
-            if !meta.is_file() {
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason: "refused: run lock path is no longer a regular file".to_owned(),
-                    next: format!("inspect '.ord/runs/{run_hex}/active' manually"),
-                });
-            }
-            // Re-verify immediately before removal with a non-blocking exclusive lock probe.
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(active_path)
-                .or_else(|_| File::open(active_path))
-                .map_err(|source| CliError::io(active_path, source))?;
-            match file.try_lock() {
-                Ok(()) => {
-                    #[cfg(unix)]
-                    {
-                        fs::remove_file(active_path)
-                            .map_err(|source| CliError::io(active_path, source))?;
-                        drop(file);
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        drop(file);
-                        fs::remove_file(active_path)
-                            .map_err(|source| CliError::io(active_path, source))?;
-                    }
-                    if let Some(parent) = active_path.parent() {
-                        let _ = flush_dir(parent);
-                    }
-                    Ok(ApplyOutcome::Repaired)
-                }
-                Err(TryLockError::WouldBlock) => Ok(ApplyOutcome::SkippedRace {
-                    reason:
-                        "skipped: agent run lock was acquired by another process before removal"
-                            .to_owned(),
-                    next: "wait for the active agent run to finish".to_owned(),
-                }),
-                Err(TryLockError::Error(source)) => Err(CliError::io(active_path, source)),
-            }
-        }
-        PlannedRepair::StaleGitLock {
-            lock_name,
-            lock_path,
-            dot_git,
-        } => {
-            // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
-            match Repo::open_read_only_nonblocking(repo.root()) {
-                Ok((_, LockProbeStatus::WriterActive)) => {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: "skipped: an active ord writer acquired .ord/lock before Git lock removal"
-                            .to_owned(),
-                        next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
-                            .to_owned(),
-                    });
-                }
-                Ok((_, LockProbeStatus::Available | LockProbeStatus::Missing)) => {}
-                Err(err) => {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: format!(
-                            "skipped: could not re-verify .ord/lock before Git lock removal ({err})"
-                        ),
-                        next: "re-run 'ord doctor --fix' after verifying repository access"
-                            .to_owned(),
-                    });
-                }
-            }
-            let meta = match fs::symlink_metadata(lock_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: format!("skipped: .git/{lock_name} was already removed"),
-                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                    });
-                }
-                Err(source) => return Err(CliError::io(lock_path, source)),
-            };
-            if !meta.is_file() {
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason: format!("refused: .git/{lock_name} is no longer a regular file"),
-                    next: format!("inspect '.git/{lock_name}' manually"),
-                });
-            }
-            // Re-verify immediately before removal that this is still a Bridge-owned
-            // `.git/index.lock` carrying `INDEX_LOCK_OWNER_MAGIC`.
-            if *lock_name != "index.lock" || !git_index_lock::is_owned_index_lock(lock_path)? {
-                if matches!(
-                    fs::symlink_metadata(lock_path),
-                    Err(ref e) if e.kind() == io::ErrorKind::NotFound
-                ) {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: format!("skipped: .git/{lock_name} was already removed"),
-                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                    });
-                }
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason: format!(
-                        "refused: .git/{lock_name} is no longer a Bridge-owned Ordinality lock file"
-                    ),
-                    next: format!(
-                        "confirm no Git process is running, then delete '.git/{lock_name}'"
-                    ),
-                });
-            }
-            match fs::remove_file(lock_path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Ok(ApplyOutcome::SkippedRace {
-                        reason: format!("skipped: .git/{lock_name} was already removed"),
-                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                    });
-                }
-                Err(source) => return Err(CliError::io(lock_path, source)),
-            }
-            let _ = flush_dir(dot_git);
-            Ok(ApplyOutcome::Repaired)
-        }
-        PlannedRepair::MissingLinkedWorkspace {
-            ws_id,
-            ws_dir,
-            recorded_root,
-        } => {
-            if orphan::detect_foreign_path(recorded_root, cfg!(windows)).is_some() {
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason: "refused: linked workspace uses a foreign OS path".to_owned(),
-                    next: format!(
-                        "open this repository on the OS matching '{}'",
-                        escape(recorded_root.as_bytes())
-                    ),
-                });
-            }
-            if Path::new(recorded_root).is_dir() {
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason: "skipped: linked workspace root directory now exists".to_owned(),
-                    next: "re-run 'ord doctor' to verify workspace status".to_owned(),
-                });
-            }
-            match fs::symlink_metadata(ws_dir) {
-                Ok(m) if m.file_type().is_dir() => {
-                    fs::remove_dir_all(ws_dir).map_err(|source| CliError::io(ws_dir, source))?;
-                    if let Some(parent) = ws_dir.parent() {
-                        let _ = flush_dir(parent);
-                    }
-                    Ok(ApplyOutcome::Repaired)
-                }
-                Ok(_) => Ok(ApplyOutcome::SkippedRace {
-                    reason: "refused: workspace metadata entry is not a regular directory"
-                        .to_owned(),
-                    next: format!("inspect '.ord/workspaces/{ws_id}' manually"),
-                }),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ApplyOutcome::SkippedRace {
-                    reason: format!("skipped: .ord/workspaces/{ws_id} was already removed"),
-                    next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                }),
-                Err(source) => Err(CliError::io(ws_dir, source)),
-            }
-        }
-        PlannedRepair::RebuildPackIndex { .. } => Ok(ApplyOutcome::Repaired),
+fn format_fix_prompt(planned: &[PlannedRepair]) -> String {
+    let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
+    for item in planned {
+        let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
     }
+    prompt.push_str("Proceed? [y/N] ");
+    prompt
 }
 
 fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
     if yes {
         return Ok(true);
     }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt(yes, &prompt)
+}
+
+#[cfg(test)]
+fn confirm_fix_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
     }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
-    let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
-    for item in planned {
-        let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
-    }
-    prompt.push_str("Proceed? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    Ok(accepted)
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
 }
 
 fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
@@ -954,3 +810,26 @@ fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
 fn short_hex(hex_str: &str) -> &str {
     hex_str.get(..SHORT_ID_LEN).unwrap_or(hex_str)
 }
+
+#[cfg(test)]
+fn confirm_fix_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, &mut input, &mut output)
+}
+
+#[cfg(test)]
+mod confirm_tests;
+#[cfg(test)]
+mod tests;

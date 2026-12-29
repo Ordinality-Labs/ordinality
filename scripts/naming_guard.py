@@ -17,9 +17,10 @@ Modes:
 
     python3 scripts/naming-guard.py --rev-range <range> [--rev-range <range> ...]
         Revision-range mode (for `.githooks/pre-push`): scans added, copied,
-        modified, or renamed paths from each `<range>` by reading blobs from
-        the range tip via `git cat-file --batch` (falling back to full tracked
-        mode if any range fails to resolve or `--strict-baseline` is passed).
+        modified, or renamed paths from each `<range>` by reading blobs and
+        the committed baseline from each range tip via Git (or full commit
+        trees when combined with `--strict-baseline`, falling back to full
+        tracked mode if any range fails to resolve).
 
     python3 scripts/naming-guard.py --strict-baseline
         Fails if any baseline entry exceeds the current file match count or
@@ -43,9 +44,10 @@ from typing import Any
 
 try:
     from scripts.guard_git import (
-        collect_deleted_paths,
+        collect_deleted_targets,
         collect_diff_targets,
         git_run,
+        list_commit_files,
         list_staged_files,
         list_tracked_files,
         normalize_rel_path,
@@ -57,9 +59,10 @@ try:
     )
 except ModuleNotFoundError:
     from guard_git import (
-        collect_deleted_paths,
+        collect_deleted_targets,
         collect_diff_targets,
         git_run,
+        list_commit_files,
         list_staged_files,
         list_tracked_files,
         normalize_rel_path,
@@ -80,20 +83,8 @@ SELF_PATHS = frozenset(
 )
 TEXT_SOURCE_EXTENSIONS = frozenset(
     {
-        ".rs",
-        ".py",
-        ".md",
-        ".toml",
-        ".json",
-        ".yml",
-        ".yaml",
-        ".sh",
-        ".ps1",
-        ".txt",
-        ".js",
-        ".ts",
-        ".html",
-        ".css",
+        ".rs", ".py", ".md", ".toml", ".json", ".yml", ".yaml",
+        ".sh", ".ps1", ".txt", ".js", ".ts", ".html", ".css",
     }
 )
 SCHEMA_VERSION = 1
@@ -121,22 +112,22 @@ BRAND_TOKEN_RE = re.compile(
 # Zero-tolerance wire-format tokens (never allowed in the ratchet baseline).
 WIRE_TOKEN_RE = re.compile(
     rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}(?:/|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change|(?<![A-Za-z0-9]){_LEGACY_LOWER}change)"
+    rf"|(?P<legacy_change>(?<![A-Za-z0-9]){_LEGACY_LOWER}[-_]?change)"
     rf"|(?P<dot_legacy>\.{_LEGACY_LOWER}(?:-init-|-tmp-|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_alias>{_LEGACY_UPPER}~)",
+    rf"|(?P<legacy_alias>(?<![A-Za-z0-9]){_LEGACY_UPPER}~)",
     re.IGNORECASE,
 )
 
 # Ratchetable legacy identifier tokens.
 LEGACY_TOKEN_RE = re.compile(
-    rf"(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z0-9]))",
+    rf"(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z]))",
     re.IGNORECASE,
 )
 
 # Case-sensitive CamelCase legacy identifier rule (avoids English words like
 # SortOrder, Source, Cursor, advisory, processor, sponsor, sensor).
 CAMEL_LEGACY_RE = re.compile(
-    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
+    rf"(?P<legacy_camel>{_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {
@@ -388,11 +379,16 @@ def parse_baseline_json(raw: bytes, source_label: str) -> BaselineManifest:
     )
 
 
+def _empty_baseline() -> BaselineManifest:
+    return BaselineManifest(exists=False, files={}, brand_exemptions={}, legacy_exemptions={})
+
+
 def load_baseline(
     repo_root: Path,
     baseline_arg: str | None = None,
     *,
     staged: bool = False,
+    rev: str | None = None,
 ) -> tuple[Path, BaselineManifest]:
     if baseline_arg is not None:
         candidate = Path(baseline_arg)
@@ -402,24 +398,23 @@ def load_baseline(
         return baseline_path, parse_baseline_json(baseline_path.read_bytes(), str(baseline_path))
 
     baseline_path = repo_root / DEFAULT_BASELINE_REL_PATH
+    if rev is not None:
+        commit_raw = read_commit_blob(repo_root, rev, DEFAULT_BASELINE_REL_PATH)
+        if commit_raw is not None:
+            return baseline_path, parse_baseline_json(
+                commit_raw, f"{rev}:{DEFAULT_BASELINE_REL_PATH}"
+            )
+        return baseline_path, _empty_baseline()
+
     if staged:
         staged_raw = read_staged_blob(repo_root, DEFAULT_BASELINE_REL_PATH)
         if staged_raw is not None:
-            return baseline_path, parse_baseline_json(
-                staged_raw, f":{DEFAULT_BASELINE_REL_PATH}"
-            )
+            return baseline_path, parse_baseline_json(staged_raw, f":{DEFAULT_BASELINE_REL_PATH}")
 
     if baseline_path.is_file():
-        return baseline_path, parse_baseline_json(
-            baseline_path.read_bytes(), str(baseline_path)
-        )
+        return baseline_path, parse_baseline_json(baseline_path.read_bytes(), str(baseline_path))
 
-    return baseline_path, BaselineManifest(
-        exists=False,
-        files={},
-        brand_exemptions={},
-        legacy_exemptions={},
-    )
+    return baseline_path, _empty_baseline()
 
 
 def serialize_baseline(
@@ -547,62 +542,127 @@ def run_staged(
     return len(files), errors, stale
 
 
-def run_rev_ranges(
-    repo_root: Path,
-    rev_ranges: list[str],
+def _append_missing_entry_stale(
+    stale: list[str],
+    rel_path: str,
     baseline: BaselineManifest,
-) -> tuple[int, list[str], list[str]] | None:
-    targets = collect_diff_targets(repo_root, rev_ranges)
-    if targets is None:
-        return None
-    deleted_paths = collect_deleted_paths(repo_root, rev_ranges)
-    if deleted_paths is None:
-        return None
+) -> None:
+    if (count := baseline.files.get(rel_path)) is not None:
+        stale.append(f"{rel_path}: baseline allows {count}, but file is no longer tracked")
+    if (exemption := baseline.brand_exemptions.get(rel_path)) is not None:
+        stale.append(
+            f"{rel_path}: brand exemption allows {exemption.count}, but file is no longer tracked"
+        )
+    if (exemption := baseline.legacy_exemptions.get(rel_path)) is not None:
+        stale.append(
+            f"{rel_path}: legacy exemption allows {exemption.count}, but file is no longer tracked"
+        )
 
+
+def _collect_untracked_baseline_stale(
+    tracked_set: set[str],
+    baseline: BaselineManifest,
+) -> list[str]:
+    stale: list[str] = []
+    for rel_path in sorted(
+        set(baseline.files) | set(baseline.brand_exemptions) | set(baseline.legacy_exemptions)
+    ):
+        if rel_path not in tracked_set:
+            _append_missing_entry_stale(stale, rel_path, baseline)
+    return stale
+
+
+def _make_tip_baseline_loader(
+    repo_root: Path,
+    baseline: BaselineManifest | None,
+):
+    baselines: dict[str, BaselineManifest] = {}
+
+    def get_baseline(tip_sha: str) -> BaselineManifest:
+        if baseline is not None:
+            return baseline
+        cached = baselines.get(tip_sha)
+        if cached is None:
+            _, cached = load_baseline(repo_root, rev=tip_sha)
+            baselines[tip_sha] = cached
+        return cached
+
+    return get_baseline
+
+
+def _scan_commit_targets(
+    repo_root: Path,
+    targets: list[tuple[str, str]],
+    get_baseline,
+) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     stale: list[str] = []
     checked_paths: set[str] = set()
     for _, rel_path in targets:
-        if rel_path in checked_paths:
-            continue
-        checked_paths.add(rel_path)
-        errors.extend(check_path(rel_path))
+        if rel_path not in checked_paths:
+            checked_paths.add(rel_path)
+            errors.extend(check_path(rel_path))
 
-    blob_targets = [
-        (tip_sha, rel_path)
-        for tip_sha, rel_path in targets
-        if rel_path not in SELF_PATHS
-    ]
+    blob_targets = [(tip, path) for tip, path in targets if path not in SELF_PATHS]
     blobs = read_commit_blobs_batch(repo_root, blob_targets)
     for key in blob_targets:
         raw = blobs.get(key)
         if raw is None:
             continue
-        _, rel_path = key
-        scan = scan_content(rel_path, raw)
-        file_errors, file_stale = evaluate_file_scan(rel_path, scan, baseline)
+        tip_sha, rel_path = key
+        file_errors, file_stale = evaluate_file_scan(
+            rel_path, scan_content(rel_path, raw), get_baseline(tip_sha)
+        )
         errors.extend(file_errors)
         stale.extend(file_stale)
+    return errors, stale
 
-    for rel_path in sorted(deleted_paths):
-        count = baseline.files.get(rel_path)
-        if count is not None:
-            stale.append(
-                f"{rel_path}: baseline allows {count}, but file is no longer tracked"
-            )
-        exemption = baseline.brand_exemptions.get(rel_path)
-        if exemption is not None:
-            stale.append(
-                f"{rel_path}: brand exemption allows {exemption.count}, "
-                "but file is no longer tracked"
-            )
-        legacy_exemption = baseline.legacy_exemptions.get(rel_path)
-        if legacy_exemption is not None:
-            stale.append(
-                f"{rel_path}: legacy exemption allows {legacy_exemption.count}, "
-                "but file is no longer tracked"
-            )
 
+def run_rev_ranges(
+    repo_root: Path,
+    rev_ranges: list[str],
+    baseline: BaselineManifest | None = None,
+) -> tuple[int, list[str], list[str]] | None:
+    targets = collect_diff_targets(repo_root, rev_ranges)
+    if targets is None:
+        return None
+    deleted_targets = collect_deleted_targets(repo_root, rev_ranges)
+    if deleted_targets is None:
+        return None
+
+    get_baseline = _make_tip_baseline_loader(repo_root, baseline)
+    errors, stale = _scan_commit_targets(repo_root, targets, get_baseline)
+    for tip_sha, rel_path in sorted(deleted_targets, key=lambda item: (item[1], item[0])):
+        _append_missing_entry_stale(stale, rel_path, get_baseline(tip_sha))
+    return len(targets), errors, stale
+
+
+def run_commit_trees(
+    repo_root: Path,
+    rev_ranges: list[str],
+    baseline: BaselineManifest | None = None,
+) -> tuple[int, list[str], list[str]] | None:
+    if not rev_ranges:
+        return None
+    tip_trees: list[tuple[str, list[str]]] = []
+    seen_tips: set[str] = set()
+    for rev_range in rev_ranges:
+        tip_sha = resolve_range_tip(repo_root, rev_range)
+        if tip_sha is None:
+            return None
+        if tip_sha in seen_tips:
+            continue
+        files = list_commit_files(repo_root, tip_sha)
+        if files is None:
+            return None
+        seen_tips.add(tip_sha)
+        tip_trees.append((tip_sha, files))
+
+    get_baseline = _make_tip_baseline_loader(repo_root, baseline)
+    targets = [(tip_sha, rel_path) for tip_sha, files in tip_trees for rel_path in files]
+    errors, stale = _scan_commit_targets(repo_root, targets, get_baseline)
+    for tip_sha, files in tip_trees:
+        stale.extend(_collect_untracked_baseline_stale(set(files), get_baseline(tip_sha)))
     return len(targets), errors, stale
 
 
@@ -672,23 +732,7 @@ def run_tracked(
         errors.extend(file_errors)
         stale.extend(file_stale)
 
-    for rel_path, count in sorted(baseline.files.items()):
-        if rel_path not in tracked_set:
-            stale.append(
-                f"{rel_path}: baseline allows {count}, but file is no longer tracked"
-            )
-    for rel_path, exemption in sorted(baseline.brand_exemptions.items()):
-        if rel_path not in tracked_set:
-            stale.append(
-                f"{rel_path}: brand exemption allows {exemption.count}, "
-                "but file is no longer tracked"
-            )
-    for rel_path, exemption in sorted(baseline.legacy_exemptions.items()):
-        if rel_path not in tracked_set:
-            stale.append(
-                f"{rel_path}: legacy exemption allows {exemption.count}, "
-                "but file is no longer tracked"
-            )
+    stale.extend(_collect_untracked_baseline_stale(tracked_set, baseline))
 
     return len(files), errors, stale
 
@@ -799,8 +843,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Git revision range to scan (may be specified multiple times). "
             "Scans added, copied, modified, or renamed files from each range tip "
-            "(falls back to full tracked scan if any range fails to resolve or "
-            "--strict-baseline is passed)."
+            "(or full commit trees when combined with --strict-baseline; falls back "
+            "to full tracked scan if any range fails to resolve)."
         ),
     )
     parser.add_argument(
@@ -829,21 +873,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional file paths to scan instead of all tracked files.",
     )
     args = parser.parse_args(argv)
-    if args.staged and args.update_baseline:
-        parser.error("--staged cannot be combined with --update-baseline")
-    if args.staged and args.rev_range:
-        parser.error("--staged cannot be combined with --rev-range")
-    if args.rev_range and args.update_baseline:
-        parser.error("--rev-range cannot be combined with --update-baseline")
-    if args.strict_baseline and args.update_baseline:
-        parser.error("--strict-baseline cannot be combined with --update-baseline")
-    if args.paths and args.staged:
-        parser.error("positional paths cannot be combined with --staged")
-    if args.paths and args.rev_range:
-        parser.error("positional paths cannot be combined with --rev-range")
-    if args.paths and args.update_baseline:
-        parser.error("positional paths cannot be combined with --update-baseline")
+    for conflict, msg in (
+        (args.staged and args.update_baseline, "--staged cannot be combined with --update-baseline"),
+        (args.staged and args.rev_range, "--staged cannot be combined with --rev-range"),
+        (args.rev_range and args.update_baseline, "--rev-range cannot be combined with --update-baseline"),
+        (args.strict_baseline and args.update_baseline, "--strict-baseline cannot be combined with --update-baseline"),
+        (args.paths and args.staged, "positional paths cannot be combined with --staged"),
+        (args.paths and args.rev_range, "positional paths cannot be combined with --rev-range"),
+        (args.paths and args.update_baseline, "positional paths cannot be combined with --update-baseline"),
+    ):
+        if conflict:
+            parser.error(msg)
     return args
+
+
+def _print_errors(errors: list[str]) -> None:
+    for err in errors[:MAX_REPORTED_ERRORS]:
+        print(f"ERROR: {err}", file=sys.stderr)
+    if len(errors) > MAX_REPORTED_ERRORS:
+        print(f"ERROR: ... and {len(errors) - MAX_REPORTED_ERRORS} more error(s).", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -851,67 +899,62 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = resolve_repo_root()
 
     try:
-        baseline_path, baseline = load_baseline(
-            repo_root,
-            args.baseline,
-            staged=args.staged,
-        )
+        explicit_baseline: BaselineManifest | None = None
+        baseline_path: Path | None = None
+        baseline: BaselineManifest | None = None
+        if args.baseline is not None or not args.rev_range:
+            baseline_path, baseline = load_baseline(repo_root, args.baseline, staged=args.staged)
+            if args.baseline is not None:
+                explicit_baseline = baseline
+
+        if args.update_baseline:
+            assert baseline_path is not None and baseline is not None
+            checked_count, errors, new_files, new_brand, new_legacy = update_baseline(
+                repo_root, baseline_path, baseline
+            )
+            if errors:
+                _print_errors(errors)
+                return 1
+            print(
+                f"Updated naming guard baseline at {baseline_path} "
+                f"({checked_count} tracked files scanned; {len(new_files)} baseline files, "
+                f"{sum(new_files.values())} legacy matches, {len(new_brand)} brand exemption(s), "
+                f"{len(new_legacy)} legacy exemption(s))."
+            )
+            return 0
+
+        if args.staged:
+            assert baseline is not None
+            checked_count, errors, stale = run_staged(repo_root, baseline)
+            scope_label = "staged"
+        elif args.paths:
+            assert baseline is not None
+            checked_count, errors, stale = run_paths(repo_root, args.paths, baseline)
+            scope_label = "specified"
+        elif args.rev_range:
+            rev_result = (
+                run_commit_trees(repo_root, args.rev_range, explicit_baseline)
+                if args.strict_baseline
+                else run_rev_ranges(repo_root, args.rev_range, explicit_baseline)
+            )
+            if rev_result is not None:
+                checked_count, errors, stale = rev_result
+                scope_label = "tracked" if args.strict_baseline else "changed"
+            else:
+                if baseline is None:
+                    _, baseline = load_baseline(repo_root, args.baseline)
+                checked_count, errors, stale = run_tracked(repo_root, baseline)
+                scope_label = "tracked"
+        else:
+            assert baseline is not None
+            checked_count, errors, stale = run_tracked(repo_root, baseline)
+            scope_label = "tracked"
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if args.update_baseline:
-        (
-            checked_count,
-            errors,
-            new_files,
-            new_brand_exemptions,
-            new_legacy_exemptions,
-        ) = update_baseline(repo_root, baseline_path, baseline)
-        if errors:
-            for err in errors[:MAX_REPORTED_ERRORS]:
-                print(f"ERROR: {err}", file=sys.stderr)
-            if len(errors) > MAX_REPORTED_ERRORS:
-                print(
-                    f"ERROR: ... and {len(errors) - MAX_REPORTED_ERRORS} more error(s).",
-                    file=sys.stderr,
-                )
-            return 1
-        total_matches = sum(new_files.values())
-        print(
-            f"Updated naming guard baseline at {baseline_path} "
-            f"({checked_count} tracked files scanned; {len(new_files)} baseline files, "
-            f"{total_matches} legacy matches, {len(new_brand_exemptions)} brand exemption(s), "
-            f"{len(new_legacy_exemptions)} legacy exemption(s))."
-        )
-        return 0
-
-    if args.staged:
-        checked_count, errors, stale = run_staged(repo_root, baseline)
-        scope_label = "staged"
-    elif args.paths:
-        checked_count, errors, stale = run_paths(repo_root, args.paths, baseline)
-        scope_label = "specified"
-    elif args.rev_range and not args.strict_baseline:
-        rev_result = run_rev_ranges(repo_root, args.rev_range, baseline)
-        if rev_result is not None:
-            checked_count, errors, stale = rev_result
-            scope_label = "changed"
-        else:
-            checked_count, errors, stale = run_tracked(repo_root, baseline)
-            scope_label = "tracked"
-    else:
-        checked_count, errors, stale = run_tracked(repo_root, baseline)
-        scope_label = "tracked"
-
     if errors:
-        for err in errors[:MAX_REPORTED_ERRORS]:
-            print(f"ERROR: {err}", file=sys.stderr)
-        if len(errors) > MAX_REPORTED_ERRORS:
-            print(
-                f"ERROR: ... and {len(errors) - MAX_REPORTED_ERRORS} more error(s).",
-                file=sys.stderr,
-            )
+        _print_errors(errors)
         return 1
 
     if stale:

@@ -28,6 +28,26 @@ fn entry_dir(primary_dir: &Path, name: &str) -> PathBuf {
     primary_dir.join(WORKSPACES_DIR).join(name)
 }
 
+/// Normalizes a workspace root path to its canonical form (with any Windows
+/// verbatim prefix stripped) when the path exists on disk, falling back to
+/// [`std::path::absolute`] when the path does not exist (for example, stale
+/// entries queried by `prune` or `remove`).
+pub fn normalize_workspace_root(path: &Path) -> Result<PathBuf, CliError> {
+    match fs::canonicalize(path) {
+        Ok(canonical) => Ok(crate::helpers::strip_windows_verbatim_prefix(&canonical).into_owned()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            std::path::absolute(path).map_err(|source| CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        Err(source) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 /// Atomically writes `ws_root` to `<primary_dir>/workspaces/<name>/root`.
 pub fn write_workspace_root(
     primary_dir: &Path,
@@ -35,10 +55,7 @@ pub fn write_workspace_root(
     ws_root: &Path,
 ) -> Result<(), CliError> {
     Repo::validate_workspace_name(name)?;
-    let abs_root = std::path::absolute(ws_root).map_err(|source| CliError::Io {
-        path: ws_root.to_path_buf(),
-        source,
-    })?;
+    let abs_root = normalize_workspace_root(ws_root)?;
     let root_text = abs_root.to_str().ok_or_else(|| {
         CliError::Workspace(format!(
             "workspace root path '{}' is not valid UTF-8",
@@ -163,12 +180,35 @@ pub fn rename_workspace_root(
     Ok(root)
 }
 
-/// Lists all `(name, root_path)` entries recorded under `<primary_dir>/workspaces/`.
-pub fn list_workspace_roots(primary_dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+/// One damaged `.ord/workspaces/<name>/root` entry discovered during read-only inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceRootFailure {
+    /// Workspace name (subdirectory under `.ord/workspaces/`).
+    pub name: String,
+    /// Path to `.ord/workspaces/<name>/root`.
+    pub path: PathBuf,
+    /// Concise corruption or read-failure reason.
+    pub reason: String,
+    /// Full formatted error text for diagnostics.
+    pub display: String,
+}
+
+/// Read-only inspection result for all entries under `<primary_dir>/workspaces/`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WorkspaceRootScan {
+    /// Valid `(name, root_path)` entries sorted by workspace name.
+    pub valid: Vec<(String, PathBuf)>,
+    /// Corrupt or unreadable `.ord/workspaces/<name>/root` entries sorted by workspace name.
+    pub corrupt: Vec<WorkspaceRootFailure>,
+}
+
+/// Scans `<primary_dir>/workspaces/` read-only, returning both valid workspace
+/// root entries and structured failures from [`read_workspace_root`].
+pub fn inspect_workspace_roots(primary_dir: &Path) -> Result<WorkspaceRootScan, CliError> {
     let ws_parent = primary_dir.join(WORKSPACES_DIR);
     let entries = match fs::read_dir(&ws_parent) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(WorkspaceRootScan::default()),
         Err(source) => {
             return Err(CliError::Io {
                 path: ws_parent,
@@ -176,20 +216,45 @@ pub fn list_workspace_roots(primary_dir: &Path) -> Result<Vec<(String, PathBuf)>
             });
         }
     };
-    let mut out = Vec::new();
+    let mut scan = WorkspaceRootScan::default();
     for entry in entries.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if Repo::validate_workspace_name(&name).is_err() {
+        if name == Repo::DEFAULT_WORKSPACE_NAME || Repo::validate_workspace_name(&name).is_err() {
             continue;
         }
-        if let Ok(Some(root)) = read_workspace_root(primary_dir, &name) {
-            out.push((name, root));
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        match read_workspace_root(primary_dir, &name) {
+            Ok(Some(root)) => scan.valid.push((name, root)),
+            Ok(None) => {}
+            Err(err) => {
+                let default_path = entry_dir(primary_dir, &name).join(ROOT_FILE);
+                let display = err.to_string();
+                let (path, reason) = match err {
+                    CliError::CorruptLocalMetadata { path, reason } => (path, reason),
+                    _ => (default_path, display.clone()),
+                };
+                scan.corrupt.push(WorkspaceRootFailure {
+                    name,
+                    path,
+                    reason,
+                    display,
+                });
+            }
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    scan.valid.sort_by(|a, b| a.0.cmp(&b.0));
+    scan.corrupt.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(scan)
+}
+
+/// Lists all valid `(name, root_path)` entries recorded under `<primary_dir>/workspaces/`.
+#[cfg(test)]
+pub(crate) fn list_workspace_roots(primary_dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+    Ok(inspect_workspace_roots(primary_dir)?.valid)
 }
 
 #[cfg(test)]

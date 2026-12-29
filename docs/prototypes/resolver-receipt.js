@@ -1,0 +1,261 @@
+/* Interactive proof receipt controls for #resolver-proof-rail; loaded before app.js. */
+(function () {
+  'use strict';
+
+  function create(ctx) {
+    var getState = ctx.getState;
+    var getSelectedConflict = ctx.getSelectedConflict;
+    var evaluateLiveProofBundle = ctx.evaluateLiveProofBundle;
+    var runOfflineProofVerification = ctx.runOfflineProofVerification;
+    var checkBadgeClass = ctx.checkBadgeClass;
+    var copyValueText = ctx.copyValueText;
+    var announceStatus = ctx.announceStatus;
+    var appendCliLog = ctx.appendCliLog;
+    var cliEnvelope = ctx.cliEnvelope;
+    var renderAgentGuardrails = ctx.renderAgentGuardrails;
+    var switchView = ctx.switchView;
+
+    var expanded = { sig: false, hash: false };
+    var copyResetTimer = null;
+
+    function findBundle(state, bundleId) {
+      return (state.data.proofBundles || []).find(function (b) {
+        return b.bundleId === bundleId;
+      });
+    }
+
+    function getVerificationContext(file) {
+      var state = getState();
+      var bundle = findBundle(state, file.proof.bundleId);
+      var verification = bundle
+        ? evaluateLiveProofBundle(bundle)
+        : state.proofVerifications[file.proof.bundleId];
+      var sigCheck = null;
+      var hashCheck = null;
+      if (verification && Array.isArray(verification.checks)) {
+        sigCheck = verification.checks.find(function (c) { return c.key === 'signature'; }) || null;
+        hashCheck = verification.checks.find(function (c) { return c.key === 'treeHash'; }) || null;
+      }
+      return {
+        bundle: bundle,
+        verification: verification,
+        sigCheck: sigCheck,
+        hashCheck: hashCheck,
+        sigStatus: sigCheck ? sigCheck.status : file.proof.signatureCheck,
+        hashStatus: hashCheck ? hashCheck.status : file.proof.sha384TreeMatch
+      };
+    }
+
+    function formatSigDetail(file, info) {
+      if (info.sigCheck && info.sigCheck.detail) {
+        return info.sigStatus === 'PASS'
+          ? 'Key: ' + file.proof.signer + ' \u00b7 Verified offline (trusted)'
+          : info.sigCheck.detail;
+      }
+      return 'Key: ' + file.proof.signer + ' \u00b7 Verified offline';
+    }
+
+    function formatHashDetail(file, info) {
+      var digest =
+        (info.verification && info.verification.evaluatedTreeHash) ||
+        (info.bundle && info.bundle.treeDigest) ||
+        'sha384:verified-local-tree';
+      var note = info.hashCheck && info.hashCheck.detail ? info.hashCheck.detail : 'matches working-copy snapshot';
+      return digest + ' \u00b7 ' + note;
+    }
+
+    function syncExpandedRows(file, info) {
+      var sigBtn = document.getElementById('resolver-proof-sig-btn');
+      var sigDetail = document.getElementById('resolver-proof-sig-detail');
+      var sigChevron = document.getElementById('resolver-proof-sig-chevron');
+      if (sigBtn && sigDetail) {
+        sigBtn.setAttribute('aria-expanded', expanded.sig ? 'true' : 'false');
+        sigDetail.hidden = !expanded.sig;
+        sigDetail.textContent = formatSigDetail(file, info);
+      }
+      if (sigChevron) {
+        sigChevron.textContent = expanded.sig ? '\u25b4' : '\u25be';
+      }
+
+      var hashBtn = document.getElementById('resolver-proof-hash-btn');
+      var hashDetail = document.getElementById('resolver-proof-hash-detail');
+      var hashAction = document.getElementById('resolver-proof-hash-action');
+      if (hashBtn && hashDetail) {
+        hashBtn.setAttribute('aria-expanded', expanded.hash ? 'true' : 'false');
+        hashDetail.hidden = !expanded.hash;
+        hashDetail.textContent = formatHashDetail(file, info);
+      }
+      if (hashAction) {
+        hashAction.textContent = expanded.hash ? 'Hide' : 'Inspect';
+      }
+    }
+
+    function render(file) {
+      var state = getState();
+      var info = getVerificationContext(file);
+
+      var proofCmdEl = document.getElementById('resolver-proof-cmd');
+      if (proofCmdEl) {
+        proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+      }
+      document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
+      var sigEl = document.getElementById('resolver-proof-sig');
+      sigEl.textContent = info.sigStatus;
+      sigEl.className = checkBadgeClass(info.sigStatus);
+      var hashEl = document.getElementById('resolver-proof-hash');
+      hashEl.textContent = info.hashStatus;
+      hashEl.className = checkBadgeClass(info.hashStatus);
+      document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
+      document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
+      document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
+      document.getElementById('resolver-proof-mode').textContent = file.proof.mode;
+
+      syncExpandedRows(file, info);
+
+      var statusEl = document.getElementById('resolver-proof-verify-status');
+      if (statusEl) {
+        var customStatus = state.resolverProofStatus[file.proof.bundleId];
+        if (customStatus) {
+          statusEl.textContent = customStatus.text;
+          statusEl.classList.toggle('is-warn', customStatus.verdict !== 'accepted');
+        } else if (info.verification) {
+          statusEl.textContent =
+            info.verification.verdict === 'accepted'
+              ? 'Verified offline: PASS'
+              : 'Verified offline: ' + info.verification.badgeText;
+          statusEl.classList.toggle('is-warn', info.verification.verdict !== 'accepted');
+        } else {
+          statusEl.textContent = 'Verified offline: PASS';
+          statusEl.classList.remove('is-warn');
+        }
+      }
+    }
+
+    function bindEvents() {
+      var copyBtn = document.getElementById('resolver-copy-bundle-btn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          var bundleId = file.proof.bundleId;
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          var copiedMsg = 'Copied PCC Bundle ID: ' + bundleId;
+          if (statusEl) {
+            statusEl.textContent = copiedMsg;
+            statusEl.classList.remove('is-warn');
+          }
+          copyValueText('PCC Bundle ID', bundleId, statusEl);
+          getState().resolverProofStatus[bundleId] = {
+            verdict: 'accepted',
+            text: copiedMsg
+          };
+          copyBtn.textContent = 'Copied';
+          if (copyResetTimer) {
+            window.clearTimeout(copyResetTimer);
+          }
+          copyResetTimer = window.setTimeout(function () {
+            copyBtn.textContent = 'Copy';
+          }, 1200);
+        });
+      }
+
+      var sigBtn = document.getElementById('resolver-proof-sig-btn');
+      if (sigBtn) {
+        sigBtn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          expanded.sig = !expanded.sig;
+          var info = getVerificationContext(file);
+          syncExpandedRows(file, info);
+          var detail = formatSigDetail(file, info);
+          var msg = expanded.sig
+            ? 'Signature check (' + info.sigStatus + '): ' + detail
+            : 'Collapsed signature check details.';
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.classList.toggle('is-warn', info.sigStatus !== 'PASS');
+          }
+          announceStatus(msg);
+        });
+      }
+
+      var hashBtn = document.getElementById('resolver-proof-hash-btn');
+      if (hashBtn) {
+        hashBtn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          var state = getState();
+          expanded.hash = !expanded.hash;
+          var bundle = findBundle(state, file.proof.bundleId);
+          if (expanded.hash && bundle && typeof runOfflineProofVerification === 'function') {
+            runOfflineProofVerification(bundle, { log: true });
+          }
+          var info = getVerificationContext(file);
+          var sigEl = document.getElementById('resolver-proof-sig');
+          var hashEl = document.getElementById('resolver-proof-hash');
+          if (sigEl) {
+            sigEl.textContent = info.sigStatus;
+            sigEl.className = checkBadgeClass(info.sigStatus);
+          }
+          if (hashEl) {
+            hashEl.textContent = info.hashStatus;
+            hashEl.className = checkBadgeClass(info.hashStatus);
+          }
+          syncExpandedRows(file, info);
+          var detail = formatHashDetail(file, info);
+          var msg = expanded.hash
+            ? 'SHA-384 tree hash (' + info.hashStatus + '): ' + detail
+            : 'Collapsed SHA-384 tree hash details.';
+          state.resolverProofStatus[file.proof.bundleId] = {
+            verdict: info.hashStatus === 'PASS' ? 'accepted' : 'refused',
+            text: msg
+          };
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.classList.toggle('is-warn', info.hashStatus !== 'PASS');
+          }
+          announceStatus(msg);
+        });
+      }
+
+      var scopeBtn = document.getElementById('resolver-proof-scope-btn');
+      if (scopeBtn) {
+        scopeBtn.addEventListener('click', function () {
+          var file = getSelectedConflict();
+          var state = getState();
+          var scope = file.proof.warrantScope;
+          state.agentStatusFilter = 'all';
+          state.agentScopeFilter = scope;
+          var runs = (state.data.agentGuardrails && state.data.agentGuardrails.runs) || [];
+          var matchingRun = runs.find(function (r) {
+            return Array.isArray(r.scope) && r.scope.indexOf(scope) !== -1;
+          });
+          if (matchingRun) {
+            state.selectedAgentRun = matchingRun.prefix;
+          }
+          appendCliLog(
+            '$ ord agent policy --json',
+            cliEnvelope('agent policy', { warrant_scope: scope, bundle_id: file.proof.bundleId })
+          );
+          if (typeof renderAgentGuardrails === 'function') {
+            renderAgentGuardrails();
+          }
+          var msg = 'Opened Agent Guardrails scoped to ' + scope + '.';
+          var statusEl = document.getElementById('resolver-proof-verify-status');
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.classList.remove('is-warn');
+          }
+          announceStatus(msg);
+          switchView('agent-guardrails');
+        });
+      }
+    }
+
+    return {
+      render: render,
+      bindEvents: bindEvents
+    };
+  }
+
+  window.OrdResolverReceipt = { create: create };
+})();

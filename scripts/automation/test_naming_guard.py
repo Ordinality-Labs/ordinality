@@ -67,8 +67,8 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
             (f"fixtures/{LEGACY_DOT}/config.toml", ".ord"),
             (f"fixtures/{LEGACY_DOT_INIT}/config.toml", ".ord"),
             (f"docs/{LEGACY_CHANGE}.md", "ord-change"),
-            (f"docs/foo{LEGACY_UNDERSCORE_CHANGE}.md", "ord-change"),
-            (f"docs/foo{LEGACY_ALIAS}1.md", "ORD~"),
+            (f"docs/foo_{LEGACY_UNDERSCORE_CHANGE}.md", "ord-change"),
+            (f"docs/foo-{LEGACY_ALIAS}1.md", "ORD~"),
             (f"crates/pqvcs-cli/src/{LEGACY_WORD}_helper.rs", "ord"),
             (f"crates/pqvcs-cli/src/Root{LEGACY_CAMEL}.rs", "Ord"),
         )
@@ -99,8 +99,8 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
                 f"wire ref: {LEGACY_REFS}heads/main",
                 f"wire dir: {LEGACY_DOT}/objects",
                 f"wire init: {LEGACY_DOT_INIT} and {LEGACY_DOT_TMP}",
-                f"wire trailer: {LEGACY_CHANGE} and foo{LEGACY_UNDERSCORE_CHANGE}",
-                f"wire alias: foo{LEGACY_ALIAS}1",
+                f"wire trailer: {LEGACY_CHANGE} and foo_{LEGACY_UNDERSCORE_CHANGE}",
+                f"wire alias: foo-{LEGACY_ALIAS}1",
                 f"identifier: run_{LEGACY_WORD}_cmd()",
                 f"standalone camel: {LEGACY_CAMEL}::run()",
                 f"compound camel: Root{LEGACY_CAMEL}, {LEGACY_CAMEL}Status, {LEGACY_CAMEL}Dir",
@@ -150,7 +150,7 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         self.assertEqual(bin_scan.legacy_hits, ())
 
         text_payload = (
-            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD} foo{LEGACY_ALIAS}1\n"
+            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD} foo-{LEGACY_ALIAS}1\n"
         ).encode("utf-8")
         for self_path in sorted(NG.SELF_PATHS):
             with self.subTest(self_path=self_path):
@@ -217,17 +217,24 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "naming-guard CLI tests require git")
 class NamingGuardRepoIntegrationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._template_tmp.cleanup)
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Naming Guard Test")
+        git(cls._template_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
         self.repo = self.tmp_root / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Naming Guard Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
+        shutil.copytree(self._template_repo, self.repo)
 
     def run_guard(
         self,
@@ -332,10 +339,10 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             (LEGACY_DOT_INIT, ".ord"),
             (LEGACY_DOT_TMP, ".ord"),
             (f"{LEGACY_REFS}main", "refs/ord/"),
-            (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (f"foo_{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
             (LEGACY_CAMEL_CHANGE, "ord-change"),
             (LEGACY_PASCAL_CHANGE, "ord-change"),
-            (f"foo{LEGACY_ALIAS}1", "ORD~"),
+            (f"foo-{LEGACY_ALIAS}1", "ORD~"),
         )
         for token, expected_hint in wire_cases:
             with self.subTest(token=token):
@@ -631,6 +638,141 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
                 )
                 self.assertNotEqual(fallback.returncode, 0)
                 self.assertIn("docs/untouched.md", fallback.stderr)
+
+    def test_rev_range_uses_committed_tip_baselines_and_honors_explicit_baseline(self) -> None:
+        self.commit_file("docs/base.md", "clean base\n", "base")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Commit predating scripts/naming-guard-baseline.json must treat baseline as empty
+        # even when the working tree has an uncommitted baseline allowing the token.
+        self.commit_file("docs/legacy.md", f"first: {LEGACY_WORD}\n", "pre-baseline legacy")
+        pre_bl_sha = git(self.repo, "rev-parse", "HEAD")
+        write_text(
+            self.repo / "scripts/naming-guard-baseline.json",
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {"docs/legacy.md": 1}}) + "\n",
+        )
+        pre_bl_res = self.run_guard("--rev-range", f"{base_sha}..{pre_bl_sha}")
+        self.assertNotEqual(pre_bl_res.returncode, 0)
+        self.assertIn("docs/legacy.md:1:", pre_bl_res.stderr)
+
+        # Commit the baseline allowing 1 match, then push a commit raising it to 2.
+        # Uncommitted working-tree baseline edits must not mask the pushed regression.
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "commit baseline")
+        bl_sha = git(self.repo, "rev-parse", "HEAD")
+        self.commit_file(
+            "docs/legacy.md",
+            f"first: {LEGACY_WORD}\nsecond: Root{LEGACY_CAMEL}\n",
+            "increase legacy",
+        )
+        inc_sha = git(self.repo, "rev-parse", "HEAD")
+        write_text(
+            self.repo / "scripts/naming-guard-baseline.json",
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {"docs/legacy.md": 2}}) + "\n",
+        )
+        masked_res = self.run_guard("--rev-range", f"{bl_sha}..{inc_sha}")
+        self.assertNotEqual(masked_res.returncode, 0)
+        self.assertIn("increased from baseline 1 to 2", masked_res.stderr)
+
+        # Explicit --baseline override is honored in --rev-range mode.
+        custom_bl = self.tmp_root / "custom-baseline.json"
+        write_text(
+            custom_bl,
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {"docs/legacy.md": 2}}) + "\n",
+        )
+        override_res = self.run_guard(
+            "--baseline", str(custom_bl), "--rev-range", f"{bl_sha}..{inc_sha}"
+        )
+        self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
+
+        # Deleted-path stale checks use each range tip's own committed baseline.
+        git(self.repo, "checkout", "--", "scripts/naming-guard-baseline.json")
+        git(self.repo, "checkout", "-b", "del-stale", bl_sha)
+        git(self.repo, "rm", "docs/legacy.md")
+        git(self.repo, "commit", "-m", "delete without updating baseline")
+        del_stale_sha = git(self.repo, "rev-parse", "HEAD")
+
+        git(self.repo, "checkout", "-b", "del-clean", bl_sha)
+        git(self.repo, "rm", "docs/legacy.md")
+        write_text(
+            self.repo / "scripts/naming-guard-baseline.json",
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {}}) + "\n",
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "delete and update baseline")
+        del_clean_sha = git(self.repo, "rev-parse", "HEAD")
+
+        git(self.repo, "checkout", "main")
+        clean_del_res = self.run_guard("--rev-range", f"{bl_sha}..{del_clean_sha}")
+        self.assertEqual(clean_del_res.returncode, 0, clean_del_res.stdout + clean_del_res.stderr)
+        stale_del_res = self.run_guard(
+            "--rev-range", f"{bl_sha}..{del_clean_sha}",
+            "--rev-range", f"{bl_sha}..{del_stale_sha}",
+        )
+        self.assertNotEqual(stale_del_res.returncode, 0)
+        self.assertIn("docs/legacy.md: baseline allows 1, but file is no longer tracked", stale_del_res.stderr)
+
+    def test_strict_baseline_rev_range_scans_commit_trees_and_falls_back(self) -> None:
+        write_text(self.repo / "docs/base.md", "clean base\n")
+        write_text(
+            self.repo / "scripts/naming-guard-baseline.json",
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {}}) + "\n",
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "clean base")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Non-HEAD branch with an unbaselined legacy file.
+        git(self.repo, "checkout", "-b", "side-bad", base_sha)
+        self.commit_file("docs/side.md", f"side: {LEGACY_WORD}\n", "side legacy")
+        side_bad_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Non-HEAD branch with a stale baseline entry.
+        git(self.repo, "checkout", "-b", "side-stale", base_sha)
+        self.commit_file(
+            "scripts/naming-guard-baseline.json",
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {"docs/base.md": 1}}) + "\n",
+            "stale baseline",
+        )
+        side_stale_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Switch back to clean main and verify non-HEAD --strict-baseline --rev-range scans.
+        git(self.repo, "checkout", "main")
+        self.commit_file("docs/main-clean.md", "clean main\n", "main clean")
+        main_clean_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bad_res = self.run_guard("--strict-baseline", "--rev-range", f"{base_sha}..{side_bad_sha}")
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("docs/side.md:1:", bad_res.stderr)
+
+        stale_res = self.run_guard("--strict-baseline", "--rev-range", f"{base_sha}..{side_stale_sha}")
+        self.assertNotEqual(stale_res.returncode, 0)
+        self.assertIn("stale baseline entry: docs/base.md: baseline allows 1, found 0", stale_res.stderr)
+
+        # Explicit --baseline override applies to --strict-baseline --rev-range as well.
+        custom_bl = self.tmp_root / "strict-override.json"
+        write_text(
+            custom_bl,
+            json.dumps({"schema_version": 1, "brand_exemptions": {}, "files": {"docs/side.md": 1}}) + "\n",
+        )
+        override_res = self.run_guard(
+            "--strict-baseline", "--baseline", str(custom_bl), "--rev-range", f"{base_sha}..{side_bad_sha}"
+        )
+        self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
+
+        # Dirty working tree on main does not break clean commit-tree scan,
+        # but an unresolvable range fails open to run_tracked() and catches it.
+        write_text(self.repo / "docs/base.md", f"dirty: {LEGACY_WORD}\n")
+        clean_tree_res = self.run_guard(
+            "--strict-baseline", "--rev-range", f"{base_sha}..{main_clean_sha}"
+        )
+        self.assertEqual(clean_tree_res.returncode, 0, clean_tree_res.stdout + clean_tree_res.stderr)
+
+        fallback_res = self.run_guard(
+            "--strict-baseline", "--rev-range", f"{base_sha}..deadbeef"
+        )
+        self.assertNotEqual(fallback_res.returncode, 0)
+        self.assertIn("docs/base.md:1:", fallback_res.stderr)
 
     def test_positional_paths_mode_scans_only_requested_files(self) -> None:
         self.commit_file("docs/untouched.md", f"untouched: {LEGACY_WORD}\n", "untouched legacy")

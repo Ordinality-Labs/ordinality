@@ -1,8 +1,10 @@
 //! End-to-end integration tests for native `ord bisect`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use std::process::Output;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -19,6 +21,15 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_cli_test_support::agent_signer as build_agent_signer;
 use pqvcs_cli_test_support::git::colocated_repo;
 use pqvcs_cli_test_support::{current_view, key_store, stderr, stdout, OrdHarness};
+
+trait InProcess {
+    fn ip<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(&self, args: I) -> Output;
+}
+impl InProcess for OrdHarness {
+    fn ip<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(&self, args: I) -> Output {
+        self.run_in_process(args)
+    }
+}
 
 /// Recursively snapshots all file contents under `dir` (or a single file) so we
 /// can assert byte-for-byte equality of `.ord/oplog` and `.ord/objects`.
@@ -119,9 +130,9 @@ fn record_agent_save(
 
 #[test]
 fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes() {
-    let ord = OrdHarness::new("bisect-linear");
+    let ord = OrdHarness::shared("bisect-linear");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     let mut saved_revs = Vec::new();
     for i in 1..=6 {
@@ -131,7 +142,7 @@ fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes(
             format!("step {i}: ok\n")
         };
         fs::write(ord.work().join("app.txt"), body).unwrap();
-        let save = ord.run(["save", "-m", &format!("commit {i}")]);
+        let save = ord.ip(["save", "-m", &format!("commit {i}")]);
         assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
         saved_revs.push(last_saved_rev(&ord));
     }
@@ -140,7 +151,7 @@ fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes(
     let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
     let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
 
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start = ord.ip(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
     assert!(ord.work().join(".ord/bisect-state.json").exists());
 
@@ -156,7 +167,7 @@ fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes(
         } else {
             "good"
         };
-        let step_out = ord.run(["bisect", verdict]);
+        let step_out = ord.ip(["bisect", verdict]);
         assert_eq!(step_out.status.code(), Some(0), "{}", stderr(&step_out));
         final_output = stdout(&step_out);
     }
@@ -174,7 +185,7 @@ fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes(
     assert!(final_output.contains("verified: yes"), "{final_output}");
 
     // Reset restores original working copy and deletes bisect-state.json.
-    let reset = ord.run(["bisect", "reset"]);
+    let reset = ord.ip(["bisect", "reset"]);
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
     assert!(!ord.work().join(".ord/bisect-state.json").exists());
     assert_eq!(
@@ -195,18 +206,18 @@ fn bisect_linear_interactive_isolates_culprit_with_zero_oplog_or_object_changes(
 
 #[test]
 fn bisect_merge_dag_isolates_culprit() {
-    let ord = OrdHarness::new("bisect-merge");
+    let ord = OrdHarness::shared("bisect-merge");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     // Base commit.
     fs::write(ord.work().join("base.txt"), "ok\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "base"]).status.code(), Some(0));
     let base_rev = last_saved_rev(&ord);
 
     // Branch A (clean).
     fs::write(ord.work().join("a.txt"), "a1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "a1"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "a1"]).status.code(), Some(0));
     let a1_rev = last_saved_rev(&ord);
 
     // Create divergent branch B directly in the store and merge it with `ord merge`.
@@ -299,10 +310,10 @@ fn bisect_merge_dag_isolates_culprit() {
     };
     let _ = (a1_rev, b2_rev);
 
-    let merge = ord.run(["merge", "topic", "-m", "merge topic"]);
+    let merge = ord.ip(["merge", "topic", "-m", "merge topic"]);
     assert_eq!(merge.status.code(), Some(0), "{}", stderr(&merge));
 
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &base_rev]);
+    let start = ord.ip(["bisect", "start", "--bad", "@", "--good", &base_rev]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
     let mut out = stdout(&start);
@@ -315,22 +326,22 @@ fn bisect_merge_dag_isolates_culprit() {
         } else {
             "good"
         };
-        let res = ord.run(["bisect", verdict]);
+        let res = ord.ip(["bisect", verdict]);
         assert_eq!(res.status.code(), Some(0), "{}", stderr(&res));
         out = stdout(&res);
     }
 
     assert!(out.contains(&b1_rev), "expected b1 {b1_rev}, got:\n{out}");
     assert!(out.contains("branch b1 breaks"), "{out}");
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 }
 
 #[cfg(unix)]
 #[test]
 fn bisect_run_automated_handles_good_bad_skip_abort_and_isolated() {
-    let ord = OrdHarness::new("bisect-run");
+    let ord = OrdHarness::shared("bisect-run");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     let mut saved_revs = Vec::new();
     for i in 1..=5 {
@@ -340,13 +351,13 @@ fn bisect_run_automated_handles_good_bad_skip_abort_and_isolated() {
             _ => format!("rev {i}: BAD\n"),
         };
         fs::write(ord.work().join("state.txt"), body).unwrap();
-        let save = ord.run(["save", "-m", &format!("rev {i}")]);
+        let save = ord.ip(["save", "-m", &format!("rev {i}")]);
         assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
         saved_revs.push(last_saved_rev(&ord));
     }
 
     // 1. Test `ord bisect run --isolated` with `--no-checkout`: active WC stays untouched.
-    let start = ord.run([
+    let start = ord.ip([
         "bisect",
         "start",
         "--no-checkout",
@@ -357,7 +368,7 @@ fn bisect_run_automated_handles_good_bad_skip_abort_and_isolated() {
     ]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
-    let run = ord.run([
+    let run = ord.ip([
         "bisect",
         "run",
         "--isolated",
@@ -378,12 +389,12 @@ fn bisect_run_automated_handles_good_bad_skip_abort_and_isolated() {
         fs::read_to_string(ord.work().join("state.txt")).unwrap(),
         "rev 5: BAD\n"
     );
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     // 2. Test clean isolation with `ord bisect run` (no skips blocking culprit).
-    let start2 = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start2 = ord.ip(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start2.status.code(), Some(0), "{}", stderr(&start2));
-    let run2 = ord.run([
+    let run2 = ord.ip([
         "bisect",
         "run",
         "--",
@@ -395,28 +406,28 @@ fn bisect_run_automated_handles_good_bad_skip_abort_and_isolated() {
     let out2 = stdout(&run2);
     assert!(out2.contains("first bad revision:"), "{out2}");
     assert!(out2.contains(&saved_revs[3]), "{out2}");
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     // 3. Test abort on exit code >= 128.
-    let start3 = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start3 = ord.ip(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start3.status.code(), Some(0), "{}", stderr(&start3));
-    let abort = ord.run(["bisect", "run", "--", "sh", "-c", "exit 130"]);
+    let abort = ord.ip(["bisect", "run", "--", "sh", "-c", "exit 130"]);
     assert_ne!(abort.status.code(), Some(0));
     let err = stderr(&abort);
     assert!(err.contains("abort code 130"), "{err}");
     assert!(ord.work().join(".ord/bisect-state.json").exists());
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 }
 
 #[cfg(unix)]
 #[test]
 fn bisect_agent_run_revsets_and_culprit_attribution_with_undo_run() {
-    let ord = OrdHarness::new("bisect-agent");
+    let ord = OrdHarness::shared("bisect-agent");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("lib.txt"), "v1 ok\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "initial"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "initial"]).status.code(), Some(0));
 
     // Agent run introduces regression.
     let run_id = [0xab, 0x12, 0x34, 0x56, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -433,16 +444,16 @@ fn bisect_agent_run_revsets_and_culprit_attribution_with_undo_run() {
 
     // Later human commit keeps the bug.
     fs::write(ord.work().join("other.txt"), "extra\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "follow-up"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "follow-up"]).status.code(), Some(0));
 
     let good_expr = format!("run:{run_prefix}:before");
-    let start = ord.run([
+    let start = ord.ip([
         "bisect", "start", "--bad", "@", "--good", &good_expr, "--json",
     ]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
     assert!(stdout(&start).contains("\"schema\":\"pqvcs/bisect/v1\""));
 
-    let run = ord.run([
+    let run = ord.ip([
         "bisect",
         "run",
         "--json",
@@ -469,11 +480,11 @@ fn bisect_agent_run_revsets_and_culprit_attribution_with_undo_run() {
         "{json_out}"
     );
 
-    let reset = ord.run(["bisect", "reset", "--json"]);
+    let reset = ord.ip(["bisect", "reset", "--json"]);
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
 
     // Now the suggested `ord undo --run <prefix> --yes` works directly!
-    let undo_run = ord.run(["undo", "--run", run_prefix, "--yes"]);
+    let undo_run = ord.ip(["undo", "--run", run_prefix, "--yes"]);
     assert_eq!(undo_run.status.code(), Some(0), "{}", stderr(&undo_run));
     assert_eq!(
         fs::read_to_string(ord.work().join("lib.txt")).unwrap(),
@@ -483,19 +494,19 @@ fn bisect_agent_run_revsets_and_culprit_attribution_with_undo_run() {
 
 #[test]
 fn bisect_refuses_dirty_working_copy_and_guards_mutating_commands() {
-    let ord = OrdHarness::new("bisect-guards");
+    let ord = OrdHarness::shared("bisect-guards");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("f.txt"), "v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c1"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "c1"]).status.code(), Some(0));
     let c1 = last_saved_rev(&ord);
     fs::write(ord.work().join("f.txt"), "v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c2"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "c2"]).status.code(), Some(0));
 
     // Unsaved edit refuses `ord bisect start`.
     fs::write(ord.work().join("f.txt"), "dirty\n").unwrap();
-    let dirty_start = ord.run(["bisect", "start", "--bad", "@", "--good", &c1]);
+    let dirty_start = ord.ip(["bisect", "start", "--bad", "@", "--good", &c1]);
     assert_ne!(dirty_start.status.code(), Some(0));
     assert!(
         stderr(&dirty_start).contains("unsaved local edits"),
@@ -506,7 +517,7 @@ fn bisect_refuses_dirty_working_copy_and_guards_mutating_commands() {
 
     // Clean working copy allows start.
     fs::write(ord.work().join("f.txt"), "v2\n").unwrap();
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &c1]);
+    let start = ord.ip(["bisect", "start", "--bad", "@", "--good", &c1]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
     // Guarded mutating commands must refuse while bisect is active.
@@ -517,7 +528,7 @@ fn bisect_refuses_dirty_working_copy_and_guards_mutating_commands() {
         vec!["restore"],
         vec!["undo"],
     ] {
-        let res = ord.run(args.clone());
+        let res = ord.ip(args.clone());
         assert_ne!(res.status.code(), Some(0), "expected refusal for {args:?}");
         let err = stderr(&res);
         assert!(
@@ -526,9 +537,9 @@ fn bisect_refuses_dirty_working_copy_and_guards_mutating_commands() {
         );
     }
 
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
     // After reset, mutating commands work normally again.
-    let undo = ord.run(["undo"]);
+    let undo = ord.ip(["undo"]);
     assert_eq!(undo.status.code(), Some(0), "{}", stderr(&undo));
 }
 
@@ -537,52 +548,52 @@ fn bisect_colocated_git_never_creates_bisect_log_and_keeps_undo_restore_working(
     let ord = colocated_repo("bisect-colocated");
 
     fs::write(ord.work().join("file.txt"), "v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v1"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "v1"]).status.code(), Some(0));
     let v1 = last_saved_rev(&ord);
 
     fs::write(ord.work().join("file.txt"), "v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v2"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "v2"]).status.code(), Some(0));
 
     fs::write(ord.work().join("file.txt"), "v3\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v3"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "v3"]).status.code(), Some(0));
 
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &v1]);
+    let start = ord.ip(["bisect", "start", "--bad", "@", "--good", &v1]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
     assert!(!ord.work().join(".git/BISECT_LOG").exists());
 
-    let bad = ord.run(["bisect", "bad"]);
+    let bad = ord.ip(["bisect", "bad"]);
     assert_eq!(bad.status.code(), Some(0), "{}", stderr(&bad));
     assert!(!ord.work().join(".git/BISECT_LOG").exists());
 
-    let reset = ord.run(["bisect", "reset"]);
+    let reset = ord.ip(["bisect", "reset"]);
     assert_eq!(reset.status.code(), Some(0), "{}", stderr(&reset));
     assert!(!ord.work().join(".git/BISECT_LOG").exists());
 
     // `ord restore` and `ord undo` work immediately after `ord bisect reset`.
-    let restore = ord.run(["restore", "--from", &v1]);
+    let restore = ord.ip(["restore", "--from", &v1]);
     assert_eq!(restore.status.code(), Some(0), "{}", stderr(&restore));
-    let undo = ord.run(["undo"]);
+    let undo = ord.ip(["undo"]);
     assert_eq!(undo.status.code(), Some(0), "{}", stderr(&undo));
 }
 
 #[test]
 fn bisect_json_envelope_on_all_subcommands() {
-    let ord = OrdHarness::new("bisect-json");
+    let ord = OrdHarness::shared("bisect-json");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     let mut revs = Vec::new();
     for i in 1..=6 {
         fs::write(ord.work().join("n.txt"), format!("{i}\n")).unwrap();
         assert_eq!(
-            ord.run(["save", "-m", &format!("c{i}")]).status.code(),
+            ord.ip(["save", "-m", &format!("c{i}")]).status.code(),
             Some(0)
         );
         revs.push(last_saved_rev(&ord));
     }
 
     let check_json = |args: &[&str], cmd_name: &str| {
-        let res = ord.run(args.iter().copied());
+        let res = ord.ip(args.iter().copied());
         assert_eq!(res.status.code(), Some(0), "{args:?}: {}", stderr(&res));
         let out = stdout(&res);
         assert!(out.contains("\"schema\":\"ordinality.cli.v1\""), "{out}");
@@ -613,9 +624,9 @@ fn bisect_json_envelope_on_all_subcommands() {
 fn bisect_run_resolves_work_dir_relative_script_and_aborts_on_128_to_255() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("bisect-rel-script");
+    let ord = OrdHarness::shared("bisect-rel-script");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     let script_dir = ord.work().join("scripts");
     fs::create_dir_all(&script_dir).unwrap();
@@ -635,14 +646,14 @@ fn bisect_run_resolves_work_dir_relative_script_and_aborts_on_128_to_255() {
             format!("step {i}: ok\n")
         };
         fs::write(ord.work().join("app.txt"), body).unwrap();
-        let save = ord.run(["save", "-m", &format!("commit {i}")]);
+        let save = ord.ip(["save", "-m", &format!("commit {i}")]);
         assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
         saved_revs.push(last_saved_rev(&ord));
     }
 
     // Run in `--isolated` mode with a relative script path (`scripts/check.sh`)
     // that must be resolved against `work_dir` (the materialized isolated tree).
-    let start = ord.run([
+    let start = ord.ip([
         "bisect",
         "start",
         "--no-checkout",
@@ -653,7 +664,7 @@ fn bisect_run_resolves_work_dir_relative_script_and_aborts_on_128_to_255() {
     ]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
-    let run = ord.run(["bisect", "run", "--isolated", "--", "scripts/check.sh"]);
+    let run = ord.ip(["bisect", "run", "--isolated", "--", "scripts/check.sh"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     let out = stdout(&run);
     assert!(
@@ -661,26 +672,26 @@ fn bisect_run_resolves_work_dir_relative_script_and_aborts_on_128_to_255() {
         "expected culprit {} in output:\n{out}",
         saved_revs[2]
     );
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     // Exit code 139 (within 128..=255) must still abort with an accurate message.
-    let start2 = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start2 = ord.ip(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start2.status.code(), Some(0), "{}", stderr(&start2));
-    let abort = ord.run(["bisect", "run", "--", "/bin/sh", "-c", "exit 139"]);
+    let abort = ord.ip(["bisect", "run", "--", "/bin/sh", "-c", "exit 139"]);
     assert_ne!(abort.status.code(), Some(0));
     let err = stderr(&abort);
     assert!(err.contains("abort code 139 (128..=255)"), "{err}");
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 }
 
 #[test]
 fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
-    let ord = OrdHarness::new("bisect-hfs-alias");
+    let ord = OrdHarness::shared("bisect-hfs-alias");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("app.txt"), "v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "good"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "good"]).status.code(), Some(0));
     let good_rev = last_saved_rev(&ord);
 
     // Craft an untrusted middle commit with an HFS+ ignorable `.g\u{200c}it`
@@ -754,7 +765,7 @@ fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
     let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
 
     // In-place bisect start must reject the candidate containing `.g\u{200c}it`.
-    let start_inplace = ord.run(["bisect", "start", "--bad", &bad_rev, "--good", &good_rev]);
+    let start_inplace = ord.ip(["bisect", "start", "--bad", &bad_rev, "--good", &good_rev]);
     assert_ne!(start_inplace.status.code(), Some(0));
     assert!(
         stderr(&start_inplace).contains("HFS+"),
@@ -763,7 +774,7 @@ fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
     );
 
     // Isolated bisect run must also reject it.
-    let start_no_co = ord.run([
+    let start_no_co = ord.ip([
         "bisect",
         "start",
         "--no-checkout",
@@ -778,14 +789,14 @@ fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
         "{}",
         stderr(&start_no_co)
     );
-    let run_iso = ord.run(["bisect", "run", "--isolated", "--", "true"]);
+    let run_iso = ord.ip(["bisect", "run", "--isolated", "--", "true"]);
     assert_ne!(run_iso.status.code(), Some(0));
     assert!(
         stderr(&run_iso).contains("HFS+"),
         "expected HFS+ rejection in isolated run, got: {}",
         stderr(&run_iso)
     );
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     assert_eq!(
         snapshot_tree_bytes(&ord.work().join(".ord/oplog")),
@@ -802,27 +813,27 @@ fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
 fn bisect_refuses_existing_ancestor_symlink_without_writing_outside_root() {
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("bisect-symlink-escape");
+    let ord = OrdHarness::shared("bisect-symlink-escape");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("app.txt"), "v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c1"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "c1"]).status.code(), Some(0));
     let c1 = last_saved_rev(&ord);
 
     fs::create_dir_all(ord.work().join("sub")).unwrap();
     fs::write(ord.work().join("sub/file.txt"), "from-commit-2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c2"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "c2"]).status.code(), Some(0));
 
     fs::remove_dir_all(ord.work().join("sub")).unwrap();
     fs::write(ord.work().join("app.txt"), "v3\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c3"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "c3"]).status.code(), Some(0));
     let c3 = last_saved_rev(&ord);
 
     let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
     let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
 
-    let start = ord.run([
+    let start = ord.ip([
         "bisect",
         "start",
         "--no-checkout",
@@ -840,7 +851,7 @@ fn bisect_refuses_existing_ancestor_symlink_without_writing_outside_root() {
     fs::write(outside.join("file.txt"), "outside-original\n").unwrap();
     symlink(&outside, ord.work().join("sub")).unwrap();
 
-    let run = ord.run(["bisect", "run", "--", "/bin/sh", "-c", "exit 0"]);
+    let run = ord.ip(["bisect", "run", "--", "/bin/sh", "-c", "exit 0"]);
     assert_ne!(run.status.code(), Some(0));
     let err = stderr(&run);
     assert!(
@@ -853,7 +864,7 @@ fn bisect_refuses_existing_ancestor_symlink_without_writing_outside_root() {
     );
 
     fs::remove_file(ord.work().join("sub")).unwrap();
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     assert_eq!(
         snapshot_tree_bytes(&ord.work().join(".ord/oplog")),
@@ -868,12 +879,12 @@ fn bisect_refuses_existing_ancestor_symlink_without_writing_outside_root() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn bisect_isolated_materializes_valid_non_utf8_unix_paths() {
-    let ord = OrdHarness::new("bisect-non-utf8");
+    let ord = OrdHarness::shared("bisect-non-utf8");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(ord.work().join("app.txt"), "ok\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "good"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["save", "-m", "good"]).status.code(), Some(0));
     let good_rev = last_saved_rev(&ord);
 
     let (culprit_rev, bad_rev) = {
@@ -950,7 +961,7 @@ fn bisect_isolated_materializes_valid_non_utf8_unix_paths() {
     let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
     let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
 
-    let start = ord.run([
+    let start = ord.ip([
         "bisect",
         "start",
         "--no-checkout",
@@ -961,7 +972,7 @@ fn bisect_isolated_materializes_valid_non_utf8_unix_paths() {
     ]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
-    let run = ord.run([
+    let run = ord.ip([
         "bisect",
         "run",
         "--isolated",
@@ -976,7 +987,7 @@ fn bisect_isolated_materializes_valid_non_utf8_unix_paths() {
         out.contains(&culprit_rev),
         "expected culprit {culprit_rev} in output:\n{out}"
     );
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(ord.ip(["bisect", "reset"]).status.code(), Some(0));
 
     assert_eq!(
         snapshot_tree_bytes(&ord.work().join(".ord/oplog")),

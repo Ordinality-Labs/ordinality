@@ -56,6 +56,7 @@ pub(crate) struct Request {
 enum Pending {
     Explicit(String),
     OrdBranch(String, ObjectId),
+    OrdWorkspace(String, ObjectId),
     GitRef(String, String),
     Pr(ForgeKind, PullRequest),
     /// An adapter that could not list anything, shown as one `unknown` row.
@@ -67,6 +68,7 @@ impl Pending {
         match self {
             Self::Explicit(_) => Source::Explicit,
             Self::OrdBranch(..) => Source::OrdBranch,
+            Self::OrdWorkspace(..) => Source::OrdWorkspace,
             Self::GitRef(..) => Source::GitRef,
             Self::Pr(ForgeKind::GitHub, _) => Source::GithubPr,
             Self::Pr(ForgeKind::GitLab, _) => Source::GitlabMr,
@@ -77,9 +79,10 @@ impl Pending {
     fn name(&self) -> String {
         match self {
             Self::Explicit(spec) => escape(spec.as_bytes()),
-            Self::OrdBranch(name, _) | Self::GitRef(name, _) | Self::Note(_, name, ..) => {
-                name.clone()
-            }
+            Self::OrdBranch(name, _)
+            | Self::OrdWorkspace(name, _)
+            | Self::GitRef(name, _)
+            | Self::Note(_, name, ..) => name.clone(),
             Self::Pr(_, pr) => format!("#{} {}", pr.number, escape(pr.branch.as_bytes())),
         }
     }
@@ -145,6 +148,12 @@ fn enumerate(
         let view = load_view(repo.store(), view_id)?;
         for (name, id) in view.branches() {
             pending.push(Pending::OrdBranch(escape(name), id.clone()));
+        }
+        for (name, id) in view.workspaces() {
+            if name.as_slice() == pqvcs_kernel::history::View::DEFAULT_WORKSPACE {
+                continue;
+            }
+            pending.push(Pending::OrdWorkspace(escape(name), id.clone()));
         }
     }
     match git {
@@ -215,7 +224,7 @@ fn unknown_adapter(source: Source, name: &str, reason: String, next: &str) -> Pe
 fn probe(item: &Pending, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
     match item {
         Pending::Explicit(spec) => probe_explicit(spec, repo, idx, git),
-        Pending::OrdBranch(_, id) => probe_ord(repo, id),
+        Pending::OrdBranch(_, id) | Pending::OrdWorkspace(_, id) => probe_ord(repo, id),
         Pending::GitRef(name, oid) => match git {
             GitAccess::Ready(ctx) => ctx.probe(oid, &fetch_for_ref(name, oid)),
             _ => no_git(Some(oid.clone())),

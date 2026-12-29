@@ -13,8 +13,9 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 FIXTURE_SCHEMA = "m5-proof-fixture/v1"
 MANIFEST_SCHEMA = "m5-proof-fixture-manifest/v1"

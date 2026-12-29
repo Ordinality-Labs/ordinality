@@ -1,17 +1,15 @@
-//! Cross-language validation between `pqvcs-evidence-gate-adapter` canonical
+//! Cross-validation between `pqvcs-evidence-gate-adapter` canonical
 //! Rust JSON fixtures and all seven Draft 2020-12 JSON Schemas under `artifacts/`.
 
 #![forbid(unsafe_code)]
 
 use crate::common;
+use crate::schema_validator;
 
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::OnceLock;
 
 use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;
 use pqvcs_evidence_gate_adapter::final_unresolved_register::verify_final_unresolved_register_packet;
@@ -21,8 +19,6 @@ use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::verifier_admission::verify_verifier_admission_packet;
 use pqvcs_evidence_gate_adapter::{verify_artifact_dir, AdapterError};
 use pqvcs_server_qualification::public_release_gate::PublicReleaseError;
-use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 
 use common::{
@@ -44,40 +40,6 @@ const PUBLIC_RELEASE_SCHEMA: &str =
 const VERIFIER_ADMISSION_SCHEMA: &str =
     "artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json";
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn find_python3() -> &'static str {
-    static PYTHON3: OnceLock<String> = OnceLock::new();
-    PYTHON3
-        .get_or_init(|| {
-            for candidate in ["python3", "python"] {
-                if let Ok(output) = Command::new(candidate)
-                    .arg("-S")
-                    .arg("-c")
-                    .arg("import sys; print(sys.version_info[0]); print(sys.executable)")
-                    .output()
-                    && output.status.success()
-                {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let mut lines = stdout.lines().map(str::trim);
-                    if lines.next() == Some("3") {
-                        if let Some(executable) = lines.next()
-                            && !executable.is_empty()
-                            && Path::new(executable).is_file()
-                        {
-                            return executable.to_owned();
-                        }
-                        return candidate.to_owned();
-                    }
-                }
-            }
-            panic!("Python 3 interpreter not found on PATH for offline schema cross-validation");
-        })
-        .as_str()
-}
-
 fn unique_temp_path(label: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -92,162 +54,19 @@ struct BatchValidationResult {
     errors: Vec<String>,
 }
 
-struct BatchRequest<'a> {
-    schema: &'a str,
-    instance: &'a Value,
-}
-
-impl Serialize for BatchRequest<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("schema", self.schema)?;
-        map.serialize_entry("instance", self.instance)?;
-        map.end()
-    }
-}
-
-struct BatchWorker {
-    child: Child,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
-    stderr_handle: Option<JoinHandle<String>>,
-    root: PathBuf,
-}
-
-impl BatchWorker {
-    fn spawn() -> Self {
-        let root = repo_root();
-        let validator = root.join("scripts/validate_artifact_schemas.py");
-        let python = find_python3();
-
-        let mut child = Command::new(python)
-            .arg("-S")
-            .arg(&validator)
-            .arg("--batch")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("failed to invoke scripts/validate_artifact_schemas.py --batch");
-
-        let stdin = BufWriter::new(child.stdin.take().expect("batch stdin pipe"));
-        let stdout = BufReader::new(child.stdout.take().expect("batch stdout pipe"));
-        let mut stderr = child.stderr.take().expect("batch stderr pipe");
-        let stderr_handle = std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = stderr.read_to_string(&mut buf);
-            buf
-        });
-
-        Self {
-            child,
-            stdin: Some(stdin),
-            stdout,
-            stderr_handle: Some(stderr_handle),
-            root,
-        }
-    }
-
-    fn fail_with_diagnostics(&mut self, context: &str) -> ! {
-        drop(self.stdin.take());
-        let status = match self.child.wait() {
-            Ok(status) => status.to_string(),
-            Err(err) => format!("<wait error: {err}>"),
-        };
-        let stderr = self
-            .stderr_handle
-            .take()
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        panic!(
-            "scripts/validate_artifact_schemas.py --batch failed ({context}; status: {status}):\nstderr: {stderr}"
-        );
-    }
-
-    fn validate_batch(&mut self, requests: &[(&str, &Value)]) -> Vec<BatchValidationResult> {
-        let mut results = Vec::with_capacity(requests.len());
-        let mut line = String::new();
-
-        for &(schema_rel, instance) in requests {
-            let schema = self.root.join(schema_rel);
-            let schema_str = schema.to_string_lossy();
-            let req = BatchRequest {
-                schema: &schema_str,
-                instance,
-            };
-
-            let write_result = {
-                let stdin = self
-                    .stdin
-                    .as_mut()
-                    .expect("shared schema validator worker stdin already closed");
-                serde_json::to_writer(&mut *stdin, &req)
-                    .map_err(std::io::Error::other)
-                    .and_then(|()| stdin.write_all(b"\n"))
-                    .and_then(|()| stdin.flush())
-            };
-            if let Err(err) = write_result {
-                self.fail_with_diagnostics(&format!("failed to send request: {err}"));
-            }
-
-            line.clear();
-            match self.stdout.read_line(&mut line) {
-                Ok(0) => {
-                    self.fail_with_diagnostics("worker exited unexpectedly before replying");
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    self.fail_with_diagnostics(&format!("failed to read response: {err}"));
-                }
-            }
-
-            let parsed: Value = match serde_json::from_str(&line) {
-                Ok(value) => value,
-                Err(err) => {
-                    self.fail_with_diagnostics(&format!(
-                        "invalid JSON line from batch validator: {err}: {line:?}"
-                    ));
-                }
-            };
-            let ok = parsed["ok"]
-                .as_bool()
-                .unwrap_or_else(|| panic!("missing boolean 'ok' in batch result: {parsed}"));
-            let errors = parsed["errors"]
-                .as_array()
-                .unwrap_or_else(|| panic!("missing array 'errors' in batch result: {parsed}"))
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .unwrap_or_else(|| {
-                            panic!("non-string error entry in batch result: {parsed}")
-                        })
-                        .to_owned()
-                })
-                .collect();
-            results.push(BatchValidationResult { ok, errors });
-        }
-
-        assert_eq!(
-            results.len(),
-            requests.len(),
-            "batch validator returned {} results for {} requests",
-            results.len(),
-            requests.len()
-        );
-        results
-    }
-}
-
-fn shared_batch_worker() -> &'static Mutex<BatchWorker> {
-    static WORKER: OnceLock<Mutex<BatchWorker>> = OnceLock::new();
-    WORKER.get_or_init(|| Mutex::new(BatchWorker::spawn()))
-}
-
 fn run_schema_validator_batch(requests: &[(&str, &Value)]) -> Vec<BatchValidationResult> {
-    let mut worker = shared_batch_worker()
-        .lock()
-        .expect("shared schema validator worker lock poisoned");
-    worker.validate_batch(requests)
+    requests
+        .iter()
+        .map(|&(schema_rel, instance)| {
+            match schema_validator::validate_value(schema_rel, instance) {
+                Ok(()) => BatchValidationResult {
+                    ok: true,
+                    errors: Vec::new(),
+                },
+                Err(errors) => BatchValidationResult { ok: false, errors },
+            }
+        })
+        .collect()
 }
 
 struct CanonicalFixtures {
@@ -306,7 +125,6 @@ fn verify_evidence_gate_single(path: &Path) -> Result<(), AdapterError> {
 
 #[test]
 fn all_seven_rust_verified_fixtures_validate_against_artifact_schemas() {
-    let _ = shared_batch_worker();
     let fixtures = canonical_fixtures();
     let mut batch_checks: Vec<(&str, &str, &Value)> = Vec::with_capacity(9);
 
@@ -423,7 +241,6 @@ type PacketMutator = fn(&mut Value);
 
 #[test]
 fn all_seven_schemas_and_rust_adapters_reject_required_field_and_enum_drift() {
-    let _ = shared_batch_worker();
     let fixtures = canonical_fixtures();
     let cases: [(&str, &str, &Value, PacketVerifier, PacketMutator); 7] = [
         (

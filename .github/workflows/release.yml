@@ -131,6 +131,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
@@ -198,6 +199,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           if [[ -z "${TAG:-}" ]]; then
@@ -242,17 +244,27 @@ jobs:
             fi
           done
           offline_sign_size="$(wc -c < "$offline_sign_bin")"
-          if [ "$offline_sign_size" -gt 4456448 ]; then
-            echo "::error::pqvcs-sign-offline release-dist binary size regression: ${offline_sign_size} bytes (limit 4456448)" >&2
+          if [ "$offline_sign_size" -gt 3145728 ]; then
+            echo "::error::pqvcs-sign-offline release-dist binary size regression: ${offline_sign_size} bytes (limit 3145728)" >&2
             exit 1
           fi
-          mkdir -p dist stage/ord-offline stage/pqvcs-sign-offline
+          mkdir -p dist stage/ord-offline/completions stage/ord-offline/share/man/man1 stage/pqvcs-sign-offline/completions stage/pqvcs-sign-offline/share/man/man1
           cp "$offline_bin" LICENSE NOTICE stage/ord-offline/
           chmod 755 stage/ord-offline/ord
-          tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          for cmd_name in ord ordinality; do
+            "$offline_bin" completions bash --command-name "$cmd_name" > "stage/ord-offline/completions/${cmd_name}.bash"
+            "$offline_bin" completions zsh --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}"
+            "$offline_bin" completions fish --command-name "$cmd_name" > "stage/ord-offline/completions/${cmd_name}.fish"
+            "$offline_bin" completions powershell --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}.ps1"
+            "$offline_bin" completions --command-name "$cmd_name" --man-dir stage/ord-offline/share/man/man1
+          done
+          tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
           cp "$offline_sign_bin" LICENSE NOTICE stage/pqvcs-sign-offline/
           chmod 755 stage/pqvcs-sign-offline/pqvcs-sign
-          tar -C stage/pqvcs-sign-offline -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign-offline/completions \
+            --man-dir stage/pqvcs-sign-offline/share/man/man1
+          tar -C stage/pqvcs-sign-offline -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
 
       - name: Verify Linux ELF stripping, RELR packing, and size
         if: endsWith(matrix.target, '-unknown-linux-gnu')
@@ -281,8 +293,8 @@ jobs:
             fi
           done
           ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
-          if [ "$ord_size" -gt 15728640 ]; then
-            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+          if [ "$ord_size" -gt 14680064 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 14680064)" >&2
             exit 1
           fi
           if [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
@@ -291,14 +303,14 @@ jobs:
               exit 1
             fi
             offline_size="$(wc -c < "$offline_bin")"
-            if [ "$offline_size" -gt 14680064 ]; then
-              echo "::error::ord-offline release-dist binary size regression: ${offline_size} bytes (limit 14680064)" >&2
+            if [ "$offline_size" -gt 13631488 ]; then
+              echo "::error::ord-offline release-dist binary size regression: ${offline_size} bytes (limit 13631488)" >&2
               exit 1
             fi
           fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 5505024 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
+          if [ "$sign_size" -gt 4194304 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4194304)" >&2
             exit 1
           fi
 
@@ -310,14 +322,24 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord stage/pqvcs-sign stage/ord-tui
+          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
           cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
-          tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          for cmd_name in ord ordinality; do
+            "target/${TARGET}/release-dist/ord" completions bash --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.bash"
+            "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
+            "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
+            "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
+            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+          done
+          tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
           cp "target/${TARGET}/release-dist/pqvcs-sign" LICENSE NOTICE stage/pqvcs-sign/
           chmod 755 stage/pqvcs-sign/pqvcs-sign
-          tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign/completions \
+            --man-dir stage/pqvcs-sign/share/man/man1
+          tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
 
           cp "sidecars/ord-tui/target/${TARGET}/release/ord-tui" LICENSE NOTICE stage/ord-tui/
           chmod 755 stage/ord-tui/ord-tui
@@ -331,12 +353,30 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist, stage/ord, stage/pqvcs-sign, stage/ord-tui | Out-Null
-          Copy-Item "target/$($env:TARGET)/release-dist/ord.exe", LICENSE, NOTICE -Destination stage/ord/
-          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          $ordBin = "target/$($env:TARGET)/release-dist/ord.exe"
+          Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
+          foreach ($cmdName in @('ord', 'ordinality')) {
+            foreach ($spec in @(
+              @{ Shell = 'bash'; File = "$cmdName.bash" },
+              @{ Shell = 'zsh'; File = "_$cmdName" },
+              @{ Shell = 'fish'; File = "$cmdName.fish" },
+              @{ Shell = 'powershell'; File = "_$cmdName.ps1" }
+            )) {
+              $out = (& $ordBin completions $spec.Shell --command-name $cmdName) -join "`n"
+              if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
+              [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
+            }
+            & $ordBin completions --command-name $cmdName --man-dir stage/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "ord completions --man-dir for $cmdName failed" }
+          }
+          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
 
           Copy-Item "target/$($env:TARGET)/release-dist/pqvcs-sign.exe", LICENSE, NOTICE -Destination stage/pqvcs-sign/
-          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
+          & cargo run --locked -p pqvcs-sign-assets -- --completions-dir stage/pqvcs-sign/completions --man-dir stage/pqvcs-sign/share/man/man1
+          if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
+          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE, stage/pqvcs-sign/completions, stage/pqvcs-sign/share -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
 
           Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
           Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
@@ -557,17 +597,13 @@ jobs:
           git commit -m "ordinality ${TAG}"
           git push origin HEAD
 
-  publish_appliance_image:
-    name: build and publish self-hosted appliance image
-    needs: [resolve, package, publish]
-    if: always() && !cancelled() && needs.resolve.result == 'success' && needs.package.result == 'success' && (needs.publish.result == 'success' || (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))
+  build_appliance_image:
+    name: build and smoke-test self-hosted appliance image
+    needs: [resolve, package]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -590,6 +626,49 @@ jobs:
             .
           docker run --rm --entrypoint /usr/local/bin/pqvcs-appliance "${image}:${TAG}" --help
 
+      - name: Export appliance image archive
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ordinality-labs/ordinality-appliance"
+          mkdir -p "${RUNNER_TEMP}/container-archive"
+          tags=("${image}:${TAG}")
+          if [[ "$TAG" != *-* ]]; then
+            tags+=("${image}:latest")
+          fi
+          docker save "${tags[@]}" | gzip -1 > "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
+
+      - name: Upload appliance image archive
+        if: needs.resolve.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-appliance-image
+          path: ${{ runner.temp }}/container-archive/ordinality-appliance-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  publish_appliance_image:
+    name: publish and attest self-hosted appliance image
+    needs: [resolve, package, publish, build_appliance_image]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download appliance image archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-appliance-image
+          path: ${{ runner.temp }}/container-archive
+
       - name: Push appliance image to GHCR
         id: push
         if: needs.resolve.outputs.publish == 'true'
@@ -601,6 +680,7 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
+          docker load -i "${RUNNER_TEMP}/container-archive/ordinality-appliance-image.tar.gz"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           docker push "${image}:${TAG}"
           if [[ "$TAG" != *-* ]]; then
@@ -616,3 +696,59 @@ jobs:
           subject-name: ghcr.io/ordinality-labs/ordinality-appliance
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  publish_vscode:
+    name: publish VS Code extension (Marketplace & Open VSX)
+    needs: [resolve, build_vscode, publish]
+    if: needs.resolve.outputs.publish == 'true' && needs.resolve.outputs.is_prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Download VS Code extension package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-vscode
+          path: dist-vscode
+      - name: Install extension publishing dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd editors/vscode
+          npm ci
+      - name: Publish to VS Code Marketplace
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${VSCE_PAT:-}" ]]; then
+            echo "::notice::VSCE_PAT is not configured; skipping VS Code Marketplace publish for ${TAG}."
+            exit 0
+          fi
+          vsix="${GITHUB_WORKSPACE}/dist-vscode/ordinality-vscode-${TAG}.vsix"
+          (
+            cd editors/vscode
+            npx --no-install vsce publish --packagePath "${vsix}" --pat "${VSCE_PAT}"
+          )
+      - name: Publish to Open VSX
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OVSX_PAT:-}" ]]; then
+            echo "::notice::OVSX_PAT is not configured; skipping Open VSX publish for ${TAG}."
+            exit 0
+          fi
+          npx --yes ovsx@0.10.10 publish "dist-vscode/ordinality-vscode-${TAG}.vsix" --pat "${OVSX_PAT}"

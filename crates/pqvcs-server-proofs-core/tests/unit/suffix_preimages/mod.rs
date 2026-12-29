@@ -283,7 +283,6 @@ fn pb_bytes(
     .concat()
 }
 
-#[allow(dead_code)]
 struct ProjectionFixture {
     item: PreimageItem,
     closure_item: PreimageItem,

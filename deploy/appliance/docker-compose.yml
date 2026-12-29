@@ -31,10 +31,44 @@ services:
         condition: service_healthy
     environment:
       PQVCS_POSTGRES_URL: postgres://${POSTGRES_USER:-ordinality}:${POSTGRES_PASSWORD:-ordinality-change-me}@postgres:5432/${POSTGRES_DB:-ordinality}
+      APPLIANCE_LICENSE_FILE: ${APPLIANCE_LICENSE_FILE:-}
+      APPLIANCE_LOCAL_EVALUATION_PILOT: ${APPLIANCE_LOCAL_EVALUATION_PILOT:-false}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         if [ ! -f /var/lib/ordinality/service-config.json ]; then
+          has_license_file=0
+          if [ -n "$${APPLIANCE_LICENSE_FILE:-}" ]; then
+            has_license_file=1
+          fi
+          pilot_enabled=0
+          case "$${APPLIANCE_LOCAL_EVALUATION_PILOT:-false}" in
+            true|TRUE|1)
+              pilot_enabled=1
+              ;;
+            false|FALSE|0|"")
+              pilot_enabled=0
+              ;;
+            *)
+              echo "Invalid APPLIANCE_LOCAL_EVALUATION_PILOT value: $${APPLIANCE_LOCAL_EVALUATION_PILOT} (expected true or false)" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$$has_license_file" -eq 1 ] && [ "$$pilot_enabled" -eq 1 ]; then
+            echo "Conflicting license configuration: set either APPLIANCE_LICENSE_FILE or APPLIANCE_LOCAL_EVALUATION_PILOT=true, not both." >&2
+            exit 1
+          fi
+          if [ "$$has_license_file" -eq 1 ]; then
+            if [ ! -f /etc/ordinality/license.txt ] || [ ! -r /etc/ordinality/license.txt ] || [ ! -s /etc/ordinality/license.txt ]; then
+              echo "APPLIANCE_LICENSE_FILE must point to a readable, non-empty host license file mounted at /etc/ordinality/license.txt" >&2
+              exit 1
+            fi
+            set -- --license-file /etc/ordinality/license.txt
+          elif [ "$$pilot_enabled" -eq 1 ]; then
+            set -- --local-evaluation-pilot
+          else
+            set --
+          fi
           /usr/local/bin/pqvcs-appliance bootstrap \
             --output-dir /var/lib/ordinality \
             --postgres-url "$$PQVCS_POSTGRES_URL" \
@@ -45,12 +79,14 @@ services:
             --witness2-bind 0.0.0.0:8445 \
             --backup-bind 0.0.0.0:8446 \
             --telemetry-bind 0.0.0.0:8447 \
-            --target "${APPLIANCE_TARGET:-refs/heads/main}"
+            --target "${APPLIANCE_TARGET:-refs/heads/main}" \
+            $${1+"$$@"}
         else
           echo "Appliance already bootstrapped at /var/lib/ordinality/service-config.json"
         fi
     volumes:
       - appliance_state:/var/lib/ordinality
+      - ${APPLIANCE_LICENSE_FILE:-/dev/null}:/etc/ordinality/license.txt:ro
     networks:
       - appliance_net
     restart: "no"
@@ -155,6 +191,12 @@ services:
       hosted-service:
         condition: service_started
     entrypoint: ["/usr/local/bin/pqvcs-appliance", "oidc-serve"]
+    environment:
+      PQVCS_ADMIN_TOKEN: ${PQVCS_ADMIN_TOKEN:-}
+      PQVCS_SCIM_TOKEN: ${PQVCS_SCIM_TOKEN:-}
+      PQVCS_SIEM_WEBHOOK_URL: ${PQVCS_SIEM_WEBHOOK_URL:-}
+      PQVCS_SIEM_AUTH_HEADER: ${PQVCS_SIEM_AUTH_HEADER:-}
+      PQVCS_SIEM_CA_CERT: ${PQVCS_SIEM_CA_CERT:-}
     command:
       - "--appliance-dir"
       - "/var/lib/ordinality"

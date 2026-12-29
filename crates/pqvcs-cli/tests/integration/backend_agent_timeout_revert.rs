@@ -7,6 +7,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_cli::prefs::AGENT_MIN_DURATION_ENV;
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
@@ -98,15 +99,16 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     let out = child_command(
         &ord,
         "sleep-30s",
-        &["--name", "timeout-tester", "--timeout", "2s"],
+        &["--name", "timeout-tester", "--timeout", "200ms"],
     )
+    .env(AGENT_MIN_DURATION_ENV, "100")
     .output()
     .unwrap();
     let elapsed = start.elapsed();
 
     assert!(
         elapsed < Duration::from_secs(15),
-        "expected agent to terminate near 2s timeout, took {elapsed:?}"
+        "expected agent to terminate near 200ms timeout, took {elapsed:?}"
     );
     assert_ne!(
         out.status.code(),
@@ -115,7 +117,7 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("timed out"), "{stderr}");
-    assert!(stderr.contains("2s"), "{stderr}");
+    assert!(stderr.contains("200ms"), "{stderr}");
 
     let types: Vec<u64> = indexed_ops(&ord.work())
         .iter()
@@ -129,7 +131,7 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     assert!(!list_stdout.contains("dead"), "{list_stdout}");
     assert!(!list_stdout.contains("running"), "{list_stdout}");
 
-    // Verify local unsigned run metadata recorded v2 timeout status (`timed_out=1`, `timeout_ms=2000`).
+    // Verify local unsigned run metadata recorded v2 timeout status (`timed_out=1`, `timeout_ms=200`).
     let raw_meta = read_single_run_metadata(&ord.work());
     assert!(
         raw_meta.starts_with(b"ord/run-meta/v2\0"),
@@ -140,7 +142,7 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     assert_eq!(tail[0], 1, "expected timed_out = true");
     assert_eq!(tail[1], 1, "expected timeout_ms = Some(_)");
     let recorded_ms = u64::from_be_bytes(tail[2..10].try_into().unwrap());
-    assert_eq!(recorded_ms, 2_000);
+    assert_eq!(recorded_ms, 200);
 
     let verify = ord.run(["verify"]);
     assert_eq!(
@@ -197,14 +199,15 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "3s"])
+    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "4s"])
+        .env(AGENT_MIN_DURATION_ENV, "100")
         .output()
         .unwrap();
     let elapsed = start.elapsed();
 
     assert!(
         elapsed < Duration::from_secs(15),
-        "expected agent to terminate before 3s delegation expiry, took {elapsed:?}"
+        "expected agent to terminate before 4s delegation expiry, took {elapsed:?}"
     );
     assert_ne!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);

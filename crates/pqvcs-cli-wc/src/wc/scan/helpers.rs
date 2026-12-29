@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
-use pqvcs_kernel::store::ObjectStore;
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::Problem;
@@ -21,13 +19,11 @@ use crate::wc::state::{FlatEntries, PathState, WcRecord, WcState, WcStateDelta};
 use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
+use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
+use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::meta::{list_dir_std, DirEntryKind};
-use super::scan_revision_with_store_and_rules_inner;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +139,10 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
+    /// Newly computed verified [`TreeStats`] entries deferred until this scan
+    /// is actually persisted to `.ord/` (never written on read-only or refused
+    /// scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
 }
 
 impl RevisionScan {
@@ -158,9 +158,16 @@ impl RevisionScan {
     }
 
     /// Persists `self.state` to `.ord/`, appending a journal delta frame when
-    /// possible or compacting / writing a full `.ord/wc-state` snapshot.
+    /// possible or compacting / writing a full `.ord/wc-state` snapshot, and
+    /// flushes any newly computed tree stats to `.ord/tree-stats.cache`.
     pub fn persist_state(&mut self, repo: &Repo) -> Result<(), CliError> {
-        self.state.save_with_delta(repo, self.state_delta.as_ref())
+        self.state
+            .save_with_delta(repo, self.state_delta.as_ref())?;
+        if !self.pending_tree_stats.is_empty() {
+            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            self.pending_tree_stats.clear();
+        }
+        Ok(())
     }
 
     /// Takes the retained [`SnapshotTreeState`] from this scan, if requested.
@@ -185,6 +192,7 @@ impl RevisionScan {
             state_delta: None,
             report,
             snapshot_tree: None,
+            pending_tree_stats: Vec::new(),
         }
     }
 }
@@ -428,6 +436,7 @@ pub(super) fn finalize_state_delta(
     state_existed: bool,
     started: u64,
     new_base_tree: Option<ObjectId>,
+    new_base_tree_stats: Option<pqvcs_cli_core::wc::tree::TreeStats>,
     has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
     let deletes: Vec<Vec<u8>> = old_state
@@ -456,8 +465,10 @@ pub(super) fn finalize_state_delta(
     } else {
         0
     };
+    let new_base_tree_stats = new_base_tree.as_ref().and(new_base_tree_stats);
     let base_changed =
         old_state.base_tree != new_base_tree || old_state.summary_flags != new_summary_flags;
+    let stats_changed = old_state.base_tree_stats != new_base_tree_stats;
     let save_state = changed
         || !state_existed
         || records_changed
@@ -466,15 +477,20 @@ pub(super) fn finalize_state_delta(
         || old_state.journal_had_truncated_tail();
     let state_delta = if save_state {
         old_state.written_ms = started;
-        old_state.set_base_tree(new_base_tree.clone(), new_summary_flags);
+        old_state.set_base_tree_with_stats(
+            new_base_tree.clone(),
+            new_summary_flags,
+            new_base_tree_stats,
+        );
         if state_existed {
-            Some(if records_changed || base_changed {
+            Some(if records_changed || base_changed || stats_changed {
                 WcStateDelta::Records {
                     written_ms: started,
                     upserts: upserts_vec,
                     deletes,
                     base_tree: new_base_tree,
                     summary_flags: new_summary_flags,
+                    base_tree_stats: new_base_tree_stats,
                 }
             } else {
                 WcStateDelta::TimestampOnly {
@@ -488,406 +504,6 @@ pub(super) fn finalize_state_delta(
         None
     };
     (save_state, state_delta)
-}
-
-/// Reads the working copy and records a snapshot Operation if it changed
-/// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
-/// changed. Warnings go to standard error.
-pub fn snapshot(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-) -> Result<Option<ObjectId>, CliError> {
-    let report = snapshot_with(repo, idx, signer, &[])?;
-    for w in &report.warnings {
-        pqvcs_cli_core::helpers::write_warning(&w.to_string());
-    }
-    Ok(report.op)
-}
-
-/// [`snapshot`], adding the untracked paths in `include` (and below them)
-/// whatever their size (`ord save --include`, Requirement 8.11), and
-/// returning the warnings and too-large files instead of printing them.
-/// Paths are relative to the root, `/`-separated.
-pub fn snapshot_with(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    include: &[Vec<u8>],
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) =
-        snapshot_with_rules(repo, idx, signer, include, &[], GitWcRules::default(), None)?;
-    Ok(report)
-}
-
-/// Same as [`snapshot_with`], using caller-supplied [`GitWcRules`] and optional
-/// cached [`WcState`], returning the saved [`WcState`] alongside the report.
-pub fn snapshot_with_rules(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-) -> Result<(SnapshotReport, WcState), CliError> {
-    let (report, state, _) = snapshot_with_rules_and_options(
-        repo,
-        idx,
-        signer,
-        include,
-        preserve_conflicts,
-        git_rules,
-        cached_wc_state,
-        true,
-        false,
-    )?;
-    Ok((report, state))
-}
-
-/// Same as [`snapshot_with_rules`], optionally returning the retained
-/// [`SnapshotTreeState`] (for callers such as `ord status` that reuse it) and
-/// allowing callers that perform their own full-repository portability pass to
-/// skip Step 6's duplicate `portability_warnings` scan.
-#[allow(clippy::too_many_arguments)]
-pub fn snapshot_with_rules_and_options(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-    check_portability: bool,
-    retain_snapshot_tree: bool,
-) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
-    let scan = scan_revision_with_rules_options(
-        repo,
-        idx,
-        include,
-        preserve_conflicts,
-        git_rules,
-        cached_wc_state,
-        check_portability,
-        retain_snapshot_tree,
-    )?;
-    record_scan_returning_context(repo, idx, signer, scan)
-}
-
-/// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
-/// and `WC_State` records for `preserve_conflicts` instead of auto-resolving
-/// them if edited on disk.
-pub fn snapshot_preserving_conflicts(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    preserve_conflicts: &[Vec<u8>],
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) = snapshot_with_rules(
-        repo,
-        idx,
-        signer,
-        &[],
-        preserve_conflicts,
-        GitWcRules::default(),
-        None,
-    )?;
-    Ok(report)
-}
-
-/// Commits a [`RevisionScan`]: records `op_type::SNAPSHOT` when the working
-/// copy changed, saves `WC_State` when needed, and returns the resulting
-/// [`SnapshotReport`].
-pub fn record_scan(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    scan: RevisionScan,
-) -> Result<SnapshotReport, CliError> {
-    let (report, _) = record_scan_returning_state(repo, idx, signer, scan)?;
-    Ok(report)
-}
-
-/// Same as [`record_scan`], also returning the resulting [`WcState`] for
-/// callers that cache it across a command invocation.
-pub fn record_scan_returning_state(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    scan: RevisionScan,
-) -> Result<(SnapshotReport, WcState), CliError> {
-    let (report, state, _) = record_scan_returning_context(repo, idx, signer, scan)?;
-    Ok((report, state))
-}
-
-fn record_scan_returning_context(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    scan: RevisionScan,
-) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
-    let RevisionScan {
-        changed,
-        mut state,
-        save_state,
-        state_delta,
-        mut report,
-        snapshot_tree,
-    } = scan;
-    let did_change = changed.is_some();
-    if let Some((view, rev)) = changed {
-        report.op = Some(record(
-            repo,
-            idx,
-            signer.resolve()?,
-            op_type::SNAPSHOT,
-            &view,
-            std::slice::from_ref(&rev),
-            None,
-        )?);
-    }
-    if did_change || save_state {
-        state.save_with_delta(repo, state_delta.as_ref())?;
-    }
-    Ok((report, state, snapshot_tree))
-}
-
-/// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or
-/// saving WC_State, for callers that record another Operation type with
-/// the new Revision (a run closed Operation, Requirement 13.10).
-pub fn scan_revision(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_rules(repo, idx, include, &[], GitWcRules::default(), None)
-}
-
-/// [`scan_revision`] with caller-supplied [`GitWcRules`], preserved conflicts,
-/// and optional cached [`WcState`].
-pub fn scan_revision_with_rules(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_rules_options(
-        repo,
-        idx,
-        include,
-        preserve_conflicts,
-        git_rules,
-        cached_wc_state,
-        true,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_revision_with_rules_options(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-    check_portability: bool,
-    retain_snapshot_tree: bool,
-) -> Result<RevisionScan, CliError> {
-    let batch = repo.store().batch();
-    let scan = scan_revision_with_store_and_rules_inner(
-        repo,
-        idx,
-        include,
-        &[],
-        preserve_conflicts,
-        &batch,
-        None,
-        git_rules,
-        cached_wc_state,
-        check_portability,
-        retain_snapshot_tree,
-        None,
-    )?;
-    batch.finish()?;
-    Ok(scan)
-}
-
-/// [`scan_revision`] over a caller-supplied object store. Objects written
-/// while scanning remain the caller's responsibility; no batch is finished
-/// here.
-pub fn scan_revision_with_store(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_at(repo, idx, include, scan_store, None, git_rules)
-}
-
-/// [`scan_revision`] over a caller-supplied object store with an optional
-/// explicit revision timestamp. Objects written while scanning remain the
-/// caller's responsibility; no batch is finished here.
-pub fn scan_revision_with_store_at(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules(
-        repo,
-        idx,
-        include,
-        &[],
-        scan_store,
-        change_time,
-        git_rules,
-        None,
-    )
-}
-
-/// [`scan_revision_with_store`] limited to traversing `path_scope` (and its
-/// ancestor directories), keeping all non-scoped entries unchanged from the
-/// persisted tree. `path_scope` is separate from `include` so it never
-/// bypasses `max_new_file_size`.
-pub fn scan_revision_with_store_scoped(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    path_scope: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
-        return super::scoped::scan_revision_read_only_scoped(
-            repo, idx, include, path_scope, scan_store, git_rules,
-        );
-    }
-    scan_revision_with_store_and_rules_inner(
-        repo,
-        idx,
-        include,
-        path_scope,
-        &[],
-        scan_store,
-        None,
-        git_rules,
-        None,
-        true,
-        false,
-        None,
-    )
-}
-
-/// Full working-copy scan over a caller-supplied object store and [`GitWcRules`].
-#[allow(clippy::too_many_arguments)]
-pub fn scan_revision_with_store_and_rules(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules_options(
-        repo,
-        idx,
-        include,
-        preserve_conflicts,
-        scan_store,
-        change_time,
-        git_rules,
-        cached_wc_state,
-        false,
-    )
-}
-
-/// Full working-copy scan over a caller-supplied object store and [`GitWcRules`],
-/// optionally retaining [`SnapshotTreeState`] for downstream reuse in the same
-/// command invocation.
-#[allow(clippy::too_many_arguments)]
-pub fn scan_revision_with_store_and_rules_options(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    preserve_conflicts: &[Vec<u8>],
-    scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
-    git_rules: GitWcRules,
-    cached_wc_state: Option<WcState>,
-    retain_snapshot_tree: bool,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules_inner(
-        repo,
-        idx,
-        include,
-        &[],
-        preserve_conflicts,
-        scan_store,
-        change_time,
-        git_rules,
-        cached_wc_state,
-        true,
-        retain_snapshot_tree,
-        None,
-    )
-}
-
-/// Read-only working-copy scan comparing the files on disk against an explicit
-/// `base_tree` (for example `BisectState.checked_out_tree` during an active
-/// bisect) without trusting the on-disk `.ord/wc-state` stat cache.
-pub fn scan_revision_with_store_against_tree(
-    repo: &Repo,
-    idx: &OpIndex,
-    base_tree: &ObjectId,
-    scan_store: &dyn ObjectStore,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules_inner(
-        repo,
-        idx,
-        &[],
-        &[],
-        &[],
-        scan_store,
-        None,
-        git_rules,
-        Some(WcState::default()),
-        true,
-        false,
-        Some(base_tree),
-    )
-}
-
-/// Read-only working-copy scan for `ord status --no-snapshot`, skipping
-/// duplicate Step 6 portability checks and retaining [`SnapshotTreeState`].
-pub fn scan_revision_with_store_for_status(
-    repo: &Repo,
-    idx: &OpIndex,
-    scan_store: &dyn ObjectStore,
-    git_rules: GitWcRules,
-) -> Result<RevisionScan, CliError> {
-    scan_revision_with_store_and_rules_inner(
-        repo,
-        idx,
-        &[],
-        &[],
-        &[],
-        scan_store,
-        None,
-        git_rules,
-        None,
-        false,
-        true,
-        None,
-    )
 }
 
 #[cfg(any(test, debug_assertions))]

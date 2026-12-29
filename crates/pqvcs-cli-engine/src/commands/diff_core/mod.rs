@@ -2,6 +2,7 @@
 //! `ord show`, `ord range-diff`, `ord log -p`, and `ord agent diff`.
 
 pub mod plan;
+pub mod rename;
 pub mod render;
 
 use std::collections::BTreeSet;
@@ -22,13 +23,14 @@ use crate::wc::merge::{is_utf8_text, is_utf8_text_prefix, MERGE_BINARY_SNIFF_LEN
 use crate::wc::state::Entry;
 
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
+pub use self::rename::{resolve_rename_source, RenameMatch, DEFAULT_RENAME_THRESHOLD};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub use self::render::{
     collect_matching_paths, render_name_only, render_name_status_styled, render_patches_styled,
-    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
-    resolve_changed_filter, write_diff_files, write_diff_summary, write_diff_summary_counts,
-    PatchRenderMode,
+    render_patches_styled_with_options, render_patches_with_layout, render_stat_entries_styled,
+    render_stat_summary_styled, resolve_changed_filter, write_diff_files, write_diff_summary,
+    write_diff_summary_counts, PatchLayout, PatchRenderMode, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.

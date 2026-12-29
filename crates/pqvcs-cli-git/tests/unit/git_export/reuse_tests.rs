@@ -647,13 +647,15 @@ fn packed_sibling_export_checks_packs_first_and_caches_verified_types() {
         written: HashMap::new(),
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats_by_commit: HashMap::new(),
     };
 
     let _ = take_pack_read_stats();
     let _ = take_cat_file_starts();
     let _ = take_cat_file_check_starts();
     let _ = pqvcs_cli_git::git::objects::zlib::take_loose_object_opens();
-    exporter.resolve(&rev3, &wc).unwrap();
+    let working_copies = std::collections::HashSet::from([&wc]);
+    exporter.resolve(&rev3, &working_copies).unwrap();
     let stats = take_pack_read_stats();
     assert_eq!(exporter.commits.len(), 2);
     assert_eq!(take_cat_file_starts(), 0);

@@ -14,10 +14,10 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Child;
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
@@ -34,28 +34,52 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 mod args;
+mod checkpoint;
 mod close;
 mod list;
 mod metadata;
 mod policy;
-pub use args::AgentArgs;
+mod review;
+mod rollback;
+mod watch;
+pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
+use checkpoint::{
+    agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
+    write_checkpoints_json, write_checkpoints_section,
+};
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
 use close::end_run;
+#[cfg(test)]
+use close::finalize_after_child_exit;
 use close::{
-    agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
+    agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit_with_context,
     resolve_child_exit_after_end,
 };
+use list::{format_duration, style_run_status};
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
     write_metadata_lines, write_run_metadata, RunMetadata,
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use review::agent_review;
+#[cfg(any(test, debug_assertions))]
+pub use review::agent_review_with_terminal_and_input_for_test;
+use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
-pub use {close::AgentCloseArgs, policy::AgentPolicyArgs};
+use watch::agent_watch;
+pub use {
+    checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
+    close::AgentCloseArgs,
+    diff::AgentDiffArgs,
+    policy::AgentPolicyArgs,
+    review::AgentReviewArgs,
+    rollback::AgentRollbackArgs,
+    watch::AgentWatchArgs,
+};
 
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
@@ -113,52 +137,18 @@ pub enum AgentCommand {
     Policy(AgentPolicyArgs),
     /// Explicitly close one or all dead agent runs.
     Close(AgentCloseArgs),
-}
-
-/// Arguments of `ord agent list`.
-#[derive(Debug, Args)]
-pub struct AgentListArgs {
-    /// Show at most this many agent runs.
-    #[arg(short = 'n', value_name = "N")]
-    pub count: Option<u64>,
-    /// Filter by run status.
-    #[arg(long, value_enum)]
-    pub status: Option<RunStatus>,
-    /// Show only runs that exited with a non-zero exit code.
-    #[arg(long)]
-    pub failed: bool,
-}
-
-/// Arguments of `ord agent show`.
-#[derive(Debug, Args)]
-pub struct AgentShowArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Include per-file change kinds and line counts.
-    #[arg(long)]
-    pub stat: bool,
-    /// Include unified patch diffs for changed files.
-    #[arg(long)]
-    pub patch: bool,
-}
-
-/// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
-pub struct AgentDiffArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
-    pub stat: bool,
-    /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
+    /// Watch an active agent run and stream live read-only working-copy changes.
+    Watch(AgentWatchArgs),
+    /// Interactively review hunks from a finished agent run and optionally save.
+    Review(AgentReviewArgs),
+    /// Create or list named checkpoints for an agent run.
+    Checkpoint(AgentCheckpointArgs),
+    /// Roll back an agent run to a named checkpoint or run start.
+    Rollback(AgentRollbackArgs),
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch` / `review`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -169,6 +159,10 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
             AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
+            AgentCommand::Watch(watch_args) => agent_watch(watch_args, ctx),
+            AgentCommand::Review(review_args) => agent_review(review_args, ctx),
+            AgentCommand::Checkpoint(cp_args) => agent_checkpoint(cp_args, ctx),
+            AgentCommand::Rollback(rb_args) => agent_rollback(rb_args, ctx),
         };
     }
     let status = run_agent(args, ctx, true)?;
@@ -232,12 +226,8 @@ fn run_agent(
     let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
-    let now = SystemClock.now();
-    let length = u64::try_from(policy.ttl.as_millis())
-        .map_err(|_| CliError::BadAgentArgs("the delegation length overflows"))?;
-    let expiry = now
-        .checked_add(length)
-        .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
+    let budget = crate::signal::DelegationBudget::start(policy.ttl)?;
+    let (now, expiry) = (budget.not_before(), budget.expiry());
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(policy.name.as_bytes());
     let deny_paths = policy.deny_paths();
@@ -326,7 +316,7 @@ fn run_agent(
         None
     };
     let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, policy.ttl, policy.timeout, program)?;
+        crate::signal::wait_for_agent_child(&mut child, budget, policy.timeout, program)?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -340,7 +330,7 @@ fn run_agent(
     let repo = ctx.open_repo(LockMode::Write)?;
     let child_exit_code = exit_code_for_metadata(wait_outcome.status);
     let exit_status = wait_outcome.status.code().unwrap_or(1);
-    let end_result = finalize_after_child_exit(
+    let end_result = finalize_after_child_exit_with_context(
         &repo,
         &run,
         &mut run_metadata,
@@ -349,6 +339,7 @@ fn run_agent(
         SystemClock.now(),
         child_exit_code,
         policy.on_scope_violation,
+        Some(ctx),
     );
 
     drop(agent);
@@ -728,29 +719,6 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
         .map_or(0, |tail| tail.partition_point(|&pos| pos <= end))
 }
 
-/// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
-/// or `-` for open runs.
-fn format_duration(secs: Option<u64>) -> String {
-    let Some(s) = secs else {
-        return "-".to_owned();
-    };
-    if s < 60 {
-        return format!("{s}s");
-    }
-    if s < 3_600 {
-        let mins = s.checked_div(60).unwrap_or(0);
-        let rem_secs = s.checked_rem(60).unwrap_or(0);
-        return format!("{mins}m {rem_secs:02}s");
-    }
-    let hours = s.checked_div(3_600).unwrap_or(0);
-    let mins = s
-        .checked_rem(3_600)
-        .unwrap_or(0)
-        .checked_div(60)
-        .unwrap_or(0);
-    format!("{hours}h {mins:02}m")
-}
-
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -808,21 +776,6 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::log::print_paged(&out, ctx)
 }
 
-fn style_run_status(
-    status: RunStatus,
-    exit_code: Option<i32>,
-    text: &str,
-    style: crate::term::Style,
-) -> String {
-    match status {
-        RunStatus::Active => style.branch_badge(text),
-        RunStatus::Ended if exit_code.is_some_and(|code| code != 0) => style.conflict(text),
-        RunStatus::Ended => style.ok(text),
-        RunStatus::Closed => style.warning(text),
-        RunStatus::Dead => style.conflict(text),
-    }
-}
-
 /// Shows metadata, changed files with diffstats, and operation timeline for one
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -832,6 +785,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
+    let checkpoints = start
+        .run
+        .as_deref()
+        .map_or_else(Vec::new, |run| read_run_checkpoints(&repo, run));
     let changes = changed_summary_by_run(&repo, &idx, start, end)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
     let diffs = if args.stat || args.patch {
@@ -886,6 +843,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                write_checkpoints_json(obj, &checkpoints);
                 obj.field_array("timeline", |arr| {
                     for entry in &timeline {
                         let op_id = entry.op_id.render();
@@ -1040,6 +998,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         out.push('\n');
         render_patches_styled(&mut out, diffs, style, PatchRenderMode::from_context(ctx));
     }
+    write_checkpoints_section(&mut out, &checkpoints, presentation, now_ms);
     let _ = writeln!(
         out,
         "{}",
@@ -1056,6 +1015,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::log::HEX_PREFIX,
         ));
         let kind = super::log::type_name(entry.op_type);
+        let cp_suffix = format_timeline_checkpoint_suffix(&checkpoints, &entry.op_id, style);
         match (entry.revision.as_ref(), entry.description.as_deref()) {
             (Some(rev), Some(desc)) => {
                 let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
@@ -1064,7 +1024,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ));
                 let _ = writeln!(
                     out,
-                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}{cp_suffix}",
                     escape(desc)
                 );
             }
@@ -1073,10 +1033,13 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     rev.digest(),
                     super::log::HEX_PREFIX,
                 ));
-                let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
+                let _ = writeln!(
+                    out,
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}{cp_suffix}"
+                );
             }
             (None, _) => {
-                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}");
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}{cp_suffix}");
             }
         }
     }
@@ -1204,7 +1167,7 @@ fn summarize_run_with_precomputed(
 
 /// Classifies an agent run using precomputed openness and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
-fn classify_run_status_with_open(
+pub(super) fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
     end: &IndexedOp,
@@ -1480,10 +1443,10 @@ fn view_root_tree_cached(
     if let Some(tree_id) = cache.get(view_id) {
         return Ok(tree_id.clone());
     }
-    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    cache.insert(view_id.clone(), change.tree.clone());
-    Ok(change.tree)
+    let v = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    let c = Change::decode(&store.get(v.default_working_copy())?).map_err(KernelError::from)?;
+    cache.insert(view_id.clone(), c.tree.clone());
+    Ok(c.tree)
 }
 
 #[cfg(test)]

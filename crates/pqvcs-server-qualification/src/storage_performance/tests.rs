@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::*;
 use crate::m4_experiment2::PassBarMeasurement;
 
@@ -128,7 +130,7 @@ fn durability_objects() -> Vec<ObjectDurabilityRecord> {
     .collect()
 }
 
-fn positive_row() -> StoragePerformanceRow {
+fn build_positive_row() -> StoragePerformanceRow {
     let mut attempts = Vec::new();
     for writer in 0..REQUIRED_DF02_WRITERS {
         let item = attempt(
@@ -227,9 +229,18 @@ fn positive_row() -> StoragePerformanceRow {
     }
 }
 
+fn cached_positive_row() -> &'static StoragePerformanceRow {
+    static BASE_ROW: OnceLock<StoragePerformanceRow> = OnceLock::new();
+    BASE_ROW.get_or_init(build_positive_row)
+}
+
+fn positive_row() -> StoragePerformanceRow {
+    cached_positive_row().clone()
+}
+
 #[test]
 fn positive_df02_row_passes_invariant_checker() {
-    let report = check_storage_performance_row(&positive_row()).expect("positive row passes");
+    let report = check_storage_performance_row(cached_positive_row()).expect("positive row passes");
     assert_eq!(report.schema, STORAGE_PERFORMANCE_SCHEMA);
     assert_eq!(report.writers, REQUIRED_DF02_WRITERS);
     assert!(report.successful_outcomes >= 2);
@@ -237,6 +248,7 @@ fn positive_df02_row_passes_invariant_checker() {
 
 #[test]
 fn simulation_windows_and_non_ssd_rows_never_pass() {
+    let mut row = positive_row();
     for (provenance, os, medium, error) in [
         (
             StoragePerformanceProvenance::SimulationOnly,
@@ -257,7 +269,6 @@ fn simulation_windows_and_non_ssd_rows_never_pass() {
             StoragePerformanceError::WrongStorageMedium,
         ),
     ] {
-        let mut row = positive_row();
         row.provenance = provenance;
         row.os = os;
         row.medium = medium;
@@ -413,12 +424,11 @@ fn multi_frame_group_population_duplicate_promises_and_disjoint_borrowed_overlap
     assert!(check_storage_performance_row(&multi).is_ok());
 
     // Duplicate promise within a 2-frame group reduces distinct promises to 1 -> GroupSweepMismatch.
-    let mut dup_in_multi = multi.clone();
-    let writer_zero_promise = dup_in_multi.attempts[0]
+    let writer_zero_promise = multi.attempts[0]
         .durable
         .expect("writer 0 durable")
         .promise_digest;
-    for attempt in dup_in_multi
+    for attempt in multi
         .attempts
         .iter_mut()
         .filter(|attempt| attempt.key.writer == 1)
@@ -431,20 +441,26 @@ fn multi_frame_group_population_duplicate_promises_and_disjoint_borrowed_overlap
         }
     }
     assert_eq!(
-        check_storage_performance_row(&dup_in_multi),
+        check_storage_performance_row(&multi),
         Err(StoragePerformanceError::GroupSweepMismatch)
     );
 
     // Extra distinct promise inside a 1-frame group -> GroupSweepMismatch.
-    let mut extra_in_single = positive_row();
-    let first_fact = extra_in_single.attempts[0]
-        .durable
-        .expect("writer 0 durable");
-    for attempt in extra_in_single
+    let mut row = positive_row();
+    let first_fact = row.attempts[0].durable.expect("writer 0 durable");
+    let saved_writer_one: Vec<(
+        usize,
+        Option<StorageDurableFact>,
+        Option<StorageDurableFact>,
+    )> = row
         .attempts
-        .iter_mut()
-        .filter(|attempt| attempt.key.writer == 1)
-    {
+        .iter()
+        .enumerate()
+        .filter(|(_, attempt)| attempt.key.writer == 1)
+        .map(|(index, attempt)| (index, attempt.durable, attempt.finality))
+        .collect();
+    for &(index, _, _) in &saved_writer_one {
+        let attempt = &mut row.attempts[index];
         for fact in [&mut attempt.durable, &mut attempt.finality]
             .into_iter()
             .flatten()
@@ -455,15 +471,18 @@ fn multi_frame_group_population_duplicate_promises_and_disjoint_borrowed_overlap
         }
     }
     assert_eq!(
-        check_storage_performance_row(&extra_in_single),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::GroupSweepMismatch)
     );
+    for (index, durable, finality) in saved_writer_one {
+        row.attempts[index].durable = durable;
+        row.attempts[index].finality = finality;
+    }
 
     // DisjointWriters passes with unique single-segment and multi-segment namespaces
     // and rejects overlap via borrowed namespace slices.
-    let mut disjoint = positive_row();
-    disjoint.topology = StorageWorkloadTopology::DisjointWriters;
-    for attempt in &mut disjoint.attempts {
+    row.topology = StorageWorkloadTopology::DisjointWriters;
+    for attempt in &mut row.attempts {
         let writer = attempt.key.writer;
         attempt.touched_paths = if writer == 0 {
             vec![b"ns-0".to_vec()]
@@ -471,22 +490,21 @@ fn multi_frame_group_population_duplicate_promises_and_disjoint_borrowed_overlap
             vec![format!("ns-{writer}/leaf").into_bytes()]
         };
     }
-    assert!(check_storage_performance_row(&disjoint).is_ok());
+    assert!(check_storage_performance_row(&row).is_ok());
 
-    disjoint.attempts[1].touched_paths = vec![b"ns-0/nested".to_vec()];
+    row.attempts[1].touched_paths = vec![b"ns-0/nested".to_vec()];
     assert_eq!(
-        check_storage_performance_row(&disjoint),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::TopologyMismatch(
             "disjointWriters.touchedPaths"
         ))
     );
 
     // Primary writer-population check takes precedence over deferred topology mismatch.
-    disjoint
-        .attempts
+    row.attempts
         .retain(|attempt| attempt.key.writer != REQUIRED_DF02_WRITERS - 1);
     assert_eq!(
-        check_storage_performance_row(&disjoint),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::MissingDeclaredWriters)
     );
 }
@@ -513,6 +531,10 @@ fn multi_fault_timing_and_fact_error_precedence_is_preserved() {
     }
 
     let mut row = positive_row();
+    let orig_timing = first_success(&mut row).timing;
+    let orig_durable = first_success(&mut row).durable;
+    let orig_finality = first_success(&mut row).finality;
+
     first_success(&mut row).timing = mixed_timing;
     assert_eq!(
         check_storage_performance_row(&row),
@@ -520,17 +542,16 @@ fn multi_fault_timing_and_fact_error_precedence_is_preserved() {
             "journalFlushDurable"
         ))
     );
+    first_success(&mut row).timing = orig_timing;
 
     // Unequal durable + invalid finality -> InvalidConfiguration("attempt.finality")
     // before FactBindingMismatch or FinalityFactMismatch.
-    let mut invalid_finality = positive_row();
-    let success = first_success(&mut invalid_finality);
-    let mut bad_finality = success.finality.expect("finality present");
+    let mut bad_finality = orig_finality.expect("finality present");
     bad_finality.serial = 0;
     bad_finality.payload_digest = digest(99);
-    success.finality = Some(bad_finality);
+    first_success(&mut row).finality = Some(bad_finality);
     assert_eq!(
-        check_storage_performance_row(&invalid_finality),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::InvalidConfiguration(
             "attempt.finality"
         ))
@@ -538,53 +559,157 @@ fn multi_fault_timing_and_fact_error_precedence_is_preserved() {
 
     // Unequal durable + valid finality with mismatched payload -> FactBindingMismatch
     // before FinalityFactMismatch.
-    let mut mismatched_binding = positive_row();
-    let success = first_success(&mut mismatched_binding);
-    let mut wrong_payload = success.finality.expect("finality present");
+    let mut wrong_payload = orig_finality.expect("finality present");
     wrong_payload.payload_digest = digest(99);
-    success.finality = Some(wrong_payload);
+    first_success(&mut row).finality = Some(wrong_payload);
     assert_eq!(
-        check_storage_performance_row(&mismatched_binding),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::FactBindingMismatch)
     );
 
     // Unequal durable + valid finality with matching payload/group_frames -> FinalityFactMismatch.
-    let mut mismatched_fact = positive_row();
-    let success = first_success(&mut mismatched_fact);
-    let mut different_head = success.finality.expect("finality present");
+    let mut different_head = orig_finality.expect("finality present");
     different_head.head_digest = digest(99);
-    success.finality = Some(different_head);
+    first_success(&mut row).finality = Some(different_head);
     assert_eq!(
-        check_storage_performance_row(&mismatched_fact),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::FinalityFactMismatch)
     );
 
     // durable = None, finality = Some(invalid / wrong_payload / valid):
     // InvalidConfiguration -> FactBindingMismatch -> FinalityFactMismatch.
-    let mut none_durable = positive_row();
-    first_success(&mut none_durable).durable = None;
+    let success = first_success(&mut row);
+    success.durable = None;
+    success.finality = orig_finality;
     assert_eq!(
-        check_storage_performance_row(&none_durable),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::FinalityFactMismatch)
     );
-    first_success(&mut none_durable).finality = Some(wrong_payload);
+    first_success(&mut row).finality = Some(wrong_payload);
     assert_eq!(
-        check_storage_performance_row(&none_durable),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::FactBindingMismatch)
     );
-    first_success(&mut none_durable).finality = Some(bad_finality);
+    first_success(&mut row).finality = Some(bad_finality);
     assert_eq!(
-        check_storage_performance_row(&none_durable),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::InvalidConfiguration(
             "attempt.finality"
         ))
     );
 
     // durable = Some(valid), finality = None on Success -> SuccessFactMismatch.
-    let mut missing_finality = positive_row();
-    first_success(&mut missing_finality).finality = None;
+    let success = first_success(&mut row);
+    success.durable = orig_durable;
+    success.finality = None;
     assert_eq!(
-        check_storage_performance_row(&missing_finality),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::SuccessFactMismatch)
+    );
+}
+
+#[test]
+fn group_serial_contiguity_overflow_multi_repo_and_precedence() {
+    // 1. Serial contiguity gap -> GroupSweepMismatch.
+    let mut row = positive_row();
+    let last_writer_idx = usize::try_from(REQUIRED_DF02_WRITERS - 1).expect("writer index");
+    let orig_last_durable = row.attempts[last_writer_idx].durable;
+    let orig_last_finality = row.attempts[last_writer_idx].finality;
+    let last = &mut row.attempts[last_writer_idx];
+    for fact in [&mut last.durable, &mut last.finality]
+        .into_iter()
+        .flatten()
+    {
+        fact.serial = fact.serial.saturating_add(1);
+    }
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::GroupSweepMismatch)
+    );
+
+    // 2. Error precedence: GroupSweepMismatch precedes deferred retry/head errors.
+    let orig_retry_durable = row.attempts[1000].durable;
+    let orig_retry_finality = row.attempts[1000].finality;
+    let retry_attempt = &mut row.attempts[1000];
+    for fact in [&mut retry_attempt.durable, &mut retry_attempt.finality]
+        .into_iter()
+        .flatten()
+    {
+        fact.receipt_digest = digest(99);
+    }
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::GroupSweepMismatch)
+    );
+
+    // 3. Error precedence: HWM SerializationConflict precedes GroupSweepMismatch.
+    let retry_attempt = &mut row.attempts[1000];
+    for fact in [&mut retry_attempt.durable, &mut retry_attempt.finality]
+        .into_iter()
+        .flatten()
+    {
+        fact.hwm_digest = digest(98);
+    }
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::SerializationConflict)
+    );
+
+    // Restore mutated attempts.
+    row.attempts[last_writer_idx].durable = orig_last_durable;
+    row.attempts[last_writer_idx].finality = orig_last_finality;
+    row.attempts[1000].durable = orig_retry_durable;
+    row.attempts[1000].finality = orig_retry_finality;
+
+    // 4. u64::MAX serial overflow even when contiguous -> GroupSweepMismatch.
+    let base_serial = u64::MAX - u64::from(REQUIRED_DF02_WRITERS - 1);
+    for attempt in &mut row.attempts {
+        let serial = base_serial + u64::from(attempt.key.writer);
+        for fact in [&mut attempt.durable, &mut attempt.finality]
+            .into_iter()
+            .flatten()
+        {
+            fact.serial = serial;
+        }
+    }
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::GroupSweepMismatch)
+    );
+
+    // 5. Multi-repository contiguous serial sequences pass, and a gap in the
+    // second repository fails with GroupSweepMismatch.
+    row.topology = StorageWorkloadTopology::DisjointWriters;
+    let repo_a = id(2);
+    let repo_b = id(3);
+    for attempt in &mut row.attempts {
+        let writer = attempt.key.writer;
+        attempt.touched_paths = vec![format!("ns-{writer}/leaf").into_bytes()];
+        let (repo, serial) = if writer < 500 {
+            (repo_a, u64::from(writer) + 1)
+        } else {
+            (repo_b, u64::from(writer - 500) + 10)
+        };
+        attempt.key.repository = repo;
+        for fact in [&mut attempt.durable, &mut attempt.finality]
+            .into_iter()
+            .flatten()
+        {
+            fact.repository = repo;
+            fact.serial = serial;
+        }
+    }
+    assert!(check_storage_performance_row(&row).is_ok());
+
+    let last = &mut row.attempts[last_writer_idx];
+    for fact in [&mut last.durable, &mut last.finality]
+        .into_iter()
+        .flatten()
+    {
+        fact.serial += 1;
+    }
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::GroupSweepMismatch)
     );
 }

@@ -1,7 +1,7 @@
 {
   "name": "ordinality-vscode",
   "displayName": "Ordinality",
-  "description": "Reference VS Code extension for Ordinality over the ordinality.cli.v1 JSON contract (status, Change IDs, log, diff, blame, evolution log, conflicts, agent run undo, and offline proof verification).",
+  "description": "Reference VS Code extension for Ordinality over the ordinality.cli.v1 JSON contract (status, Change IDs, log, diff, blame, evolution log, conflicts, agent run undo, and offline repository verification and proof bundle inspection).",
   "version": "0.1.0",
   "publisher": "ordinality-labs",
   "license": "Apache-2.0",
@@ -19,6 +19,7 @@
   "activationEvents": [
     "workspaceContains:.ord/**",
     "onView:ordinality.status",
+    "onView:ordinality.oplog",
     "onCommand:ordinality.refresh",
     "onCommand:ordinality.blameActiveFile",
     "onCommand:ordinality.save",
@@ -26,7 +27,15 @@
     "onCommand:ordinality.branch",
     "onCommand:ordinality.switch",
     "onCommand:ordinality.squash",
-    "onCommand:ordinality.rebase"
+    "onCommand:ordinality.rebase",
+    "onCommand:ordinality.undo",
+    "onCommand:ordinality.redo",
+    "onCommand:ordinality.discardFile",
+    "onCommand:ordinality.restoreOperation",
+    "onCommand:ordinality.resolveConflict",
+    "onCommand:ordinality.stash",
+    "onCommand:ordinality.abandon",
+    "onCommand:ordinality.toggleInlineBlame"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -61,6 +70,10 @@
         {
           "id": "ordinality.evolog",
           "name": "Evolution Log"
+        },
+        {
+          "id": "ordinality.oplog",
+          "name": "Operation Log"
         },
         {
           "id": "ordinality.conflicts",
@@ -137,9 +150,85 @@
         "command": "ordinality.rebase",
         "title": "Ordinality: Preview & Rebase Changes",
         "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "ordinality.undo",
+        "title": "Ordinality: Preview & Undo",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "ordinality.redo",
+        "title": "Ordinality: Preview & Redo",
+        "icon": "$(redo)"
+      },
+      {
+        "command": "ordinality.discardFile",
+        "title": "Ordinality: Discard File Changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "ordinality.restoreOperation",
+        "title": "Ordinality: Preview & Restore Operation",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ordinality.stash",
+        "title": "Ordinality: Stash (Save / List / Pop / Apply / Drop)",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "ordinality.abandon",
+        "title": "Ordinality: Preview & Abandon Revision",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "ordinality.openConflictMerge",
+        "title": "Ordinality: Open 3-Way Merge View",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "ordinality.resolveConflict",
+        "title": "Ordinality: Resolve Conflict",
+        "icon": "$(wrench)"
+      },
+      {
+        "command": "ordinality.markConflictResolved",
+        "title": "Ordinality: Mark Conflict Resolved",
+        "icon": "$(check)"
+      },
+      {
+        "command": "ordinality.openRevisionFileDiff",
+        "title": "Ordinality: Open Revision File Diff"
+      },
+      {
+        "command": "ordinality.toggleInlineBlame",
+        "title": "Ordinality: Toggle Inline Blame",
+        "icon": "$(comment)"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "ordinality.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.inspectRevision",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.openConflictMerge",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.markConflictResolved",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.openRevisionFileDiff",
+          "when": "false"
+        }
+      ],
       "scm/title": [
         {
           "command": "ordinality.save",
@@ -175,19 +264,64 @@
           "command": "ordinality.rebase",
           "when": "scmProvider == ordinality",
           "group": "2_history@2"
+        },
+        {
+          "command": "ordinality.undo",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@3"
+        },
+        {
+          "command": "ordinality.redo",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@4"
+        },
+        {
+          "command": "ordinality.stash",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@5"
+        },
+        {
+          "command": "ordinality.abandon",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@6"
         }
       ],
       "scm/resourceState/context": [
         {
           "command": "ordinality.openDiff",
           "when": "scmProvider == ordinality && scmResourceGroup == changes",
-          "group": "inline"
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.discardFile",
+          "when": "scmProvider == ordinality && scmResourceGroup == changes",
+          "group": "inline@2"
+        },
+        {
+          "command": "ordinality.openConflictMerge",
+          "when": "scmProvider == ordinality && scmResourceGroup == conflicts",
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.resolveConflict",
+          "when": "scmProvider == ordinality && scmResourceGroup == conflicts",
+          "group": "inline@2"
+        },
+        {
+          "command": "ordinality.markConflictResolved",
+          "when": "scmProvider == ordinality && scmResourceGroup == conflicts",
+          "group": "inline@3"
         }
       ],
       "view/title": [
         {
           "command": "ordinality.refresh",
           "when": "view == ordinality.status",
+          "group": "navigation"
+        },
+        {
+          "command": "ordinality.refresh",
+          "when": "view == ordinality.oplog",
           "group": "navigation"
         },
         {
@@ -198,6 +332,31 @@
       ],
       "view/item/context": [
         {
+          "command": "ordinality.discardFile",
+          "when": "view == ordinality.status && viewItem == statusChange",
+          "group": "inline"
+        },
+        {
+          "command": "ordinality.restoreOperation",
+          "when": "view == ordinality.oplog && viewItem == opLogEntry",
+          "group": "inline"
+        },
+        {
+          "command": "ordinality.openConflictMerge",
+          "when": "view == ordinality.conflicts && viewItem == conflictFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.resolveConflict",
+          "when": "view == ordinality.conflicts && viewItem == conflictFile",
+          "group": "inline@2"
+        },
+        {
+          "command": "ordinality.markConflictResolved",
+          "when": "view == ordinality.conflicts && viewItem == conflictFile",
+          "group": "inline@3"
+        },
+        {
           "command": "ordinality.undoAgentRun",
           "when": "view == ordinality.agents && viewItem == agentRun",
           "group": "inline"
@@ -205,7 +364,12 @@
         {
           "command": "ordinality.inspectRevision",
           "when": "view == ordinality.log && viewItem == logRevision",
-          "group": "inline"
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.abandon",
+          "when": "view == ordinality.log && viewItem == logRevision",
+          "group": "inline@2"
         }
       ]
     },
@@ -223,14 +387,20 @@
           "type": "string",
           "default": "5s",
           "description": "Repository lock timeout passed to `ord --lock-timeout` (e.g. `500ms`, `5s`)."
+        },
+        "ordinality.inlineBlame.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inline blame annotations and hover details on the active line in editors inside trusted Ordinality repositories."
         }
       }
     }
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs test/multiRootScm.test.mjs",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

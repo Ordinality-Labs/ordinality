@@ -16,8 +16,10 @@
 //! 3. The rescue pre-pass: anything it will replace or remove whose content
 //!    WC_State doesn't record goes into one Rescue_Revision, recorded in a
 //!    rescue Operation before anything is touched.
-//! 4. Per path: parents must be real directories (a link, junction or file
-//!    in the way is removed, never written through); the disk is looked at
+//! 4. Per path: parents must be real directories (a regular file or true
+//!    symlink in the way is removed after rescue, never written through;
+//!    unsupported entries such as Windows junctions stay intact and block
+//!    descendants); the disk is looked at
 //!    again just before the rename or removal, and anything new is rescued in
 //!    its own Operation; files go through a temporary file, `sync_all` and
 //!    `rename`; read-only files and files held by other programs become
@@ -45,10 +47,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStoreBatch;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::PackIndexSnapshot;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
@@ -62,11 +64,12 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::FsEntryKind;
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -496,7 +499,8 @@ pub fn retry_pending_with_state(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-    let cache = TreeCache::new(store);
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let mut ctx = Ctx::new(
         repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
     )?;
@@ -579,7 +583,8 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
-    let (report, mut next, delta, _) = ctx.into_report_and_state(bind, false);
+    ctx.cache.persist_local_stats(repo);
+    let (report, mut next, delta, _, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
@@ -1052,7 +1057,7 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the link `m` is a Windows directory link (or junction), which
+/// Whether the symlink `m` is a Windows directory symlink, which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
 pub(crate) fn is_dir_link(m: &Metadata) -> bool {
@@ -1086,16 +1091,12 @@ struct Stat {
 
 impl Stat {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    fn of(m: &Metadata) -> Self {
-        let ft = m.file_type();
-        let kind = if ft.is_symlink() {
-            2
-        } else if ft.is_dir() {
-            3
-        } else if ft.is_file() {
-            1
-        } else {
-            4
+    fn of(m: &Metadata, kind: FsEntryKind) -> Self {
+        let kind = match kind {
+            FsEntryKind::RealFile => 1,
+            FsEntryKind::Symlink => 2,
+            FsEntryKind::RealDir => 3,
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => 4,
         };
         Self {
             kind,
@@ -1124,7 +1125,7 @@ enum Disk {
         content: Option<ObjectId>,
         exec: bool,
     },
-    /// A symlink or junction; `content` is its stored target text.
+    /// A true symbolic link; `content` is its stored target text.
     Link {
         stat: Stat,
         content: Option<ObjectId>,
@@ -1880,6 +1881,7 @@ impl<'a> Ctx<'a> {
             std::slice::from_ref(&revision),
             None,
         )?;
+        self.cache.persist_local_stats(self.repo);
         for (p, e) in &items {
             self.known.insert(p.clone(), e.target.clone());
         }
@@ -1927,19 +1929,6 @@ impl<'a> Ctx<'a> {
             .iter()
             .filter_map(|(k, v)| v.as_ref().map(|r| (k.as_slice(), r)));
         old_unchanged.chain(delta_present)
-    }
-
-    /// Applies `next_delta` onto `old` in place and returns the checkout
-    /// report, resulting [`WcState`], and incremental [`WcStateDelta`] when
-    /// any records or base-tree metadata changed.
-    fn into_report_and_state(
-        mut self,
-        target_tree: Option<&ObjectId>,
-        saw_empty_dir: bool,
-    ) -> (CheckoutReport, WcState, Option<WcStateDelta>, CachedTrees) {
-        let delta =
-            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
-        (self.report, self.old, delta, self.cache.into_cached_trees())
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -3000,10 +2989,9 @@ fn run_with_coalesced(
     mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
-    mut coalesced: Option<transaction::CoalescedRun>,
+    mut coalesced: Option<transaction::CoalescedRun<'_>>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
-    let store = repo.store();
     let old = match preloaded_state {
         Some(state) => state,
         None => WcState::load(repo)?,
@@ -3016,12 +3004,7 @@ fn run_with_coalesced(
         .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = match cached_trees {
-        Some(cached) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
-        }
-        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
-    };
+    let mut cache = plan::warm_tree_cache(repo, cached_trees, from, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -3197,23 +3180,24 @@ fn run_with_coalesced(
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }
+    let from_empty = from_root.entries().is_empty();
     if let Some(c) = coalesced {
         return transaction::finalize_coalesced(
             ctx,
             repo,
             from,
             to,
-            from_root.entries().is_empty(),
+            from_empty,
             (plan.to_saw_submodule, plan.to_saw_empty_dir),
             c,
         );
     }
     ctx.flush_dirty_dirs()?;
+    // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
-        && !plan.to_saw_submodule
-        && (ctx.old.base_tree.as_ref() == Some(from)
-            || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
-    let (report, mut next, delta, cached_trees) =
+        && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
+    ctx.cache.persist_local_stats(repo);
+    let (report, mut next, delta, cached_trees, _) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
@@ -3236,7 +3220,10 @@ use self::dir_cache::DirLookup;
 #[cfg(test)]
 use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, rescue_parent, working_copy_tree, Plan};
-pub use self::transaction::{execute_transaction, CheckoutTx};
+pub use self::transaction::{
+    execute_transaction, execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks,
+    ExtraPendingOp,
+};
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(test)]

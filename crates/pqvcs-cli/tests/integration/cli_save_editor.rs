@@ -16,7 +16,7 @@ use pqvcs_cli_test_support::{
 
 #[test]
 fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
-    let ord = OrdHarness::new("save-tty-draft-persist");
+    let ord = OrdHarness::shared_executable("save-tty-draft-persist");
     init_repo(&ord);
     write(&ord, "work.txt", b"hello\n");
 
@@ -42,7 +42,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Configure a failing pre-save hook.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 1"]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", "exit 1"]));
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
@@ -87,7 +87,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     }
 
     // 3. Once the hook passes and save succeeds, `.ord/LAST_EDITMSG` is removed.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 0"]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", "exit 0"]));
     {
         let mut env = EnvGuard::new();
         env.remove("VISUAL");
@@ -104,10 +104,10 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
 
 #[test]
 fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
-    let ord = OrdHarness::new("save-tty-verbose");
+    let ord = OrdHarness::shared_executable("save-tty-verbose");
     init_repo(&ord);
     write(&ord, "note.txt", b"line 1\n");
-    ok(ord.run(["save", "-m", "initial commit"]));
+    ok(ord.run_in_process(["save", "-m", "initial commit"]));
 
     write(&ord, "note.txt", b"line 1\nline 2\n");
     write(&ord, "bin.dat", &[0x00, 0x01, 0x02, 0xff]);
@@ -208,10 +208,10 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     .unwrap();
     fs::set_permissions(&sentinel_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ord = OrdHarness::new("non-interactive-commands");
+    let ord = OrdHarness::shared_executable("non-interactive-commands");
     init_repo(&ord);
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base commit"]));
+    ok(ord.run_in_process(["save", "-m", "base commit"]));
 
     let key_store = KeyStore::file(ord.key_dir());
     let base_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
@@ -296,7 +296,21 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     let _ = save_with_terminal_for_test(&save_args, &agent_ctx, &key_store, true);
     assert!(!editor_marker.exists(), "save in agent run spawned $EDITOR");
 
-    // 3. `ord save -p`, `ord squash -p`, and `ord split -p` fail fast without reading stdin.
+    let assert_patch_interactive_required = |err: CliError| {
+        assert!(
+            matches!(err, CliError::InteractiveRequired { .. }),
+            "expected InteractiveRequired, got {err:?}"
+        );
+        assert_eq!(err.stable_kind(), "interactive_required");
+        let rendered = err.diagnostic().render_terminal();
+        assert!(!rendered.contains("VISUAL"), "{rendered}");
+        assert!(!rendered.contains("EDITOR"), "{rendered}");
+        assert!(!rendered.contains("-m "), "{rendered}");
+    };
+
+    // 3. `ord save -p`, `ord squash -p`, `ord split -p`, `ord restore -p`, and
+    //    `ord stash push -p` fail fast without reading stdin and emit
+    //    `interactive_required` with patch-specific hints.
     let save_patch_args = SaveArgs {
         patch: true,
         ..save_args
@@ -313,7 +327,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
             &mut PanicReader,
         )
         .unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert_patch_interactive_required(err);
     }
 
     let squash_patch_args = SquashArgs {
@@ -338,7 +352,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
             &mut PanicReader,
         )
         .unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert_patch_interactive_required(err);
     }
 
     let split_patch_args = SplitArgs {
@@ -361,13 +375,76 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
             &mut PanicReader,
         )
         .unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert_patch_interactive_required(err);
     }
 
+    let restore_patch_args = pqvcs_cli::commands::restore::RestoreArgs {
+        from: None,
+        force: false,
+        dry_run: false,
+        patch: true,
+        paths: Vec::new(),
+    };
+    for ctx_case in [
+        base_ctx.clone().with_non_interactive(true),
+        agent_ctx.clone(),
+    ] {
+        let err = pqvcs_cli::commands::restore::restore_with_terminal_and_input_for_test(
+            &restore_patch_args,
+            &ctx_case,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert_patch_interactive_required(err);
+    }
+    env.set("ORD_NON_INTERACTIVE", "1");
+    let err = pqvcs_cli::commands::restore::restore_with_terminal_and_input_for_test(
+        &restore_patch_args,
+        &base_ctx,
+        true,
+        &mut PanicReader,
+    )
+    .unwrap_err();
+    assert_patch_interactive_required(err);
+    env.remove("ORD_NON_INTERACTIVE");
+
+    let stash_patch_args = pqvcs_cli_mutate::commands::stash::StashPushArgs {
+        name: None,
+        message: None,
+        dry_run: false,
+        force: false,
+        patch: true,
+        paths: Vec::new(),
+    };
+    for ctx_case in [
+        base_ctx.clone().with_non_interactive(true),
+        agent_ctx.clone(),
+    ] {
+        let err = pqvcs_cli_mutate::commands::stash::stash_push_with_terminal_and_input_for_test(
+            &stash_patch_args,
+            &ctx_case,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert_patch_interactive_required(err);
+    }
+    env.set("ORD_NON_INTERACTIVE", "1");
+    let err = pqvcs_cli_mutate::commands::stash::stash_push_with_terminal_and_input_for_test(
+        &stash_patch_args,
+        &base_ctx,
+        true,
+        &mut PanicReader,
+    )
+    .unwrap_err();
+    assert_patch_interactive_required(err);
+    env.remove("ORD_NON_INTERACTIVE");
+
     // 4. `ord squash` without -m when both source and dest have descriptions skips $EDITOR.
-    ok(ord.run(["save", "-m", "dest desc"]));
+    ok(ord.run_in_process(["save", "-m", "dest desc"]));
     write(&ord, "d.txt", b"four\n");
-    ok(ord.run(["save", "-m", "source desc"]));
+    ok(ord.run_in_process(["save", "-m", "source desc"]));
     let squash_args = SquashArgs {
         revision: Some("@-".to_owned()),
         from: None,
@@ -391,16 +468,19 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     );
 
     // 5. `ord merge` without -m on divergent branches skips $EDITOR.
-    ok(ord.run(["branch", "create", "side"]));
+    ok(ord.run_in_process(["branch", "create", "side"]));
     write(&ord, "main_side.txt", b"main\n");
-    ok(ord.run(["save", "-m", "main change"]));
-    ok(ord.run(["switch", "side"]));
+    ok(ord.run_in_process(["save", "-m", "main change"]));
+    ok(ord.run_in_process(["switch", "side"]));
     write(&ord, "other_side.txt", b"side\n");
-    ok(ord.run(["save", "-m", "side change"]));
-    ok(ord.run(["switch", "main"]));
+    ok(ord.run_in_process(["save", "-m", "side change"]));
+    ok(ord.run_in_process(["switch", "main"]));
 
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
+        from_rehearsal: None,
+        wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,
@@ -413,4 +493,202 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         !editor_marker.exists(),
         "merge ORD_NON_INTERACTIVE spawned $EDITOR"
     );
+}
+
+#[test]
+fn non_interactive_rebase_engines_refuse_editor_including_reword_and_squash() {
+    let ord = OrdHarness::shared("rebase-non-interactive-guards");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+    ok(ord.run_in_process(["branch", "create", "base-ref"]));
+
+    write(&ord, "a.txt", b"a\n");
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
+    write(&ord, "b.txt", b"b\n");
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
+
+    let helper_dir = TestDir::new("rebase-ni-editor-helpers");
+    let editor_marker = helper_dir.path().join("editor-invoked");
+    let trap_editor = helper_dir.path().join("trap-editor.sh");
+    fs::write(
+        &trap_editor,
+        format!(
+            "#!/bin/sh\necho invoked > '{}'\nexit 0\n",
+            editor_marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&trap_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Atomic engine (`ord rebase -i <base>`) refuses under --non-interactive,
+    //    ORD_NON_INTERACTIVE=1, and active agent run even when $EDITOR is set.
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", trap_editor.as_os_str());
+        env.remove("ORD_NON_INTERACTIVE");
+        env.remove("ORD_AGENT_RUN");
+        env.remove("ORD_AGENT_KEY");
+
+        let out = ord.run_in_process(["--non-interactive", "--json", "rebase", "-i", "base-ref"]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "atomic rebase --non-interactive launched $EDITOR"
+        );
+
+        env.set("ORD_NON_INTERACTIVE", "1");
+        let out = ord.run_in_process(["--json", "rebase", "-i", "base-ref"]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "atomic rebase ORD_NON_INTERACTIVE launched $EDITOR"
+        );
+        env.remove("ORD_NON_INTERACTIVE");
+
+        let out = ord.run_in_process_with_env(
+            &ord.work(),
+            ["--json", "rebase", "-i", "base-ref"],
+            &[("ORD_AGENT_RUN", Some(std::ffi::OsStr::new("00112233")))],
+        );
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "atomic rebase in agent run launched $EDITOR"
+        );
+    }
+
+    // 2. Stateful engine (`ord rebase -i -d <base>`) refuses under --non-interactive,
+    //    ORD_NON_INTERACTIVE=1, and active agent run even when $EDITOR is set.
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", trap_editor.as_os_str());
+        env.remove("ORD_NON_INTERACTIVE");
+        env.remove("ORD_AGENT_RUN");
+        env.remove("ORD_AGENT_KEY");
+
+        let out = ord.run_in_process([
+            "--non-interactive",
+            "--json",
+            "rebase",
+            "-i",
+            "-d",
+            "base-ref",
+        ]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "stateful rebase --non-interactive launched $EDITOR"
+        );
+
+        env.set("ORD_NON_INTERACTIVE", "1");
+        let out = ord.run_in_process(["--json", "rebase", "-i", "-d", "base-ref"]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "stateful rebase ORD_NON_INTERACTIVE launched $EDITOR"
+        );
+        env.remove("ORD_NON_INTERACTIVE");
+
+        let out = ord.run_in_process_with_env(
+            &ord.work(),
+            ["--json", "rebase", "-i", "-d", "base-ref"],
+            &[("ORD_AGENT_RUN", Some(std::ffi::OsStr::new("00112233")))],
+        );
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("\"kind\":\"interactive_required\""),
+            "{stderr}"
+        );
+        assert!(
+            !editor_marker.exists(),
+            "stateful rebase in agent run launched $EDITOR"
+        );
+    }
+
+    // 3. Stateful engine `reword` and `squash` steps via `--continue` refuse
+    //    to launch `$EDITOR` when `--non-interactive` is active.
+    for (label, second_action) in [("reword", "reword"), ("squash", "squash")] {
+        let plan_editor = helper_dir.path().join(format!("plan-{label}.sh"));
+        fs::write(
+            &plan_editor,
+            format!(
+                "#!/bin/sh\nawk 'BEGIN{{n=0}} /^pick /{{n++; if(n==1) sub(/^pick /,\"edit \"); else if(n==2) sub(/^pick /,\"{second_action} \")}} {{print}}' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&plan_editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Start scripted interactive rebase (non-interactive inactive) so it pauses on `edit`.
+        {
+            let mut env = EnvGuard::new();
+            env.remove("VISUAL");
+            env.set("EDITOR", plan_editor.as_os_str());
+            env.remove("ORD_NON_INTERACTIVE");
+            env.remove("ORD_AGENT_RUN");
+            env.remove("ORD_AGENT_KEY");
+            let started = ord.run_in_process(["rebase", "-i", "-d", "base-ref"]);
+            assert!(
+                started.status.success(),
+                "{label}: expected pause on edit, stderr: {}",
+                String::from_utf8_lossy(&started.stderr)
+            );
+        }
+
+        // Resuming with `--non-interactive` and `$EDITOR` set must fail fast on reword/squash.
+        {
+            let mut env = EnvGuard::new();
+            env.remove("VISUAL");
+            env.set("EDITOR", trap_editor.as_os_str());
+            env.remove("ORD_NON_INTERACTIVE");
+            env.remove("ORD_AGENT_RUN");
+            env.remove("ORD_AGENT_KEY");
+
+            let out = ord.run_in_process(["--non-interactive", "--json", "rebase", "--continue"]);
+            assert!(
+                !out.status.success(),
+                "{label}: --continue should fail fast"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("\"kind\":\"interactive_required\""),
+                "{label}: {stderr}"
+            );
+            assert!(
+                !editor_marker.exists(),
+                "{label}: rebase --continue --non-interactive launched $EDITOR"
+            );
+        }
+
+        ok(ord.run_in_process(["rebase", "--abort"]));
+    }
 }

@@ -1,17 +1,29 @@
-use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
+use super::fast_hash::FastBuildHasher;
 use super::{
     StorageAttemptKey, StorageAttemptOutcome, StorageAttemptRecord, StorageDurableFact,
     StoragePerformanceError,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RetryBindingKey {
     writer: u32,
     token: [u8; 16],
     domain: [u8; 16],
     repository: [u8; 16],
+}
+
+impl Hash for RetryBindingKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u32(self.writer);
+        state.write(&self.token);
+        state.write(&self.domain);
+        state.write(&self.repository);
+    }
 }
 
 impl From<StorageAttemptKey> for RetryBindingKey {
@@ -35,14 +47,14 @@ struct BindingFacts {
 
 #[derive(Debug)]
 pub(super) struct RetryBindings {
-    index_by_key: BTreeMap<RetryBindingKey, usize>,
+    index_by_key: HashMap<RetryBindingKey, usize, FastBuildHasher>,
     facts: Vec<BindingFacts>,
 }
 
 impl RetryBindings {
     pub(super) fn with_capacity(capacity: usize) -> Self {
         Self {
-            index_by_key: BTreeMap::new(),
+            index_by_key: HashMap::with_capacity_and_hasher(capacity, FastBuildHasher),
             facts: Vec::with_capacity(capacity),
         }
     }

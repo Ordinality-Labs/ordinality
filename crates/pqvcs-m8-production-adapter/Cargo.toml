@@ -23,6 +23,7 @@ postgres = [
     "dep:pqvcs-hosted-service",
     "dep:pqvcs-hosted-store",
     "dep:pqvcs-kernel",
+    "dep:pqvcs-kernel-store",
     "dep:pqvcs-server-error",
     "dep:pqvcs-server-foundation",
     "dep:pqvcs-server-hosted",
@@ -40,6 +41,7 @@ pqvcs-hosted-net = { workspace = true, optional = true }
 pqvcs-hosted-service = { path = "../pqvcs-hosted-service", default-features = false, optional = true }
 pqvcs-hosted-store = { workspace = true, optional = true }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, optional = true }
+pqvcs-kernel-store = { workspace = true, optional = true }
 pqvcs-server-error = { workspace = true, optional = true }
 pqvcs-server-foundation = { workspace = true, optional = true }
 pqvcs-server-hosted = { workspace = true, optional = true }

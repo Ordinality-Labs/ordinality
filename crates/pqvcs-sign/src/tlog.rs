@@ -21,8 +21,9 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::https::https_post_json_utf8;
 use crate::json::{parse_json, Json, JsonValue};
-use crate::keys::{create_temp, sync_dir};
+use crate::keys::create_temp;
 use crate::regular_file::open_regular_file;
+use crate::rekor::key_cache::RekorPublicKeyCache;
 use crate::verify::{parse_key_id, BatchVerifyCache, CheckpointCacheKey};
 
 /// Schema identifier for transparency log proof sidecar files.
@@ -52,6 +53,29 @@ pub(crate) struct VerifiedTlogProof {
     pub root_hash_hex: String,
     /// Transparency log operator Key_ID.
     pub log_key_id: KeyId,
+}
+
+/// Batch-scoped caches shared across worker threads during transparency log
+/// submission (`sign --tlog-url`).
+///
+/// Lifetime is strictly bound to a single signing batch invocation with zero
+/// global mutable state.
+#[derive(Debug, Default)]
+pub(crate) struct TlogSubmissionContext {
+    rekor_keys: RekorPublicKeyCache,
+    verify_cache: BatchVerifyCache,
+}
+
+impl TlogSubmissionContext {
+    /// Returns the batch-scoped single-flight Rekor public key cache.
+    pub(crate) fn rekor_keys(&self) -> &RekorPublicKeyCache {
+        &self.rekor_keys
+    }
+
+    /// Returns the batch-scoped checkpoint verification cache.
+    pub(crate) fn verify_cache(&self) -> &BatchVerifyCache {
+        &self.verify_cache
+    }
 }
 
 /// Computes the canonical transparency log leaf payload binding `statement_bytes`
@@ -171,9 +195,10 @@ pub(crate) fn submit_statement_to_tlog(
     tlog_url: &str,
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
+    ctx: &TlogSubmissionContext,
 ) -> Result<(String, VerifiedTlogProof), ToolError> {
     if crate::rekor::should_use_rekor(tlog_url) {
-        return crate::rekor::submit_statement_to_rekor(tlog_url, sig_bytes, ca_bundle);
+        return crate::rekor::submit_statement_to_rekor(tlog_url, sig_bytes, ca_bundle, ctx);
     }
     let sig_file = SignatureFile::decode(sig_bytes)
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
@@ -196,7 +221,7 @@ pub(crate) fn submit_statement_to_tlog(
         None,
         None,
         TlogTrustMode::AllowUnpinnedOnlineSubmission,
-        None,
+        Some(ctx.verify_cache()),
     )?;
     Ok((resp_json, verified))
 }
@@ -242,23 +267,6 @@ pub(crate) fn write_tlog_proof_atomic_nosync(
     if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, out_path) {
         let _ = fs::remove_file(&tmp);
         return Err(ToolError::Io {
-            path: out_path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// Atomically writes a transparency log proof JSON document to `out_path`.
-#[allow(dead_code)]
-pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
-    write_tlog_proof_atomic_nosync(out_path, json_text)?;
-    let dir = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if let Err(source) = sync_dir(dir) {
-        return Err(ToolError::PublicationUncertain {
             path: out_path.to_path_buf(),
             source,
         });

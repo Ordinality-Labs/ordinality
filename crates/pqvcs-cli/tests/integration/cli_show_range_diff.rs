@@ -39,18 +39,18 @@ fn snapshot_dir_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
-    let ord = OrdHarness::new("show-wc-readonly");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("show-wc-readonly");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::create_dir_all(ord.work().join("src")).unwrap();
     fs::write(ord.work().join("src/lib.rs"), b"line1\nline2\nline3\n").unwrap();
     fs::write(ord.work().join("README.md"), b"hello\n").unwrap();
-    let save = ord.run(["save", "-m", "initial commit"]);
+    let save = ord.run_in_process(["save", "-m", "initial commit"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
     // Tag @- so we can verify tag rendering in `ord show`.
-    let tag = ord.run(["tag", "set", "-r", "@-", "v0.1.0"]);
+    let tag = ord.run_in_process(["tag", "set", "-r", "@-", "v0.1.0"]);
     assert_eq!(tag.status.code(), Some(0), "{}", stderr(&tag));
 
     // Unsaved working-copy edits on `@`.
@@ -64,7 +64,7 @@ fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
 
     // Default `ord show` inspects `@` with unsaved edits.
-    let show_wc = ord.run(["show"]);
+    let show_wc = ord.run_in_process(["show"]);
     assert_eq!(show_wc.status.code(), Some(0), "{}", stderr(&show_wc));
     let wc_text = stdout(&show_wc);
     assert!(wc_text.contains("Change:"), "{wc_text}");
@@ -87,7 +87,7 @@ fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     );
 
     // `ord show @- --stat` shows saved metadata, tag, and initial added files without patch hunks.
-    let show_saved = ord.run(["show", "@-", "--stat"]);
+    let show_saved = ord.run_in_process(["show", "@-", "--stat"]);
     assert_eq!(show_saved.status.code(), Some(0), "{}", stderr(&show_saved));
     let saved_text = stdout(&show_saved);
     assert!(saved_text.contains("initial commit"), "{saved_text}");
@@ -101,7 +101,7 @@ fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     assert!(!saved_text.contains("diff --ord "), "{saved_text}");
 
     // Path filtering + `-U 0` + `-C` subdirectory resolution.
-    let filtered = ord.run([
+    let filtered = ord.run_in_process([
         "-C",
         ord.work().join("src").to_str().unwrap(),
         "show",
@@ -118,12 +118,12 @@ fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     assert!(filt_text.contains("+line2 edited"), "{filt_text}");
 
     // `-R` repository flag works from outside the repo.
-    let via_r = ord.run(["-R", ord.work().to_str().unwrap(), "show", "@-", "--stat"]);
+    let via_r = ord.run_in_process(["-R", ord.work().to_str().unwrap(), "show", "@-", "--stat"]);
     assert_eq!(via_r.status.code(), Some(0), "{}", stderr(&via_r));
     assert!(stdout(&via_r).contains("initial commit"));
 
     // `--json` conforms to `ordinality.cli.v1`.
-    let json_out = ord.run(["show", "@-", "--json"]);
+    let json_out = ord.run_in_process(["show", "@-", "--json"]);
     assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
     assert!(!json_out.stdout.contains(&0x1b));
     let body = stdout(&json_out);
@@ -142,12 +142,12 @@ fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     );
 
     // `--stat --json` omits per-file `patch` field.
-    let json_stat = ord.run(["show", "@-", "--stat", "--json"]);
+    let json_stat = ord.run_in_process(["show", "@-", "--stat", "--json"]);
     assert_eq!(json_stat.status.code(), Some(0), "{}", stderr(&json_stat));
     assert!(!stdout(&json_stat).contains("\"patch\":"));
 
     // Unknown revision with `--json` emits JSON error envelope on stderr.
-    let bad = ord.run(["show", "does-not-exist", "--json"]);
+    let bad = ord.run_in_process(["show", "does-not-exist", "--json"]);
     assert_eq!(bad.status.code(), Some(1));
     let err = stderr(&bad);
     assert!(err.contains("\"schema\":\"ordinality.cli.v1\""), "{err}");
@@ -227,7 +227,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     let ord = b.finish();
 
     // Root revision omits Parents line and diffs from empty tree.
-    let root_out = ord.run(["--color=never", "show", &root_prefix, "--stat"]);
+    let root_out = ord.run_in_process(["--color=never", "show", &root_prefix, "--stat"]);
     assert_eq!(root_out.status.code(), Some(0), "{}", stderr(&root_out));
     let root_text = stdout(&root_out);
     assert!(!root_text.contains("Parents:"), "{root_text}");
@@ -235,7 +235,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     assert!(root_text.contains("A blob.bin  [binary]"), "{root_text}");
 
     // Merge revision shows 2 parents, escaped description, binary & symlink entries in stat and patch.
-    let merge_stat = ord.run([
+    let merge_stat = ord.run_in_process([
         "--color=never",
         "--time=utc",
         "show",
@@ -256,7 +256,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     assert!(stat_text.contains("M blob.bin  [binary]"), "{stat_text}");
     assert!(stat_text.contains("A link      [symlink]"), "{stat_text}");
 
-    let merge_plain = ord.run(["--color=never", "--time=utc", "show", &merge_prefix]);
+    let merge_plain = ord.run_in_process(["--color=never", "--time=utc", "show", &merge_prefix]);
     assert_eq!(
         merge_plain.status.code(),
         Some(0),
@@ -274,7 +274,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     );
 
     // Colored output strips cleanly back to plain text.
-    let merge_colored = ord.run(["--color=always", "--time=utc", "show", &merge_prefix]);
+    let merge_colored = ord.run_in_process(["--color=always", "--time=utc", "show", &merge_prefix]);
     assert_eq!(
         merge_colored.status.code(),
         Some(0),
@@ -440,7 +440,7 @@ fn range_diff_pairs_rebased_stack_by_change_id_and_similarity_fallback() {
     // Two-range form: `<RANGE1> <RANGE2>`.
     let range1 = format!("{base_hex}..{old_tip}");
     let range2 = format!("{up_hex}..{new_tip}");
-    let out = ord.run(["range-diff", &range1, &range2]);
+    let out = ord.run_in_process(["range-diff", &range1, &range2]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -459,7 +459,7 @@ fn range_diff_pairs_rebased_stack_by_change_id_and_similarity_fallback() {
     assert!(text.contains("++feat v2 resolved"), "{text}");
 
     // `--no-patch` omits inter-diff hunks while keeping summary lines.
-    let np = ord.run(["range-diff", "--no-patch", "--stat", &range1, &range2]);
+    let np = ord.run_in_process(["range-diff", "--no-patch", "--stat", &range1, &range2]);
     assert_eq!(np.status.code(), Some(0), "{}", stderr(&np));
     let np_text = stdout(&np);
     assert!(np_text.contains("edited in rebase"), "{np_text}");
@@ -467,7 +467,7 @@ fn range_diff_pairs_rebased_stack_by_change_id_and_similarity_fallback() {
     assert!(!np_text.contains("++feat v2 resolved"), "{np_text}");
 
     // `--json` emits structured pairings, matched_by, metadata_delta, and interdiff.
-    let json_out = ord.run(["range-diff", "--json", &range1, &range2]);
+    let json_out = ord.run_in_process(["range-diff", "--json", &range1, &range2]);
     assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
     let body = stdout(&json_out);
     assert!(body.contains("\"schema\":\"ordinality.cli.v1\""), "{body}");
@@ -488,7 +488,7 @@ fn range_diff_pairs_rebased_stack_by_change_id_and_similarity_fallback() {
     // Three-revision form: `<BASE> <REV1> <REV2>` (comparing r_old_2 vs r_new_2 from r_base).
     let old2 = format!("{old_tip}~2");
     let new2 = format!("{new_tip}~2");
-    let three = ord.run(["range-diff", "--no-patch", &base_hex, &old2, &new2]);
+    let three = ord.run_in_process(["range-diff", "--no-patch", &base_hex, &old2, &new2]);
     assert_eq!(three.status.code(), Some(0), "{}", stderr(&three));
     let three_text = stdout(&three);
     assert!(
@@ -539,7 +539,7 @@ fn range_diff_predecessor_shorthand_and_error_envelopes() {
     let ord = b.finish();
 
     // `-r <REV>` compares r_v2 against its first predecessor r_v1.
-    let out = ord.run(["range-diff", "-r", &v2_hex]);
+    let out = ord.run_in_process(["range-diff", "-r", &v2_hex]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains(" ! "), "{text}");
@@ -547,7 +547,7 @@ fn range_diff_predecessor_shorthand_and_error_envelopes() {
     assert!(text.contains("++v2"), "{text}");
 
     // `-r <REV>` on a revision with no predecessor returns a clear error.
-    let no_pred = ord.run(["range-diff", "-r", &base_hex]);
+    let no_pred = ord.run_in_process(["range-diff", "-r", &base_hex]);
     assert_eq!(no_pred.status.code(), Some(1));
     assert!(
         stderr(&no_pred).contains("no predecessor"),
@@ -556,7 +556,7 @@ fn range_diff_predecessor_shorthand_and_error_envelopes() {
     );
 
     // Same error under `--json` emits an `ordinality.cli.v1` error envelope on stderr.
-    let no_pred_json = ord.run(["range-diff", "-r", &base_hex, "--json"]);
+    let no_pred_json = ord.run_in_process(["range-diff", "-r", &base_hex, "--json"]);
     assert_eq!(no_pred_json.status.code(), Some(1));
     let err_json = stderr(&no_pred_json);
     assert!(
@@ -573,21 +573,21 @@ fn range_diff_predecessor_shorthand_and_error_envelopes() {
 
 #[test]
 fn builtin_command_alias_protection_blocks_show_and_range_diff() {
-    let ord = OrdHarness::new("alias-protect-show-rd");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("alias-protect-show-rd");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let alias_show = ord.run(["config", "set", "alias.show", "log -n 1"]);
+    let alias_show = ord.run_in_process(["config", "set", "alias.show", "log -n 1"]);
     assert_ne!(alias_show.status.code(), Some(0));
 
-    let alias_rd = ord.run(["config", "set", "alias.range-diff", "diff"]);
+    let alias_rd = ord.run_in_process(["config", "set", "alias.range-diff", "diff"]);
     assert_ne!(alias_rd.status.code(), Some(0));
 }
 
 #[test]
 fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() {
-    let ord = OrdHarness::new("show-resolve-before-scan");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("show-resolve-before-scan");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let base_body = b"line one\nline two\nline three\nline four\nline five\n";
@@ -595,13 +595,13 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
     fs::write(ord.work().join("orig.txt"), base_body).unwrap();
     fs::write(ord.work().join("keep.txt"), keep_body).unwrap();
     fs::write(ord.work().join("other.txt"), b"other base\n").unwrap();
-    let save = ord.run(["save", "-m", "base commit"]);
+    let save = ord.run_in_process(["save", "-m", "base commit"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
     // Configure revset aliases targeting `@` and `@-`.
-    let set_cur = ord.run(["config", "set", "--local", "revset-alias.cur", "@"]);
+    let set_cur = ord.run_in_process(["config", "set", "--local", "revset-alias.cur", "@"]);
     assert_eq!(set_cur.status.code(), Some(0), "{}", stderr(&set_cur));
-    let set_prev = ord.run(["config", "set", "--local", "revset-alias.prev", "@-"]);
+    let set_prev = ord.run_in_process(["config", "set", "--local", "revset-alias.prev", "@-"]);
     assert_eq!(set_prev.status.code(), Some(0), "{}", stderr(&set_prev));
 
     // Unsaved working-copy edits: rename orig.txt -> moved.txt, copy keep.txt -> cloned.txt,
@@ -618,13 +618,13 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
     let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
 
     // Historical `@-` and alias `prev` show the saved commit without working-copy edits.
-    let show_prev = ord.run(["--color=never", "show", "@-"]);
+    let show_prev = ord.run_in_process(["--color=never", "show", "@-"]);
     assert_eq!(show_prev.status.code(), Some(0), "{}", stderr(&show_prev));
     let prev_text = stdout(&show_prev);
     assert!(prev_text.contains("base commit"), "{prev_text}");
     assert!(!prev_text.contains("other edited"), "{prev_text}");
 
-    let show_prev_alias = ord.run(["--color=never", "show", "prev"]);
+    let show_prev_alias = ord.run_in_process(["--color=never", "show", "prev"]);
     assert_eq!(
         show_prev_alias.status.code(),
         Some(0),
@@ -634,7 +634,7 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
     assert_eq!(stdout(&show_prev_alias), prev_text);
 
     // Revset alias `cur` targeting `@` scans unsaved working-copy edits even without `@` in argv.
-    let show_cur = ord.run(["--color=never", "show", "cur"]);
+    let show_cur = ord.run_in_process(["--color=never", "show", "cur"]);
     assert_eq!(show_cur.status.code(), Some(0), "{}", stderr(&show_cur));
     let cur_text = stdout(&show_cur);
     assert!(cur_text.contains("+other edited"), "{cur_text}");
@@ -642,7 +642,7 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
     assert!(cur_text.contains("cloned.txt"), "{cur_text}");
 
     // Path-scoped `ord show @ other.txt` (without `-M`/`-c`) reflects only other.txt.
-    let show_scoped = ord.run(["--color=never", "show", "@", "other.txt"]);
+    let show_scoped = ord.run_in_process(["--color=never", "show", "@", "other.txt"]);
     assert_eq!(
         show_scoped.status.code(),
         Some(0),
@@ -656,7 +656,7 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
 
     // With `-M`, path-filtered `ord show -M -- @ orig.txt moved.txt` detects the rename while
     // excluding `other.txt`.
-    let show_rename = ord.run([
+    let show_rename = ord.run_in_process([
         "--color=never",
         "show",
         "-M",
@@ -680,7 +680,7 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
     assert!(!rename_text.contains("other.txt"), "{rename_text}");
 
     // With `-c`, path-filtered `ord show -c -- @ cloned.txt` still detects copies from `keep.txt`.
-    let show_copy = ord.run(["--color=never", "show", "-c", "--", "@", "cloned.txt"]);
+    let show_copy = ord.run_in_process(["--color=never", "show", "-c", "--", "@", "cloned.txt"]);
     assert_eq!(show_copy.status.code(), Some(0), "{}", stderr(&show_copy));
     let copy_text = stdout(&show_copy);
     assert!(copy_text.contains("copy from keep.txt"), "{copy_text}");
@@ -696,23 +696,23 @@ fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() 
 
 #[test]
 fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
-    let ord = OrdHarness::new("range-diff-resolve-before-scan");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("range-diff-resolve-before-scan");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     fs::write(ord.work().join("a.txt"), b"c1\n").unwrap();
-    let s1 = ord.run(["save", "-m", "commit 1"]);
+    let s1 = ord.run_in_process(["save", "-m", "commit 1"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
 
     fs::write(ord.work().join("a.txt"), b"c2\n").unwrap();
-    let s2 = ord.run(["save", "-m", "commit 2"]);
+    let s2 = ord.run_in_process(["save", "-m", "commit 2"]);
     assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
 
     fs::write(ord.work().join("a.txt"), b"c3\n").unwrap();
-    let s3 = ord.run(["save", "-m", "commit 3"]);
+    let s3 = ord.run_in_process(["save", "-m", "commit 3"]);
     assert_eq!(s3.status.code(), Some(0), "{}", stderr(&s3));
 
-    let set_cur = ord.run(["config", "set", "--local", "revset-alias.cur", "@"]);
+    let set_cur = ord.run_in_process(["config", "set", "--local", "revset-alias.cur", "@"]);
     assert_eq!(set_cur.status.code(), Some(0), "{}", stderr(&set_cur));
 
     // Unsaved working-copy edit on `@` (which has no earlier persisted predecessor).
@@ -721,14 +721,14 @@ fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
     let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
 
     // `-r @` scans before reading `predecessors.first()`, comparing against persisted `@`.
-    let rd_wc = ord.run(["--color=never", "range-diff", "-r", "@"]);
+    let rd_wc = ord.run_in_process(["--color=never", "range-diff", "-r", "@"]);
     assert_eq!(rd_wc.status.code(), Some(0), "{}", stderr(&rd_wc));
     let rd_wc_text = stdout(&rd_wc);
     assert!(rd_wc_text.contains(" ! "), "{rd_wc_text}");
     assert!(rd_wc_text.contains("++unsaved edit"), "{rd_wc_text}");
 
     // `-r cur` (revset alias targeting `@`) also scans and matches `-r @`.
-    let rd_alias = ord.run(["--color=never", "range-diff", "-r", "cur"]);
+    let rd_alias = ord.run_in_process(["--color=never", "range-diff", "-r", "cur"]);
     assert_eq!(rd_alias.status.code(), Some(0), "{}", stderr(&rd_alias));
     assert!(
         stdout(&rd_alias).contains("++unsaved edit"),
@@ -737,7 +737,7 @@ fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
     );
 
     // Historical `@`-relative ranges skip the working copy and compare commit 2 vs commit 3.
-    let rd_hist = ord.run(["--color=never", "range-diff", "@---..@--", "@--..@-"]);
+    let rd_hist = ord.run_in_process(["--color=never", "range-diff", "@---..@--", "@--..@-"]);
     assert_eq!(rd_hist.status.code(), Some(0), "{}", stderr(&rd_hist));
     let rd_hist_text = stdout(&rd_hist);
     assert!(rd_hist_text.contains("commit 2"), "{rd_hist_text}");
@@ -745,14 +745,14 @@ fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
     assert!(!rd_hist_text.contains("unsaved edit"), "{rd_hist_text}");
 
     // Two-range form including `@` reflects unsaved edits (`--stat` shows `M a.txt  +1 -0`).
-    let rd_two = ord.run(["--color=never", "range-diff", "--stat", "@--..@-", "@-..@"]);
+    let rd_two = ord.run_in_process(["--color=never", "range-diff", "--stat", "@--..@-", "@-..@"]);
     assert_eq!(rd_two.status.code(), Some(0), "{}", stderr(&rd_two));
     let rd_two_text = stdout(&rd_two);
     assert!(rd_two_text.contains("commit 3"), "{rd_two_text}");
     assert!(rd_two_text.contains("M a.txt  +1 -0"), "{rd_two_text}");
 
     // Three-arg form `<BASE> <REV1> <REV2>` including `@` reflects unsaved edits.
-    let rd_three = ord.run(["--color=never", "range-diff", "--stat", "@--", "@-", "@"]);
+    let rd_three = ord.run_in_process(["--color=never", "range-diff", "--stat", "@--", "@-", "@"]);
     assert_eq!(rd_three.status.code(), Some(0), "{}", stderr(&rd_three));
     let rd_three_text = stdout(&rd_three);
     assert!(rd_three_text.contains("commit 3"), "{rd_three_text}");
@@ -764,4 +764,76 @@ fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
         ord_before, ord_after,
         ".ord/ must not be mutated by ord range-diff"
     );
+}
+
+#[test]
+fn show_side_by_side_renders_two_columns_falls_back_narrow_and_preserves_json() {
+    let ord = OrdHarness::new("show-side-by-side");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("app.rs"), "fn run() {\n    let x = 1;\n}\n").unwrap();
+    let s1 = ord.run(["save", "-m", "initial"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    fs::write(ord.work().join("app.rs"), "fn run() {\n    let x = 2;\n}\n").unwrap();
+    let s2 = ord.run(["save", "-m", "update"]);
+    assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
+
+    let plain = ord.run(["show", "@-", "-y", "--width", "84"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    let plain_text = stdout(&plain);
+    assert!(plain_text.contains("Change:"), "{plain_text}");
+    assert!(plain_text.contains("  2 -    let x = 1;"), "{plain_text}");
+    assert!(plain_text.contains("|   2 +    let x = 2;"), "{plain_text}");
+    assert!(!plain.stdout.contains(&0x1b));
+
+    let colored = ord.run([
+        "--color=always",
+        "show",
+        "@-",
+        "--side-by-side",
+        "--width",
+        "84",
+    ]);
+    assert_eq!(colored.status.code(), Some(0), "{}", stderr(&colored));
+    let colored_text = stdout(&colored);
+    assert!(
+        colored_text.contains("\x1b[1;7;31m1\x1b[0m"),
+        "{colored_text}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;7;32m2\x1b[0m"),
+        "{colored_text}"
+    );
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+
+    // Narrow fallback below 60 columns.
+    let narrow = ord.run(["show", "@-", "-y", "--width", "55"]);
+    assert_eq!(narrow.status.code(), Some(0), "{}", stderr(&narrow));
+    let narrow_text = stdout(&narrow);
+    assert!(narrow_text.contains("-    let x = 1;\n"), "{narrow_text}");
+    assert!(narrow_text.contains("+    let x = 2;\n"), "{narrow_text}");
+    assert!(!narrow_text.contains(" | "), "{narrow_text}");
+
+    // `--json` output is untouched.
+    let json_plain = ord.run(["--json", "show", "@-"]);
+    let json_sbs = ord.run(["--json", "show", "@-", "-y", "--width", "84"]);
+    assert_eq!(json_plain.status.code(), Some(0), "{}", stderr(&json_plain));
+    assert_eq!(json_sbs.status.code(), Some(0), "{}", stderr(&json_sbs));
+    assert_eq!(stdout(&json_sbs), stdout(&json_plain));
+
+    // Conflicts and `--width` requirement.
+    for bad_args in [
+        vec!["show", "-y", "--stat"],
+        vec!["show", "-y", "--word-diff"],
+        vec!["show", "--width", "80"],
+    ] {
+        let out = ord.run(bad_args.iter().copied());
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "expected clap conflict for {bad_args:?}"
+        );
+    }
 }

@@ -16,8 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedScope as WireScope, OperatorTransport,
-    TransportError,
+    CancellationToken, Deadline, HostedScope as WireScope, OperatorTransport, TransportError,
 };
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
@@ -78,29 +77,7 @@ fn finish(reader: &Reader<'_>, len: usize) -> Result<(), OperatorExchangeError> 
 }
 
 #[doc(hidden)]
-pub fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
-}
+pub use pqvcs_wire::base64::encode_standard_bytes as base64_encode;
 
 /// Why operator exchange or hosted rotation integration was refused or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,31 +576,17 @@ pub fn exchange_operator_component<T: OperatorTransport + ?Sized>(
     cancel: &CancellationToken,
 ) -> Result<OperatorNoteComponent, OperatorExchangeError> {
     let payload = challenge.encode_vec()?;
-    let request = HostedRequest {
+    crate::operator_fanout::exchange_encoded_operator_component(
+        transport,
+        expected_operator,
         scope,
-        operation: "witness-submit".to_owned(),
         request_id,
-        expected_revision: 0,
+        challenge.roster_epoch,
+        challenge.roster_digest,
         payload,
-    };
-    let response = transport
-        .exchange_operator(request, deadline, cancel)
-        .map_err(OperatorExchangeError::Transport)?;
-    if response.outcome != "host-accepted" {
-        return Err(OperatorExchangeError::Transport(TransportError::Rejected(
-            response.outcome,
-        )));
-    }
-    let component = OperatorNoteComponent::decode_vec(&response.result)?;
-    if component.operator != expected_operator {
-        return Err(OperatorExchangeError::ComponentConflict("operatorIdentity"));
-    }
-    if component.roster_epoch != challenge.roster_epoch
-        || component.roster_digest != challenge.roster_digest
-    {
-        return Err(OperatorExchangeError::MixedEpoch);
-    }
-    Ok(component)
+        deadline,
+        cancel,
+    )
 }
 
 /// One independently authenticated operator endpoint participating in an exchange.
@@ -640,8 +603,9 @@ pub struct OperatorEndpoint<'a> {
 ///
 /// Endpoint order is irrelevant. The returned components are sorted by distinct
 /// operator ID; a duplicate endpoint or duplicate response is refused rather
-/// than counted twice. Collection is sequential and bounded by the caller's
-/// single deadline so one operator cannot reset the budget for another.
+/// than counted twice. Collection fans out concurrently across bounded scoped
+/// worker threads under the caller's single deadline and aborts queued work on
+/// the first fatal error or cancellation without mutating `cancel`.
 pub fn collect_operator_components(
     endpoints: &[OperatorEndpoint<'_>],
     scope: WireScope,
@@ -649,29 +613,9 @@ pub fn collect_operator_components(
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<Vec<OperatorNoteComponent>, OperatorExchangeError> {
-    if endpoints.is_empty() || endpoints.len() > MAX_EXCHANGE_OPERATORS {
-        return Err(OperatorExchangeError::Malformed("endpoints"));
-    }
-    let mut expected = BTreeSet::new();
-    for endpoint in endpoints {
-        if !expected.insert(endpoint.operator) {
-            return Err(OperatorExchangeError::DuplicateOperator(endpoint.operator));
-        }
-    }
-    let mut components = Vec::with_capacity(endpoints.len());
-    for endpoint in endpoints {
-        components.push(exchange_operator_component(
-            endpoint.transport,
-            endpoint.operator,
-            scope.clone(),
-            endpoint.request_id.clone(),
-            challenge,
-            deadline,
-            cancel,
-        )?);
-    }
-    components.sort_by_key(|component| component.operator);
-    Ok(components)
+    crate::operator_fanout::collect_operator_components(
+        endpoints, scope, challenge, deadline, cancel,
+    )
 }
 
 /// Complete collected operator exchange for one publication.

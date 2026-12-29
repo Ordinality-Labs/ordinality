@@ -17,10 +17,10 @@ from unittest import mock
 
 try:
     from scripts.automation.ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from scripts.automation.harness_helpers import write_executable
+    from scripts.automation.harness_helpers import parse_kv, write_executable
 except ModuleNotFoundError:
     from ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from harness_helpers import write_executable
+    from harness_helpers import parse_kv, write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
@@ -33,15 +33,6 @@ WARM_CACHE_SH = ROOT / "scripts" / "ci-runner" / "warm-cache.sh"
 
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FROM_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-
-
-def parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 @unittest.skipUnless(shutil.which("bash"), "sccache-probe.sh tests need bash")
@@ -160,9 +151,12 @@ exit 0
             ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc", "sccache cc"),
             ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None, None),
             ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None, "sccache clang"),
+            ("empty_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"CC": ""}, None, "sccache cc"),
             ("prewrapped_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "sccache gcc"}, None, "sccache gcc"),
             ("explicit_aws_lc_cc", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": "clang"}, "sccache cc", None),
             ("empty_aws_lc_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": ""}, "sccache cc", None),
+            ("gha_backend_skips_cc_and_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok"}, None, None),
+            ("gha_backend_custom_cc_skips_aws_lc_cc", '{"effective_cache_mode":"GitHub Actions"}\n', True, {"SCCACHE_GHA_ENABLED": "true", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok", "CC": "clang"}, None, None),
         )
         for label, payload, cc_present, extra_env, expected_cc, expected_aws_lc_cc in cases:
             with self.subTest(case=label):

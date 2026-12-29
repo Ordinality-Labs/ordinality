@@ -5,7 +5,7 @@
 //! `.ord/shelves/<name>.json` manifests.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -240,7 +240,7 @@ pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    push_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
+    push_with_terminal_and_input(args, ctx, ctx.stdin_is_interactive(), &mut input)
 }
 
 fn push_with_terminal_and_input(
@@ -252,10 +252,12 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord stash push -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord stash push",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+        )?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
@@ -374,17 +376,32 @@ fn push_with_terminal_and_input(
         None => empty_tree,
     };
 
-    let (stashed_tree, new_wc_tree) = if let Some((selection, expected_wc_tree)) = interactive {
+    let (stashed_tree, new_wc_tree, dirty_stats) = if let Some((selection, expected_wc_tree)) =
+        interactive
+    {
         if current.tree != expected_wc_tree {
             return Err(CliError::Integrate(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
-        let stashed_tree =
-            materialize_selected_tree(&batch, repo.config().hash, &parent_tree, &selection)?;
-        let new_wc_tree =
-            materialize_remaining_tree(&batch, repo.config().hash, &current.tree, &selection)?;
-        (stashed_tree, new_wc_tree)
+        let mut cache = TreeCache::new(&batch);
+        cache.load_local_stats(&repo);
+        let stashed_tree = materialize_selected_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &parent_tree,
+            &selection,
+        )?;
+        let new_wc_tree = materialize_remaining_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &current.tree,
+            &selection,
+        )?;
+        cache.persist_local_stats(&repo);
+        (stashed_tree, new_wc_tree, Vec::new())
     } else {
         plan_push_trees(&repo, &batch, &current, &parent_tree, &paths)?
     };
@@ -454,6 +471,7 @@ fn push_with_terminal_and_input(
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
+    crate::wc::tree::TreeStatsIndex::persist_entries(&repo, &dirty_stats);
     let op = tx_res.op;
 
     if ctx.is_json() {
@@ -508,21 +526,28 @@ fn push_with_terminal_and_input(
         })
 }
 
+type PlannedPushTrees = (
+    ObjectId,
+    ObjectId,
+    Vec<(ObjectId, crate::wc::tree::TreeStats)>,
+);
+
 fn plan_push_trees(
     repo: &Repo,
     store: &dyn ObjectStore,
     current: &Change,
     parent_tree: &ObjectId,
     paths: &[Vec<u8>],
-) -> Result<(ObjectId, ObjectId), CliError> {
+) -> Result<PlannedPushTrees, CliError> {
     if paths.is_empty() {
         if current.tree == *parent_tree {
             return Err(CliError::Stash("no local changes to stash".to_owned()));
         }
-        return Ok((current.tree.clone(), parent_tree.clone()));
+        return Ok((current.tree.clone(), parent_tree.clone(), Vec::new()));
     }
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let folding = repo.config().name_folding();
     let mut resolved_paths = Vec::with_capacity(paths.len());
     for path in paths {
@@ -541,7 +566,7 @@ fn plan_push_trees(
         return Err(CliError::Stash("no local changes to stash".to_owned()));
     }
     let new_wc_tree = apply_restore_paths(&mut cache, &current.tree, parent_tree, &resolved_paths)?;
-    Ok((stashed_tree, new_wc_tree))
+    Ok((stashed_tree, new_wc_tree, cache.take_dirty_stats()))
 }
 
 fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -562,7 +587,7 @@ fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> 
             Some(parent) => load_change(state.overlay, parent)?.tree,
             None => empty_tree,
         };
-        let (_stashed_tree, new_wc_tree) =
+        let (_stashed_tree, new_wc_tree, _dirty_stats) =
             plan_push_trees(state.repo, state.overlay, &current, &parent_tree, &paths)?;
         if ctx.is_json() {
             let mut fields = vec![("dry_run", Json::Bool(true))];
@@ -606,6 +631,7 @@ fn plan_apply(
     idx: &OpIndex,
     view: &View,
     selector: Option<&str>,
+    persist_stats: bool,
 ) -> Result<ApplyPlan, CliError> {
     let resolved = resolve_unified_stash(repo, store, idx, selector)?;
     let current_wc = load_change(store, repo.workspace_working_copy(view)?)?;
@@ -616,6 +642,7 @@ fn plan_apply(
         (stash_tree.clone(), Vec::new())
     } else {
         let mut cache = TreeCache::new(store);
+        cache.load_local_stats(repo);
         let merged = tree_merge::merge_trees_with_cache(
             &mut cache,
             repo.config().hash,
@@ -624,6 +651,9 @@ fn plan_apply(
             stash_tree,
             ConflictOrigin::Rebase,
         )?;
+        if persist_stats {
+            cache.persist_local_stats(repo);
+        }
         (merged.tree, merged.conflicts)
     };
 
@@ -669,7 +699,7 @@ pub(crate) fn apply_or_pop(
             load_view(&batch, &view_id)?
         }
     };
-    let plan = plan_apply(&repo, &batch, &idx, &view, selector)?;
+    let plan = plan_apply(&repo, &batch, &idx, &view, selector, true)?;
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
     let new_wc_change = Change {
@@ -848,7 +878,7 @@ fn apply_or_pop_dry_run(
     let verb = if drop_after { "pop" } else { "apply" };
     run_dry_run(ctx, force, cmd_label, |state| {
         let view = state.effective_view()?;
-        let plan = plan_apply(state.repo, state.overlay, state.idx, &view, selector)?;
+        let plan = plan_apply(state.repo, state.overlay, state.idx, &view, selector, false)?;
         if ctx.is_json() {
             let cmd = if drop_after {
                 "stash pop"

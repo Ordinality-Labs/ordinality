@@ -36,23 +36,23 @@ fn ten_lines() -> String {
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_reorder_reword_fixup_drop_and_undo() {
-    let ord = OrdHarness::new("interactive-rebase-todo");
+    let ord = OrdHarness::shared("interactive-rebase-todo");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "a.txt", b"a-v1\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
 
     write(&ord, "b.txt", b"b-v1\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     write(&ord, "b.txt", b"b-v2\n");
-    ok(ord.run(["save", "-m", "commit B fixup"]));
+    ok(ord.run_in_process(["save", "-m", "commit B fixup"]));
 
     write(&ord, "dropme.txt", b"drop\n");
-    ok(ord.run(["save", "-m", "commit DROP"]));
+    ok(ord.run_in_process(["save", "-m", "commit DROP"]));
 
     // Editor script:
     // 1st call: rewrite todo list to reorder B before A, fixup "commit B fixup" into B,
@@ -88,11 +88,11 @@ fi
         ),
     );
 
-    let out = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@----", "-d", "@-----"],
+        &[("EDITOR", Some(script.as_os_str()))],
+    );
     assert!(
         out.status.success(),
         "interactive rebase failed: stdout={} stderr={}",
@@ -106,40 +106,40 @@ fi
     assert_eq!(read(&ord, "a.txt"), b"a-v1\n");
 
     // Verify commit log contains reworded message and not the dropped or fixup messages.
-    let log_out = ok(ord.run(["log", "-n", "10"]));
+    let log_out = ok(ord.run_in_process(["log", "-n", "10"]));
     let log_text = stdout(&log_out);
     assert!(log_text.contains("commit A reworded"), "{log_text}");
     assert!(log_text.contains("commit B"), "{log_text}");
     assert!(!log_text.contains("commit DROP"), "{log_text}");
     assert!(!log_text.contains("commit B fixup"), "{log_text}");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // `ord undo` reverses the entire interactive rebase cleanly.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert!(ord.work().join("dropme.txt").is_file());
     assert_eq!(read(&ord, "dropme.txt"), b"drop\n");
-    let log_after_undo = stdout(&ok(ord.run(["log", "-n", "10"])));
+    let log_after_undo = stdout(&ok(ord.run_in_process(["log", "-n", "10"])));
     assert!(log_after_undo.contains("commit DROP"), "{log_after_undo}");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_exec_pause_continue_and_abort() {
-    let ord = OrdHarness::new("interactive-rebase-exec");
+    let ord = OrdHarness::shared("interactive-rebase-exec");
     init_repo(&ord);
 
     write(&ord, "check.txt", b"ok\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "step1.txt", b"one\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     write(&ord, "step2.txt", b"two\n");
-    ok(ord.run(["save", "-m", "step 2"]));
+    ok(ord.run_in_process(["save", "-m", "step 2"]));
 
     // `--exec` fails when `gate.ok` does not exist -> pauses rebase.
-    let paused = ord.run([
+    let paused = ord.run_in_process([
         "rebase",
         "-s",
         "@--",
@@ -154,12 +154,12 @@ fn interactive_rebase_exec_pause_continue_and_abort() {
     );
 
     // Abort restores repository cleanly and removes rebase state.
-    ok(ord.run(["rebase", "--abort"]));
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["rebase", "--abort"]));
+    ok(ord.run_in_process(["verify"]));
     assert_eq!(read(&ord, "step2.txt"), b"two\n");
 
     // Start again, pause on missing gate.ok, create gate.ok, and `--continue`.
-    let paused2 = ord.run([
+    let paused2 = ord.run_in_process([
         "rebase",
         "-s",
         "@--",
@@ -172,47 +172,47 @@ fn interactive_rebase_exec_pause_continue_and_abort() {
 
     // Satisfy the exec command and continue.
     fs::write(ord.work().join("gate.ok"), b"pass\n").unwrap();
-    let cont = ok(ord.run(["rebase", "--continue"]));
+    let cont = ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(
         stdout(&cont).contains("rebased") || stdout(&cont).contains("rebase"),
         "stdout={}",
         stdout(&cont)
     );
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_batched_non_interactive_with_mixed_transitions() {
-    let ord = OrdHarness::new("interactive-rebase-batched-mixed");
+    let ord = OrdHarness::shared("interactive-rebase-batched-mixed");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "f1.txt", b"1\n");
-    ok(ord.run(["save", "-m", "commit 1"]));
+    ok(ord.run_in_process(["save", "-m", "commit 1"]));
 
     write(&ord, "f1.txt", b"1-fixed\n");
-    ok(ord.run(["save", "-m", "commit 1 fixup"]));
+    ok(ord.run_in_process(["save", "-m", "commit 1 fixup"]));
 
     write(&ord, "drop.txt", b"gone\n");
-    ok(ord.run(["save", "-m", "commit 2 drop"]));
+    ok(ord.run_in_process(["save", "-m", "commit 2 drop"]));
 
     write(&ord, "f3.txt", b"3\n");
-    ok(ord.run(["save", "-m", "commit 3"]));
+    ok(ord.run_in_process(["save", "-m", "commit 3"]));
 
     write(&ord, "f4.txt", b"4\n");
-    ok(ord.run(["save", "-m", "commit 4"]));
+    ok(ord.run_in_process(["save", "-m", "commit 4"]));
 
     write(&ord, "f5.txt", b"5\n");
-    ok(ord.run(["save", "-m", "commit 5"]));
+    ok(ord.run_in_process(["save", "-m", "commit 5"]));
 
     write(&ord, "f6.txt", b"6\n");
-    ok(ord.run(["save", "-m", "commit 6"]));
+    ok(ord.run_in_process(["save", "-m", "commit 6"]));
 
     write(&ord, "f6.txt", b"6-fixed\n");
-    ok(ord.run(["save", "-m", "commit 7 fixup"]));
+    ok(ord.run_in_process(["save", "-m", "commit 7 fixup"]));
 
     // Editor script:
     // 1st call: emit batched (pick, fixup, drop), then interactive transitions
@@ -265,11 +265,11 @@ fi
         ),
     );
 
-    let paused = ord
-        .command(["rebase", "-i", "-s", "@--------", "-d", "@---------"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let paused = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@--------", "-d", "@---------"],
+        &[("EDITOR", Some(script.as_os_str()))],
+    );
     assert!(
         paused.status.success(),
         "expected pause at edit step: stdout={} stderr={}",
@@ -287,7 +287,7 @@ fi
 
     // Amend working copy during edit pause, then continue through the second batch.
     write(&ord, "f5.txt", b"5-edited\n");
-    let cont = ok(ord.run(["rebase", "--continue"]));
+    let cont = ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(
         stdout(&cont).contains("rebased"),
         "stdout={}",
@@ -301,7 +301,7 @@ fi
     assert_eq!(read(&ord, "f5.txt"), b"5-edited\n");
     assert_eq!(read(&ord, "f6.txt"), b"6-fixed\n");
 
-    let log_text = stdout(&ok(ord.run(["log", "-n", "12"])));
+    let log_text = stdout(&ok(ord.run_in_process(["log", "-n", "12"])));
     assert!(log_text.contains("commit 1"), "{log_text}");
     assert!(log_text.contains("commit 3+4 squashed"), "{log_text}");
     assert!(log_text.contains("commit 5"), "{log_text}");
@@ -309,29 +309,29 @@ fi
     assert!(!log_text.contains("commit 1 fixup"), "{log_text}");
     assert!(!log_text.contains("commit 2 drop"), "{log_text}");
     assert!(!log_text.contains("commit 7 fixup"), "{log_text}");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_batched_conflict_pause_continue_and_abort() {
-    let ord = OrdHarness::new("interactive-rebase-batched-conflict");
+    let ord = OrdHarness::shared("interactive-rebase-batched-conflict");
     init_repo(&ord);
 
     write(&ord, "shared.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "shared.txt", b"version-1\n");
-    ok(ord.run(["save", "-m", "c1"]));
+    ok(ord.run_in_process(["save", "-m", "c1"]));
 
     write(&ord, "shared.txt", b"version-2\n");
-    ok(ord.run(["save", "-m", "c2-conflict"]));
+    ok(ord.run_in_process(["save", "-m", "c2-conflict"]));
 
     write(&ord, "ok.txt", b"ok\n");
-    ok(ord.run(["save", "-m", "c3-ok"]));
+    ok(ord.run_in_process(["save", "-m", "c3-ok"]));
 
     write(&ord, "after.txt", b"after\n");
-    ok(ord.run(["save", "-m", "c4-after"]));
+    ok(ord.run_in_process(["save", "-m", "c4-after"]));
 
     // Reorder todo to `pick c3-ok`, `pick c2-conflict`, `pick c4-after` onto `base`:
     // `c3-ok` succeeds in the batch, then `c2-conflict` conflicts in the same batch.
@@ -349,16 +349,17 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     echo "$L3"
     echo "$L2"
     echo "$L4"
+    echo "exec true"
 } > "$FILE"
 "#,
     );
 
     // 1. Trigger mid-batch conflict, then `--abort`.
-    let paused_abort = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let paused_abort = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@----", "-d", "@-----"],
+        &[("EDITOR", Some(script.as_os_str()))],
+    );
     assert!(
         !paused_abort.status.success(),
         "expected conflict pause during batched pick"
@@ -370,11 +371,11 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     );
     assert_eq!(read(&ord, "ok.txt"), b"ok\n");
 
-    ok(ord.run(["rebase", "--abort"]));
+    ok(ord.run_in_process(["rebase", "--abort"]));
     assert_eq!(read(&ord, "shared.txt"), b"version-2\n");
     assert_eq!(read(&ord, "ok.txt"), b"ok\n");
     assert_eq!(read(&ord, "after.txt"), b"after\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // 2. Trigger mid-batch fixup conflict, then `--abort`.
     let fixup_script = write_executable_script(
@@ -390,14 +391,15 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     echo "$L3"
     echo "$L2" | sed 's/^pick /fixup /'
     echo "$L4"
+    echo "exec true"
 } > "$FILE"
 "#,
     );
-    let paused_fixup = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &fixup_script)
-        .output()
-        .unwrap();
+    let paused_fixup = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@----", "-d", "@-----"],
+        &[("EDITOR", Some(fixup_script.as_os_str()))],
+    );
     assert!(
         !paused_fixup.status.success(),
         "expected conflict pause during batched fixup"
@@ -407,15 +409,15 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
         "stderr={}",
         stderr(&paused_fixup)
     );
-    ok(ord.run(["rebase", "--abort"]));
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["rebase", "--abort"]));
+    ok(ord.run_in_process(["verify"]));
 
     // 3. Trigger mid-batch pick conflict again, resolve, and `--continue`.
-    let paused_cont = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let paused_cont = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@----", "-d", "@-----"],
+        &[("EDITOR", Some(script.as_os_str()))],
+    );
     assert!(!paused_cont.status.success());
     assert!(
         stderr(&paused_cont).contains("conflict while rebasing"),
@@ -424,7 +426,7 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     );
 
     write(&ord, "shared.txt", b"resolved\n");
-    let cont = ok(ord.run(["rebase", "--continue"]));
+    let cont = ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(
         stdout(&cont).contains("rebased"),
         "stdout={}",
@@ -434,23 +436,23 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     assert_eq!(read(&ord, "shared.txt"), b"resolved\n");
     assert_eq!(read(&ord, "ok.txt"), b"ok\n");
     assert_eq!(read(&ord, "after.txt"), b"after\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_fixup_without_prior_commit_errors_cleanly() {
-    let ord = OrdHarness::new("interactive-rebase-fixup-no-prior");
+    let ord = OrdHarness::shared("interactive-rebase-fixup-no-prior");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "a.txt", b"a\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
 
     write(&ord, "b.txt", b"b\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let script = write_executable_script(
@@ -468,11 +470,11 @@ LB=$(grep "commit B$" "$FILE" | head -n 1)
 "#,
     );
 
-    let failed = ord
-        .command(["rebase", "-i", "-s", "@--", "-d", "@---"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let failed = ord.run_in_process_with_env(
+        &ord.work(),
+        ["rebase", "-i", "-s", "@--", "-d", "@---"],
+        &[("EDITOR", Some(script.as_os_str()))],
+    );
     assert!(
         !failed.status.success(),
         "expected fixup without prior commit to fail"
@@ -486,42 +488,42 @@ LB=$(grep "commit B$" "$FILE" | head -n 1)
     assert!(!ord.work().join(".ord/rebase-state").exists());
     assert_eq!(read(&ord, "a.txt"), b"a\n");
     assert_eq!(read(&ord, "b.txt"), b"b\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
 fn interactive_rebase_exec_preserves_double_quoted_paths_with_spaces() {
-    let ord = OrdHarness::new("interactive-rebase-exec-quoted");
+    let ord = OrdHarness::shared("interactive-rebase-exec-quoted");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "step1.txt", b"one\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     let spaced_dir = ord.work().join("dir with spaces");
     fs::create_dir_all(&spaced_dir).unwrap();
     let marker = spaced_dir.join("exec marker.txt");
     let exec_cmd = format!(r#"echo "quoted value" > "{}""#, marker.display());
 
-    ok(ord.run(["rebase", "-s", "@-", "-d", "@--", "--exec", &exec_cmd]));
+    ok(ord.run_in_process(["rebase", "-s", "@-", "-d", "@--", "--exec", &exec_cmd]));
     let contents = fs::read_to_string(&marker).unwrap();
     assert!(
         contents.contains("quoted value"),
         "expected quoted output in spaced path, got: {contents:?}"
     );
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
 fn restore_patch_and_stash_patch_with_back_navigation() {
-    let ord = OrdHarness::new("restore-and-stash-patch");
+    let ord = OrdHarness::shared("restore-and-stash-patch");
     init_repo(&ord);
 
     let base = ten_lines();
     write(&ord, "multi.txt", base.as_bytes());
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     // Modify line 1 and line 10 (two separate hunks).
     let edited = base
@@ -571,36 +573,36 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     assert!(after_stash.contains("TEN\n"), "{after_stash}");
 
     // `ord stash show partial-hunk` shows only hunk 1.
-    let show_text = stdout(&ok(ord.run(["stash", "show", "partial-hunk"])));
+    let show_text = stdout(&ok(ord.run_in_process(["stash", "show", "partial-hunk"])));
     assert!(show_text.contains("+ONE"), "{show_text}");
     assert!(!show_text.contains("+TEN"), "{show_text}");
 
     // `ord stash pop partial-hunk` merges hunk 1 back alongside dirty hunk 2.
-    ok(ord.run(["stash", "pop", "partial-hunk"]));
+    ok(ord.run_in_process(["stash", "pop", "partial-hunk"]));
     let after_pop = fs::read_to_string(ord.work().join("multi.txt")).unwrap();
     assert_eq!(after_pop, edited);
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
 fn completions_command_name_dynamic_protocol_and_man_pages() {
-    let ord = OrdHarness::new("completions-and-manpages");
+    let ord = OrdHarness::shared("completions-and-manpages");
     init_repo(&ord);
     write(&ord, "a.txt", b"v1\n");
-    ok(ord.run(["save", "-m", "initial"]));
-    ok(ord.run(["branch", "create", "feature-alpha"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["branch", "create", "feature-alpha"]));
     write(&ord, "a.txt", b"v2\n");
-    ok(ord.run(["stash", "push", "--name", "wip-alpha", "-m", "wip"]));
+    ok(ord.run_in_process(["stash", "push", "--name", "wip-alpha", "-m", "wip"]));
 
     // 1. Static completions with explicit --command-name.
-    let comp_ord = stdout(&ok(ord.run([
+    let comp_ord = stdout(&ok(ord.run_in_process([
         "completions",
         "bash",
         "--command-name",
         "ord",
     ])));
     assert!(comp_ord.contains("ord"), "{comp_ord}");
-    let comp_full = stdout(&ok(ord.run([
+    let comp_full = stdout(&ok(ord.run_in_process([
         "completions",
         "bash",
         "--command-name",
@@ -609,7 +611,7 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
     assert!(comp_full.contains("ordinality"), "{comp_full}");
 
     // 2. Dynamic completion registration script (`--dynamic`).
-    let dyn_script = stdout(&ok(ord.run([
+    let dyn_script = stdout(&ok(ord.run_in_process([
         "completions",
         "bash",
         "--dynamic",
@@ -653,7 +655,7 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
 
     // 5. Man-page generation (`--man-dir`) for both `ord` and `ordinality`.
     let man_dir = ord.work().parent().unwrap().join("man1");
-    ok(ord.run([
+    ok(ord.run_in_process([
         "completions",
         "--man-dir",
         man_dir.to_str().unwrap(),
@@ -661,13 +663,26 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
         "ord",
     ]));
     assert!(man_dir.join("ord.1").is_file());
+    assert!(man_dir.join("ord-git.1").is_file());
     assert!(man_dir.join("ord-rebase.1").is_file());
-    assert!(man_dir.join("ord-sparse.1").is_file());
+    assert!(!man_dir.join("ord-sparse.1").exists());
     assert!(man_dir.join("ord-stash.1").is_file());
+    assert!(man_dir.join("ord-git-push.1").is_file());
+    assert!(man_dir.join("ord-proof-create.1").is_file());
+    assert!(!man_dir.join("ord-help.1").exists());
+    assert!(!man_dir.join("ord-git-help.1").exists());
     let ord_man = fs::read_to_string(man_dir.join("ord.1")).unwrap();
     assert!(ord_man.contains(".TH ORD 1"), "{ord_man}");
+    let ord_git_man = fs::read_to_string(man_dir.join("ord-git.1")).unwrap();
+    assert!(ord_git_man.contains("sparse"), "{ord_git_man}");
+    let git_push_man = fs::read_to_string(man_dir.join("ord-git-push.1")).unwrap();
+    assert!(
+        git_push_man.contains(".TH ORD-GIT-PUSH 1"),
+        "{git_push_man}"
+    );
+    assert!(git_push_man.contains("ord git push"), "{git_push_man}");
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "completions",
         "--man-dir",
         man_dir.to_str().unwrap(),
@@ -676,6 +691,182 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
     ]));
     assert!(man_dir.join("ordinality.1").is_file());
     assert!(man_dir.join("ordinality-rebase.1").is_file());
+    assert!(man_dir.join("ordinality-git-push.1").is_file());
+    assert!(man_dir.join("ordinality-proof-create.1").is_file());
     let full_man = fs::read_to_string(man_dir.join("ordinality.1")).unwrap();
     assert!(full_man.contains(".TH ORDINALITY 1"), "{full_man}");
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_rebase_unified_base_exec_edit_guard_and_status() {
+    let ord = OrdHarness::new("interactive-rebase-unified-status");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "step1.txt", b"one\n");
+    ok(ord.run(["save", "-m", "step 1"]));
+
+    write(&ord, "step2.txt", b"two\n");
+    ok(ord.run(["save", "-m", "step 2"]));
+
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let noop_editor = write_executable_script(&scratch, "noop-editor.sh", "#!/bin/sh\nexit 0\n");
+
+    // 1. `ord rebase -i <BASE> --exec "true"` works without `-d/--destination`.
+    let out = ord
+        .command(["rebase", "-i", "@---", "--exec", "true"])
+        .env("EDITOR", &noop_editor)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rebase -i <BASE> --exec failed: stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert_eq!(read(&ord, "step2.txt"), b"two\n");
+    ok(ord.run(["verify"]));
+
+    // 2. `ord rebase -i <BASE>` supports `edit` and `exec` verbs in the todo list.
+    let edit_and_exec_editor = write_executable_script(
+        &scratch,
+        "edit-exec-editor.sh",
+        r#"#!/bin/sh
+set -eu
+FILE="$1"
+LINE_1=$(grep "step 1" "$FILE" | head -n 1 | sed 's/^pick /edit /')
+LINE_2=$(grep "step 2" "$FILE" | head -n 1)
+{
+    echo "$LINE_1"
+    echo "exec test -f step1.txt"
+    echo "$LINE_2"
+} > "$FILE"
+"#,
+    );
+    let paused = ord
+        .command(["rebase", "-i", "@---"])
+        .env("EDITOR", &edit_and_exec_editor)
+        .output()
+        .unwrap();
+    assert!(
+        paused.status.success(),
+        "expected edit pause to succeed cleanly: stdout={} stderr={}",
+        stdout(&paused),
+        stderr(&paused)
+    );
+    assert!(ord.work().join(".ord/rebase-state").is_file());
+
+    // 3. Starting another rebase while paused fails BEFORE invoking $EDITOR.
+    let sentinel = scratch.join("editor_was_invoked");
+    let sentinel_editor = write_executable_script(
+        &scratch,
+        "sentinel-editor.sh",
+        &format!("#!/bin/sh\necho invoked > \"{}\"\n", sentinel.display()),
+    );
+    let refused_interactive = ord
+        .command(["rebase", "-i", "@---"])
+        .env("EDITOR", &sentinel_editor)
+        .output()
+        .unwrap();
+    assert!(!refused_interactive.status.success());
+    assert!(
+        !sentinel.exists(),
+        "refuse_rebase_in_progress must fire before launching $EDITOR"
+    );
+    let refused_dry_run = ord.run(["rebase", "--dry-run", "-d", "@---"]);
+    assert!(!refused_dry_run.status.success());
+
+    // 4. `ord status`, `ord status --no-snapshot`, and `ord status --json` report paused rebase.
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let no_snap_out = stdout(&ok(ord.run(["status", "--no-snapshot"])));
+    assert!(no_snap_out.contains("rebase: paused"), "{no_snap_out}");
+    assert!(
+        no_snap_out.contains("ord rebase --continue") && no_snap_out.contains("ord rebase --abort"),
+        "{no_snap_out}"
+    );
+    let oplog_after = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    assert_eq!(
+        oplog_before, oplog_after,
+        "ord status --no-snapshot must not mutate .ord/oplog"
+    );
+
+    let status_out = stdout(&ok(ord.run(["status"])));
+    assert!(status_out.contains("rebase: paused"), "{status_out}");
+
+    let status_json = stdout(&ok(ord.run(["status", "--no-snapshot", "--json"])));
+    assert!(
+        status_json.contains("\"rebase\":{\"state\":\"paused\""),
+        "{status_json}"
+    );
+    assert!(status_json.contains("\"current_head\":"), "{status_json}");
+    assert!(status_json.contains("\"original_view\":"), "{status_json}");
+    assert!(
+        status_json.contains("\"remaining_steps\":2"),
+        "{status_json}"
+    );
+    assert!(
+        status_json.contains("\"continue_command\":\"ord rebase --continue\""),
+        "{status_json}"
+    );
+    assert!(
+        status_json.contains("\"abort_command\":\"ord rebase --abort\""),
+        "{status_json}"
+    );
+
+    // 5. Continue finishes the edit + exec + pick plan cleanly.
+    ok(ord.run(["rebase", "--continue"]));
+    assert!(!ord.work().join(".ord/rebase-state").exists());
+    assert_eq!(read(&ord, "step2.txt"), b"two\n");
+
+    let done_json = stdout(&ok(ord.run(["status", "--no-snapshot", "--json"])));
+    assert!(
+        done_json.contains("\"rebase\":null"),
+        "expected rebase to be null after completion, got: {done_json}"
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_rebase_exec_failure_diagnostic_has_separate_hint_and_no_escaped_newlines() {
+    let ord = OrdHarness::new("interactive-rebase-exec-diag");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "step1.txt", b"one\n");
+    ok(ord.run(["save", "-m", "step 1"]));
+
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let noop_editor = write_executable_script(&scratch, "noop-editor.sh", "#!/bin/sh\nexit 0\n");
+
+    let failed = ord
+        .command(["rebase", "-i", "@--", "--exec", "false"])
+        .env("EDITOR", &noop_editor)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+
+    let err = stderr(&failed);
+    assert!(
+        err.contains("ord: exec command failed"),
+        "expected single-line ord: summary, got:\n{err}"
+    );
+    assert!(
+        err.contains("hint:")
+            && err.contains("ord rebase --continue")
+            && err.contains("ord rebase --abort"),
+        "expected separate hint: line with continue/abort, got:\n{err}"
+    );
+    assert!(
+        !err.contains("\\x0a"),
+        "diagnostic must not contain escaped newline \\x0a:\n{err}"
+    );
+
+    ok(ord.run(["rebase", "--abort"]));
+    ok(ord.run(["verify"]));
 }

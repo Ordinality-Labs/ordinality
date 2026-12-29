@@ -42,9 +42,9 @@ use pqvcs_kernel::record::{
     op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
     PublicKeyFile, SignedHeader, SignedRecord, StoredRecord,
 };
-use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
-use pqvcs_kernel::{DelegationError, KernelError};
+use pqvcs_kernel::{store::ObjectStore, DelegationError, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
@@ -248,13 +248,13 @@ fn build_summary(
 }
 
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
-/// failing Operation and the reason; other errors are I/O failures that
-/// stopped the check.
+/// failing Operation and reason; other errors are I/O failures that stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
     verify_repo_with_progress(repo, false, &mut |_, _| {})
 }
 
-pub(crate) fn verify_repo_with_progress(
+/// Runs the seven checks on `repo`, reporting phase labels and item counts to `progress`.
+pub fn verify_repo_with_progress(
     repo: &Repo,
     local_trust_only: bool,
     progress: &mut dyn FnMut(&str, Option<u64>),

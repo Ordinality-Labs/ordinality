@@ -6,8 +6,9 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStore;
 
 use crate::commands::file_diff;
 use crate::display::escape;
@@ -18,6 +19,7 @@ use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+use super::follow::{follow_planned_diff_entry, FollowRevInfo};
 use super::{
     collect_conflicts, format_time, normalize_op_type, type_name, ChangeStatus, Listing, OpsQuery,
     RevisionQuery, LOG_JSON_SCHEMA, MAX_STAT_BLOB_BYTES,
@@ -96,10 +98,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
     ) -> Result<String, CliError> {
         let mut tree_cache = TreeCache::new(self.store);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view.map(View::default_working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
@@ -125,13 +128,19 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let summary = revision_file_summary(
-                    self.repo,
-                    &change,
-                    changes,
-                    &mut tree_cache,
-                    query.stat,
-                )?;
+                let summary = if let Some(info) = follow_info.and_then(|map| map.get(id)) {
+                    follow_revision_file_summary(
+                        self.repo,
+                        self.store,
+                        &change,
+                        changes,
+                        &mut tree_cache,
+                        info,
+                        query.stat,
+                    )?
+                } else {
+                    revision_file_summary(self.repo, &change, changes, &mut tree_cache, query.stat)?
+                };
                 file_summaries.insert(id.clone(), summary);
             }
         }
@@ -204,6 +213,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                                     for f in &summary.files {
                                         fs.object(|fo| {
                                             fo.field_str("path", &f.path);
+                                            if let Some(ref old_path) = f.old_path {
+                                                fo.field_str("old_path", old_path);
+                                            }
                                             fo.field_str("status", f.status.as_str());
                                             fo.field_str("code", &f.status.code().to_string());
                                             match f.counts {
@@ -280,6 +292,7 @@ pub(super) fn empty_revisions_json() -> String {
 
 struct RevisionFileEntry {
     path: String,
+    old_path: Option<String>,
     status: ChangeStatus,
     counts: Option<StatCounts>,
 }
@@ -355,12 +368,70 @@ fn revision_file_summary(
         };
         files.push(RevisionFileEntry {
             path: escape(path),
+            old_path: None,
             status,
             counts,
         });
     }
     Ok(RevisionFileSummary {
         files,
+        stat_totals: include_stat.then_some((total_ins, total_del)),
+    })
+}
+
+fn follow_revision_file_summary(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    info: &FollowRevInfo,
+    include_stat: bool,
+) -> Result<RevisionFileSummary, CliError> {
+    let Some(planned) = follow_planned_diff_entry(
+        store,
+        change,
+        changes,
+        tree_cache,
+        info,
+        repo.config().name_folding(),
+    )?
+    else {
+        return Ok(RevisionFileSummary {
+            files: Vec::new(),
+            stat_totals: include_stat.then_some((0, 0)),
+        });
+    };
+    let status = match planned.change {
+        pqvcs_cli_engine::commands::diff_core::DiffChangeKind::Added => ChangeStatus::Added,
+        pqvcs_cli_engine::commands::diff_core::DiffChangeKind::Deleted => ChangeStatus::Deleted,
+        pqvcs_cli_engine::commands::diff_core::DiffChangeKind::Modified => ChangeStatus::Modified,
+        pqvcs_cli_engine::commands::diff_core::DiffChangeKind::Renamed => ChangeStatus::Renamed,
+        pqvcs_cli_engine::commands::diff_core::DiffChangeKind::Copied => ChangeStatus::Modified,
+    };
+    let mut total_ins = 0usize;
+    let mut total_del = 0usize;
+    let counts = if include_stat {
+        let c = compute_stat_counts(repo, planned.before.as_ref(), planned.after.as_ref())?;
+        if let StatCounts::Text {
+            insertions,
+            deletions,
+        } = c
+        {
+            total_ins = insertions;
+            total_del = deletions;
+        }
+        Some(c)
+    } else {
+        None
+    };
+    Ok(RevisionFileSummary {
+        files: vec![RevisionFileEntry {
+            path: escape(&planned.path),
+            old_path: planned.old_path.as_deref().map(escape),
+            status,
+            counts,
+        }],
         stat_totals: include_stat.then_some((total_ins, total_del)),
     })
 }

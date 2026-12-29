@@ -38,17 +38,19 @@ pub fn redo(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working
 /// copy.
 fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let active_run = crate::commands::undo::active_agent_run_bytes(ctx)?;
     run_dry_run(ctx, args.force, "ord redo", |state| {
         // Real `ord redo` snapshots unsaved working-copy edits before looking
         // up `redo_target()`, which supersedes any earlier undo.
         if state.simulated_view.is_some() {
             return Err(CliError::NothingToRedo);
         }
-        let target = state
-            .idx
-            .redo_target()
-            .cloned()
-            .ok_or(CliError::NothingToRedo)?;
+        let target = match active_run.as_ref() {
+            Some(run) => state.idx.redo_target_for_run(run),
+            None => state.idx.redo_target(),
+        }
+        .cloned()
+        .ok_or(CliError::NothingToRedo)?;
         let before = target.input_view.clone().ok_or(CliError::NothingToRedo)?;
         let to_view = load_view(state.overlay, &before)?;
         let from_view = state.effective_view()?;

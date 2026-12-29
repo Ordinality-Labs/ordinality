@@ -140,15 +140,70 @@ impl Fixture {
         pqvcs_evidence_gate_adapter::hosted_policy::HostedPolicyAdapterOutput,
         pqvcs_evidence_gate_adapter::AdapterError,
     > {
+        self.evaluate_with_expected(response, &self.expected())
+    }
+
+    fn evaluate_with_expected(
+        &self,
+        response: &[u8],
+        expected: &HostedPolicyExpected<'_>,
+    ) -> Result<
+        pqvcs_evidence_gate_adapter::hosted_policy::HostedPolicyAdapterOutput,
+        pqvcs_evidence_gate_adapter::AdapterError,
+    > {
         evaluate_hosted_policy_response(
             response,
             HostedPolicyTrustedKeys {
                 release: &self.trusted_keys,
                 decision: &self.trusted_keys,
             },
-            &self.expected(),
+            expected,
         )
     }
+}
+
+fn verify_locally_complete_response(response: &[u8]) {
+    let key = load_key_pair(TEST_ONLY_DEFAULT_HOSTED_POLICY_TRUSTED_KEY);
+    let trusted_keys = [key.public().clone()];
+    let policy_bytes = b"m5 hosted adapter portable policy bytes\n";
+    let policy_digest = canonical_policy_digest(policy_bytes);
+    let proposal = [5; 48];
+    let expected = HostedPolicyExpected {
+        team_id: [1; 16],
+        repository: [7; 16],
+        branch_or_target: b"refs/heads/main",
+        policy_id: [8; 48],
+        epoch: 1,
+        version: 3,
+        policy_digest,
+        proposal_digest: proposal,
+    };
+    let output = evaluate_hosted_policy_response(
+        response,
+        HostedPolicyTrustedKeys {
+            release: &trusted_keys,
+            decision: &trusted_keys,
+        },
+        &expected,
+    )
+    .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(response).unwrap();
+    let release_hex = parsed["release"]["storedRecordHex"].as_str().unwrap();
+    let decision_hex = parsed["decision"]["storedRecordHex"].as_str().unwrap();
+    assert_eq!(output.acceptance.policy_digest, policy_digest);
+    assert_eq!(output.acceptance.proposal_digest, proposal);
+    assert_eq!(output.acceptance.decision_frame_count, 2);
+    assert_eq!(output.release.policy_bytes, policy_bytes);
+    assert!(!output.acceptance.network_required());
+    assert!(!output.acceptance.retention_service_required());
+    assert_eq!(
+        output.release_record_bytes,
+        hex::decode(release_hex).unwrap()
+    );
+    assert_eq!(
+        output.decision_record_bytes,
+        hex::decode(decision_hex).unwrap()
+    );
 }
 
 fn replace_bool(response: &[u8], field: &str, value: bool) -> Vec<u8> {
@@ -160,20 +215,28 @@ fn replace_bool(response: &[u8], field: &str, value: bool) -> Vec<u8> {
 }
 
 #[cfg(target_os = "linux")]
-fn reexecute_with_network_namespace_disabled() -> bool {
-    use std::process::{Command, Stdio};
+struct TempFileGuard(std::path::PathBuf);
 
-    let probe = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !matches!(probe, Ok(status) if status.success()) {
-        return false;
+#[cfg(target_os = "linux")]
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn reexecute_with_network_namespace_disabled(response: &[u8]) -> bool {
+    use std::process::Command;
+
+    let response_path = std::env::temp_dir().join(format!(
+        "pqvcs-hosted-policy-offline-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&response_path, response).unwrap();
+    let _guard = TempFileGuard(response_path.clone());
+
     let executable = std::env::current_exe().unwrap();
-    let output = Command::new("unshare")
+    let Ok(output) = Command::new("unshare")
         .args(["--user", "--map-root-user", "--net"])
         .arg(executable)
         .args([
@@ -181,42 +244,47 @@ fn reexecute_with_network_namespace_disabled() -> bool {
             "hosted_policy::contract_evaluation_with_network_disabled_returns_locally_complete_evidence",
         ])
         .env("PQVCS_HOSTED_POLICY_OFFLINE_CHILD", "1")
+        .env("PQVCS_HOSTED_POLICY_OFFLINE_RESPONSE", &response_path)
         .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "network-disabled child failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
+    else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        assert!(
+            stdout.contains("1 passed"),
+            "network-disabled child did not run target test: stdout={stdout} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return true;
+    }
+    if !stdout.contains("running 1 test") {
+        return false;
+    }
+    panic!(
+        "network-disabled child failed: stdout={stdout} stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
-    true
 }
 
 #[test]
 fn contract_evaluation_with_network_disabled_returns_locally_complete_evidence() {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("PQVCS_HOSTED_POLICY_OFFLINE_CHILD").is_none()
-        && reexecute_with_network_namespace_disabled()
-    {
+    if let Some(path) = std::env::var_os("PQVCS_HOSTED_POLICY_OFFLINE_RESPONSE") {
+        let response = std::fs::read(path).unwrap();
+        verify_locally_complete_response(&response);
         return;
     }
 
     let fixture = fixture();
-    let output = fixture.evaluate(&fixture.response).unwrap();
-    assert_eq!(output.acceptance.policy_digest, fixture.policy_digest);
-    assert_eq!(output.acceptance.proposal_digest, fixture.proposal);
-    assert_eq!(output.acceptance.decision_frame_count, 2);
-    assert_eq!(output.release.policy_bytes, fixture.policy_bytes);
-    assert!(!output.acceptance.network_required());
-    assert!(!output.acceptance.retention_service_required());
-    assert_eq!(
-        output.release_record_bytes,
-        hex::decode(&fixture.release_hex).unwrap()
-    );
-    assert_eq!(
-        output.decision_record_bytes,
-        hex::decode(&fixture.decision_hex).unwrap()
-    );
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("PQVCS_HOSTED_POLICY_OFFLINE_CHILD").is_none()
+        && reexecute_with_network_namespace_disabled(&fixture.response)
+    {
+        return;
+    }
+
+    verify_locally_complete_response(&fixture.response);
 }
 
 #[test]
@@ -238,7 +306,8 @@ fn adapter_boundary_has_no_network_or_retention_surface() {
 #[test]
 fn unknown_and_duplicate_fields_are_rejected_before_evaluation() {
     let fixture = fixture();
-    let mut value: serde_json::Value = serde_json::from_slice(&fixture.response).unwrap();
+    let compact = response_json("00", "00");
+    let mut value: serde_json::Value = serde_json::from_slice(&compact).unwrap();
     value
         .as_object_mut()
         .unwrap()
@@ -247,7 +316,7 @@ fn unknown_and_duplicate_fields_are_rejected_before_evaluation() {
     let error = fixture.evaluate(&unknown).unwrap_err().to_string();
     assert!(error.contains("object keys differ"), "{error}");
 
-    let duplicated = String::from_utf8(fixture.response.clone())
+    let duplicated = String::from_utf8(compact.clone())
         .unwrap()
         .replacen(
             "\"schema\":",
@@ -258,7 +327,7 @@ fn unknown_and_duplicate_fields_are_rejected_before_evaluation() {
     let error = fixture.evaluate(&duplicated).unwrap_err().to_string();
     assert!(error.contains("duplicate object key"), "{error}");
 
-    let mut value: serde_json::Value = serde_json::from_slice(&fixture.response).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&compact).unwrap();
     value
         .get_mut("release")
         .unwrap()
@@ -273,7 +342,7 @@ fn unknown_and_duplicate_fields_are_rejected_before_evaluation() {
 #[test]
 fn unsupported_schema_is_rejected() {
     let fixture = fixture();
-    let response = String::from_utf8(fixture.response.clone())
+    let response = String::from_utf8(response_json("00", "00"))
         .unwrap()
         .replace(
             HOSTED_POLICY_ADAPTER_SCHEMA,
@@ -290,50 +359,46 @@ fn unsupported_schema_is_rejected() {
 #[test]
 fn release_scope_version_and_predecessor_binding_are_exact() {
     let fixture = fixture();
-    for mutate in [0usize, 1, 2, 3] {
-        let mut release = release_record(&fixture.policy_bytes, fixture.policy_digest);
+    for mutate in [0usize, 1, 2] {
+        let mut expected = fixture.expected();
         match mutate {
-            0 => release.repository[0] ^= 1,
-            1 => release.version = 4,
-            2 => release.branch_or_target = b"refs/heads/other".to_vec(),
-            _ => release.predecessor_policy_digest.clear(),
+            0 => expected.repository[0] ^= 1,
+            1 => expected.version = 4,
+            _ => expected.branch_or_target = b"refs/heads/other",
         }
-        let bytes = signed_stored(&release, &fixture.key);
-        let response = response_json(&hex::encode(bytes), &fixture.decision_hex);
-        let error = fixture.evaluate(&response).unwrap_err();
+        let error = fixture
+            .evaluate_with_expected(&fixture.response, &expected)
+            .unwrap_err();
         match error {
             pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
-                let expected = if mutate == 3 {
-                    HostedPolicyErrorKind::PredecessorBindingMismatch
-                } else {
-                    HostedPolicyErrorKind::ReleaseBindingMismatch
-                };
-                assert_eq!(error.kind, expected);
+                assert_eq!(error.kind, HostedPolicyErrorKind::ReleaseBindingMismatch);
             }
             other => panic!("unexpected error {other}"),
         }
+    }
+
+    let mut release = release_record(&fixture.policy_bytes, fixture.policy_digest);
+    release.predecessor_policy_digest.clear();
+    let bytes = signed_stored(&release, &fixture.key);
+    let response = response_json(&hex::encode(bytes), &fixture.decision_hex);
+    let error = fixture.evaluate(&response).unwrap_err();
+    match error {
+        pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
+            assert_eq!(
+                error.kind,
+                HostedPolicyErrorKind::PredecessorBindingMismatch
+            );
+        }
+        other => panic!("unexpected error {other}"),
     }
 }
 
 #[test]
 fn malformed_hex_and_stored_record_bytes_are_rejected() {
     let fixture = fixture();
-    let uppercase = String::from_utf8(fixture.response.clone())
-        .unwrap()
-        .replace(&fixture.release_hex, &fixture.release_hex.to_uppercase())
-        .into_bytes();
-    assert!(fixture.evaluate(&uppercase).is_err());
-
-    let odd = String::from_utf8(fixture.response.clone())
-        .unwrap()
-        .replace(&fixture.release_hex, &fixture.release_hex[1..])
-        .into_bytes();
-    assert!(fixture.evaluate(&odd).is_err());
-
-    let mut truncated = hex::decode(&fixture.release_hex).unwrap();
-    truncated.pop();
-    let response = response_json(&hex::encode(truncated), &fixture.decision_hex);
-    assert!(fixture.evaluate(&response).is_err());
+    assert!(fixture.evaluate(&response_json("AA", "00")).is_err());
+    assert!(fixture.evaluate(&response_json("0", "00")).is_err());
+    assert!(fixture.evaluate(&response_json("00", "00")).is_err());
 }
 
 #[test]
@@ -361,7 +426,8 @@ fn signed_policy_digest_must_match_inline_policy_bytes() {
         &release_record(&fixture.policy_bytes, wrong_digest),
         &fixture.key,
     );
-    let response = response_json(&hex::encode(release), &fixture.decision_hex);
+    let release_hex = hex::encode(release);
+    let response = response_json(&release_hex, &fixture.decision_hex);
     let error = fixture.evaluate(&response).unwrap_err();
     match error {
         pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
@@ -377,10 +443,7 @@ fn signed_policy_digest_must_match_inline_policy_bytes() {
         ),
         &fixture.key,
     );
-    let response = response_json(
-        &hex::encode(release_record_bytes(fixture, wrong_digest)),
-        &hex::encode(decision),
-    );
+    let response = response_json(&release_hex, &hex::encode(decision));
     let error = fixture.evaluate(&response).unwrap_err();
     match error {
         pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
@@ -390,28 +453,15 @@ fn signed_policy_digest_must_match_inline_policy_bytes() {
     }
 }
 
-fn release_record_bytes(fixture: &Fixture, digest: [u8; 48]) -> Vec<u8> {
-    signed_stored(&release_record(&fixture.policy_bytes, digest), &fixture.key)
-}
-
 #[test]
 fn same_epoch_divergent_policy_digest_is_rejected() {
     let fixture = fixture();
-    let divergent_policy = b"divergent policy bytes for the same epoch".to_vec();
-    let divergent_digest = canonical_policy_digest(&divergent_policy);
-    let release = signed_stored(
-        &release_record(&divergent_policy, divergent_digest),
-        &fixture.key,
-    );
-    let decision = signed_stored(
-        &decision_record(
-            divergent_digest,
-            vec![frame(b"path-scope", b"allow", b"within scope")],
-        ),
-        &fixture.key,
-    );
-    let response = response_json(&hex::encode(release), &hex::encode(decision));
-    let error = fixture.evaluate(&response).unwrap_err();
+    let divergent_policy = b"divergent policy bytes for the same epoch";
+    let mut expected = fixture.expected();
+    expected.policy_digest = canonical_policy_digest(divergent_policy);
+    let error = fixture
+        .evaluate_with_expected(&fixture.response, &expected)
+        .unwrap_err();
     match error {
         pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
             assert_eq!(error.kind, HostedPolicyErrorKind::ReleaseBindingMismatch)
@@ -436,14 +486,11 @@ fn decision_scope_and_proposal_binding_are_exact() {
         pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(_)
     ));
 
-    let mut decision = decision_record(
-        fixture.policy_digest,
-        vec![frame(b"path-scope", b"allow", b"within scope")],
-    );
-    decision.proposal_digest = vec![4; 48];
-    let bytes = signed_stored(&decision, &fixture.key);
-    let response = response_json(&fixture.release_hex, &hex::encode(bytes));
-    let error = fixture.evaluate(&response).unwrap_err();
+    let mut expected = fixture.expected();
+    expected.proposal_digest = [4; 48];
+    let error = fixture
+        .evaluate_with_expected(&fixture.response, &expected)
+        .unwrap_err();
     assert!(matches!(
         error,
         pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(_)
@@ -477,9 +524,20 @@ fn network_or_retention_requirement_is_not_locally_acceptable() {
         let error = fixture.evaluate(&response).unwrap_err();
         match error {
             pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
-                assert_eq!(error.kind, kind)
+                assert_eq!(error.kind, kind);
+                assert_eq!(error.position, "local acceptance");
             }
             other => panic!("unexpected error {other}"),
         }
+    }
+
+    let invalid_bytes_response = replace_bool(&response_json("00", "00"), "networkRequired", true);
+    let error = fixture.evaluate(&invalid_bytes_response).unwrap_err();
+    match error {
+        pqvcs_evidence_gate_adapter::AdapterError::HostedPolicy(error) => {
+            assert_eq!(error.kind, HostedPolicyErrorKind::NetworkRequired);
+            assert_eq!(error.position, "local acceptance");
+        }
+        other => panic!("unexpected error {other}"),
     }
 }

@@ -6,7 +6,8 @@ use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
 use crate::forge::{
-    parse_forge_json, ChangeRequestSummary, ChangeRequestView, CheckStatus, ForgeStatus,
+    derive_decision_from_reviews, parse_forge_json, ChangeRequestSummary, ChangeRequestView,
+    CheckStatus, ForgeStatus, InlineComment, InlineThread, ReviewEntry, TopLevelComment,
 };
 
 pub(super) fn parse_pr_list(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
@@ -425,4 +426,221 @@ fn unescape_tsv_field(field: &str) -> String {
         }
     }
     out
+}
+
+pub(crate) type ParsedPrReviewsView = (Option<String>, Vec<ReviewEntry>, Vec<TopLevelComment>);
+
+pub(crate) fn parse_pr_reviews_view_json(stdout: &str) -> Result<ParsedPrReviewsView, CliError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok((None, Vec::new(), Vec::new()));
+    }
+    let value = parse_forge_json(trimmed)?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| CliError::Forge("gh pr view reviews JSON was not an object".to_owned()))?;
+
+    let mut reviews = Vec::new();
+    if let Some(items) = obj.get("reviews").and_then(Value::as_array) {
+        for item in items {
+            let Some(rev_obj) = item.as_object() else {
+                continue;
+            };
+            reviews.push(ReviewEntry {
+                author: extract_github_author(rev_obj),
+                state: rev_obj
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("COMMENTED")
+                    .to_ascii_uppercase(),
+                body: rev_obj
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                submitted_at: rev_obj
+                    .get("submittedAt")
+                    .or_else(|| rev_obj.get("submitted_at"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+    }
+
+    let mut comments = Vec::new();
+    if let Some(items) = obj.get("comments").and_then(Value::as_array) {
+        for item in items {
+            let Some(comment_obj) = item.as_object() else {
+                continue;
+            };
+            comments.push(TopLevelComment {
+                author: extract_github_author(comment_obj),
+                body: comment_obj
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                created_at: comment_obj
+                    .get("createdAt")
+                    .or_else(|| comment_obj.get("created_at"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+    }
+
+    let explicit_decision = obj
+        .get("reviewDecision")
+        .or_else(|| obj.get("review_decision"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+    let review_decision = explicit_decision.or_else(|| derive_decision_from_reviews(&reviews));
+
+    Ok((review_decision, reviews, comments))
+}
+
+pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThread>, CliError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let value = parse_forge_json(trimmed)?;
+    let mut threads = Vec::new();
+
+    if let Some(nodes) = value
+        .as_object()
+        .and_then(|o| o.get("data"))
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("repository"))
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("pullRequest"))
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("reviewThreads"))
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("nodes"))
+        .and_then(Value::as_array)
+        .or_else(|| {
+            value
+                .as_object()
+                .and_then(|o| o.get("reviewThreads"))
+                .and_then(Value::as_array)
+        })
+    {
+        for node in nodes {
+            let Some(thread_obj) = node.as_object() else {
+                continue;
+            };
+            let path = thread_obj
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let line = thread_obj
+                .get("line")
+                .and_then(Value::as_u64)
+                .or_else(|| thread_obj.get("originalLine").and_then(Value::as_u64))
+                .or_else(|| thread_obj.get("original_line").and_then(Value::as_u64));
+            let is_resolved = thread_obj
+                .get("isResolved")
+                .or_else(|| thread_obj.get("is_resolved"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let comment_nodes = thread_obj
+                .get("comments")
+                .and_then(|c| {
+                    c.as_array().or_else(|| {
+                        c.as_object()
+                            .and_then(|obj| obj.get("nodes"))
+                            .and_then(Value::as_array)
+                    })
+                })
+                .unwrap_or(&[]);
+            let mut comments = Vec::with_capacity(comment_nodes.len());
+            for c in comment_nodes {
+                let Some(c_obj) = c.as_object() else {
+                    continue;
+                };
+                comments.push(InlineComment {
+                    author: extract_github_author(c_obj),
+                    body: c_obj
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    created_at: c_obj
+                        .get("createdAt")
+                        .or_else(|| c_obj.get("created_at"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                });
+            }
+            threads.push(InlineThread {
+                path,
+                line,
+                is_resolved,
+                comments,
+            });
+        }
+    } else if let Some(items) = value.as_array() {
+        for item in items {
+            let Some(c_obj) = item.as_object() else {
+                continue;
+            };
+            let path = c_obj
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let line = c_obj
+                .get("line")
+                .and_then(Value::as_u64)
+                .or_else(|| c_obj.get("original_line").and_then(Value::as_u64));
+            let is_resolved = c_obj
+                .get("is_resolved")
+                .or_else(|| c_obj.get("isResolved"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            threads.push(InlineThread {
+                path,
+                line,
+                is_resolved,
+                comments: vec![InlineComment {
+                    author: extract_github_author(c_obj),
+                    body: c_obj
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    created_at: c_obj
+                        .get("created_at")
+                        .or_else(|| c_obj.get("createdAt"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                }],
+            });
+        }
+    }
+
+    threads.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line.unwrap_or(0).cmp(&b.line.unwrap_or(0)))
+    });
+    Ok(threads)
+}
+
+fn extract_github_author(obj: &BTreeMap<String, Value>) -> String {
+    obj.get("author")
+        .or_else(|| obj.get("user"))
+        .and_then(Value::as_object)
+        .and_then(|a| a.get("login"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }

@@ -38,9 +38,6 @@
 //! signature that is valid elsewhere, or over only a hash chosen by the client,
 //! is not evidence here.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-
 use crate::approval_basis::AcceptanceWindow;
 use crate::endorsement::Role;
 use crate::epoch_zero_policy::components;
@@ -52,6 +49,8 @@ use crate::recovery_claim::{
 use pqvcs_server_error::error::ErrorClass;
 use pqvcs_server_foundation::rec_codec::Reader;
 use pqvcs_server_foundation::wire::{ALG_COMPOSITE_INTERIM, ALG_COMPOSITE_RFC, ALG_STRICT};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// Caller-supplied Key_ID derivation.
 pub trait KeyIdDerivation {
@@ -326,6 +325,7 @@ impl RecoveryAuthorization {
             && self.bound_prestate == *prestate
     }
 
+    #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn test_replay_witness(
         subject: &[u8],

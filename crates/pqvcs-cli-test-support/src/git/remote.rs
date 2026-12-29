@@ -1,7 +1,5 @@
 //! Cached bare-remote Git fixture templates for CLI integration tests.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,15 +7,18 @@ use std::sync::OnceLock;
 
 use crate::fixture::copy_dir_linking_objects;
 use crate::git::{
-    append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
+    append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
     init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process, RepoTemplate,
 };
 use crate::{shared_keys, OrdHarness};
 
+static COLOCATED_WITH_README_REPO: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 
-fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+/// Runs Git in `dir` with `ord`'s isolated environment and asserts success.
+pub fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, ord);
@@ -30,10 +31,22 @@ fn git_in_dir(dir: &Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
+/// Initializes a bare Git repository on `main` at `bare` with an empty template
+/// directory and automatic maintenance/GC disabled.
+fn init_bare_remote_at(bare: &Path, ord: &OrdHarness) {
+    fs::create_dir_all(bare).unwrap();
+    git_in_dir(
+        bare,
+        ord,
+        &["init", "--bare", "--quiet", "--template=", "-b", "main"],
+    );
+    disable_git_maintenance_at(bare);
+}
+
 /// Rewrites `remote.origin.url` in `<repo_root>/.git/config` to point to
 /// `bare`, preserving per-test isolation when instantiating cached remote
 /// templates.
-fn rewrite_origin_url(repo_root: &Path, bare: &Path) {
+pub fn rewrite_origin_url(repo_root: &Path, bare: &Path) {
     let config_path = repo_root.join(".git/config");
     let contents = fs::read_to_string(&config_path)
         .unwrap_or_else(|error| panic!("read {}: {error}", config_path.display()));
@@ -72,6 +85,56 @@ fn rewrite_origin_url(repo_root: &Path, bare: &Path) {
         .unwrap_or_else(|error| panic!("write {}: {error}", config_path.display()));
 }
 
+/// Instantiates a fresh colocated repository with one baseline `ord save`
+/// (`README.md = "hello\n"`, message `"initial"`) from a process-wide
+/// [`RepoTemplate`] and configures `[remote "origin"]` to `remote_url` via
+/// `.git/config` without spawning a `git remote add` subprocess.
+pub fn colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
+    let ord = COLOCATED_WITH_README_REPO
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("shared-colocated-readme-repo", shared_keys(), |ord| {
+                init_colocated_in_process(ord);
+                fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+                ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            })
+        })
+        .instantiate(name);
+    let normalized = remote_url.replace('\\', "/");
+    append_git_config(
+        &ord,
+        &format!(
+            "\n[remote \"origin\"]\n\turl = {normalized}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        ),
+    );
+    ord
+}
+
+/// Instantiates a fresh colocated repository (`README.md = "hello\n"`, message
+/// `"initial"`) paired with a bare `origin.git` remote with `main` pushed,
+/// copied from a process-wide [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on both repositories, and
+/// `remote.origin.url` is rewritten to the per-test `origin.git` path.
+pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_BARE_ORIGIN.get_or_init(|| {
+        RepoTemplate::sharing_keys("shared-colocated-bare-origin", shared_keys(), |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+        })
+    });
+    let ord = template.instantiate(name);
+    let bare = ord.dir().join("origin.git");
+    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+    rewrite_origin_url(&ord.work(), &bare);
+    (ord, bare)
+}
+
 /// Instantiates a fresh colocated repository (with one baseline `ord save`
 /// `note.txt = "first\n"`), a bare `origin` remote (`remote.git`), and a peer
 /// clone (`peer`) from a process-wide [`RepoTemplate`].
@@ -88,13 +151,7 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
 
             let bare = ord.dir().join("remote.git");
             let peer = ord.dir().join("peer");
-            fs::create_dir_all(&bare).unwrap();
-            git_in_dir(
-                &bare,
-                ord,
-                &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-            );
-            disable_git_maintenance_at(&bare);
+            init_bare_remote_at(&bare, ord);
 
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
@@ -144,13 +201,7 @@ pub fn bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
         RepoTemplate::sharing_keys("shared-bare-remote-seed", shared_keys(), |ord| {
             let bare = ord.dir().join("origin.git");
             let seed = ord.work();
-            fs::create_dir_all(&bare).unwrap();
-            git_in_dir(
-                &bare,
-                ord,
-                &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-            );
-            disable_git_maintenance_at(&bare);
+            init_bare_remote_at(&bare, ord);
 
             init_git_on_branch(ord, "main");
             append_git_config_at(

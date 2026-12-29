@@ -433,16 +433,32 @@ fn at12_put_hashes_once_on_normal_write_and_exact_staging_retry_while_get_verifi
     assert_eq!(store.get(reference.digest()).expect("valid get"), bytes);
 }
 
+/// TEST-ONLY non-cryptographic `ObjectHasher` backed by `crc32c`.
+///
+/// Deterministic for large-object CAS simulation tests, not collision
+/// resistant, and must never be used as production evidence.
+#[derive(Debug, Clone, Copy, Default)]
+struct FastCrc32cHasher;
+
+impl ObjectHasher for FastCrc32cHasher {
+    fn digest(&self, bytes: &[u8]) -> Digest48 {
+        let lo = crc32c::crc32c(bytes);
+        let hi = crc32c::crc32c_append(lo ^ 0xa5a5_5a5a, &(bytes.len() as u64).to_be_bytes());
+        let mut out = [0u8; 48];
+        out[..4].copy_from_slice(&lo.to_be_bytes());
+        out[4..8].copy_from_slice(&hi.to_be_bytes());
+        Digest48::from_array(out)
+    }
+}
+
 #[test]
 fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_small_adapters() {
     use pqvcs_server_foundation::storage::{
         BoundedStorageFs, StorageBounds, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES,
     };
 
-    use pqvcs_server_sim_test_support::prepare::Sha384;
-
     // 4 MiB and 16 MiB objects with default CasStore limits use at most 2 read_at calls per reread.
-    let mut wide_store = CasStore::new(SimStorageFs::new(), Sha384);
+    let mut wide_store = CasStore::new(SimStorageFs::new(), FastCrc32cHasher);
 
     {
         let payload_4m = vec![0x42u8; 4 * 1024 * 1024];
@@ -485,7 +501,7 @@ fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_sma
     let small_bounds =
         StorageBounds::new(64, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES).unwrap();
     let bounded = BoundedStorageFs::new(SimStorageFs::new(), small_bounds);
-    let mut small_store = CasStore::new(bounded, Sha384);
+    let mut small_store = CasStore::new(bounded, FastCrc32cHasher);
     let small_payload = vec![0x77u8; 300];
     let small_ref = small_store
         .put(&small_payload, CasNonce::from_u64(83))

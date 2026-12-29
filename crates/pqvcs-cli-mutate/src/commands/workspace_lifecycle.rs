@@ -98,6 +98,7 @@ pub(super) fn root(args: &WorkspaceRootArgs, ctx: &RunContext) -> Result<(), Cli
             (name.to_owned(), path)
         }
     };
+    let target_path = workspace_registry::normalize_workspace_root(&target_path)?;
 
     if ctx.is_json() {
         let out = json::success(
@@ -275,7 +276,18 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         )));
     }
 
-    let recorded_root = workspace_registry::read_workspace_root(repo.dir(), &args.name)?;
+    let mut corrupt_root_warning: Option<String> = None;
+    let recorded_root = match workspace_registry::read_workspace_root(repo.dir(), &args.name) {
+        Ok(root) => root,
+        Err(err @ CliError::CorruptLocalMetadata { .. }) if args.force => {
+            let escaped_name = escape(args.name.as_bytes());
+            corrupt_root_warning = Some(format!(
+                "workspace '{escaped_name}' root metadata is corrupt ({err}); removing workspace from view and deleting .ord/workspaces/{escaped_name}, but any working directory on disk was not removed and must be deleted manually"
+            ));
+            None
+        }
+        Err(err) => return Err(err),
+    };
     if !args.force
         && let Some(ref ws_root) = recorded_root
         && ws_root.is_dir()
@@ -322,6 +334,11 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
 
     let post = (|| -> Result<(), CliError> {
         workspace_registry::remove_workspace_root(repo.dir(), &args.name)?;
+        if let Some(ref warning) = corrupt_root_warning
+            && !ctx.is_json()
+        {
+            ctx.write_warning(warning);
+        }
         let output = if ctx.is_json() {
             let path_json = recorded_root
                 .as_deref()
@@ -445,11 +462,28 @@ fn collect_prune_candidates(
     view: Option<&View>,
 ) -> Result<Vec<PruneCandidate>, CliError> {
     let active = repo.workspace_name();
-    let registry_entries = workspace_registry::list_workspace_roots(repo.dir())?;
+    let scan = workspace_registry::inspect_workspace_roots(repo.dir())?;
+    match scan.corrupt.as_slice() {
+        [] => {}
+        [only] => {
+            return Err(CliError::corrupt_local_metadata(
+                only.path.clone(),
+                only.reason.clone(),
+            ));
+        }
+        many => {
+            let summary = many
+                .iter()
+                .map(|f| format!(".ord/workspaces/{}/root ({})", f.name, f.display))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(CliError::corrupt_local_metadata(repo.dir(), summary));
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut candidates = Vec::new();
 
-    for (name, root) in registry_entries {
+    for (name, root) in scan.valid {
         if name == Repo::DEFAULT_WORKSPACE_NAME || name == active {
             continue;
         }

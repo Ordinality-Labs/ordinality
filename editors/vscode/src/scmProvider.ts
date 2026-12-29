@@ -3,6 +3,11 @@ import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
 import { StatusChange, StatusConflict } from "./types";
+import {
+  getWatcherExcludeConfig,
+  isTargetedOrdStatePath,
+  shouldIgnoreWatcherPath,
+} from "./watcherFilter";
 
 function isWithinRepo(repoRoot: string, fsPath: string): boolean {
   const rel = path.relative(repoRoot, fsPath);
@@ -25,6 +30,7 @@ export class OrdinalityScmProvider
   private readonly getClient: () => OrdClient | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private refreshTimer?: NodeJS.Timeout;
+  private pendingRepoStateChange = false;
   private disposed = false;
 
   constructor(
@@ -32,7 +38,7 @@ export class OrdinalityScmProvider
     repoRoot: string,
     label: string,
     getClient: () => OrdClient | undefined,
-    onDidRefresh?: () => void
+    onDidRefresh?: (repoRoot: string, repoStateChanged: boolean) => void
   ) {
     this.vscodeApi = vscodeApi;
     this.repoRoot = repoRoot;
@@ -82,18 +88,39 @@ export class OrdinalityScmProvider
           if (rel.startsWith("..") || path.isAbsolute(rel)) {
             return;
           }
+          if (
+            shouldIgnoreWatcherPath(
+              uri.fsPath,
+              [this.repoRoot],
+              getWatcherExcludeConfig(this.vscodeApi, uri)
+            )
+          ) {
+            return;
+          }
+          if (isTargetedOrdStatePath(toPosixRelPath(this.repoRoot, uri.fsPath))) {
+            this.pendingRepoStateChange = true;
+          }
         }
         if (this.refreshTimer) {
           clearTimeout(this.refreshTimer);
         }
         this.refreshTimer = setTimeout(() => {
-          void this.refresh().then(() => onDidRefresh?.());
+          this.refreshTimer = undefined;
+          const repoStateChanged = this.pendingRepoStateChange;
+          this.pendingRepoStateChange = false;
+          void this.refresh().then(() => {
+            if (!this.disposed) {
+              onDidRefresh?.(this.repoRoot, repoStateChanged);
+            }
+          });
         }, 400);
       };
-      watcher.onDidChange(schedule);
-      watcher.onDidCreate(schedule);
-      watcher.onDidDelete(schedule);
-      this.disposables.push(watcher);
+      this.disposables.push(
+        watcher,
+        watcher.onDidChange(schedule),
+        watcher.onDidCreate(schedule),
+        watcher.onDidDelete(schedule)
+      );
     }
   }
 
@@ -180,7 +207,7 @@ export class OrdinalityScmProvider
       command: {
         command: "ordinality.openDiff",
         title: "Open Diff",
-        arguments: [absPath, change.path, this.repoRoot],
+        arguments: [absPath, change.path, this.repoRoot, change.kind],
       },
     };
   }
@@ -205,6 +232,7 @@ export class OrdinalityScmProvider
 
   public dispose(): void {
     this.disposed = true;
+    this.pendingRepoStateChange = false;
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;

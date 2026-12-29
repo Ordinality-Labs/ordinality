@@ -285,6 +285,101 @@ class CheckPythonImportsTests(unittest.TestCase):
         )
         self.assertEqual(CHECKER.find_violations_in_source(source, "string_only.py"), [])
 
+    def test_rejects_deprecated_typing_aliases_with_replacements(self) -> None:
+        cases = [
+            ("builtin_dict", "from typing import Dict\n", 1, "typing.Dict", "`dict`"),
+            ("builtin_list", "from typing import List\n", 1, "typing.List", "`list`"),
+            ("builtin_tuple", "from typing import Tuple\n", 1, "typing.Tuple", "`tuple`"),
+            ("pep604_optional", "from typing import Optional\n", 1, "typing.Optional", "`T | None`"),
+            ("pep604_union", "from typing import Union\n", 1, "typing.Union", "`A | B`"),
+            ("abc_callable", "from typing import Callable\n", 1, "typing.Callable", "`collections.abc.Callable`"),
+            ("abc_iterable", "from typing import Iterable\n", 1, "typing.Iterable", "`collections.abc.Iterable`"),
+            ("abc_iterator", "from typing import Iterator\n", 1, "typing.Iterator", "`collections.abc.Iterator`"),
+            ("abc_mapping", "from typing import Mapping\n", 1, "typing.Mapping", "`collections.abc.Mapping`"),
+            (
+                "abc_mutable_mapping",
+                "from typing import MutableMapping\n",
+                1,
+                "typing.MutableMapping",
+                "`collections.abc.MutableMapping`",
+            ),
+            ("abc_sequence", "from typing import Sequence\n", 1, "typing.Sequence", "`collections.abc.Sequence`"),
+            ("aliased_deprecated", "from typing import List as L\n", 1, "typing.List", "`list`"),
+            (
+                "multiline_with_comment",
+                "from typing import (  # comment\n    Any,\n    Mapping,\n)\n",
+                1,
+                "typing.Mapping",
+                "`collections.abc.Mapping`",
+            ),
+            (
+                "line_continuation",
+                "from \\\n  typing \\\n  import Optional\n",
+                1,
+                "typing.Optional",
+                "`T | None`",
+            ),
+            (
+                "type_checking_block",
+                "TYPE_CHECKING = False\nif TYPE_CHECKING:\n    from typing import Any, Sequence\n",
+                3,
+                "typing.Sequence",
+                "`collections.abc.Sequence`",
+            ),
+        ]
+        for name, source, expected_line, expected_alias, expected_replacement in cases:
+            with self.subTest(case=name):
+                violations = CHECKER.find_violations_in_source(source, f"{name}.py")
+                self.assertEqual([line for line, _ in violations], [expected_line])
+                self.assertIn(expected_alias, violations[0][1])
+                self.assertIn(expected_replacement, violations[0][1])
+
+    def test_allows_collections_abc_and_valid_non_deprecated_typing_imports(self) -> None:
+        source = (
+            "from __future__ import annotations\n"
+            "from collections.abc import (\n"
+            "    Callable,\n"
+            "    Iterable,\n"
+            "    Iterator,\n"
+            "    Mapping,\n"
+            "    MutableMapping,\n"
+            "    Sequence,\n"
+            ")\n"
+            "from typing import Any, Final, Literal, Protocol, TYPE_CHECKING, TypeVar, TypedDict, cast\n"
+            "# from typing import List, Dict, Optional\n"
+            "DOC = 'from typing import Mapping, Sequence'\n"
+        )
+        self.assertEqual(CHECKER.find_violations_in_source(source, "modern_typing.py"), [])
+
+    def test_prefilter_skips_ast_parse_for_valid_only_typing_imports(self) -> None:
+        source = (
+            "from __future__ import annotations\n"
+            "from typing import Any, Literal\n"
+            "def f(x: dict[str, Any]) -> list[str] | None:\n"
+            "    return list(x.keys())\n"
+        )
+        with mock.patch.object(
+            CHECKER.ast,
+            "parse",
+            side_effect=AssertionError("ast.parse should not run when prefilter rejects"),
+        ):
+            self.assertEqual(CHECKER.find_violations_in_source(source, "valid_typing.py"), [])
+
+    def test_cli_returns_nonzero_on_deprecated_typing_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "deprecated_typing.py"
+            bad.write_text("from typing import Any, Optional, Mapping\n", encoding="utf-8")
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = CHECKER.main([str(bad)])
+            self.assertEqual(rc, 1)
+            output = stderr_buf.getvalue()
+            self.assertIn("deprecated_typing.py:1", output)
+            self.assertIn("typing.Optional", output)
+            self.assertIn("T | None", output)
+            self.assertIn("typing.Mapping", output)
+            self.assertIn("collections.abc.Mapping", output)
+
     def test_single_pass_ast_walk_and_deferred_import_aliases(self) -> None:
         source = (
             "def caller_a() -> None:\n"

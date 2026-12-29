@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _, PqdsaKeyPair, ML_DSA_87_SIGNING};
+use pqvcs_wire::base64::encode_standard;
 use pqvcs_wire::config::{Profile, ProfileSet};
 use pqvcs_wire::hosted_witness::{
     HostedWitnessReceipt, HostedWitnessRequest, WitnessPolicyPin, WitnessPublicationPin,
@@ -256,29 +257,6 @@ fn cached_keys() -> &'static CachedKeys {
     })
 }
 
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
 fn c2sp_key_hash_ed25519(name: &str, pk: &[u8]) -> [u8; 4] {
     let mut h = digest::Context::new(&digest::SHA256);
     h.update(name.as_bytes());
@@ -297,7 +275,7 @@ fn sign_c2sp_note(
     tree_root: &[u8; 32],
     signers: &[(&str, &Ed25519KeyPair)],
 ) -> Vec<u8> {
-    let body = format!("{origin}\n{tree_size}\n{}\n", base64_encode(tree_root));
+    let body = format!("{origin}\n{tree_size}\n{}\n", encode_standard(tree_root));
     let mut note = String::new();
     note.push_str(&body);
     note.push('\n');
@@ -307,7 +285,7 @@ fn sign_c2sp_note(
         let mut payload = Vec::with_capacity(4 + sig.as_ref().len());
         payload.extend_from_slice(&key_hash);
         payload.extend_from_slice(sig.as_ref());
-        note.push_str(&format!("\u{2014} {name} {}\n", base64_encode(&payload)));
+        note.push_str(&format!("\u{2014} {name} {}\n", encode_standard(&payload)));
     }
     note.into_bytes()
 }
@@ -715,7 +693,7 @@ pub fn build_evidence(opts: &BuildOptions<'_>) {
                 let object_id = format!("{fanout_name}{leaf_name}");
                 assert_eq!(object_id.len(), 96);
                 let raw = fs::read(&leaf_path).expect("read source object");
-                let data = pqvcs_kernel::store::decode_loose_sha384_hex(&object_id, raw).unwrap();
+                let data = pqvcs_kernel_store::decode_loose_sha384_hex(&object_id, raw).unwrap();
                 assert_eq!(hex::encode(sha384(&data)), object_id);
                 put_obj(&objects_dir, &data);
             }

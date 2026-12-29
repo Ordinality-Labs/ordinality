@@ -8,17 +8,16 @@
 //! `op_type::RESTORE` (code 5) op code.
 
 use std::collections::BTreeSet;
-use std::rc::Rc;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::integrate::after_snapshot;
+use super::integrate::{after_snapshot, select_before_tree};
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, filter_changed_paths_with, plan_changed_paths, render_done_with_header,
@@ -305,6 +304,7 @@ fn prepare_revision(
         &rev_hex,
         &target_change,
         args.parent,
+        CliError::UndoRevision,
     )?;
 
     let mut changed_set = BTreeSet::new();
@@ -336,59 +336,31 @@ fn prepare_revision(
     })
 }
 
-/// Computes the `before` tree for `target_change`, enforcing explicit
-/// `--parent <N>` selection for multi-parent merge revisions and validating
-/// parent bounds.
-fn select_before_tree(
-    store: &dyn ObjectStore,
-    tree_cache: &mut TreeCache<'_>,
-    target_rev_id: &ObjectId,
-    rev_hex: &str,
-    target_change: &Change,
-    parent: Option<usize>,
-) -> Result<ObjectId, CliError> {
-    let parent_count = target_change.parents.len();
-    match (parent_count, parent) {
-        (0, None) => {
-            let empty_id = ObjectId::of_encoded(target_rev_id.alg(), &Tree::empty().encode()?);
-            tree_cache.insert(empty_id.clone(), Rc::new(Tree::empty()));
-            Ok(empty_id)
-        }
-        (0, Some(n)) => Err(CliError::UndoRevision(format!(
-            "revision {rev_hex} is a root revision with no parents; --parent {n} cannot be used"
-        ))),
-        (1, None) | (1, Some(1)) => {
-            let parent_id = target_change.parents.first().ok_or_else(|| {
-                CliError::UndoRevision(format!("revision {rev_hex} has no parent"))
-            })?;
-            Ok(load_change_from_store(store, parent_id)?.tree)
-        }
-        (1, Some(n)) => Err(CliError::UndoRevision(format!(
-            "--parent {n} is out of range for revision {rev_hex} (it has 1 parent; valid range: 1..=1)"
-        ))),
-        (count, None) => Err(CliError::UndoRevision(format!(
-            "revision {rev_hex} is a merge with {count} parents; pass --parent <1..={count}> to choose which parent to reverse against"
-        ))),
-        (count, Some(n)) => {
-            let parent_id = n
-                .checked_sub(1)
-                .and_then(|idx| target_change.parents.get(idx))
-                .ok_or_else(|| {
-                    CliError::UndoRevision(format!(
-                        "--parent {n} is out of range for revision {rev_hex} (it has {count} parents; valid range: 1..={count})"
-                    ))
-                })?;
-            Ok(load_change_from_store(store, parent_id)?.tree)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::ChangeId;
+    use pqvcs_kernel::history::{ChangeId, Tree};
     use pqvcs_kernel::store::MemoryStore;
+
+    fn call_select(
+        store: &MemoryStore,
+        cache: &mut TreeCache<'_>,
+        id: &ObjectId,
+        hex: &str,
+        change: &Change,
+        parent: Option<usize>,
+    ) -> Result<ObjectId, CliError> {
+        select_before_tree(
+            store,
+            cache,
+            id,
+            hex,
+            change,
+            parent,
+            CliError::UndoRevision,
+        )
+    }
 
     #[test]
     fn select_before_tree_handles_root_single_and_merge_parents() {
@@ -414,49 +386,25 @@ mod tests {
 
         let mut cache = TreeCache::new(&store);
         // Root without --parent succeeds and seeds empty tree.
-        assert!(
-            select_before_tree(&store, &mut cache, &root_id, "root", &root_change, None).is_ok()
-        );
+        assert!(call_select(&store, &mut cache, &root_id, "root", &root_change, None).is_ok());
         // Root with --parent fails.
-        assert!(
-            select_before_tree(&store, &mut cache, &root_id, "root", &root_change, Some(1))
-                .is_err()
-        );
+        assert!(call_select(&store, &mut cache, &root_id, "root", &root_change, Some(1)).is_err());
 
         // Single parent with None or Some(1) succeeds; Some(0) and Some(2) fail.
-        assert!(
-            select_before_tree(&store, &mut cache, &single_id, "s", &single_change, None).is_ok()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &single_id, "s", &single_change, Some(1))
-                .is_ok()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &single_id, "s", &single_change, Some(0))
-                .is_err()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &single_id, "s", &single_change, Some(2))
-                .is_err()
-        );
+        assert!(call_select(&store, &mut cache, &single_id, "s", &single_change, None).is_ok());
+        assert!(call_select(&store, &mut cache, &single_id, "s", &single_change, Some(1)).is_ok());
+        assert!(call_select(&store, &mut cache, &single_id, "s", &single_change, Some(0)).is_err());
+        assert!(call_select(&store, &mut cache, &single_id, "s", &single_change, Some(2)).is_err());
 
         // Merge without --parent fails with actionable message mentioning --parent.
-        let err = select_before_tree(&store, &mut cache, &merge_id, "m", &merge_change, None)
+        let err = call_select(&store, &mut cache, &merge_id, "m", &merge_change, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("--parent"), "{err}");
         // Merge with Some(1) and Some(2) succeeds; Some(0) and Some(3) fail.
-        assert!(
-            select_before_tree(&store, &mut cache, &merge_id, "m", &merge_change, Some(1)).is_ok()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &merge_id, "m", &merge_change, Some(2)).is_ok()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &merge_id, "m", &merge_change, Some(0)).is_err()
-        );
-        assert!(
-            select_before_tree(&store, &mut cache, &merge_id, "m", &merge_change, Some(3)).is_err()
-        );
+        assert!(call_select(&store, &mut cache, &merge_id, "m", &merge_change, Some(1)).is_ok());
+        assert!(call_select(&store, &mut cache, &merge_id, "m", &merge_change, Some(2)).is_ok());
+        assert!(call_select(&store, &mut cache, &merge_id, "m", &merge_change, Some(0)).is_err());
+        assert!(call_select(&store, &mut cache, &merge_id, "m", &merge_change, Some(3)).is_err());
     }
 }

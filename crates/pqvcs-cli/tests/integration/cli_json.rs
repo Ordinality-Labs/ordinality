@@ -1,5 +1,7 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
+use std::ffi::OsStr;
+
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
@@ -98,25 +100,20 @@ fn json_and_usage_failures_keep_their_distinct_exit_codes() {
 #[test]
 fn json_output_is_byte_stable_when_color_is_forced() {
     let ord = OrdHarness::shared("json-no-color");
+    let color_env = [
+        ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+        ("TERM", Some(OsStr::new("xterm-256color"))),
+        ("NO_COLOR", None),
+    ];
     let plain = ord.run_in_process(["version", "--json"]);
-    let mut forced_command = ord.command(["version", "--json"]);
-    forced_command
-        .env("CLICOLOR_FORCE", "1")
-        .env("TERM", "xterm-256color")
-        .env_remove("NO_COLOR");
-    let forced = forced_command.output().unwrap();
+    let forced = ord.run_in_process_with_env(&ord.work(), ["version", "--json"], &color_env);
     assert_eq!(forced.status.code(), Some(0));
     assert_eq!(forced.stdout, plain.stdout);
     assert!(!forced.stdout.contains(&0x1b));
     assert!(forced.stderr.is_empty());
 
     let plain_error = ord.run_in_process(["verify", "--json"]);
-    let mut forced_error_command = ord.command(["verify", "--json"]);
-    forced_error_command
-        .env("CLICOLOR_FORCE", "1")
-        .env("TERM", "xterm-256color")
-        .env_remove("NO_COLOR");
-    let forced_error = forced_error_command.output().unwrap();
+    let forced_error = ord.run_in_process_with_env(&ord.work(), ["verify", "--json"], &color_env);
     assert_eq!(forced_error.status.code(), Some(1));
     assert_eq!(forced_error.stdout, plain_error.stdout);
     assert_eq!(forced_error.stderr, plain_error.stderr);
@@ -177,7 +174,7 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
         "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\",\"hint\":\"run 'ord init' to create a repository here, or pass '-C <dir>' to target an existing repository\"}}\n"
     );
 
-    let human = ord.run(["status"]);
+    let human = ord.run_in_process(["status"]);
     assert_eq!(human.status.code(), Some(1));
     assert_eq!(human.stdout, b"");
     assert_eq!(
@@ -186,7 +183,7 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
     );
 }
 
-fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
+pub(crate) fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
     assert!(
         text.ends_with('\n'),
         "envelope must end with newline: {text:?}"
@@ -212,13 +209,13 @@ fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) 
 #[test]
 fn global_json_flag_works_before_and_after_subcommands_and_with_aliases() {
     let ord = OrdHarness::shared("json-global-flag");
-    let init = ord.run(["--json", "init", "--no-git"]);
+    let init = ord.run_in_process(["--json", "init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     assert!(init.stderr.is_empty(), "{}", stderr(&init));
     assert_valid_envelope(&stdout(&init), "init", true);
 
-    let before = ord.run(["--json", "status"]);
-    let after = ord.run(["status", "--json"]);
+    let before = ord.run_in_process(["--json", "status"]);
+    let after = ord.run_in_process(["status", "--json"]);
     assert_eq!(before.status.code(), Some(0), "{}", stderr(&before));
     assert_eq!(after.status.code(), Some(0), "{}", stderr(&after));
     assert_eq!(before.stdout, after.stdout);
@@ -226,16 +223,16 @@ fn global_json_flag_works_before_and_after_subcommands_and_with_aliases() {
     assert!(after.stderr.is_empty());
     assert_valid_envelope(&stdout(&before), "status", true);
 
-    let ver_before = ord.run(["--json", "version"]);
-    let ver_after = ord.run(["version", "--json"]);
+    let ver_before = ord.run_in_process(["--json", "version"]);
+    let ver_after = ord.run_in_process(["version", "--json"]);
     assert_eq!(ver_before.stdout, ver_after.stdout);
     assert_valid_envelope(&stdout(&ver_before), "version", true);
 
     // Configure a user alias and verify `ord --json <alias>` expands cleanly.
-    let set_alias = ord.run(["config", "set", "alias.st", "status"]);
+    let set_alias = ord.run_in_process(["config", "set", "alias.st", "status"]);
     assert_eq!(set_alias.status.code(), Some(0), "{}", stderr(&set_alias));
-    let alias_before = ord.run(["--json", "st"]);
-    let alias_after = ord.run(["st", "--json"]);
+    let alias_before = ord.run_in_process(["--json", "st"]);
+    let alias_after = ord.run_in_process(["st", "--json"]);
     assert_eq!(
         alias_before.status.code(),
         Some(0),
@@ -255,12 +252,15 @@ fn global_json_flag_works_before_and_after_subcommands_and_with_aliases() {
 #[test]
 fn unsupported_commands_emit_structured_json_unsupported_error() {
     let ord = OrdHarness::shared("json-unsupported-verbs");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     std::fs::write(ord.work().join("raw.bin"), b"\x00\x01\x02").unwrap();
-    assert_eq!(ord.run(["save", "-m", "add raw"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "add raw"]).status.code(),
+        Some(0)
+    );
 
-    let file_show = ord.run(["--json", "file", "show", "raw.bin"]);
+    let file_show = ord.run_in_process(["--json", "file", "show", "raw.bin"]);
     assert_eq!(file_show.status.code(), Some(1));
     assert!(file_show.stdout.is_empty(), "{}", stdout(&file_show));
     let err_text = stderr(&file_show);
@@ -270,7 +270,7 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
         "{err_text}"
     );
 
-    let agent_pass = ord.run(["--json", "agent", "--", "echo", "hi"]);
+    let agent_pass = ord.run_in_process(["--json", "agent", "--", "echo", "hi"]);
     assert_eq!(agent_pass.status.code(), Some(1));
     assert!(agent_pass.stdout.is_empty(), "{}", stdout(&agent_pass));
     let agent_err = stderr(&agent_pass);
@@ -282,15 +282,16 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
 }
 
 #[test]
-fn proof_verify_missing_file_in_json_mode_exits_74_without_verdict_json() {
+fn proof_verify_missing_file_in_json_mode_exits_1_with_io_envelope() {
     let ord = OrdHarness::shared("json-proof-verify-io");
-    let out = ord.run(["proof", "verify", "--json", "does-not-exist.ocp"]);
-    assert_eq!(out.status.code(), Some(74));
+    let out = ord.run_in_process(["proof", "verify", "--json", "does-not-exist.ocp"]);
+    assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty(), "{}", stdout(&out));
     let err_text = stderr(&out);
+    assert_valid_envelope(&err_text, "proof verify", false);
     assert!(
-        !err_text.trim().is_empty(),
-        "expected stderr I/O diagnostic"
+        err_text.contains("\"kind\":\"io\""),
+        "expected io error kind: {err_text}"
     );
     assert!(
         !err_text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
@@ -301,12 +302,17 @@ fn proof_verify_missing_file_in_json_mode_exits_74_without_verdict_json() {
 #[test]
 fn proof_legacy_env_switch_restores_legacy_schemas() {
     let ord = OrdHarness::shared("json-proof-legacy");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     std::fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
 
-    let mut create_cmd = ord.command(["proof", "create", "--json", "-m", "legacy"]);
-    create_cmd.env("ORD_LEGACY_PROOF_JSON", "1");
-    let create = create_cmd.output().unwrap();
+    let create = ord.run_in_process_with_env(
+        &ord.work(),
+        ["proof", "create", "--json", "-m", "legacy"],
+        &[("ORD_LEGACY_PROOF_JSON", Some(OsStr::new("1")))],
+    );
     assert_eq!(create.status.code(), Some(0), "{}", stderr(&create));
     let create_text = stdout(&create);
     assert!(
@@ -319,16 +325,18 @@ fn proof_legacy_env_switch_restores_legacy_schemas() {
     let proof_path = &create_text[start..end];
 
     let signers = ord.work().join(".ord").join("signers");
-    let mut verify_cmd = ord.command([
-        "proof",
-        "verify",
-        proof_path,
-        "--trust-anchors",
-        signers.to_str().unwrap(),
-        "--json",
-    ]);
-    verify_cmd.env("ORD_LEGACY_PROOF_JSON", "1");
-    let verify = verify_cmd.output().unwrap();
+    let verify = ord.run_in_process_with_env(
+        &ord.work(),
+        [
+            "proof",
+            "verify",
+            proof_path,
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--json",
+        ],
+        &[("ORD_LEGACY_PROOF_JSON", Some(OsStr::new("1")))],
+    );
     assert_eq!(verify.status.code(), Some(0), "{}", stderr(&verify));
     let verify_text = stdout(&verify);
     assert!(
@@ -340,12 +348,18 @@ fn proof_legacy_env_switch_restores_legacy_schemas() {
 #[test]
 fn provenance_format_json_matches_global_json() {
     let ord = OrdHarness::shared("json-provenance-alias");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     std::fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "add a"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "add a"]).status.code(),
+        Some(0)
+    );
 
-    let via_format = ord.run(["provenance", "--format", "json", "@"]);
-    let via_global = ord.run(["--json", "provenance", "@"]);
+    let via_format = ord.run_in_process(["provenance", "--format", "json", "@"]);
+    let via_global = ord.run_in_process(["--json", "provenance", "@"]);
     assert_eq!(via_format.status.code(), Some(0), "{}", stderr(&via_format));
     assert_eq!(via_global.status.code(), Some(0), "{}", stderr(&via_global));
     assert!(via_format.stderr.is_empty(), "{}", stderr(&via_format));
@@ -358,65 +372,65 @@ fn provenance_format_json_matches_global_json() {
 fn core_workflow_commands_emit_unified_ordinality_cli_v1_json() {
     let ord = OrdHarness::shared("json-core-workflows");
 
-    let init = ord.run(["--json", "init", "--no-git"]);
+    let init = ord.run_in_process(["--json", "init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     assert!(init.stderr.is_empty(), "{}", stderr(&init));
     assert_valid_envelope(&stdout(&init), "init", true);
 
-    let who = ord.run(["--json", "who"]);
+    let who = ord.run_in_process(["--json", "who"]);
     assert_eq!(who.status.code(), Some(0), "{}", stderr(&who));
     assert!(who.stderr.is_empty(), "{}", stderr(&who));
     assert_valid_envelope(&stdout(&who), "who", true);
 
     std::fs::write(ord.work().join("file.txt"), b"one\n").unwrap();
-    let save = ord.run(["save", "--json", "-m", "first"]);
+    let save = ord.run_in_process(["save", "--json", "-m", "first"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
     assert!(save.stderr.is_empty(), "{}", stderr(&save));
     let save_text = stdout(&save);
     assert_valid_envelope(&save_text, "save", true);
     assert!(save_text.contains("\"op_id\":\""), "{save_text}");
 
-    let log_revs = ord.run(["log", "--json"]);
+    let log_revs = ord.run_in_process(["log", "--json"]);
     assert_eq!(log_revs.status.code(), Some(0), "{}", stderr(&log_revs));
     assert!(log_revs.stderr.is_empty(), "{}", stderr(&log_revs));
     let log_text = stdout(&log_revs);
     assert_valid_envelope(&log_text, "log", true);
     assert!(log_text.contains("\"mode\":\"revisions\""), "{log_text}");
 
-    let log_ops = ord.run(["log", "--ops", "--json"]);
+    let log_ops = ord.run_in_process(["log", "--ops", "--json"]);
     assert_eq!(log_ops.status.code(), Some(0), "{}", stderr(&log_ops));
     assert!(log_ops.stderr.is_empty(), "{}", stderr(&log_ops));
     let ops_text = stdout(&log_ops);
     assert_valid_envelope(&ops_text, "log", true);
     assert!(ops_text.contains("\"mode\":\"operations\""), "{ops_text}");
 
-    let who_file = ord.run(["who", "file.txt", "--json"]);
+    let who_file = ord.run_in_process(["who", "file.txt", "--json"]);
     assert_eq!(who_file.status.code(), Some(0), "{}", stderr(&who_file));
     assert!(who_file.stderr.is_empty(), "{}", stderr(&who_file));
     assert_valid_envelope(&stdout(&who_file), "who", true);
 
     std::fs::write(ord.work().join("file.txt"), b"two\n").unwrap();
-    let restore = ord.run(["restore", "file.txt", "--json"]);
+    let restore = ord.run_in_process(["restore", "file.txt", "--json"]);
     assert_eq!(restore.status.code(), Some(0), "{}", stderr(&restore));
     assert!(restore.stderr.is_empty(), "{}", stderr(&restore));
     assert_valid_envelope(&stdout(&restore), "restore", true);
 
-    let duplicate = ord.run(["duplicate", "@-", "--json"]);
+    let duplicate = ord.run_in_process(["duplicate", "@-", "--json"]);
     assert_eq!(duplicate.status.code(), Some(0), "{}", stderr(&duplicate));
     assert!(duplicate.stderr.is_empty(), "{}", stderr(&duplicate));
     assert_valid_envelope(&stdout(&duplicate), "duplicate", true);
 
-    let undo = ord.run(["undo", "--json"]);
+    let undo = ord.run_in_process(["undo", "--json"]);
     assert_eq!(undo.status.code(), Some(0), "{}", stderr(&undo));
     assert!(undo.stderr.is_empty(), "{}", stderr(&undo));
     assert_valid_envelope(&stdout(&undo), "undo", true);
 
-    let redo = ord.run(["redo", "--json"]);
+    let redo = ord.run_in_process(["redo", "--json"]);
     assert_eq!(redo.status.code(), Some(0), "{}", stderr(&redo));
     assert!(redo.stderr.is_empty(), "{}", stderr(&redo));
     assert_valid_envelope(&stdout(&redo), "redo", true);
 
-    let resolve_list = ord.run(["resolve", "--list", "--json"]);
+    let resolve_list = ord.run_in_process(["resolve", "--list", "--json"]);
     assert_eq!(
         resolve_list.status.code(),
         Some(0),
@@ -433,7 +447,7 @@ fn core_workflow_commands_emit_unified_ordinality_cli_v1_json() {
 fn init_save_log_and_provenance_json_contracts() {
     let ord = OrdHarness::shared("json-tier1-core");
 
-    let init = ord.run(["init", "--no-git", "--json"]);
+    let init = ord.run_in_process(["init", "--no-git", "--json"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     assert!(init.stderr.is_empty(), "{}", stderr(&init));
     let init_text = stdout(&init);
@@ -452,7 +466,7 @@ fn init_save_log_and_provenance_json_contracts() {
     }
 
     // `save --json` without `-m` refuses to open an interactive editor.
-    let save_no_msg = ord.run(["save", "--json"]);
+    let save_no_msg = ord.run_in_process(["save", "--json"]);
     assert_eq!(save_no_msg.status.code(), Some(1));
     assert!(save_no_msg.stdout.is_empty());
     let save_err = stderr(&save_no_msg);
@@ -464,7 +478,7 @@ fn init_save_log_and_provenance_json_contracts() {
     );
 
     std::fs::write(ord.work().join("hello.txt"), b"hello\nworld\n").unwrap();
-    let save = ord.run(["save", "-m", "first change", "--json"]);
+    let save = ord.run_in_process(["save", "-m", "first change", "--json"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
     assert!(save.stderr.is_empty(), "{}", stderr(&save));
     let save_text = stdout(&save);
@@ -484,7 +498,7 @@ fn init_save_log_and_provenance_json_contracts() {
     }
 
     // `log --json` revision mode, `--stat`, `--name-status`, and `--ops`.
-    let log = ord.run(["log", "--json"]);
+    let log = ord.run_in_process(["log", "--json"]);
     assert_eq!(log.status.code(), Some(0), "{}", stderr(&log));
     assert!(log.stderr.is_empty(), "{}", stderr(&log));
     let log_text = stdout(&log);
@@ -498,7 +512,7 @@ fn init_save_log_and_provenance_json_contracts() {
         assert!(log_text.contains(member), "missing {member} in {log_text}");
     }
 
-    let log_stat = ord.run(["log", "--stat", "--json"]);
+    let log_stat = ord.run_in_process(["log", "--stat", "--json"]);
     assert_eq!(log_stat.status.code(), Some(0), "{}", stderr(&log_stat));
     let log_stat_text = stdout(&log_stat);
     for member in [
@@ -511,7 +525,7 @@ fn init_save_log_and_provenance_json_contracts() {
         );
     }
 
-    let log_ns = ord.run(["log", "--name-status", "--json"]);
+    let log_ns = ord.run_in_process(["log", "--name-status", "--json"]);
     assert_eq!(log_ns.status.code(), Some(0), "{}", stderr(&log_ns));
     assert!(
         stdout(&log_ns).contains("\"path\":\"hello.txt\",\"status\":\"added\",\"code\":\"A\""),
@@ -519,7 +533,7 @@ fn init_save_log_and_provenance_json_contracts() {
         stdout(&log_ns)
     );
 
-    let log_ops = ord.run(["log", "--ops", "--json"]);
+    let log_ops = ord.run_in_process(["log", "--ops", "--json"]);
     assert_eq!(log_ops.status.code(), Some(0), "{}", stderr(&log_ops));
     assert!(log_ops.stderr.is_empty(), "{}", stderr(&log_ops));
     let log_ops_text = stdout(&log_ops);
@@ -536,48 +550,72 @@ fn init_save_log_and_provenance_json_contracts() {
     }
 
     // Conflicting log presentation flags fail cleanly.
-    let log_conflict = ord.run(["log", "--json", "--template", "{description}"]);
+    let log_conflict = ord.run_in_process(["log", "--json", "--template", "{description}"]);
     assert_eq!(log_conflict.status.code(), Some(2));
-    let log_fmt_err = ord.run(["log", "--json", "--format", "dot"]);
+    let log_fmt_err = ord.run_in_process(["log", "--json", "--format", "dot"]);
     assert_eq!(log_fmt_err.status.code(), Some(1));
     assert!(stderr(&log_fmt_err).contains("\"command\":\"log\",\"ok\":false"));
 
     // `provenance --json` matches `--format json` and conflicts with `--format`.
-    let prov_json = ord.run(["provenance", "@-", "--json"]);
+    let prov_json = ord.run_in_process(["provenance", "@-", "--json"]);
     assert_eq!(prov_json.status.code(), Some(0), "{}", stderr(&prov_json));
-    let prov_fmt = ord.run(["provenance", "@-", "--format", "json"]);
+    let prov_fmt = ord.run_in_process(["provenance", "@-", "--format", "json"]);
     assert_eq!(prov_fmt.status.code(), Some(0), "{}", stderr(&prov_fmt));
     assert_eq!(stdout(&prov_json), stdout(&prov_fmt));
     assert!(stdout(&prov_json).contains("\"command\":\"provenance\",\"ok\":true"));
 
-    let prov_conflict = ord.run(["provenance", "@-", "--json", "--format", "text"]);
+    let prov_conflict = ord.run_in_process(["provenance", "@-", "--json", "--format", "text"]);
     assert_eq!(prov_conflict.status.code(), Some(2));
 }
 
 #[test]
 fn resolve_json_modes_and_refusals() {
     let ord = OrdHarness::shared("json-resolve");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     std::fs::write(ord.work().join("conflict.txt"), b"base\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
-    assert_eq!(ord.run(["tag", "set", "base"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "base"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["tag", "set", "base"]).status.code(),
+        Some(0)
+    );
 
     // Create left revision on top of base, then tag it.
     std::fs::write(ord.work().join("conflict.txt"), b"left\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "left edit"]).status.code(), Some(0));
-    assert_eq!(ord.run(["tag", "set", "left"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "left edit"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["tag", "set", "left"]).status.code(),
+        Some(0)
+    );
 
     // Rebase working copy back to base, edit conflict.txt to create diverging right revision.
     assert_eq!(
-        ord.run(["rebase", "-r", "@", "-d", "base"]).status.code(),
+        ord.run_in_process(["rebase", "-r", "@", "-d", "base"])
+            .status
+            .code(),
         Some(0)
     );
     std::fs::write(ord.work().join("conflict.txt"), b"right\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "right edit"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "right edit"])
+            .status
+            .code(),
+        Some(0)
+    );
 
     // Dry-run merge + apply merge with `--json`.
-    let merge_dry = ord.run(["merge", "@-", "left", "--dry-run", "--json"]);
+    let merge_dry = ord.run_in_process(["merge", "@-", "left", "--dry-run", "--json"]);
     assert_eq!(merge_dry.status.code(), Some(0), "{}", stderr(&merge_dry));
     assert!(
         stdout(&merge_dry).contains("\"schema\":\"pqvcs/merge/v1\",\"dry_run\":true"),
@@ -590,7 +628,7 @@ fn resolve_json_modes_and_refusals() {
         stdout(&merge_dry)
     );
 
-    let merge = ord.run(["merge", "@-", "left", "-m", "merge left", "--json"]);
+    let merge = ord.run_in_process(["merge", "@-", "left", "-m", "merge left", "--json"]);
     assert_eq!(merge.status.code(), Some(0), "{}", stderr(&merge));
     assert!(merge.stderr.is_empty(), "{}", stderr(&merge));
     let merge_text = stdout(&merge);
@@ -608,17 +646,17 @@ fn resolve_json_modes_and_refusals() {
     }
 
     // Bare `resolve --json` refuses interactive mode (exit 1 JSON error).
-    let bare = ord.run(["resolve", "--json"]);
+    let bare = ord.run_in_process(["resolve", "--json"]);
     assert_eq!(bare.status.code(), Some(1));
     assert!(bare.stdout.is_empty());
     assert!(stderr(&bare).contains("\"command\":\"resolve\",\"ok\":false"));
 
     // `resolve --tool ... --json` is a usage error (exit 2).
-    let tool_conflict = ord.run(["resolve", "--tool", "vimdiff", "--json"]);
+    let tool_conflict = ord.run_in_process(["resolve", "--tool", "vimdiff", "--json"]);
     assert_eq!(tool_conflict.status.code(), Some(2));
 
     // `--list --json`
-    let list = ord.run(["resolve", "--list", "--json"]);
+    let list = ord.run_in_process(["resolve", "--list", "--json"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     assert!(list.stderr.is_empty(), "{}", stderr(&list));
     let list_text = stdout(&list);
@@ -637,7 +675,7 @@ fn resolve_json_modes_and_refusals() {
     }
 
     // `--show --json`
-    let show = ord.run(["resolve", "--show", "conflict.txt", "--json"]);
+    let show = ord.run_in_process(["resolve", "--show", "conflict.txt", "--json"]);
     assert_eq!(show.status.code(), Some(0), "{}", stderr(&show));
     let show_text = stdout(&show);
     assert!(show_text.contains("\"mode\":\"show\""), "{show_text}");
@@ -645,7 +683,7 @@ fn resolve_json_modes_and_refusals() {
 
     // `--extract --json`
     let extracted = ord.dir().join("extracted-ours.txt");
-    let extract = ord.run([
+    let extract = ord.run_in_process([
         "resolve",
         "--extract",
         extracted.to_str().unwrap(),
@@ -669,7 +707,7 @@ fn resolve_json_modes_and_refusals() {
     }
 
     // `--take --json`
-    let take = ord.run(["resolve", "--take", "ours", "conflict.txt", "--json"]);
+    let take = ord.run_in_process(["resolve", "--take", "ours", "conflict.txt", "--json"]);
     assert_eq!(take.status.code(), Some(0), "{}", stderr(&take));
     assert!(take.stderr.is_empty(), "{}", stderr(&take));
     let take_text = stdout(&take);
@@ -685,9 +723,9 @@ fn resolve_json_modes_and_refusals() {
     }
 
     // Undo the resolution so we can also test `--mark-resolved --json`.
-    assert_eq!(ord.run(["undo"]).status.code(), Some(0));
+    assert_eq!(ord.run_in_process(["undo"]).status.code(), Some(0));
     std::fs::write(ord.work().join("conflict.txt"), b"resolved manually\n").unwrap();
-    let mark = ord.run(["resolve", "--mark-resolved", "conflict.txt", "--json"]);
+    let mark = ord.run_in_process(["resolve", "--mark-resolved", "conflict.txt", "--json"]);
     assert_eq!(mark.status.code(), Some(0), "{}", stderr(&mark));
     let mark_text = stdout(&mark);
     for member in [
@@ -705,25 +743,40 @@ fn resolve_json_modes_and_refusals() {
 #[test]
 fn tier2_mutation_and_who_json_contracts() {
     let ord = OrdHarness::shared("json-tier2-mutations");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     std::fs::write(ord.work().join("a.txt"), b"v0\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v0"]).status.code(), Some(0));
-    assert_eq!(ord.run(["tag", "set", "v0"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v0"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["tag", "set", "v0"]).status.code(),
+        Some(0)
+    );
     std::fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v1"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v1"]).status.code(),
+        Some(0)
+    );
     std::fs::write(ord.work().join("b.txt"), b"v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v2"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v2"]).status.code(),
+        Some(0)
+    );
 
     // `who --json` (key mode + path mode)
-    let who_key = ord.run(["who", "--json"]);
+    let who_key = ord.run_in_process(["who", "--json"]);
     assert_eq!(who_key.status.code(), Some(0), "{}", stderr(&who_key));
     let who_key_text = stdout(&who_key);
     assert!(
         who_key_text.contains("\"schema\":\"pqvcs/who/v1\",\"mode\":\"key\""),
         "{who_key_text}"
     );
-    let who_path = ord.run(["who", "a.txt", "--json"]);
+    let who_path = ord.run_in_process(["who", "a.txt", "--json"]);
     assert_eq!(who_path.status.code(), Some(0), "{}", stderr(&who_path));
     let who_path_text = stdout(&who_path);
     assert!(
@@ -732,14 +785,14 @@ fn tier2_mutation_and_who_json_contracts() {
     );
 
     // `duplicate --dry-run --json` and `duplicate --json`
-    let dup_dry = ord.run(["duplicate", "@-", "--dry-run", "--json"]);
+    let dup_dry = ord.run_in_process(["duplicate", "@-", "--dry-run", "--json"]);
     assert_eq!(dup_dry.status.code(), Some(0), "{}", stderr(&dup_dry));
     assert!(
         stdout(&dup_dry).contains("\"schema\":\"pqvcs/duplicate/v1\",\"dry_run\":true"),
         "{}",
         stdout(&dup_dry)
     );
-    let dup = ord.run(["duplicate", "@-", "--json"]);
+    let dup = ord.run_in_process(["duplicate", "@-", "--json"]);
     assert_eq!(dup.status.code(), Some(0), "{}", stderr(&dup));
     assert!(
         stdout(&dup).contains("\"schema\":\"pqvcs/duplicate/v1\",\"dry_run\":false"),
@@ -748,14 +801,14 @@ fn tier2_mutation_and_who_json_contracts() {
     );
 
     // `rebase --dry-run --json` and `rebase --json`
-    let reb_dry = ord.run(["rebase", "-r", "@-", "-d", "v0", "--dry-run", "--json"]);
+    let reb_dry = ord.run_in_process(["rebase", "-r", "@-", "-d", "v0", "--dry-run", "--json"]);
     assert_eq!(reb_dry.status.code(), Some(0), "{}", stderr(&reb_dry));
     assert!(
         stdout(&reb_dry).contains("\"schema\":\"pqvcs/rebase/v1\",\"dry_run\":true"),
         "{}",
         stdout(&reb_dry)
     );
-    let reb = ord.run(["rebase", "-r", "@-", "-d", "v0", "--json"]);
+    let reb = ord.run_in_process(["rebase", "-r", "@-", "-d", "v0", "--json"]);
     assert_eq!(reb.status.code(), Some(0), "{}", stderr(&reb));
     assert!(
         stdout(&reb).contains("\"schema\":\"pqvcs/rebase/v1\",\"dry_run\":false"),
@@ -765,14 +818,14 @@ fn tier2_mutation_and_who_json_contracts() {
 
     // `restore --dry-run --json` and `restore --json`
     std::fs::write(ord.work().join("a.txt"), b"dirty\n").unwrap();
-    let res_dry = ord.run(["restore", "a.txt", "--dry-run", "--json"]);
+    let res_dry = ord.run_in_process(["restore", "a.txt", "--dry-run", "--json"]);
     assert_eq!(res_dry.status.code(), Some(0), "{}", stderr(&res_dry));
     assert!(
         stdout(&res_dry).contains("\"schema\":\"pqvcs/restore/v1\",\"dry_run\":true"),
         "{}",
         stdout(&res_dry)
     );
-    let res = ord.run(["restore", "a.txt", "--json"]);
+    let res = ord.run_in_process(["restore", "a.txt", "--json"]);
     assert_eq!(res.status.code(), Some(0), "{}", stderr(&res));
     assert!(
         stdout(&res).contains("\"schema\":\"pqvcs/restore/v1\",\"dry_run\":false"),
@@ -781,14 +834,14 @@ fn tier2_mutation_and_who_json_contracts() {
     );
 
     // `undo --dry-run --json`, `undo --json`, and `redo --dry-run --json` / `redo --json`
-    let undo_dry = ord.run(["undo", "--dry-run", "--json"]);
+    let undo_dry = ord.run_in_process(["undo", "--dry-run", "--json"]);
     assert_eq!(undo_dry.status.code(), Some(0), "{}", stderr(&undo_dry));
     assert!(
         stdout(&undo_dry).contains("\"schema\":\"pqvcs/undo/v1\",\"mode\":\"op\",\"dry_run\":true"),
         "{}",
         stdout(&undo_dry)
     );
-    let undo = ord.run(["undo", "--json"]);
+    let undo = ord.run_in_process(["undo", "--json"]);
     assert_eq!(undo.status.code(), Some(0), "{}", stderr(&undo));
     assert!(
         stdout(&undo).contains("\"schema\":\"pqvcs/undo/v1\",\"mode\":\"op\",\"dry_run\":false"),
@@ -796,14 +849,14 @@ fn tier2_mutation_and_who_json_contracts() {
         stdout(&undo)
     );
 
-    let redo_dry = ord.run(["redo", "--dry-run", "--json"]);
+    let redo_dry = ord.run_in_process(["redo", "--dry-run", "--json"]);
     assert_eq!(redo_dry.status.code(), Some(0), "{}", stderr(&redo_dry));
     assert!(
         stdout(&redo_dry).contains("\"schema\":\"pqvcs/redo/v1\",\"dry_run\":true"),
         "{}",
         stdout(&redo_dry)
     );
-    let redo = ord.run(["redo", "--json"]);
+    let redo = ord.run_in_process(["redo", "--json"]);
     assert_eq!(redo.status.code(), Some(0), "{}", stderr(&redo));
     assert!(
         stdout(&redo).contains("\"schema\":\"pqvcs/redo/v1\",\"dry_run\":false"),
@@ -812,7 +865,7 @@ fn tier2_mutation_and_who_json_contracts() {
     );
 
     // `undo --op ... --selective --json` without `--yes` fails with `needs_yes`.
-    let ops_out = ord.run(["log", "--ops", "--json"]);
+    let ops_out = ord.run_in_process(["log", "--ops", "--json"]);
     assert_eq!(ops_out.status.code(), Some(0));
     let ops_text = stdout(&ops_out);
     let op_marker = "\"op_id\":\"";
@@ -820,7 +873,7 @@ fn tier2_mutation_and_who_json_contracts() {
     let end = start + ops_text[start..].find('"').unwrap();
     let latest_op = &ops_text[start..end];
 
-    let sel_no_yes = ord.run(["undo", "--op", latest_op, "--selective", "--json"]);
+    let sel_no_yes = ord.run_in_process(["undo", "--op", latest_op, "--selective", "--json"]);
     assert_eq!(sel_no_yes.status.code(), Some(1));
     assert!(sel_no_yes.stdout.is_empty());
     assert!(
@@ -869,11 +922,13 @@ fn git_bridge_commands_emit_json_envelopes() {
     }
 
     // `ord init --no-git` then `ord git colocate --json`
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
-    let mut colocate_cmd = ord.command(["git", "colocate", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut colocate_cmd, &ord);
-    let colocate = colocate_cmd.output().unwrap();
+    let colocate =
+        pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["git", "colocate", "--json"]);
     assert_eq!(colocate.status.code(), Some(0), "{}", stderr(&colocate));
     assert!(colocate.stderr.is_empty(), "{}", stderr(&colocate));
     let colocate_text = stdout(&colocate);
@@ -890,9 +945,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     }
 
     // `ord git sync --json`
-    let mut sync_cmd = ord.command(["git", "sync", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut sync_cmd, &ord);
-    let sync = sync_cmd.output().unwrap();
+    let sync = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["git", "sync", "--json"]);
     assert_eq!(sync.status.code(), Some(0), "{}", stderr(&sync));
     assert!(sync.stderr.is_empty(), "{}", stderr(&sync));
     assert!(
@@ -904,9 +957,10 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     // `ord git push --dry-run --json` and `ord git push --json`
-    let mut push_dry_cmd = ord.command(["git", "push", "origin", "main", "--dry-run", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut push_dry_cmd, &ord);
-    let push_dry = push_dry_cmd.output().unwrap();
+    let push_dry = pqvcs_cli_test_support::git::run_ord_in_process(
+        &ord,
+        &["git", "push", "origin", "main", "--dry-run", "--json"],
+    );
     assert_eq!(push_dry.status.code(), Some(0), "{}", stderr(&push_dry));
     assert!(
         stdout(&push_dry).contains("\"command\":\"git push\",\"ok\":true,\"data\":{\"schema\":\"pqvcs/git-push/v1\",\"dry_run\":true"),
@@ -914,9 +968,10 @@ fn git_bridge_commands_emit_json_envelopes() {
         stdout(&push_dry)
     );
 
-    let mut push_cmd = ord.command(["git", "push", "origin", "main", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut push_cmd, &ord);
-    let push = push_cmd.output().unwrap();
+    let push = pqvcs_cli_test_support::git::run_ord_in_process(
+        &ord,
+        &["git", "push", "origin", "main", "--json"],
+    );
     assert_eq!(push.status.code(), Some(0), "{}", stderr(&push));
     assert!(push.stderr.is_empty(), "{}", stderr(&push));
     assert!(
@@ -926,9 +981,10 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     // `ord git fetch --json`
-    let mut fetch_cmd = ord.command(["git", "fetch", "origin", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut fetch_cmd, &ord);
-    let fetch = fetch_cmd.output().unwrap();
+    let fetch = pqvcs_cli_test_support::git::run_ord_in_process(
+        &ord,
+        &["git", "fetch", "origin", "--json"],
+    );
     assert_eq!(fetch.status.code(), Some(0), "{}", stderr(&fetch));
     assert!(fetch.stderr.is_empty(), "{}", stderr(&fetch));
     assert!(

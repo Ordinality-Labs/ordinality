@@ -7,19 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import parse_kv
+except ModuleNotFoundError:
+    from harness_helpers import parse_kv
+
 ROOT = Path(__file__).resolve().parents[2]
 ACTION_FILE = ROOT / "actions" / "configure-windows-lld-link" / "action.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
-
-
-def _parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
@@ -46,12 +41,15 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         self.assertLess(path_idx, gcc_ld_idx)
         self.assertLess(gcc_ld_idx, rust_lld_idx)
 
-        # Verify env preservation, safe rustc invocation, and optional /DEBUG:NONE flag.
+        # Verify env preservation, safe rustc invocation, and optional /DEBUG:NONE + /OPT:NO{REF,ICF} flags.
         self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", step_body)
         self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", step_body)
         self.assertIn("CARGO_PROFILE_DEV_DEBUG", step_body)
         self.assertIn("CARGO_PROFILE_TEST_DEBUG", step_body)
+        self.assertIn("(?i)(?:^|\\s|=)/DEBUG(?::|\\s|$)", step_body)
+        self.assertIn("(?i)(?:^|\\s|=)/OPT(?::|\\s|$)", step_body)
         self.assertIn("-C link-arg=/DEBUG:NONE", step_body)
+        self.assertIn("-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF", step_body)
         self.assertIn("rustc --print sysroot", step_body)
         self.assertIn("PSNativeCommandUseErrorActionPreference = $false", step_body)
         self.assertIn("$global:LASTEXITCODE = 0", step_body)
@@ -83,7 +81,13 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 rust_cache_idx = job_body.find("      - name: Restore packed Cargo registry cache\n")
                 action_call = (
                     "      - name: Configure lld-link\n"
+                    "        if: needs.windows_build.result != 'success'\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
+                    if job_name == "windows_e5"
+                    else (
+                        "      - name: Configure lld-link\n"
+                        "        uses: ./actions/configure-windows-lld-link\n"
+                    )
                 )
                 configure_idx = job_body.find(action_call)
                 restore_cache_idx = job_body.find("      - name: Restore target cache\n")
@@ -201,7 +205,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            parsed_env = _parse_kv(github_env.read_text(encoding="utf-8"))
+            parsed_env = parse_kv(github_env.read_text(encoding="utf-8"))
             return proc, parsed_env, sysroot_bin
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,7 +271,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", env_out)
 
-            # 6. CARGO_PROFILE_DEV_DEBUG=0 appends /DEBUG:NONE without clobbering pre-set flags.
+            # 6. CARGO_PROFILE_DEV_DEBUG=0 appends /DEBUG:NONE and /OPT:NO{REF,ICF} without clobbering pre-set flags.
             proc, env_out, _ = run_case(
                 tmp_root / "debug_none_empty",
                 with_gcc_ld=True,
@@ -276,7 +280,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(
                 env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
-                "-C link-arg=/DEBUG:NONE",
+                "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
             )
 
             proc, env_out, _ = run_case(
@@ -290,7 +294,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(
                 env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
-                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE",
+                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
             )
 
             proc, env_out, _ = run_case(
@@ -304,7 +308,27 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", env_out)
 
-            # 7. CARGO_PROFILE_TEST_DEBUG=0 also appends /DEBUG:NONE even when DEV_DEBUG is non-zero or unset.
+            # Pre-set /OPT: flag is preserved without adding /OPT:NOREF or /OPT:NOICF.
+            for case_name, existing_opt in (
+                ("opt_preserve_upper", "-C link-arg=/OPT:REF"),
+                ("opt_preserve_lower", "-C link-arg=/opt:icf"),
+            ):
+                with self.subTest(opt_case=case_name):
+                    proc, env_out, _ = run_case(
+                        tmp_root / case_name,
+                        with_gcc_ld=True,
+                        extra_env={
+                            "CARGO_PROFILE_DEV_DEBUG": "0",
+                            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": existing_opt,
+                        },
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(
+                        env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
+                        f"{existing_opt} -C link-arg=/DEBUG:NONE",
+                    )
+
+            # 7. CARGO_PROFILE_TEST_DEBUG=0 also appends /DEBUG:NONE and /OPT:NO{REF,ICF} even when DEV_DEBUG is non-zero or unset.
             for case_name, extra in (
                 ("test_debug_only", {"CARGO_PROFILE_TEST_DEBUG": "0"}),
                 (
@@ -321,7 +345,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(
                         env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
-                        "-C link-arg=/DEBUG:NONE",
+                        "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
                     )
 
 

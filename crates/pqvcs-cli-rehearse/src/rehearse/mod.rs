@@ -19,15 +19,19 @@ pub(crate) mod pairs;
 pub(crate) mod pairs_export;
 pub(crate) mod pairs_matrix;
 pub(crate) mod pairs_render;
+#[cfg(test)]
+mod pairs_tests;
 pub(crate) mod pairs_types;
 pub(crate) mod paths;
 pub(crate) mod plan;
 pub(crate) mod plan_render;
 pub(crate) mod plan_types;
 pub(crate) mod render;
+pub(crate) mod saved;
 pub(crate) mod types;
 pub(crate) mod waves;
 
 pub use self::capped::DEFAULT_CAP_BYTES;
 pub use self::pairs::rehearse_branch_against;
 pub use self::pairs_types::{BranchRehearsalReport, CandidateState, Completion, PairClass};
+pub use self::saved::{load_and_verify_rehearsal_wave, VerifiedRehearsalWave};

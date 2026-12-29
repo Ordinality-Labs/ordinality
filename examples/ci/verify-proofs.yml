@@ -3,10 +3,11 @@
 #
 # Early developer preview: Ordinality is local-first preview software with no
 # server, no daemon, no numbered stable release, and no GitHub Marketplace
-# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and
-# Windows binaries, while file formats remain drafts and not frozen, and Git
-# author/committer identities remain unverified claims. Tested on Linux runners
-# (`ubuntu-latest`) only.
+# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux,
+# macOS, and Windows binaries, while file formats remain drafts and not frozen,
+# and Git author/committer identities remain unverified claims. Tested on Linux
+# (`ubuntu-latest`) runners with Apple Silicon macOS (`macos-15`) smoke tests in
+# CI.
 #
 # Setup:
 # 1. Copy this file to `.github/workflows/verify-proofs.yml` in your repository.

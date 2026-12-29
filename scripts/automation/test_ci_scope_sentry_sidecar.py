@@ -8,6 +8,11 @@ from pathlib import Path
 
 from ci_scope_test_support import BASH, CHECK_WORKFLOW, SCRIPT, git, parse_kv
 
+try:
+    from scripts.automation.harness_helpers import extract_workflow_job_body
+except ModuleNotFoundError:
+    from harness_helpers import extract_workflow_job_body
+
 
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("bash"),
@@ -194,17 +199,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
     def test_check_workflow_sentry_sidecar_jobs_and_gates(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        scope_body = job_body("scope")
+        scope_body = extract_workflow_job_body(workflow_text, "scope")
         self.assertIn(
             "sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}",
             scope_body,
@@ -220,7 +215,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             ("windows_sentry_sidecar", "windows-latest"),
         ):
             with self.subTest(job=job_name):
-                body = job_body(job_name)
+                body = extract_workflow_job_body(workflow_text, job_name)
                 lines = {line.strip() for line in body.splitlines()}
                 self.assertIn(f"runs-on: {expected_runner}", lines)
                 self.assertIn(
@@ -230,6 +225,18 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 self.assertIn("uses: ./actions/setup-rust-toolchain", lines)
                 self.assertIn("uses: ./actions/setup-ci-tools", lines)
                 self.assertIn("uses: ./actions/export-gha-cache-env", lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''",
+                    lines,
+                )
+                self.assertIn(
+                    "if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''",
+                    lines,
+                )
+                self.assertLess(
+                    body.index("- name: Restore sidecar target cache"),
+                    body.index("- name: Configure sccache"),
+                )
                 self.assertIn("uses: ./actions/cargo-registry-cache", lines)
                 self.assertIn("lockfile: sidecars/sentry-telemetry/Cargo.lock", lines)
                 self.assertIn("key-prefix: sentry-sidecar-cargo-registry-packed", lines)
@@ -255,7 +262,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 else:
                     self.assertIn("run: scripts/sccache-probe.sh", lines)
 
-        linux_body = job_body("linux")
+        linux_body = extract_workflow_job_body(workflow_text, "linux")
         linux_needs = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(linux_needs)
         assert linux_needs is not None
@@ -264,7 +271,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             [item.strip() for item in linux_needs.group(1).split(",")],
         )
 
-        windows_body = job_body("windows")
+        windows_body = extract_workflow_job_body(workflow_text, "windows")
         windows_needs = re.search(r"^    needs:\s*\[([^\]]+)\]", windows_body, flags=re.MULTILINE)
         self.assertIsNotNone(windows_needs)
         assert windows_needs is not None

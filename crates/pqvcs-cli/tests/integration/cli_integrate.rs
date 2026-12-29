@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord rebase`, `ord merge`, and `ord duplicate`.
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;
@@ -1232,12 +1233,9 @@ fn merge_non_tty_without_message_records_empty_description_without_editor() {
     );
     set_branch_and_wc(&ord, b"theirs", theirs_id, None);
 
-    let out = ord
-        .command(["merge", "theirs"])
-        .env("VISUAL", "nonexistent-editor-binary")
-        .env("EDITOR", "nonexistent-editor-binary")
-        .output()
-        .unwrap();
+    let bad_ed = Some(OsStr::new("nonexistent-editor-binary"));
+    let env = [("VISUAL", bad_ed), ("EDITOR", bad_ed)];
+    let out = ord.run_in_process_with_env(&ord.work(), ["merge", "theirs"], &env);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let view = load_view(&ord);
     let merge_id = view.branch(b"main").unwrap();
@@ -1305,11 +1303,11 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 
     // Run `ord resolve -r <dup1> --tool custom file.txt` on the non-WC revision.
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", tool_path.display());
-    let tool_out = ord
-        .command(["resolve", "-r", dup1_prefix, "--tool", "custom", "file.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let tool_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "-r", dup1_prefix, "--tool", "custom", "file.txt"],
+        &[("ORD_MERGETOOL", Some(OsStr::new(&template)))],
+    );
     assert!(
         tool_out.status.success(),
         "resolve -r --tool failed: {}",
@@ -1392,25 +1390,22 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     env.remove("VISUAL");
     env.set("EDITOR", "nonexistent-editor-binary");
 
-    // 1. UpToDate must not launch the editor.
-    let up_to_date_args = MergeArgs {
-        revisions: vec!["main".to_owned()],
+    let rev_merge_args = |rev: &str| MergeArgs {
+        revisions: vec![rev.to_owned()],
+        from_rehearsal: None,
+        wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,
         dry_run: false,
     };
-    merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
+
+    // 1. UpToDate must not launch the editor.
+    merge_with_terminal_for_test(&rev_merge_args("main"), &ctx, &key_store, true).unwrap();
 
     // 2. Fast-forward must not launch the editor.
-    let ff_args = MergeArgs {
-        revisions: vec!["ff".to_owned()],
-        message: None,
-        no_ff: false,
-        force: false,
-        dry_run: false,
-    };
-    merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
+    merge_with_terminal_for_test(&rev_merge_args("ff"), &ctx, &key_store, true).unwrap();
     assert_eq!(load_view(&ord).branch(b"main"), Some(&ff_id));
 
     // 3. Real conflicting merge launches $EDITOR outside LockMode::Write with
@@ -1444,13 +1439,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     env.set("EDITOR", script.as_os_str());
 
-    let real_merge_args = MergeArgs {
-        revisions: vec!["side".to_owned()],
-        message: None,
-        no_ff: false,
-        force: false,
-        dry_run: false,
-    };
+    let real_merge_args = rev_merge_args("side");
     merge_with_terminal_for_test(&real_merge_args, &ctx, &key_store, true).unwrap();
 
     let template = fs::read_to_string(&template_dump).unwrap();
@@ -1502,6 +1491,9 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
     let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-abort-helpers");
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
+        from_rehearsal: None,
+        wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,

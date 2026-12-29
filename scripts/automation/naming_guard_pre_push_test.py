@@ -32,7 +32,7 @@ class PrePushNamingGuardHookMixin:
 
     def setUp(self) -> None:
         super().setUp()
-        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
 
     def _run_pre_push(
         self, env: dict[str, str], stdin_text: str
@@ -89,12 +89,12 @@ class PrePushNamingGuardHookMixin:
             [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
         )
 
-        # ORD_FULL_PREPUSH=1, fail-open new branch, and baseline/script edits fall back;
-        # detached HEAD still scopes to the pushed rev range from stdin.
+        # ORD_FULL_PREPUSH=1 and baseline/script edits keep --rev-range alongside --strict-baseline;
+        # fail-open new branch drops --rev-range; detached HEAD still scopes to stdin rev range.
         full_env = {**env, "ORD_FULL_PREPUSH": "1"}
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env),
-            ['["--strict-baseline"]'],
+            [f'["--strict-baseline", "--rev-range", "{base_sha}..{doc_sha}"]'],
         )
         self.assertEqual(
             run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {self.ZERO_OID}\n"),
@@ -113,12 +113,12 @@ class PrePushNamingGuardHookMixin:
         )
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"),
-            ['["--strict-baseline"]'],
+            [f'["--strict-baseline", "--rev-range", "{doc_sha}..{base_edit}"]'],
         )
         script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
         self.assertEqual(
             run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"),
-            ['["--strict-baseline"]'],
+            [f'["--strict-baseline", "--rev-range", "{base_edit}..{script_edit}"]'],
         )
 
         # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push
@@ -225,6 +225,73 @@ class PrePushNamingGuardHookMixin:
         ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
 
         clean_push = self._run_pre_push(env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n")
+        self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
+        self.assertIn("Naming guard passed", clean_push.stdout)
+        self.assertFalse(check_log.exists())
+
+    def test_pre_push_naming_full_scans_non_head_branch_tip(self) -> None:
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        check_log = self.tmp_root / "non-head-strict-check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        shutil.copy2(ROOT / "scripts" / "naming_guard.py", self.repo / "scripts" / "naming_guard.py")
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        write_text(self.repo / "docs" / "clean.md", "clean .ord doc\n")
+        write_text(
+            self.repo / "scripts" / "naming-guard-baseline.json",
+            '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n',
+        )
+        git(
+            self.repo,
+            "add",
+            "scripts/naming-guard.py",
+            "scripts/naming_guard.py",
+            "scripts/guard_git.py",
+            "docs/clean.md",
+            "scripts/naming-guard-baseline.json",
+        )
+        git(self.repo, "commit", "-m", "install real guard on clean main")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Non-HEAD branch modifies baseline (triggering naming_full=true) while leaving
+        # an unbaselined legacy file on that branch tip.
+        git(self.repo, "checkout", "-b", "side-bad", base_sha)
+        write_text(self.repo / "docs" / "side-legacy.md", f"side: {LEGACY_WORD}\n")
+        write_text(
+            self.repo / "scripts" / "naming-guard-baseline.json",
+            '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n',
+        )
+        git(self.repo, "add", "docs/side-legacy.md", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "side legacy with mismatched baseline")
+        side_bad_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Non-HEAD branch with matching committed baseline passes even if main's working tree is dirty.
+        git(self.repo, "checkout", "-b", "side-clean", side_bad_sha)
+        write_text(
+            self.repo / "scripts" / "naming-guard-baseline.json",
+            '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/side-legacy.md": 1}}\n',
+        )
+        git(self.repo, "add", "scripts/naming-guard-baseline.json")
+        git(self.repo, "commit", "-m", "baseline side legacy")
+        side_clean_sha = git(self.repo, "rev-parse", "HEAD")
+
+        git(self.repo, "checkout", "main")
+        bad_push = self._run_pre_push(
+            env, f"refs/heads/side-bad {side_bad_sha} refs/heads/side-bad {base_sha}\n"
+        )
+        self.assertNotEqual(bad_push.returncode, 0)
+        self.assertIn("docs/side-legacy.md:1:", bad_push.stderr)
+
+        write_text(self.repo / "docs" / "clean.md", f"dirty working tree: {LEGACY_WORD}\n")
+        write_text(self.repo / "scripts" / "naming-guard-baseline.json", "{invalid json\n")
+        clean_push = self._run_pre_push(
+            env, f"refs/heads/side-clean {side_clean_sha} refs/heads/side-clean {base_sha}\n"
+        )
         self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
         self.assertIn("Naming guard passed", clean_push.stdout)
         self.assertFalse(check_log.exists())

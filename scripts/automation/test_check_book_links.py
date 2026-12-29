@@ -1,0 +1,194 @@
+"""Unit tests for scripts/automation/check_book_links.py and pages.yml wiring."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    from scripts.automation import check_book_links
+except ModuleNotFoundError:
+    import check_book_links  # type: ignore[no-redef]
+
+ROOT = Path(__file__).resolve().parents[2]
+PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
+
+
+class CheckBookLinksTest(unittest.TestCase):
+    def _write(self, root: Path, rel: str, content: str) -> Path:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_valid_book_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(
+                book,
+                "index.html",
+                (
+                    '<html><body>'
+                    '<a href="guides/tutorial.html#step-1">Tutorial</a>'
+                    '<a href="m2/">Local CLI</a>'
+                    '<a href="/ordinality/prototypes/index.html">Prototypes</a>'
+                    '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+                    '<a href="#top">Top</a>'
+                    '<script src="app.js"></script>'
+                    '</body></html>'
+                ),
+            )
+            self._write(book, "guides/tutorial.html", '<a href="../index.html">Home</a>')
+            self._write(book, "m2/index.html", '<a href="../guides/tutorial.html">Tutorial</a>')
+            self._write(book, "prototypes/index.html", '<a href="./index.html#working-copy">WC</a>')
+            self._write(book, "app.js", "console.log('ok');")
+
+            files, links, errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(errors, [])
+            self.assertEqual(files, 4)
+            self.assertGreaterEqual(links, 6)
+
+    def test_synthetic_broken_local_link_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(book, "index.html", '<a href="guides/does-not-exist.html">Broken</a>')
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = check_book_links.main(["--book-dir", str(book), "--site-url", "/ordinality/"])
+
+            self.assertEqual(code, 1)
+            self.assertIn("guides/does-not-exist.html", stderr.getvalue())
+            self.assertIn("missing target file", stderr.getvalue())
+
+    def test_raw_markdown_link_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(book, "index.html", '<a href="onramp/README.md">Raw MD</a>')
+            self._write(book, "onramp/README.md", "# Raw markdown")
+
+            _, _, errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(len(errors), 1)
+            self.assertIn("unrendered markdown (.md)", errors[0].reason)
+
+    def test_stripped_internal_folder_links_fail_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(
+                book,
+                "index.html",
+                (
+                    '<a href="m4/operations-guide.html">M4 Ops</a>'
+                    '<a href="agent-context/architecture.html">Arch</a>'
+                ),
+            )
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = check_book_links.main(["--book-dir", str(book), "--site-url", "/ordinality/"])
+
+            self.assertEqual(code, 1)
+            self.assertIn("m4/operations-guide.html", stderr.getvalue())
+            self.assertIn("agent-context/architecture.html", stderr.getvalue())
+
+    def test_parent_escaping_and_outside_site_url_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(
+                book,
+                "index.html",
+                (
+                    '<a href="../README.html">Escape</a>'
+                    '<a href="/other-site/index.html">Outside site-url</a>'
+                ),
+            )
+
+            _, _, errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(len(errors), 2)
+            reasons = [e.reason for e in errors]
+            self.assertTrue(any("escapes book root" in r for r in reasons))
+            self.assertTrue(any("escapes configured site-url" in r for r in reasons))
+
+    def test_directory_without_index_html_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(book, "index.html", '<a href="schemas/">Schemas</a>')
+            self._write(book, "schemas/schema.json", "{}")
+
+            _, _, errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(len(errors), 1)
+            self.assertIn("directory target missing index.html", errors[0].reason)
+
+    def test_load_site_url_from_repo_book_toml(self) -> None:
+        self.assertEqual(check_book_links.load_site_url(ROOT / "book.toml"), "/ordinality/")
+
+    def test_rewrite_frozen_repo_links_rewrites_existing_and_fails_on_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            self._write(repo, "crates/pkg/src/lib.rs", "pub fn ok() {}\n")
+            self._write(repo, "crates/pkg/vectors/v1.txt", "vec\n")
+            book = repo / "book"
+            self._write(
+                book,
+                "m3/format.html",
+                (
+                    '<a href="../../crates/pkg/src/lib.rs#L10">code</a>'
+                    '<a href="../../crates/pkg/vectors">dir</a>'
+                    '<a href="../index.html">home</a>'
+                ),
+            )
+            self._write(book, "index.html", "<html></html>")
+
+            rewritten = check_book_links.rewrite_frozen_repo_links(
+                book,
+                ["m3/format.html"],
+                repo_root=repo,
+                git_repo_url="https://github.com/Ordinality-Labs/ordinality",
+                src_dir="docs",
+            )
+            self.assertEqual(rewritten, 2)
+            html = (book / "m3/format.html").read_text(encoding="utf-8")
+            self.assertIn(
+                'href="https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pkg/src/lib.rs#L10"',
+                html,
+            )
+            self.assertIn(
+                'href="https://github.com/Ordinality-Labs/ordinality/tree/main/crates/pkg/vectors"',
+                html,
+            )
+            _, _, errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(errors, [])
+
+            # A missing repo target must NOT be rewritten and must still fail closed.
+            self._write(book, "m3/format.html", '<a href="../../crates/pkg/missing.rs">missing</a>')
+            self.assertEqual(
+                check_book_links.rewrite_frozen_repo_links(
+                    book,
+                    ["m3/format.html"],
+                    repo_root=repo,
+                ),
+                0,
+            )
+            _, _, missing_errors = check_book_links.check_book_links(book, site_url="/ordinality/")
+            self.assertEqual(len(missing_errors), 1)
+            self.assertIn("escapes book root", missing_errors[0].reason)
+
+    def test_pages_workflow_runs_book_link_check_post_prune_before_upload(self) -> None:
+        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+        prune_pos = text.find("rm -rf book/prototypes book/__pycache__ book/m4")
+        check_pos = text.find(
+            "python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml --rewrite-repo-links m3/format.html"
+        )
+        upload_pos = text.find("actions/upload-pages-artifact@")
+        self.assertGreater(prune_pos, 0, "pages.yml must prune internal directories")
+        self.assertGreater(check_pos, prune_pos, "check_book_links.py must run after pruning")
+        self.assertGreater(upload_pos, check_pos, "check_book_links.py must run before artifact upload")
+
+
+if __name__ == "__main__":
+    unittest.main()

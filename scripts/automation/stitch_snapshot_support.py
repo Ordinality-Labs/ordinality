@@ -6,7 +6,8 @@ import os
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from typing import Any, Callable
+    from collections.abc import Callable
+    from typing import Any
 
 
 def parse_yaml_scalar(raw: str) -> str:
@@ -302,6 +303,29 @@ def parse_architecture_doc_crates(
     return sorted(crates)
 
 
+def parse_architecture_doc_sidecars(
+    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any]
+) -> list[str]:
+    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
+    arch_sidecar_re = rx_fn("arch_sidecar")
+    in_sidecars = False
+    sidecars: list[str] = []
+    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if in_sidecars:
+                break
+            in_sidecars = stripped == "## Sidecars"
+            continue
+        if in_sidecars:
+            match = arch_sidecar_re.match(line)
+            if match:
+                sidecars.append(match.group(1))
+    return sorted(sidecars)
+
+
 def _expand_braces(pattern: str, *, rx_fn: Callable[[str], Any], max_results: int = 256) -> list[str]:
     """Expand shell-style `{a,b}` brace expressions in a repository path."""
     match = rx_fn("brace_group").search(pattern)
@@ -450,15 +474,17 @@ def check_context_doc_drift(
     workspace_crates: list[str] | None = None,
     actual_hashes: dict[str, dict[str, Any]] | None = None,
     parse_crates_fn: Callable[[Any], list[str]],
+    parse_sidecars_fn: Callable[[Any], list[str]] | None = None,
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
     rx_fn: Callable[[str], Any],
     repo_path_roots: frozenset[str],
 ) -> list[str]:
-    """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
+    """Verify `docs/agent-context/architecture.md` crate/sidecar coverage, doc links/paths, and hashes."""
     errors: list[str] = []
     root = os.fspath(repo_root)
     if workspace_crates is None:
         workspace_crates = parse_crates_fn(root)
+    workspace_sidecars = parse_sidecars_fn(root) if parse_sidecars_fn is not None else []
     arch_doc = os.path.join(root, "docs", "agent-context", "architecture.md")
     if not os.path.isfile(arch_doc):
         errors.append("missing docs/agent-context/architecture.md")
@@ -470,6 +496,20 @@ def check_context_doc_drift(
             errors.append("docs/agent-context/architecture.md is missing workspace crates: " + ", ".join(missing))
         if extra:
             errors.append("docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: " + ", ".join(extra))
+        if parse_sidecars_fn is not None:
+            doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn)
+            missing_sidecars = sorted(set(workspace_sidecars) - set(doc_sidecars))
+            extra_sidecars = sorted(set(doc_sidecars) - set(workspace_sidecars))
+            if missing_sidecars:
+                errors.append(
+                    "docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: "
+                    + ", ".join(missing_sidecars)
+                )
+            if extra_sidecars:
+                errors.append(
+                    "docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: "
+                    + ", ".join(extra_sidecars)
+                )
     errors.extend(
         _check_context_doc_paths(
             root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots
@@ -541,15 +581,42 @@ def validate_snapshot(
             errors.append(f"working tree is dirty ({dirty_count} modified/untracked files" + (f": {preview})" if preview else ")"))
     resolved_crates = workspace_crates
     crates = payload.get("crates")
-    if not isinstance(crates, list) or not all(isinstance(c, str) and c for c in crates):
-        errors.append("snapshot.crates must be a non-empty list of crate names")
-    elif repo_root is not None:
-        if resolved_crates is None:
-            resolved_crates = parse_crates_fn(repo_root)
-        if sorted(crates) != resolved_crates:
-            missing = sorted(set(resolved_crates) - set(crates))
-            extra = sorted(set(crates) - set(resolved_crates))
-            errors.append(f"snapshot.crates does not match Cargo.toml (missing={missing}, extra={extra})")
+    if isinstance(crates, list):
+        if not crates or not all(isinstance(c, str) and c for c in crates):
+            errors.append("snapshot.crates must be a non-empty list of crate names")
+        elif repo_root is not None:
+            if resolved_crates is None:
+                resolved_crates = parse_crates_fn(repo_root)
+            if sorted(crates) != resolved_crates:
+                missing = sorted(set(resolved_crates) - set(crates))
+                extra = sorted(set(crates) - set(resolved_crates))
+                errors.append(f"snapshot.crates does not match Cargo.toml (missing={missing}, extra={extra})")
+    elif isinstance(crates, dict):
+        count = crates.get("count")
+        sha256 = crates.get("sha256")
+        valid_count = isinstance(count, int) and not isinstance(count, bool) and count > 0
+        valid_sha = (
+            isinstance(sha256, str)
+            and len(sha256) == 64
+            and all(ch in "0123456789abcdef" for ch in sha256)
+        )
+        if not valid_count or not valid_sha:
+            errors.append("snapshot.crates summary must have positive integer 'count' and 64-char hex 'sha256'")
+        elif repo_root is not None:
+            import hashlib
+
+            if resolved_crates is None:
+                resolved_crates = parse_crates_fn(repo_root)
+            expected_crates = sorted(resolved_crates)
+            expected_count = len(expected_crates)
+            expected_sha = hashlib.sha256("\n".join(expected_crates).encode("utf-8")).hexdigest()
+            if count != expected_count or sha256 != expected_sha:
+                errors.append(
+                    f"snapshot.crates summary does not match Cargo.toml "
+                    f"(expected count={expected_count} sha256={expected_sha}, got count={count} sha256={sha256})"
+                )
+    else:
+        errors.append("snapshot.crates must be a non-empty list of crate names or a {count, sha256} summary")
     if (require_spannercg or "spannercg" in payload) and (require_spannercg or payload.get("spannercg") is not None):
         expected_sha = git.get("head_full") if isinstance(git, dict) and isinstance(git.get("head_full"), str) else None
         errors.extend(validate_spannercg_fn(payload.get("spannercg"), expected_commit_sha=expected_sha))
@@ -712,7 +779,7 @@ def parse_args_argparse(
     build_cmd.add_argument(
         "--compact",
         action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
+        help="Emit compact single-line JSON with no extra whitespace, summarize crates by count/sha256, prune empty optional status/git fields, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
     )
     build_cmd.add_argument(
         "--recent-commits",

@@ -959,3 +959,6 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
         super::log::print(&line, ctx)
     }
 }
+
+#[cfg(test)]
+mod tests;

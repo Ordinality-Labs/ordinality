@@ -166,6 +166,30 @@ fn remove_non_dir_entry(path: &Path, meta: &fs::Metadata) -> Result<u64, CliErro
     }
 }
 
+/// Unlinks a single non-directory path (regular file, symlink, Windows
+/// directory symlink/junction, or other special file) without following
+/// symlinks or Windows reparse points, and without deleting real directories.
+///
+/// Returns regular-file bytes removed, or `Ok(0)` when `path` does not exist.
+/// Returns an error if `path` is a real directory.
+pub fn remove_non_dir_no_follow(path: &Path) -> Result<u64, CliError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(CliError::io(path, source)),
+    };
+    if classify_metadata(&meta) == FsEntryKind::RealDir {
+        return Err(CliError::io(
+            path,
+            io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refusing to unlink real directory as non-directory entry",
+            ),
+        ));
+    }
+    remove_non_dir_entry(path, &meta)
+}
+
 /// Recursively deletes `root` without ever following symlinks or Windows
 /// reparse points (such as NTFS directory junctions), returning total
 /// regular-file bytes removed.
@@ -319,13 +343,26 @@ fn stderr_color_enabled() -> bool {
 }
 
 /// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
-/// red (`\x1b[1;31m`, matching `Style::conflict`) when `color` is true.
+/// red (`\x1b[1;31m`, matching `Style::conflict`) and any subsequent `hint: `
+/// label in bold cyan (`\x1b[1;36m`, matching `Style::hint`) when `color` is
+/// true.
 fn format_error_line(text: &str, color: bool) -> String {
-    if color {
-        format!("\x1b[1;31mord:\x1b[0m {text}")
-    } else {
-        format!("ord: {text}")
+    if !color {
+        return format!("ord: {text}");
     }
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or("");
+    let mut out = format!("\x1b[1;31mord:\x1b[0m {first}");
+    for line in lines {
+        out.push('\n');
+        if let Some(rest) = line.strip_prefix("hint: ") {
+            out.push_str("\x1b[1;36mhint:\x1b[0m ");
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// Formats an `ord: warning: <text>` line, highlighting the `ord: warning:`

@@ -9,6 +9,7 @@ use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
+use super::super::atomic_write::WriteDurability;
 use super::super::colocate;
 use super::super::export::ExportReport;
 use super::super::import::ImportSummary;
@@ -25,8 +26,8 @@ use super::{
     parse_marker, perform_index_update_with_barrier, planned_interference, planned_refs,
     print_warning, record_export_operation_with_barrier, remove_marker, remove_marker_coalesced,
     resolve_git_and_config, same_git_state, store_in, summarize_ref_updates, sync_ref_map,
-    write_marker, ApplyRefsError, ApplyRefsOutcome, AttemptError, AttemptOutcome, BridgeContext,
-    ExportSummary, IndexUpdateOutcome, Marker, PendingStage,
+    write_marker, write_marker_with_durability, ApplyRefsError, ApplyRefsOutcome, AttemptError,
+    AttemptOutcome, BridgeContext, ExportSummary, IndexUpdateOutcome, Marker, PendingStage,
 };
 use crate::bridge_context::{BridgeContextGitExt, DesiredHead};
 
@@ -99,6 +100,7 @@ pub(super) fn export_once(
                 head_commit: None,
                 commits: Vec::new(),
                 warnings: Vec::new(),
+                verified_stats: None,
             },
             None,
             None,
@@ -244,11 +246,6 @@ pub(super) fn export_once(
         Vec::new(),
     )?;
     let planned_id = store_in(&export_batch, &planned)?;
-    if let Some(writer) = writer {
-        super::super::export::flush_export_batch_and_writer(repo, &git, export_batch, writer)?;
-    } else {
-        export_batch.finish()?;
-    }
     let from = idx.git_syncs().last().cloned();
     let planned_ws_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
     let planned_head_commit = head_commit(planned_ws_head, &sync_ref_map(&planned)).or_else(|| {
@@ -307,10 +304,20 @@ pub(super) fn export_once(
         exported: None,
         operation_cursor: Some(idx.ops().len()),
     };
-    write_marker(repo, &marker)?;
+    let mut defer_barrier = can_defer_linux_barrier(repo, &git);
+    let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
+        repo,
+        &git,
+        export_batch,
+        writer,
+        defer_barrier,
+        || write_marker_with_durability(repo, &marker, WriteDurability::NONE),
+    )?;
+    if !(defer_barrier && used_syncfs) {
+        write_marker(repo, &marker)?;
+        defer_barrier = false;
+    }
     fault::hit(fault::Point::MarkerWritten)?;
-
-    let defer_barrier = can_defer_linux_barrier(repo, &git);
     let head_update = head.map(|new| HeadUpdate {
         new,
         old: report.observed.head.clone(),
@@ -345,6 +352,7 @@ pub(super) fn export_once(
             &mut marker,
             Some(&marks),
             defer_barrier,
+            report.verified_stats.as_ref(),
             reader,
             None,
         )?,

@@ -15,8 +15,10 @@ use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError,
 use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
+use crate::diag::closest_match;
 use crate::display::{escape, escape_controls, shell_quote};
 use crate::error::{CliError, InvalidPathReason};
+use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;
@@ -90,10 +92,22 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             ),
             "open and fix '.ord/config' or your preferences file directly (run 'ord config path' to locate the active config files)",
         ),
-        CliError::ConfigUnknownKey(key) => CliDiagnostic::with_hint(
-            format!("unknown config key '{}'", escape(key.as_bytes())),
-            "run 'ord config list' to see supported configuration keys",
-        ),
+        CliError::ConfigUnknownKey(key) => {
+            let candidates = PrefKey::KNOWN_KEYS
+                .iter()
+                .map(|&(name, _)| name)
+                .chain(STORAGE_KEY_NAMES.iter().copied());
+            let hint = match closest_match(key, candidates, 2) {
+                Some(suggestion) => format!(
+                    "did you mean '{suggestion}'? Run 'ord config list' to see supported configuration keys"
+                ),
+                None => "run 'ord config list' to see supported configuration keys".to_owned(),
+            };
+            CliDiagnostic::with_hint(
+                format!("unknown config key '{}'", escape(key.as_bytes())),
+                hint,
+            )
+        }
         CliError::ConfigImmutable { key, reason } => CliDiagnostic::with_hint(
             format!("config key '{key}' cannot be changed after repository initialization: {reason}"),
             "create a new repository with 'ord init' if you need a different setting",
@@ -128,6 +142,19 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::AgentNoVerify => CliDiagnostic::with_hint(
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
             "retry the command without '--no-verify'",
+        ),
+        CliError::AgentRemoteActionBlocked {
+            action,
+            policy,
+            reason,
+        } => CliDiagnostic::with_hint(
+            format!(
+                "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+                escape(action.as_bytes()),
+                escape(policy.as_bytes()),
+                escape(reason.as_bytes()),
+            ),
+            "re-run interactively on a terminal to approve, use '--dry-run' to preview, or set 'ord config set agent.remote_actions allow' if unattended remote actions are intended",
         ),
         CliError::AgentGcForce => CliDiagnostic::with_hint(
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
@@ -310,6 +337,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord status' or 'ord log' to inspect repository state before retrying",
         ),
+        CliError::RebaseExecFailed { command, status } => {
+            let exit_status = status.map_or_else(|| "signal".to_owned(), |code| code.to_string());
+            CliDiagnostic::with_hint(
+                format!(
+                    "exec command failed (exit status {exit_status}): {}",
+                    escape(command.as_bytes())
+                ),
+                "fix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
+            )
+        }
         CliError::Apply(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
@@ -318,6 +355,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "set VISUAL or EDITOR, or pass '-m <message>' directly",
         ),
+        CliError::InteractiveRequired { message, hint } => {
+            CliDiagnostic::with_hint(message.clone(), hint.clone())
+        }
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
@@ -370,10 +410,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the arguments passed to 'ord rehearse' and retry",
         ),
-        CliError::Forge(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "check your Git remote, forge CLI authentication (`gh`/`glab`), or pass `--forge`/`--repo` explicitly",
-        ),
+        CliError::Forge(msg) => forge::format_forge_diagnostic(msg),
         CliError::Bisect(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord bisect status' to inspect bisect state or 'ord bisect reset' to end the session",
@@ -393,6 +430,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::AgentWindow => CliDiagnostic::with_hint(
             "the agent run's delegation is not valid now",
             "start a new 'ord agent' session with a fresh delegation window",
+        ),
+        CliError::AgentRunBoundary(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "agents can only undo or restore operations within their active run; use 'ord agent rollback --to-start' or 'ord agent checkpoint list'",
         ),
         CliError::AgentTimeout {
             limit,
@@ -503,11 +544,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 escape_path(path),
                 escape_controls(reason)
             ),
-            if path.file_name().and_then(|name| name.to_str()) == Some("bisect-state.json") {
-                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly"
-            } else {
-                "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata"
-            },
+            metadata_hint::corrupt_local_metadata_hint(path),
         ),
         CliError::Io { path, source } => CliDiagnostic::with_hint(
             format!("{}: {}", escape_path(path), format_io_summary(source)),
@@ -952,6 +989,8 @@ fn io_recovery_hint(source: &std::io::Error) -> &'static str {
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
+mod forge;
+mod metadata_hint;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //!
 //! Flattens only the scoped subtree of `base_tree`, loads only scoped
 //! `.ord/wc-state` records, allocates tracking state proportional to scoped
-//! entries, patches only `entry_delta` via [`TreeCache::patch_tree_delta`], and
+//! entries, patches only `entry_delta` via [`TreeCache::patch_tree`], and
 //! skips `preserve_unscoped()` and `finalize_state_delta()`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -73,6 +73,7 @@ pub(super) fn scan_revision_read_only_scoped(
     };
 
     let mut tree_cache = TreeCache::new(scan_store);
+    tree_cache.load_local_stats(repo);
     let mut old = FlatEntries::new();
     let mut opaque = Vec::new();
     // Descend only along `path_scope` so sibling directory trees are never decoded.
@@ -90,6 +91,11 @@ pub(super) fn scan_revision_read_only_scoped(
     // records plus `is_fresh` stat-cache hits inside `path_scope`).
     let old_state =
         WcState::load_scoped_optional(repo, &normalized_scope, folding)?.unwrap_or_default();
+    if old_state.base_tree.as_ref() == Some(base_tree_id)
+        && let Some(stats) = old_state.base_tree_stats
+    {
+        tree_cache.seed_stats(base_tree_id.clone(), stats);
+    }
 
     let skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
@@ -163,10 +169,17 @@ pub(super) fn scan_revision_read_only_scoped(
     let changed = if entry_delta.is_empty() {
         None
     } else {
-        let root = tree_cache.patch_tree_delta(scan_store, base_tree_id, &entry_delta)?;
+        let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
         if root != *base_tree_id {
-            let (_, new_view, rev, _) =
-                store_changed_view(repo, scan_store, &view, &ws_rev, &old_rev, root, None)?;
+            let (_, new_view, rev, _) = store_changed_view(
+                repo,
+                scan_store,
+                &view,
+                &ws_rev,
+                &old_rev,
+                root,
+                Some(old_rev.time),
+            )?;
             Some((new_view, rev))
         } else {
             None
@@ -194,5 +207,6 @@ pub(super) fn scan_revision_read_only_scoped(
         state_delta: None,
         report,
         snapshot_tree: None,
+        pending_tree_stats: tree_cache.take_dirty_stats(),
     })
 }

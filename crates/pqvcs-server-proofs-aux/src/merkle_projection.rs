@@ -29,8 +29,8 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, HashAlg, Reader, RecordError, TypedId,
 };
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, CreateExclusiveOutcome, FenceToken,
-    PublishMode, PublishReceipt, StorageFs, StoragePath,
+    BoundedReadError, CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
+    StoragePath,
 };
 use pqvcs_server_foundation::wire::{Reader as WireReader, WireError};
 use pqvcs_server_identity::authority_event::{EventType, ProjectionBody};
@@ -1047,10 +1047,7 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         mode: ProjectionPublishMode,
         hasher: &dyn NativeHasher,
     ) -> Result<ProjectionPublishOutcome, ProjectionError> {
-        let rebuilt = rebuild_verified_tiles(records, cut, self.native, hasher)?;
-        let head_bytes = rebuilt.head.encode()?;
         let current = self.read_current_head()?;
-
         if let ProjectionPublishMode::ReplaceExpected { generation, fence } = mode {
             let Some(existing) = &current else {
                 return Err(ProjectionError::MissingHead);
@@ -1068,6 +1065,9 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
                 });
             }
         }
+
+        let rebuilt = rebuild_verified_tiles(records, cut, self.native, hasher)?;
+        let head_bytes = rebuilt.head.encode()?;
 
         if let Some(current) = &current
             && current.bytes == head_bytes
@@ -1207,11 +1207,8 @@ fn read_object_limited<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ProjectionError> {
-    let mut options = BoundedReadOptions::new(8192, Some(limit));
-    options.clamp_to_adapter_max = true;
-    options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    match storage.read_object_bounded(path, 0, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(ProjectionError::Storage(StorageFailure::NotFound))

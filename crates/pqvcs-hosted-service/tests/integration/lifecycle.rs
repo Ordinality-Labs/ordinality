@@ -19,7 +19,7 @@ use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_server_hosted_runtime::hosted_archive::{ArchiveObjectKind, ProofSetInput};
 use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_server_proofs_change::change_proof::sha384;
-use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
+use pqvcs_server_sim::SimArchiveOperation;
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
     TransferKind,
@@ -323,7 +323,7 @@ fn quota_commit_race_retries_through_cas() {
     let fixture = fixture();
     let input = input(&fixture.scope);
     let mut worker = worker();
-    worker.store_mut().fail_commit_once = true;
+    worker.store_mut().fail_commit_once();
     let outcome = retain(&mut worker, &fixture, "quota-race", &input);
     assert!(matches!(
         outcome,
@@ -490,11 +490,9 @@ fn snapshot_roundtrip_is_authoritative_across_worker_restart() {
         retain(&mut worker, &fixture, "archive", &input),
         HostOutcome::Accepted(_)
     ));
-    let snapshot = worker.store_mut().state.clone().unwrap();
-    let clone = TestStore {
-        state: Some(snapshot),
-        ..TestStore::default()
-    };
+    let snapshot = worker.store_mut().state().unwrap();
+    let clone = TestStore::default();
+    clone.set_state(Some(snapshot));
     let mut restarted = LifecycleWorker::new(clone);
     // The archive object store is empty in this reconstructed clone, but exact
     // completed-request resolution must not need to redo any object storage work.
@@ -596,19 +594,20 @@ impl Cursor<'_> {
 }
 
 fn encode_store_export(store: &TestStore, revoked_exporter: bool) -> Vec<u8> {
-    let state = store.state.clone().unwrap();
+    let state = store.state().unwrap();
+    let pending = store.pending();
     let mut out = b"pqvcs/m7-3-3/lifecycle-export/v1\0".to_vec();
     put_u64(&mut out, state.revision);
     put_u64(&mut out, state.fence.get());
     put_bytes(&mut out, &state.bytes);
-    put_u64(&mut out, store.pending.len() as u64);
-    for ((operation, request_id), (subject, digest, result)) in &store.pending {
+    put_u64(&mut out, pending.len() as u64);
+    for ((operation, request_id), record) in &pending {
         put_bytes(&mut out, operation);
         put_bytes(&mut out, request_id);
-        put_bytes(&mut out, subject);
-        out.extend_from_slice(digest);
-        put_u64(&mut out, u64::from(result.is_some()));
-        put_bytes(&mut out, result.as_deref().unwrap_or(&[]));
+        put_bytes(&mut out, &record.subject);
+        out.extend_from_slice(&record.request_digest);
+        put_u64(&mut out, u64::from(record.result.is_some()));
+        put_bytes(&mut out, record.result.as_deref().unwrap_or(&[]));
     }
     put_u64(&mut out, u64::from(revoked_exporter));
     out
@@ -640,26 +639,23 @@ fn decode_store_export(bytes: &[u8]) -> TestStore {
         );
         pending.insert(
             (operation, request_id),
-            (
+            pqvcs_hosted_store_test_support::PendingRecord {
                 subject,
-                digest,
-                if complete == 1 { Some(result) } else { None },
-            ),
+                request_digest: digest,
+                result: if complete == 1 { Some(result) } else { None },
+            },
         );
     }
     assert_eq!(cursor.u64(), 1, "revocation fact missing");
     cursor.finish();
-    TestStore {
-        archive: SimArchiveStore::new(),
-        state: Some(StateSnapshot {
-            bytes: state,
-            revision,
-            fence: FenceToken::new(fence),
-        }),
-        journal: BTreeMap::new(),
-        pending,
-        ..TestStore::default()
-    }
+    let store = TestStore::default();
+    store.set_state(Some(StateSnapshot {
+        bytes: state,
+        revision,
+        fence: FenceToken::new(fence),
+    }));
+    store.set_pending(pending);
+    store
 }
 
 fn scope_digest(scope: &HostedScope) -> [u8; 48] {
@@ -686,15 +682,14 @@ impl PendingWorkReconciler for DrillReconciler {
         let replayed_state = journal_records.last().unwrap();
         let state_digest = sha384(replayed_state);
         let decoded = decode_store_export(replayed_state);
-        let acknowledged = decoded
-            .pending
+        let pending_entries = decoded.pending();
+        let acknowledged = pending_entries
             .values()
-            .filter(|(_, _, result)| result.is_some())
+            .filter(|record| record.result.is_some())
             .count();
-        let pending = decoded
-            .pending
+        let pending = pending_entries
             .values()
-            .filter(|(_, _, result)| result.is_none())
+            .filter(|record| record.result.is_none())
             .count();
         if acknowledged != 3 || pending != 1 {
             return Err(RecoveryError::RestoreCheckFailed(
@@ -844,7 +839,7 @@ fn m7restore_deployment_loss_recovers_acknowledged_pending_revocation_cancellati
         Ok(HostOutcome::DenyScope)
     ));
 
-    worker.store_mut().fail_complete_once = true;
+    worker.store_mut().fail_complete_once();
     let interrupted = worker.cancel_exports(
         fixture.admin,
         &request("cancel-pending"),
@@ -858,7 +853,7 @@ fn m7restore_deployment_loss_recovers_acknowledged_pending_revocation_cancellati
     );
     let intermediate_store = worker.store_mut().clone();
     let intermediate_export = encode_store_export(&intermediate_store, true);
-    let intermediate_revision = intermediate_store.state.as_ref().unwrap().revision;
+    let intermediate_revision = intermediate_store.state().unwrap().revision;
     let expiry = archive_receipt.expires_at_ms;
     let HostOutcome::Accepted(purge_report) = worker
         .run_purge(&request("purge-ack"), &fixture.scope, expiry + 1)
@@ -903,7 +898,7 @@ fn m7restore_deployment_loss_recovers_acknowledged_pending_revocation_cancellati
 
     let pre_loss_store = worker.store_mut().clone();
     let export = encode_store_export(&pre_loss_store, true);
-    let state_revision = pre_loss_store.state.as_ref().unwrap().revision;
+    let state_revision = pre_loss_store.state().unwrap().revision;
     let scope_key = scope_digest(&fixture.scope);
     let keys = TestKeys::new();
     let manifest_auth = TestManifestAuth;

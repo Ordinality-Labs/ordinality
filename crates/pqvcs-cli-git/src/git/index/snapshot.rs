@@ -5,13 +5,55 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
-#[cfg(unix)]
+#[cfg(any(unix, windows, test))]
 use std::time::UNIX_EPOCH;
 
+#[cfg(any(windows, test))]
+use pqvcs_cli_core::wc::state::FAST_PATH_MARGIN_NS;
+#[cfg(windows)]
+use pqvcs_cli_core::windows_file_info::{
+    open_regular_file_read_nofollow, regular_file_info_for_path, WindowsFileInfo,
+};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::GitId;
 
 use super::dirc;
+
+/// Nanoseconds per second for detecting coarse whole-second timestamps.
+#[cfg(any(windows, test))]
+const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// Sub-second racy-timestamp margin on Windows NTFS (50 ms, well above the
+/// ~15.6 ms system clock quantum used by `GetSystemTimeAsFileTime`).
+#[cfg(any(windows, test))]
+const WINDOWS_SUBSECOND_MARGIN_NS: u64 = 50_000_000;
+
+/// Returns `true` when a Windows `mtime_ns` (nanoseconds since `UNIX_EPOCH`,
+/// or `0` when unknown/pre-epoch) is strictly settled past the filesystem clock
+/// quantum relative to `capture_time`.
+#[cfg(any(windows, test))]
+fn windows_mtime_is_settled(mtime_ns: u64, capture_time: SystemTime) -> bool {
+    if mtime_ns == 0 {
+        return false;
+    }
+    let Ok(capture_dur) = capture_time.duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    let Ok(capture_ns) = u64::try_from(capture_dur.as_nanos()) else {
+        return false;
+    };
+    if capture_ns == 0 {
+        return false;
+    }
+    let margin = if !mtime_ns.is_multiple_of(NANOS_PER_SEC) {
+        WINDOWS_SUBSECOND_MARGIN_NS
+    } else {
+        FAST_PATH_MARGIN_NS
+    };
+    mtime_ns
+        .checked_add(margin)
+        .is_some_and(|threshold| capture_ns >= threshold)
+}
 
 #[cfg(debug_assertions)]
 std::thread_local! {
@@ -38,6 +80,7 @@ pub fn take_lock_index_read_count() -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IndexFileMetadata {
     len: u64,
+    #[cfg(not(windows))]
     mtime: Option<SystemTime>,
     #[cfg(unix)]
     dev: u64,
@@ -51,9 +94,20 @@ pub(super) struct IndexFileMetadata {
     mtime_sec: i64,
     #[cfg(unix)]
     mtime_nsec: i64,
+    #[cfg(windows)]
+    volume_serial: u32,
+    #[cfg(windows)]
+    file_index: u64,
+    #[cfg(windows)]
+    mtime_ns: u64,
+    #[cfg(windows)]
+    creation_time_ns: u64,
+    #[cfg(windows)]
+    file_attributes: u32,
 }
 
 impl IndexFileMetadata {
+    #[cfg(not(windows))]
     fn from_fs(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         {
@@ -78,6 +132,18 @@ impl IndexFileMetadata {
         }
     }
 
+    #[cfg(windows)]
+    const fn from_windows(info: WindowsFileInfo) -> Self {
+        Self {
+            len: info.size,
+            volume_serial: info.volume_serial,
+            file_index: info.file_index,
+            mtime_ns: info.mtime_ns,
+            creation_time_ns: info.creation_time_ns,
+            file_attributes: info.file_attributes,
+        }
+    }
+
     #[cfg(unix)]
     fn is_strictly_older_than(&self, capture_time: SystemTime) -> bool {
         let Ok(capture_dur) = capture_time.duration_since(UNIX_EPOCH) else {
@@ -91,6 +157,11 @@ impl IndexFileMetadata {
             && self.mtime_sec < capture_sec
             && self.ctime_sec < capture_sec
     }
+
+    #[cfg(windows)]
+    fn is_strictly_older_than(&self, capture_time: SystemTime) -> bool {
+        windows_mtime_is_settled(self.mtime_ns, capture_time)
+    }
 }
 
 /// Raw bytes and modification timestamp of `.git/index` at capture time, or
@@ -103,9 +174,11 @@ pub struct IndexSnapshot {
     pub(super) bytes: Option<Vec<u8>>,
     #[doc(hidden)]
     pub mtime: Option<SystemTime>,
-    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    // read only by the Unix/Windows short-circuit
     pub(super) metadata: Option<IndexFileMetadata>,
-    #[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix short-circuit
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    // read only by the Unix/Windows short-circuit
     pub(super) capture_time: SystemTime,
     pub(super) parsed: Option<Arc<dirc::ValidatedDirc>>,
 }
@@ -142,35 +215,83 @@ pub(super) fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime
 pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let capture_time = SystemTime::now();
     let path = git_dir.join("index");
-    let mut file = match fs::File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(IndexSnapshot {
-                bytes: None,
-                mtime: None,
-                metadata: None,
-                capture_time,
-                parsed: None,
-            });
-        }
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    };
-    let fs_meta = file.metadata().ok();
-    let mtime = fs_meta.as_ref().and_then(|meta| meta.modified().ok());
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| CliError::io(path.as_path(), e))?;
-    let metadata = fs_meta
-        .as_ref()
-        .filter(|meta| meta.len() == bytes.len() as u64)
-        .map(IndexFileMetadata::from_fs);
-    Ok(IndexSnapshot {
-        bytes: Some(bytes),
-        mtime,
-        metadata,
-        capture_time,
-        parsed: None,
-    })
+
+    #[cfg(windows)]
+    {
+        let (mut file, win_info) = match open_regular_file_read_nofollow(&path) {
+            Ok(Some((file, info))) => (file, Some(info)),
+            Ok(None) => match fs::File::open(&path) {
+                Ok(file) => (file, None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(IndexSnapshot {
+                        bytes: None,
+                        mtime: None,
+                        metadata: None,
+                        capture_time,
+                        parsed: None,
+                    });
+                }
+                Err(e) => return Err(CliError::io(path.as_path(), e)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(IndexSnapshot {
+                    bytes: None,
+                    mtime: None,
+                    metadata: None,
+                    capture_time,
+                    parsed: None,
+                });
+            }
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
+        };
+        let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| CliError::io(path.as_path(), e))?;
+        let metadata = win_info
+            .filter(|info| info.size == bytes.len() as u64)
+            .map(IndexFileMetadata::from_windows);
+        Ok(IndexSnapshot {
+            bytes: Some(bytes),
+            mtime,
+            metadata,
+            capture_time,
+            parsed: None,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(IndexSnapshot {
+                    bytes: None,
+                    mtime: None,
+                    metadata: None,
+                    capture_time,
+                    parsed: None,
+                });
+            }
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
+        };
+        let fs_meta = file.metadata().ok();
+        let mtime = fs_meta.as_ref().and_then(|meta| meta.modified().ok());
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| CliError::io(path.as_path(), e))?;
+        let metadata = fs_meta
+            .as_ref()
+            .filter(|meta| meta.len() == bytes.len() as u64)
+            .map(IndexFileMetadata::from_fs);
+        Ok(IndexSnapshot {
+            bytes: Some(bytes),
+            mtime,
+            metadata,
+            capture_time,
+            parsed: None,
+        })
+    }
 }
 
 /// Checks whether `.git/index` still matches `expected` while holding
@@ -180,8 +301,13 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
 /// without reading the file. On Unix, when `(dev, ino, len, ctime, mtime)`
 /// match the snapshot and both `mtime` and `ctime` are strictly older than
 /// `expected.capture_time` (whole-second precision), skips the full disk read.
-/// On non-Unix platforms or whenever timestamps are racy or metadata differs
-/// with the same size, falls back to reading `.git/index` and comparing bytes.
+/// On Windows, when regular-file identity (`volume_serial`, `file_index`,
+/// `len`, `mtime_ns`, `creation_time_ns`, `file_attributes`) matches the
+/// snapshot and `mtime_ns` is settled past the racy-timestamp margin relative
+/// to `expected.capture_time`, skips the full disk read. On other platforms or
+/// whenever timestamps are racy, `.git/index` is a reparse point, or metadata
+/// differs with the same size, falls back to reading `.git/index` and
+/// comparing bytes.
 pub(super) fn index_matches_under_lock(
     git_dir: &Path,
     expected: &IndexSnapshot,
@@ -207,8 +333,20 @@ pub(super) fn index_matches_under_lock(
             return Ok(true);
         }
     }
+    #[cfg(windows)]
+    if let Some(exp_meta) = expected.metadata
+        && let Ok(Some(info)) = regular_file_info_for_path(&index_path)
+    {
+        let cur_meta = IndexFileMetadata::from_windows(info);
+        if cur_meta == exp_meta && exp_meta.is_strictly_older_than(expected.capture_time) {
+            return Ok(true);
+        }
+    }
     #[cfg(debug_assertions)]
     record_lock_index_read();
     let current = snapshot_index(git_dir)?;
     Ok(current == *expected)
 }
+
+#[cfg(test)]
+mod tests;

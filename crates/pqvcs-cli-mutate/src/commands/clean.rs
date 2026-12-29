@@ -1,0 +1,567 @@
+//! `ord clean [--dry-run] [--force] [--ignored] [--too-large] [PATH...]`:
+//! preview and safely remove ignored and/or oversized untracked artifacts
+//! without ever deleting tracked files, `.ord/`, `.git/`, or `WcState`
+//! unmaterialized/pending paths.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+use pqvcs_cli_core::display::escape;
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::{
+    classify_metadata, classify_metadata_at, load_view, remove_dir_tree_no_follow,
+    remove_non_dir_no_follow, FsEntryKind,
+};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_core::tree_path;
+use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
+use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, NameFolding};
+use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
+use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
+use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
+use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::KernelError;
+
+use super::integrate::load_change;
+use super::RunContext;
+use crate::json;
+
+/// Arguments of `ord clean`.
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Preview candidate paths without deleting anything (default when `--force` is omitted).
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Actually delete matching untracked files and directories from disk.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Clean ignored untracked files and directories.
+    #[arg(long)]
+    pub ignored: bool,
+    /// Clean untracked files larger than `max_new_file_size`.
+    #[arg(long = "too-large")]
+    pub too_large: bool,
+    /// Optional path prefixes to restrict cleaning.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanReason {
+    Ignored,
+    TooLarge,
+}
+
+impl CleanReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ignored => "ignored",
+            Self::TooLarge => "too_large",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CleanCandidate {
+    rel_path: Vec<u8>,
+    disk_path: PathBuf,
+    is_dir: bool,
+    reason: CleanReason,
+    bytes: u64,
+}
+
+struct ProtectedPaths {
+    exact: BTreeSet<Vec<u8>>,
+    folded: BTreeSet<Vec<u8>>,
+    folding: NameFolding,
+}
+
+impl ProtectedPaths {
+    fn new(folding: NameFolding) -> Self {
+        Self {
+            exact: BTreeSet::new(),
+            folded: BTreeSet::new(),
+            folding,
+        }
+    }
+
+    fn insert(&mut self, path: Vec<u8>) {
+        if self.folding.any() {
+            self.folded.insert(fold_path(self.folding, &path));
+        }
+        self.exact.insert(path);
+    }
+
+    fn contains(&self, path: &[u8]) -> bool {
+        if self.exact.contains(path) {
+            return true;
+        }
+        self.folding.any() && self.folded.contains(&fold_path(self.folding, path))
+    }
+
+    fn any_under(&self, dir: &[u8]) -> bool {
+        if any_prefix_in_set(&self.exact, dir) {
+            return true;
+        }
+        if self.folding.any() {
+            let key = fold_path(self.folding, dir);
+            return any_prefix_in_set(&self.folded, &key);
+        }
+        false
+    }
+}
+
+/// Previews or deletes ignored and oversized untracked artifacts in the working copy.
+pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let dry_run = args.dry_run || !args.force;
+    let (include_ignored, include_too_large) = if !args.ignored && !args.too_large {
+        (true, true)
+    } else {
+        (args.ignored, args.too_large)
+    };
+
+    let lock = if dry_run {
+        LockMode::Read
+    } else {
+        LockMode::Write
+    };
+    let repo = ctx.open_repo(lock)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let folding = repo.config().name_folding();
+
+    let filters: Vec<Vec<u8>> = args
+        .paths
+        .iter()
+        .map(|p| {
+            Ok(join_names(&tree_path::repo_names(
+                repo.root(),
+                ctx.work_dir(),
+                p,
+                folding,
+            )?))
+        })
+        .collect::<Result<_, CliError>>()?;
+
+    let git_rules = pqvcs_cli_git::git_wc_rules_read_only(&repo)?;
+    let protected =
+        load_protected_paths(&repo, &idx, &filters, folding, git_rules.sparse.is_empty())?;
+    let ignore_case = git_rules.ignore_case || repo.config().case_insensitive;
+    let mut rules = IgnoreRules::with_ignore_case(ignore_case);
+    let excludes = git_rules
+        .excludes
+        .or_else(|| git_excludes(repo.root(), repo.dir()))
+        .unwrap_or_default();
+    for (source, path) in excludes {
+        let read = match source {
+            ExcludeSource::ExcludesFile => {
+                read_bounded_following_symlinks(&path, MAX_EXCLUDE_FILE_BYTES)
+            }
+            ExcludeSource::InfoExclude => read_bounded(&path, MAX_EXCLUDE_FILE_BYTES),
+        };
+        if let Ok(BoundedFile::Bytes(bytes)) = read {
+            rules.add_exclude_file(source, &bytes);
+        }
+    }
+
+    let mut walker = CleanWalker {
+        rules,
+        protected,
+        filters,
+        folding,
+        max_new: repo.config().max_new_file_size,
+        include_ignored,
+        include_too_large,
+        candidates: Vec::new(),
+    };
+    walker.walk_dir(repo.root(), b"", false)?;
+    walker
+        .candidates
+        .sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+
+    if !dry_run {
+        for cand in &walker.candidates {
+            if cand.is_dir {
+                remove_dir_tree_no_follow(&cand.disk_path)?;
+            } else {
+                remove_non_dir_no_follow(&cand.disk_path)?;
+            }
+        }
+    }
+
+    emit_clean_output(ctx, dry_run, &walker.candidates)
+}
+
+struct CleanWalker {
+    rules: IgnoreRules,
+    protected: ProtectedPaths,
+    filters: Vec<Vec<u8>>,
+    folding: NameFolding,
+    max_new: u64,
+    include_ignored: bool,
+    include_too_large: bool,
+    candidates: Vec<CleanCandidate>,
+}
+
+impl CleanWalker {
+    fn walk_dir(&mut self, abs: &Path, rel: &[u8], ignored: bool) -> Result<(), CliError> {
+        let entries = match fs::read_dir(abs) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(CliError::io(abs, e)),
+        };
+
+        let mut dir_entries: Vec<(Vec<u8>, PathBuf)> = Vec::new();
+        let mut has_gitignore = false;
+        let mut is_nested_repo = false;
+        for entry_res in entries {
+            let entry = entry_res.map_err(|e| CliError::io(abs, e))?;
+            let name_os = entry.file_name();
+            let Some(name_str) = name_os.to_str() else {
+                continue;
+            };
+            let name = name_str.as_bytes();
+            if !rel.is_empty()
+                && (name.eq_ignore_ascii_case(b".ord") || name.eq_ignore_ascii_case(b".git"))
+            {
+                is_nested_repo = true;
+            }
+            if name.eq_ignore_ascii_case(b".gitignore") {
+                has_gitignore = true;
+            }
+            dir_entries.push((name.to_vec(), entry.path()));
+        }
+        if is_nested_repo {
+            return Ok(());
+        }
+
+        let mut pushed_scope = false;
+        if !ignored && has_gitignore {
+            let gi_path = abs.join(".gitignore");
+            match read_bounded(&gi_path, MAX_EXCLUDE_FILE_BYTES) {
+                Ok(BoundedFile::Bytes(contents)) => {
+                    if rel.is_empty() {
+                        self.rules.add_file(b"", &contents);
+                    } else {
+                        pushed_scope = self.rules.push_scope(rel, &contents);
+                    }
+                }
+                Ok(BoundedFile::NotFound | BoundedFile::NotRegular) => {}
+                Ok(BoundedFile::TooLarge) | Err(_) => {
+                    // Fail closed: skip this directory to avoid memory
+                    // exhaustion or silently dropping negation rules.
+                    return Ok(());
+                }
+            }
+        }
+
+        dir_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut result = Ok(());
+        for (name, child_abs) in dir_entries {
+            if name == b".ord"
+                || name == b".git"
+                || (rel.is_empty() && name.starts_with(b".ord-init-"))
+                || is_hfs_repository_alias(&name)
+            {
+                continue;
+            }
+            let child_rel = join_rel(rel, &name);
+            let filter_state = self.filter_state(&child_rel);
+            if filter_state == FilterState::Outside {
+                continue;
+            }
+
+            let meta = match fs::symlink_metadata(&child_abs) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    result = Err(CliError::io(&child_abs, e));
+                    break;
+                }
+            };
+            let kind = classify_metadata_at(&child_abs, &meta);
+            match kind {
+                FsEntryKind::RealDir => {
+                    let is_ignored_dir = ignored
+                        || self
+                            .rules
+                            .is_ignored_in_scope_with_basename(&child_rel, &name, true);
+                    if is_ignored_dir
+                        && self.include_ignored
+                        && filter_state == FilterState::InScope
+                        && !self.protected.any_under(&child_rel)
+                        && !contains_nested_repo(&child_abs)
+                    {
+                        self.candidates.push(CleanCandidate {
+                            rel_path: child_rel,
+                            disk_path: child_abs,
+                            is_dir: true,
+                            reason: CleanReason::Ignored,
+                            bytes: 0,
+                        });
+                        continue;
+                    }
+                    if let Err(e) = self.walk_dir(&child_abs, &child_rel, is_ignored_dir) {
+                        result = Err(e);
+                        break;
+                    }
+                }
+                FsEntryKind::RealFile | FsEntryKind::Symlink => {
+                    if filter_state != FilterState::InScope || self.protected.contains(&child_rel) {
+                        continue;
+                    }
+                    let is_ignored_file = ignored
+                        || self
+                            .rules
+                            .is_ignored_in_scope_with_basename(&child_rel, &name, false);
+                    if is_ignored_file {
+                        if self.include_ignored {
+                            self.candidates.push(CleanCandidate {
+                                rel_path: child_rel,
+                                disk_path: child_abs,
+                                is_dir: false,
+                                reason: CleanReason::Ignored,
+                                bytes: meta.len(),
+                            });
+                        }
+                    } else if kind == FsEntryKind::RealFile
+                        && self.include_too_large
+                        && self.max_new != 0
+                        && meta.len() > self.max_new
+                    {
+                        self.candidates.push(CleanCandidate {
+                            rel_path: child_rel,
+                            disk_path: child_abs,
+                            is_dir: false,
+                            reason: CleanReason::TooLarge,
+                            bytes: meta.len(),
+                        });
+                    }
+                }
+                FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
+            }
+        }
+
+        if pushed_scope {
+            self.rules.pop_scope();
+        }
+        result
+    }
+
+    fn filter_state(&self, path: &[u8]) -> FilterState {
+        if self.filters.is_empty() || self.filters.iter().any(|f| f.is_empty()) {
+            return FilterState::InScope;
+        }
+        let mut ancestor = false;
+        for filter in &self.filters {
+            if tree_path::path_matches_prefix(path, filter, self.folding) {
+                return FilterState::InScope;
+            }
+            if tree_path::path_matches_prefix(filter, path, self.folding) {
+                ancestor = true;
+            }
+        }
+        if ancestor {
+            FilterState::AncestorOnly
+        } else {
+            FilterState::Outside
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterState {
+    Outside,
+    AncestorOnly,
+    InScope,
+}
+
+fn load_protected_paths(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    filters: &[Vec<u8>],
+    folding: NameFolding,
+    sparse_empty: bool,
+) -> Result<ProtectedPaths, CliError> {
+    let mut protected = ProtectedPaths::new(folding);
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "clean needs the init operation first",
+        ))?;
+    let view = load_view(repo.store(), &view_id)?;
+    let wc = repo.workspace_working_copy(&view)?;
+    let change = load_change(repo.store(), wc)?;
+
+    let wc_state = WcState::load_scoped_optional(repo, filters, folding)?;
+    if sparse_empty
+        && let Some(ref state) = wc_state
+        && state.can_derive_flat_entries(&change.tree)
+    {
+        for (path, _) in state.records.iter() {
+            protected.insert(path.to_vec());
+        }
+        return Ok(protected);
+    }
+
+    let mut tree_cache = TreeCache::new(repo.store());
+    let mut entries = FlatEntries::new();
+    tree_cache.flatten_entries_scoped(
+        &change.tree,
+        filters,
+        folding,
+        &mut entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+    for path in entries.keys() {
+        protected.insert(path.to_vec());
+    }
+
+    if let Some(wc_state) = wc_state {
+        for (path, _) in wc_state.records.iter() {
+            protected.insert(path.to_vec());
+        }
+    }
+    Ok(protected)
+}
+
+fn contains_nested_repo(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return true; // fail closed if unreadable
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str()
+            && (s.eq_ignore_ascii_case(".ord") || s.eq_ignore_ascii_case(".git"))
+        {
+            return true;
+        }
+        let is_real_dir = match entry.file_type() {
+            Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
+            Ok(_) => {
+                #[cfg(windows)]
+                {
+                    fs::symlink_metadata(entry.path())
+                        .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
+                }
+                #[cfg(not(windows))]
+                {
+                    true
+                }
+            }
+            Err(_) => fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+        };
+        if is_real_dir && contains_nested_repo(&entry.path()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn fold_path(folding: NameFolding, path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(comp));
+    }
+    out
+}
+
+fn any_prefix_in_set(set: &BTreeSet<Vec<u8>>, dir: &[u8]) -> bool {
+    if set.contains(dir) {
+        return true;
+    }
+    let mut prefix = Vec::with_capacity(dir.len().saturating_add(1));
+    prefix.extend_from_slice(dir);
+    prefix.push(b'/');
+    set.range(prefix.clone()..)
+        .next()
+        .is_some_and(|first| first.starts_with(&prefix))
+}
+
+fn join_rel(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    if dir.is_empty() {
+        return name.to_vec();
+    }
+    let mut out = Vec::with_capacity(dir.len().saturating_add(1).saturating_add(name.len()));
+    out.extend_from_slice(dir);
+    out.push(b'/');
+    out.extend_from_slice(name);
+    out
+}
+
+fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(name);
+    }
+    out
+}
+
+fn emit_clean_output(
+    ctx: &RunContext,
+    dry_run: bool,
+    candidates: &[CleanCandidate],
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "clean", |w| {
+            w.object(|data| {
+                data.field_bool("dry_run", dry_run);
+                data.field_u64(
+                    "removed",
+                    if dry_run {
+                        0
+                    } else {
+                        u64::try_from(candidates.len()).unwrap_or(0)
+                    },
+                );
+                data.field_array("paths", |arr| {
+                    for cand in candidates {
+                        arr.object(|item| {
+                            let path_str = match std::str::from_utf8(&cand.rel_path) {
+                                Ok(s) => s.to_owned(),
+                                Err(_) => escape(&cand.rel_path),
+                            };
+                            item.field_str("path", &path_str);
+                            item.field_str("kind", if cand.is_dir { "directory" } else { "file" });
+                            item.field_str("reason", cand.reason.as_str());
+                            item.field_u64("bytes", cand.bytes);
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    let mut out = String::new();
+    if candidates.is_empty() {
+        let _ = writeln!(out, "nothing to clean");
+        return ctx.print_human(&out);
+    }
+    let verb = if dry_run { "would remove" } else { "removed" };
+    for cand in candidates {
+        let suffix = if cand.is_dir { "/" } else { "" };
+        let _ = writeln!(
+            out,
+            "{verb} {}{suffix} ({})",
+            escape(&cand.rel_path),
+            cand.reason.as_str()
+        );
+    }
+    if dry_run {
+        let _ = writeln!(out, "hint: re-run with --force to delete these paths");
+    }
+    ctx.print_human(&out)
+}

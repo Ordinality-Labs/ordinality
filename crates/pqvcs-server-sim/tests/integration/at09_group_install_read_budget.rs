@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use pqvcs_server_admission::group_install::{
@@ -15,21 +15,133 @@ use pqvcs_server_sim::SimFs;
 
 use pqvcs_server_sim_test_support::delivery::{bootstrap_fs, frame, paths};
 
-struct CountingVerifier {
-    inner: Rfc9162FrontierVerifier,
+const MAX_FRONTIER_PEAKS: usize = 64;
+
+/// Deterministic non-cryptographic `JournalRootVerifier` backed by `crc32c`, scoped to
+/// the 8 MiB read-budget tests so trailing-bytes and benchmark tests keep real SHA-384.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FastCrc32cFrontierVerifier {
+    native_hash: NativeHash,
+    leaf_count: u64,
+    peaks: Vec<Vec<u8>>,
+    poisoned: bool,
+}
+
+impl FastCrc32cFrontierVerifier {
+    const fn new(native_hash: NativeHash) -> Self {
+        Self {
+            native_hash,
+            leaf_count: 0,
+            peaks: Vec::new(),
+            poisoned: false,
+        }
+    }
+
+    fn hash_parts(&self, parts: &[&[u8]]) -> Vec<u8> {
+        let mut lo = 0u32;
+        let mut total_len = 0u64;
+        for part in parts {
+            lo = crc32c::crc32c_append(lo, part);
+            total_len = total_len.saturating_add(part.len() as u64);
+        }
+        let hi = crc32c::crc32c_append(lo ^ 0xa5a5_5a5a, &total_len.to_be_bytes());
+        let mut out = vec![0u8; self.native_hash.width()];
+        out[..4].copy_from_slice(&lo.to_be_bytes());
+        out[4..8].copy_from_slice(&hi.to_be_bytes());
+        out
+    }
+}
+
+impl JournalRootVerifier for FastCrc32cFrontierVerifier {
+    fn reset(&mut self) {
+        self.leaf_count = 0;
+        self.peaks.clear();
+        self.poisoned = false;
+    }
+
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        let Ok(expected_peaks) = usize::try_from(frontier.leaf_count.count_ones()) else {
+            self.poisoned = true;
+            return false;
+        };
+        let width = self.native_hash.width();
+        if frontier.peaks.len() != expected_peaks
+            || frontier.peaks.len() > MAX_FRONTIER_PEAKS
+            || frontier.peaks.iter().any(|peak| peak.len() != width)
+        {
+            self.poisoned = true;
+            return false;
+        }
+        self.leaf_count = frontier.leaf_count;
+        self.peaks = frontier.peaks.clone();
+        self.poisoned = false;
+        true
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        if self.poisoned {
+            return None;
+        }
+        Some(MerkleFrontier {
+            leaf_count: self.leaf_count,
+            peaks: self.peaks.clone(),
+        })
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        if self.poisoned || position != self.leaf_count {
+            self.poisoned = true;
+            return;
+        }
+        let mut current = self.hash_parts(&[&[0x00], payload]);
+        let mut bit = self.leaf_count;
+        while bit & 1 == 1 {
+            let Some(left) = self.peaks.pop() else {
+                self.poisoned = true;
+                return;
+            };
+            current = self.hash_parts(&[&[0x01], &left, &current]);
+            bit >>= 1;
+        }
+        self.peaks.push(current);
+        let Some(next_count) = self.leaf_count.checked_add(1) else {
+            self.poisoned = true;
+            return;
+        };
+        self.leaf_count = next_count;
+    }
+
+    fn root(&self) -> Option<Vec<u8>> {
+        if self.poisoned {
+            return None;
+        }
+        if self.peaks.is_empty() {
+            return Some(self.hash_parts(&[]));
+        }
+        let mut iter = self.peaks.iter().rev();
+        let mut acc = iter.next()?.clone();
+        for left in iter {
+            acc = self.hash_parts(&[&[0x01], left, &acc]);
+        }
+        Some(acc)
+    }
+}
+
+struct CountingVerifier<V> {
+    inner: V,
     frames_hashed: Arc<AtomicU64>,
 }
 
-impl CountingVerifier {
-    fn new(frames_hashed: Arc<AtomicU64>) -> Self {
+impl<V> CountingVerifier<V> {
+    fn new(inner: V, frames_hashed: Arc<AtomicU64>) -> Self {
         Self {
-            inner: Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+            inner,
             frames_hashed,
         }
     }
 }
 
-impl JournalRootVerifier for CountingVerifier {
+impl<V: JournalRootVerifier> JournalRootVerifier for CountingVerifier<V> {
     fn reset(&mut self) {
         self.inner.reset();
     }
@@ -52,10 +164,9 @@ impl JournalRootVerifier for CountingVerifier {
     }
 }
 
-/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each).
-fn make_8mib_group_input() -> (GroupInstallInput, u64) {
+/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each) using `tracker`.
+fn make_8mib_group_input_with<V: JournalRootVerifier>(mut tracker: V) -> (GroupInstallInput, u64) {
     let frame_count = 8u64;
-    let mut tracker = Rfc9162FrontierVerifier::new(NativeHash::Sha384);
     let mut frame_bytes = Vec::with_capacity(8 * 1024 * 1024);
     for idx in 0..frame_count {
         let mut payload = vec![(idx as u8).wrapping_add(0x21); MAX_NATIVE_FRAME_BODY_BYTES];
@@ -86,9 +197,17 @@ fn make_8mib_group_input() -> (GroupInstallInput, u64) {
     (input, frame_count)
 }
 
+fn shared_fast_8mib_group_input() -> &'static (GroupInstallInput, u64) {
+    static FIXTURE: OnceLock<(GroupInstallInput, u64)> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        make_8mib_group_input_with(FastCrc32cFrontierVerifier::new(NativeHash::Sha384))
+    })
+}
+
 #[test]
 fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks() {
-    let (input, frame_count) = make_8mib_group_input();
+    let (input, frame_count) = shared_fast_8mib_group_input();
+    let frame_count = *frame_count;
     let segment_len = input.frame_bytes().len() as u64;
     let frames_hashed = Arc::new(AtomicU64::new(0));
     let mut installer = GroupInstaller::new(
@@ -96,14 +215,17 @@ fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks(
         paths(),
         StorageRole::A,
         NativeHash::Sha384,
-        CountingVerifier::new(Arc::clone(&frames_hashed)),
+        CountingVerifier::new(
+            FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
+            Arc::clone(&frames_hashed),
+        ),
     );
 
     let read_bytes_before = installer.storage().bytes_read();
     let read_ops_before = installer.storage().counts().read_at;
     let hashed_before = frames_hashed.load(Ordering::Relaxed);
 
-    let outcome = installer.install(&input).expect("fresh 8 MiB install");
+    let outcome = installer.install(input).expect("fresh 8 MiB install");
     assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
 
     let bytes_read = installer.storage().bytes_read() - read_bytes_before;
@@ -135,7 +257,8 @@ fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks(
 
 #[test]
 fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized_chunks() {
-    let (input, frame_count) = make_8mib_group_input();
+    let (input, frame_count) = shared_fast_8mib_group_input();
+    let frame_count = *frame_count;
     let segment_len = input.frame_bytes().len() as u64;
     let group_paths = paths();
 
@@ -147,10 +270,10 @@ fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized
         paths(),
         StorageRole::A,
         NativeHash::Sha384,
-        Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+        FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
     );
     assert!(matches!(
-        pre_installer.install(&input).expect("reference install"),
+        pre_installer.install(input).expect("reference install"),
         GroupInstallOutcome::Installed(_)
     ));
     let seg_path = group_paths
@@ -186,7 +309,10 @@ fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized
         paths(),
         StorageRole::A,
         NativeHash::Sha384,
-        CountingVerifier::new(Arc::clone(&frames_hashed)),
+        CountingVerifier::new(
+            FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
+            Arc::clone(&frames_hashed),
+        ),
     );
 
     let read_bytes_before = installer.storage().bytes_read();
@@ -194,7 +320,7 @@ fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized
     let hashed_before = frames_hashed.load(Ordering::Relaxed);
 
     let outcome = installer
-        .install(&input)
+        .install(input)
         .expect("AlreadyExists replay install");
     let report = match outcome {
         GroupInstallOutcome::Installed(report) => report,
@@ -225,7 +351,8 @@ fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized
 
 #[test]
 fn at09_8mib_bounded_storage_respects_max_read_bytes_cap() {
-    let (input, frame_count) = make_8mib_group_input();
+    let (input, frame_count) = shared_fast_8mib_group_input();
+    let frame_count = *frame_count;
     let segment_len = input.frame_bytes().len();
     let chunk_cap = 1024 * 1024usize; // 1 MiB read cap on an 8 MiB segment => 8 segment reads.
     let expected_segment_reads = segment_len.div_ceil(chunk_cap) as u64;
@@ -244,14 +371,17 @@ fn at09_8mib_bounded_storage_respects_max_read_bytes_cap() {
         paths(),
         StorageRole::A,
         NativeHash::Sha384,
-        CountingVerifier::new(Arc::clone(&frames_hashed)),
+        CountingVerifier::new(
+            FastCrc32cFrontierVerifier::new(NativeHash::Sha384),
+            Arc::clone(&frames_hashed),
+        ),
     );
 
     let read_bytes_before = installer.storage().inner().bytes_read();
     let read_ops_before = installer.storage().inner().counts().read_at;
     let hashed_before = frames_hashed.load(Ordering::Relaxed);
 
-    let outcome = installer.install(&input).expect("bounded 8 MiB install");
+    let outcome = installer.install(input).expect("bounded 8 MiB install");
     assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
 
     let bytes_read = installer.storage().inner().bytes_read() - read_bytes_before;
@@ -425,7 +555,8 @@ fn at09_fresh_install_still_rejects_trailing_bytes_after_new_mark() {
 #[test]
 #[ignore = "8 MiB sealed group install before/after benchmark"]
 fn at09_8mib_install_benchmark() {
-    let (input, frame_count) = make_8mib_group_input();
+    let (input, frame_count) =
+        make_8mib_group_input_with(Rfc9162FrontierVerifier::new(NativeHash::Sha384));
     let iterations = 10usize;
     let mut total_ns = 0u128;
     let mut last_bytes_read = 0u64;
@@ -439,7 +570,10 @@ fn at09_8mib_install_benchmark() {
             paths(),
             StorageRole::A,
             NativeHash::Sha384,
-            CountingVerifier::new(Arc::clone(&frames_hashed)),
+            CountingVerifier::new(
+                Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+                Arc::clone(&frames_hashed),
+            ),
         );
         let read_bytes_before = installer.storage().bytes_read();
         let read_ops_before = installer.storage().counts().read_at;

@@ -90,6 +90,14 @@ class InventorySchema(unittest.TestCase):
         self.assertEqual(self.errors(inventory([])), [])
         self.assertEqual(self.errors(inventory([available(), missing()])), [])
         self.assertEqual(self.errors(inventory([available()], total=5)), [])
+        ws = {
+            **available(),
+            "source": "ord-workspace",
+            "name": "agent-1",
+            "head": "sha384:" + "a" * 96,
+            "base": "sha384:" + "b" * 96,
+        }
+        self.assertEqual(self.errors(inventory([ws])), [])
 
     def test_every_state_is_accepted_with_a_reason(self) -> None:
         for state in (
@@ -194,6 +202,13 @@ class RehearsalSchema(unittest.TestCase):
             with self.subTest(cls=cls):
                 self.assertEqual(self.errors(rehearsal([candidate(0), candidate(1)], [pair(cls)])), [])
         self.assertEqual(self.errors(rehearsal([candidate()], [], complete=False)), [])
+        ws_cand = {
+            **candidate(0),
+            "source": "ord-workspace",
+            "name": "agent-1",
+            "head": "sha384:" + "c" * 96,
+        }
+        self.assertEqual(self.errors(rehearsal([ws_cand], [])), [])
 
     def test_incomplete_needs_a_reason_and_complete_has_none(self) -> None:
         bad = rehearsal([candidate()], [])
@@ -438,6 +453,10 @@ class RepairPackageSchema(unittest.TestCase):
 
     def test_valid_packages_pass(self) -> None:
         self.assertEqual(self.errors(repair_package()), [])
+        ws_pkg = copy.deepcopy(repair_package())
+        ws_pkg["data"]["candidate"]["source"] = "ord-workspace"
+        ws_pkg["data"]["conflicting_candidates"][0]["source"] = "ord-workspace"
+        self.assertEqual(self.errors(ws_pkg), [])
         self.assertEqual(
             self.errors(
                 repair_package(

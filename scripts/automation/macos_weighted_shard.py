@@ -18,9 +18,9 @@ import json
 import math
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 DEFAULT_WEIGHTS_FILE = Path(".config/linux-shard-weights.json")
 DEFAULT_BASE_CONFIG = Path(".config/nextest.toml")

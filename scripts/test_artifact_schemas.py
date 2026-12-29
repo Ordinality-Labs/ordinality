@@ -25,6 +25,7 @@ from unittest import mock
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
 ARTIFACTS_DIR = REPO_ROOT / "artifacts"
+ONRAMP_SCHEMAS_DIR = REPO_ROOT / "docs/onramp/schemas"
 
 from scripts.artifact_schema_fixtures import (
     COMMIT,
@@ -35,6 +36,10 @@ from scripts.artifact_schema_fixtures import (
     build_platform_artifact,
     build_public_release_packet,
     sha64,
+)
+from scripts.onramp_schema_fixtures import (
+    build_onramp_negative_cases,
+    build_onramp_positive_cases,
 )
 from scripts.validate_artifact_schemas import (
     SchemaError,
@@ -53,6 +58,13 @@ EXPECTED_SCHEMAS = (
     "artifacts/m5-handoff/m5-handoff-packet.schema.json",
     "artifacts/public-release-gate/public-release-packet.schema.json",
     "artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json",
+)
+
+EXPECTED_ONRAMP_SCHEMAS = (
+    "docs/onramp/schemas/oidc-attestation-v1.schema.json",
+    "docs/onramp/schemas/rekor-proof-v1.schema.json",
+    "docs/onramp/schemas/revocation-v1.schema.json",
+    "docs/onramp/schemas/tlog-proof-v1.schema.json",
 )
 
 
@@ -724,6 +736,84 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         bad = copy.deepcopy(test_m9_schemas.repair_package())
         bad["data"]["advisory"] = False
         self.assertTrue(validate_instance(bad, pkg_schema))
+
+    def test_discovers_exact_four_onramp_schemas(self) -> None:
+        discovered = tuple(
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in sorted(ONRAMP_SCHEMAS_DIR.glob("*.schema.json"))
+        )
+        self.assertEqual(discovered, EXPECTED_ONRAMP_SCHEMAS)
+
+    def test_onramp_schemas_pass_draft_2020_12_metaschema_and_id_checks(self) -> None:
+        loaded_schemas = []
+        for rel_path in EXPECTED_ONRAMP_SCHEMAS:
+            with self.subTest(schema=rel_path):
+                schema = load_json_strict(REPO_ROOT / rel_path)
+                loaded_schemas.append((rel_path, schema))
+                self.assertEqual(validate_metaschema(schema, source=rel_path), [])
+                self.assertEqual(schema.get("$id"), f"https://ordinality.local/{rel_path}")
+
+        validator_cls = _load_draft202012_validator()
+        if validator_cls is not None:
+            for rel_path, schema in loaded_schemas:
+                with self.subTest(schema=rel_path, validator="jsonschema"):
+                    validator_cls.check_schema(schema)
+            return
+
+        check_jsonschema = shutil.which("check-jsonschema")
+        if check_jsonschema:
+            proc = subprocess.run(
+                [check_jsonschema, "--check-metaschema", *(str(REPO_ROOT / rel) for rel in EXPECTED_ONRAMP_SCHEMAS)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_onramp_schemas_accept_positive_and_reject_negative_fixtures(self) -> None:
+        validator_cls = _load_draft202012_validator()
+        check_jsonschema = None if validator_cls is not None else shutil.which("check-jsonschema")
+        positive_cases = build_onramp_positive_cases()
+        negative_cases = build_onramp_negative_cases()
+        loaded = {rel: load_json_strict(REPO_ROOT / rel) for rel in EXPECTED_ONRAMP_SCHEMAS}
+
+        for rel_path, label, fixture in positive_cases:
+            with self.subTest(schema=rel_path, case=label, polarity="positive"):
+                self.assertEqual(validate_instance(fixture, loaded[rel_path]), [])
+        for rel_path, label, fixture in negative_cases:
+            with self.subTest(schema=rel_path, case=label, polarity="negative"):
+                self.assertTrue(validate_instance(fixture, loaded[rel_path]))
+
+        if validator_cls is not None:
+            validators = {rel: validator_cls(s, format_checker=validator_cls.FORMAT_CHECKER) for rel, s in loaded.items()}
+            for rel_path, label, fixture in positive_cases:
+                with self.subTest(schema=rel_path, case=label, validator="jsonschema"):
+                    self.assertEqual(list(validators[rel_path].iter_errors(fixture)), [])
+            for rel_path, label, fixture in negative_cases:
+                with self.subTest(schema=rel_path, case=label, validator="jsonschema"):
+                    self.assertTrue(list(validators[rel_path].iter_errors(fixture)))
+            return
+
+        if check_jsonschema:
+            with tempfile.TemporaryDirectory(prefix="ord-onramp-schema-test-") as tmpdir:
+                jobs: list[tuple[str, str, bool, Path, Path]] = []
+                for idx, (rel_path, label, fixture) in enumerate(positive_cases):
+                    fp = Path(tmpdir) / f"pos-{idx}.json"
+                    fp.write_text(json.dumps(fixture, indent=2), encoding="utf-8")
+                    jobs.append((rel_path, label, True, REPO_ROOT / rel_path, fp))
+                for idx, (rel_path, label, fixture) in enumerate(negative_cases):
+                    fp = Path(tmpdir) / f"neg-{idx}.json"
+                    fp.write_text(json.dumps(fixture, indent=2), encoding="utf-8")
+                    jobs.append((rel_path, label, False, REPO_ROOT / rel_path, fp))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(jobs), os.cpu_count() or 1))) as ex:
+                    futures = [(rel, lbl, ok, ex.submit(_run_check_jsonschema, check_jsonschema, sp, fp)) for rel, lbl, ok, sp, fp in jobs]
+                    for rel_path, label, expect_ok, fut in futures:
+                        with self.subTest(schema=rel_path, case=label, validator="check-jsonschema"):
+                            proc = fut.result()
+                            if expect_ok:
+                                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                            else:
+                                self.assertNotEqual(proc.returncode, 0, f"accepted negative {rel_path} ({label})")
 
     def test_property_names_validation_enforced_and_edge_cases(self) -> None:
         min_len_schema = {

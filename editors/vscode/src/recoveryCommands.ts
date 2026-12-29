@@ -1,0 +1,621 @@
+import * as path from "node:path";
+import * as vscode from "vscode";
+import { OrdClient } from "./ordClient";
+import {
+  ConflictTreeItem,
+  OpLogTreeItem,
+  StatusChangeTreeItem,
+} from "./providers";
+import { BranchDelta, DryRunWcChange, DryRunWcSummary } from "./types";
+import { makeConflictSideUri, openThreeWayMergeOrDiff } from "./scmCommands";
+import { WorkspaceManager } from "./workspaceManager";
+
+function formatWcChangesPreview(
+  changes?: DryRunWcChange[],
+  summary?: DryRunWcSummary
+): string[] {
+  const lines: string[] = [];
+  if (summary) {
+    if (summary.total === 0) {
+      lines.push("Working copy: no file changes.");
+    } else {
+      lines.push(
+        `Working copy: ${summary.total} file(s) (${summary.revert} revert, ${summary.remove} remove, ${summary.restore} restore)`
+      );
+    }
+  }
+  if (changes && changes.length > 0) {
+    const shown = changes.slice(0, 12);
+    for (const c of shown) {
+      lines.push(`  [${c.action}] ${c.path}`);
+    }
+    if (changes.length > shown.length) {
+      lines.push(`  ... and ${changes.length - shown.length} more file(s)`);
+    }
+  }
+  return lines;
+}
+
+function formatBranchDeltasPreview(branches: BranchDelta[]): string[] {
+  if (branches.length === 0) {
+    return ["Branches: no changes."];
+  }
+  const lines = [`Branches (${branches.length}):`];
+  const shown = branches.slice(0, 10);
+  for (const b of shown) {
+    lines.push(`  [${b.status}] ${b.name}`);
+  }
+  if (branches.length > shown.length) {
+    lines.push(`  ... and ${branches.length - shown.length} more branch(es)`);
+  }
+  return lines;
+}
+
+function toPosixRepoRelative(
+  repoRoot: string,
+  fsPath: string
+): string | undefined {
+  const relNative = path.relative(repoRoot, fsPath);
+  if (
+    !relNative ||
+    relNative === "." ||
+    relNative.startsWith("..") ||
+    path.isAbsolute(relNative)
+  ) {
+    return undefined;
+  }
+  return relNative.split(path.sep).join("/");
+}
+
+async function resolveFileTarget(
+  workspaceManager: WorkspaceManager,
+  getActiveRoot: () => string | undefined,
+  target?:
+    | StatusChangeTreeItem
+    | ConflictTreeItem
+    | vscode.SourceControlResourceState
+    | vscode.Uri
+    | string,
+  relPathArg?: string,
+  repoRootArg?: string
+): Promise<{ repoRoot?: string; relPath?: string }> {
+  let repoRoot = repoRootArg;
+  let relPath = relPathArg;
+
+  if (target instanceof StatusChangeTreeItem || target instanceof ConflictTreeItem) {
+    return { repoRoot: target.repoRoot, relPath: target.path };
+  }
+  if (
+    target &&
+    typeof target === "object" &&
+    "resourceUri" in target &&
+    target.resourceUri?.fsPath
+  ) {
+    repoRoot =
+      repoRoot ??
+      workspaceManager.getRepoRootForUri(target.resourceUri) ??
+      getActiveRoot();
+    if (repoRoot) {
+      relPath =
+        relPath ?? toPosixRepoRelative(repoRoot, target.resourceUri.fsPath);
+    }
+    return { repoRoot, relPath };
+  }
+  if (
+    target &&
+    typeof target === "object" &&
+    "fsPath" in target &&
+    typeof target.fsPath === "string"
+  ) {
+    repoRoot =
+      repoRoot ?? workspaceManager.getRepoRootForUri(target) ?? getActiveRoot();
+    if (repoRoot) {
+      relPath = relPath ?? toPosixRepoRelative(repoRoot, target.fsPath);
+    }
+    return { repoRoot, relPath };
+  }
+  if (typeof target === "string" && target.trim().length > 0) {
+    if (path.isAbsolute(target)) {
+      repoRoot =
+        repoRoot ??
+        workspaceManager.getRepoRootForUri(vscode.Uri.file(target)) ??
+        getActiveRoot();
+      if (repoRoot) {
+        relPath = relPath ?? toPosixRepoRelative(repoRoot, target);
+      }
+    } else {
+      repoRoot = repoRoot ?? (await workspaceManager.resolveTargetRepoRoot());
+      relPath = relPath ?? target.trim();
+    }
+  }
+  return { repoRoot, relPath };
+}
+
+function getActiveEditorFileInRepo(
+  workspaceManager: WorkspaceManager
+): { repoRoot: string; relPath: string } | undefined {
+  const editor = vscode.window.activeTextEditor;
+  const uri = editor?.document?.uri;
+  if (!uri || (uri.scheme && uri.scheme !== "file") || !uri.fsPath) {
+    return undefined;
+  }
+  const repoRoot = workspaceManager.getRepoRootForUri(uri);
+  if (!repoRoot) {
+    return undefined;
+  }
+  const relPath = toPosixRepoRelative(repoRoot, uri.fsPath);
+  if (!relPath) {
+    return undefined;
+  }
+  return { repoRoot, relPath };
+}
+
+async function resolveCommandPaletteRepoRoot(
+  workspaceManager: WorkspaceManager,
+  activeEditorRepoRoot?: string
+): Promise<string | undefined> {
+  if (activeEditorRepoRoot) {
+    return activeEditorRepoRoot;
+  }
+  if (workspaceManager.getManagedRepos().length === 0) {
+    return undefined;
+  }
+  return workspaceManager.resolveTargetRepoRoot();
+}
+
+export interface RecoveryCommandDeps {
+  workspaceManager: WorkspaceManager;
+  getClient: (repoRoot?: string) => OrdClient | undefined;
+  getActiveRoot: () => string | undefined;
+  refreshAll: (repoRoot?: string) => void;
+  showError: (err: unknown) => void;
+}
+
+export function registerRecoveryCommands(
+  deps: RecoveryCommandDeps
+): vscode.Disposable[] {
+  const { workspaceManager, getClient, getActiveRoot, refreshAll, showError } =
+    deps;
+
+  return [
+    vscode.commands.registerCommand(
+      "ordinality.undo",
+      async (target?: string | vscode.SourceControl) => {
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        try {
+          const preview = await client.undo({ dryRun: true });
+          const targetLabel = preview.target_op_id
+            ? `${preview.target_op_id.slice(0, 12)} (${preview.target_op_type})`
+            : `unsaved working-copy changes (${preview.target_op_type})`;
+          const details = [
+            `Target operation: ${targetLabel}`,
+            ...formatWcChangesPreview(
+              preview.working_copy_changes,
+              preview.working_copy_summary
+            ),
+          ];
+          const choice = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord undo':\n${details.join("\n")}`,
+            { modal: true },
+            "Execute Undo"
+          );
+          if (choice !== "Execute Undo") {
+            return;
+          }
+          const applied = await client.undo();
+          refreshAll(repoRoot);
+          void vscode.window.showInformationMessage(
+            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.redo",
+      async (target?: string | vscode.SourceControl) => {
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        try {
+          const preview = await client.redo({ dryRun: true });
+          const details = [
+            `Target operation: ${preview.target_op_id.slice(0, 12)} (${preview.target_op_type})`,
+            ...formatWcChangesPreview(
+              preview.working_copy_changes,
+              preview.working_copy_summary
+            ),
+          ];
+          const choice = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord redo':\n${details.join("\n")}`,
+            { modal: true },
+            "Execute Redo"
+          );
+          if (choice !== "Execute Redo") {
+            return;
+          }
+          const applied = await client.redo();
+          refreshAll(repoRoot);
+          void vscode.window.showInformationMessage(
+            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.discardFile",
+      async (
+        target?:
+          | StatusChangeTreeItem
+          | vscode.SourceControlResourceState
+          | vscode.Uri
+          | string,
+        relPathArg?: string,
+        repoRootArg?: string
+      ) => {
+        let { repoRoot, relPath } = await resolveFileTarget(
+          workspaceManager,
+          getActiveRoot,
+          target,
+          relPathArg,
+          repoRootArg
+        );
+        let client: OrdClient | undefined;
+        if (!repoRoot || !relPath) {
+          const activeEditorFile = getActiveEditorFileInRepo(workspaceManager);
+          repoRoot =
+            repoRoot ??
+            (await resolveCommandPaletteRepoRoot(
+              workspaceManager,
+              activeEditorFile?.repoRoot
+            ));
+          if (!repoRoot) {
+            void vscode.window.showInformationMessage(
+              "Open a folder containing an .ord repository to discard file changes."
+            );
+            return;
+          }
+          client = getClient(repoRoot);
+          if (!client) {
+            return;
+          }
+          try {
+            const status = await client.status();
+            if (status.changes.length === 0) {
+              void vscode.window.showInformationMessage(
+                "No working-copy changes to discard."
+              );
+              return;
+            }
+            if (
+              activeEditorFile &&
+              activeEditorFile.repoRoot === repoRoot &&
+              status.changes.some((c) => c.path === activeEditorFile.relPath)
+            ) {
+              relPath = activeEditorFile.relPath;
+            } else {
+              const pickedFile = await vscode.window.showQuickPick(
+                status.changes.map((c) => ({
+                  label: c.path,
+                  description: c.kind,
+                  relPath: c.path,
+                })),
+                { placeHolder: "Select a changed file to discard changes" }
+              );
+              if (!pickedFile) {
+                return;
+              }
+              relPath = pickedFile.relPath;
+            }
+          } catch (err) {
+            showError(err);
+            return;
+          }
+        }
+        client = client ?? getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        try {
+          const preview = await client.restore([relPath], { dryRun: true });
+          const details = [
+            `Restore '${relPath}' from ${preview.from}`,
+            ...formatWcChangesPreview(
+              preview.working_copy_changes,
+              preview.working_copy_summary
+            ),
+          ];
+          const choice = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord restore -- ${relPath}':\n${details.join("\n")}`,
+            { modal: true },
+            "Discard Changes"
+          );
+          if (choice !== "Discard Changes") {
+            return;
+          }
+          const applied = await client.restore([relPath]);
+          refreshAll(repoRoot);
+          void vscode.window.showInformationMessage(
+            `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.restoreOperation",
+      async (target?: OpLogTreeItem | string | vscode.SourceControl) => {
+        const repoHint =
+          target instanceof OpLogTreeItem ? target.repoRoot : target;
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const opId =
+          target instanceof OpLogTreeItem
+            ? target.entry.op_id
+            : (
+                await vscode.window.showInputBox({
+                  prompt: "Enter Operation ID prefix to preview restore",
+                  placeHolder: "e.g. a1b2c3d4 or @",
+                })
+              )?.trim();
+        if (!opId) {
+          return;
+        }
+        try {
+          const preview = await client.opRestore(opId, { dryRun: true });
+          const details = [
+            `Target operation: ${preview.target_op_id.slice(0, 12)} (${preview.target_op_type})`,
+            ...formatWcChangesPreview(
+              preview.working_copy_changes,
+              preview.working_copy_summary
+            ),
+            ...formatBranchDeltasPreview(preview.branches),
+          ];
+          const choice = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord op restore ${opId.slice(0, 12)}':\n${details.join("\n")}`,
+            { modal: true },
+            "Restore Operation"
+          );
+          if (choice !== "Restore Operation") {
+            return;
+          }
+          const applied = await client.opRestore(opId);
+          refreshAll(repoRoot);
+          void vscode.window.showInformationMessage(
+            `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.resolveConflict",
+      async (
+        target?:
+          | ConflictTreeItem
+          | vscode.SourceControlResourceState
+          | vscode.Uri
+          | string,
+        relPathArg?: string,
+        repoRootArg?: string
+      ) => {
+        let { repoRoot, relPath } = await resolveFileTarget(
+          workspaceManager,
+          getActiveRoot,
+          target,
+          relPathArg,
+          repoRootArg
+        );
+        let client: OrdClient | undefined;
+        if (!repoRoot || !relPath) {
+          const activeEditorFile = getActiveEditorFileInRepo(workspaceManager);
+          repoRoot =
+            repoRoot ??
+            (await resolveCommandPaletteRepoRoot(
+              workspaceManager,
+              activeEditorFile?.repoRoot
+            ));
+          if (!repoRoot) {
+            void vscode.window.showInformationMessage(
+              "Open a folder containing an .ord repository to resolve conflicts."
+            );
+            return;
+          }
+          client = getClient(repoRoot);
+          if (!client) {
+            return;
+          }
+          try {
+            const conflictList = await client.conflicts();
+            if (conflictList.conflicts.length === 0) {
+              void vscode.window.showInformationMessage(
+                "No conflicted files in this repository."
+              );
+              return;
+            }
+            if (
+              activeEditorFile &&
+              activeEditorFile.repoRoot === repoRoot &&
+              conflictList.conflicts.some(
+                (c) => c.path === activeEditorFile.relPath
+              )
+            ) {
+              relPath = activeEditorFile.relPath;
+            } else {
+              const pickedFile = await vscode.window.showQuickPick(
+                conflictList.conflicts.map((c) => ({
+                  label: c.path,
+                  description:
+                    c.modified || c.modified_on_disk
+                      ? `${c.kind} (modified)`
+                      : c.kind,
+                  relPath: c.path,
+                })),
+                { placeHolder: "Select a conflicted file to resolve" }
+              );
+              if (!pickedFile) {
+                return;
+              }
+              relPath = pickedFile.relPath;
+            }
+          } catch (err) {
+            showError(err);
+            return;
+          }
+        }
+        client = client ?? getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+
+        const picked = await vscode.window.showQuickPick(
+          [
+            {
+              label: "Open 3-Way Merge View",
+              description: "Open conflict sides in VS Code merge editor",
+              mode: "merge" as const,
+              side: undefined,
+            },
+            {
+              label: "Compare Conflict Sides (Diff)",
+              description: "Diff current (ours) against before (theirs)",
+              mode: "diff" as const,
+              side: undefined,
+            },
+            {
+              label: "Take current (ours)",
+              description: "ord resolve --take current",
+              mode: "take" as const,
+              side: "current",
+            },
+            {
+              label: "Take before (theirs)",
+              description: "ord resolve --take before",
+              mode: "take" as const,
+              side: "before",
+            },
+            {
+              label: "Take after (base)",
+              description: "ord resolve --take after",
+              mode: "take" as const,
+              side: "after",
+            },
+            {
+              label: "Mark resolved (use file on disk)",
+              description: "ord resolve --mark-resolved",
+              mode: "mark-resolved" as const,
+              side: undefined,
+            },
+          ],
+          { placeHolder: `Resolve conflict in ${relPath}` }
+        );
+        if (!picked) {
+          return;
+        }
+
+        try {
+          if (picked.mode === "merge") {
+            await openThreeWayMergeOrDiff(
+              repoRoot,
+              relPath,
+              path.join(repoRoot, relPath)
+            );
+            return;
+          }
+          if (picked.mode === "diff") {
+            const currentUri = makeConflictSideUri(repoRoot, relPath, "current");
+            const otherUri = makeConflictSideUri(repoRoot, relPath, "before");
+            await vscode.commands.executeCommand(
+              "vscode.diff",
+              currentUri,
+              otherUri,
+              `${relPath} (Current ↔ Other)`
+            );
+            return;
+          }
+          const preview =
+            picked.mode === "take" && picked.side
+              ? await client.resolveTake(picked.side, [relPath], {
+                  dryRun: true,
+                })
+              : await client.resolveMarkResolved([relPath], { dryRun: true });
+
+          const actionSummary = preview.resolved
+            .map((r) => `  ${r.path}: ${r.action}`)
+            .join("\n");
+          const details: string[] = [];
+          if (actionSummary) {
+            details.push(actionSummary);
+          }
+          if (typeof preview.replayed_descendants === "number") {
+            details.push(
+              `Descendant revisions to replay: ${preview.replayed_descendants}`
+            );
+          }
+          if (preview.replay_conflicts && preview.replay_conflicts.length > 0) {
+            details.push(
+              `Replay conflicts: ${preview.replay_conflicts.length} revision(s)`
+            );
+          }
+          details.push(
+            ...formatWcChangesPreview(
+              preview.working_copy_changes,
+              preview.working_copy_summary
+            )
+          );
+
+          const cmdLabel =
+            picked.mode === "take"
+              ? `ord resolve --take ${picked.side} -- ${relPath}`
+              : `ord resolve --mark-resolved -- ${relPath}`;
+          const choice = await vscode.window.showWarningMessage(
+            `Dry-run preview for '${cmdLabel}':\n${details.join("\n")}`,
+            { modal: true },
+            "Apply Resolution"
+          );
+          if (choice !== "Apply Resolution") {
+            return;
+          }
+
+          const applied =
+            picked.mode === "take" && picked.side
+              ? await client.resolveTake(picked.side, [relPath])
+              : await client.resolveMarkResolved([relPath]);
+          refreshAll(repoRoot);
+          void vscode.window.showInformationMessage(
+            `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+  ];
+}

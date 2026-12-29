@@ -75,6 +75,57 @@ fn deny_entry_encode_into_matches_build_wire_bytes_across_shapes() {
 }
 
 #[test]
+fn deny_entry_encode_into_reuses_capacity_without_reallocating() {
+    let small = deny(0, Vec::new(), 21);
+    let medium = deny(1, vec![0x38; 48], 22);
+    let mut large = deny(2, vec![0x51; 64], 23);
+    large.old_root = vec![0x52; 64];
+    large.stop_payload = vec![0xab; 256];
+    large.packages = vec![
+        package(1),
+        DenyPackage {
+            role: 11,
+            signer: [0x99; 48],
+            algorithm: b"id-MLDSA87-ECDSA-P384-SHA512".to_vec(),
+            signature: vec![0xcd; 128],
+        },
+    ];
+
+    let small_bytes = small.build().unwrap();
+    let medium_bytes = medium.build().unwrap();
+    let large_bytes = large.build().unwrap();
+    assert!(small_bytes.len() < medium_bytes.len());
+    assert!(medium_bytes.len() < large_bytes.len());
+
+    // Prime the buffer with the largest entry, then verify subsequent calls
+    // across smaller and equal sizes reuse the exact same allocation.
+    let mut buf = Vec::new();
+    large.encode_into(&mut buf).unwrap();
+    assert_eq!(buf, large_bytes);
+    let initial_cap = buf.capacity();
+    let initial_ptr = buf.as_ptr();
+
+    for (entry, expected) in [
+        (&small, &small_bytes),
+        (&medium, &medium_bytes),
+        (&large, &large_bytes),
+        (&small, &small_bytes),
+    ] {
+        entry.encode_into(&mut buf).unwrap();
+        assert_eq!(&buf, expected);
+        assert_eq!(buf.capacity(), initial_cap);
+        assert_eq!(buf.as_ptr(), initial_ptr);
+    }
+
+    // Oversized entries must fail before reserving capacity.
+    let mut oversized = deny(0, Vec::new(), 21);
+    oversized.stop_payload = vec![0x5a; MAX_RECORD_BYTES];
+    let mut empty_buf = Vec::new();
+    assert!(oversized.encode_into(&mut empty_buf).is_err());
+    assert_eq!(empty_buf.capacity(), 0);
+}
+
+#[test]
 fn deny_entry_encode_into_matches_decode_errors_and_clears_on_failure() {
     let cases: Vec<DenyEntry> = vec![
         // Fence 0 with non-empty prev_hash

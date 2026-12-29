@@ -453,7 +453,7 @@ fn apply_git_rename_copy_and_binary_patches_end_to_end() {
     use std::process::Command;
 
     // Generate authentic Git patches (`git diff --binary`, `-M`, `-C`) in a scratch Git repo.
-    let ord = OrdHarness::new("apply-git-parity");
+    let ord = OrdHarness::shared("apply-git-parity");
     init_repo(&ord);
 
     let git_src = ord.dir().join("git-patch-gen");
@@ -502,7 +502,7 @@ fn apply_git_rename_copy_and_binary_patches_end_to_end() {
     write(&ord, "old_name.txt", text_base);
     write(&ord, "template.txt", template_body);
     write(&ord, "blob.bin", &bin_v1);
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     // Make rename+edit, exact copy, binary delta modification, and binary literal creation.
     fs::remove_file(git_src.join("old_name.txt")).unwrap();

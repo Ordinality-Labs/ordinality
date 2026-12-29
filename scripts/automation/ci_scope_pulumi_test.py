@@ -1,6 +1,10 @@
 import re
-import subprocess
 from pathlib import Path
+
+try:
+    from scripts.automation.harness_helpers import extract_workflow_job_body, git
+except ModuleNotFoundError:
+    from harness_helpers import extract_workflow_job_body, git
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
@@ -23,16 +27,6 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_CLI_SMOKE_RESULT": "skipped",
     "SCOPE_DOCTEST": "false",
 }
-
-
-def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
 
 
 class PulumiCiScopeMixin:
@@ -70,11 +64,11 @@ class PulumiCiScopeMixin:
         policy_ts = repo / "infra" / "pulumi" / "policy" / "index.ts"
         policy_ts.parent.mkdir(parents=True, exist_ok=True)
         policy_ts.write_text("export const ok = true;\n", encoding="utf-8")
-        _git(repo, "add", "infra/pulumi/policy/index.ts")
-        _git(repo, "commit", "-m", "edit pulumi policy")
+        git(repo, "add", "infra/pulumi/policy/index.ts")
+        git(repo, "commit", "-m", "edit pulumi policy")
         gha_pulumi = self.run_gha_mode(
             repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": _git(repo, "rev-parse", "HEAD")},
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": git(repo, "rev-parse", "HEAD")},
             mode="check",
             include_metadata=True,
         )
@@ -84,18 +78,11 @@ class PulumiCiScopeMixin:
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        self.assertIn("pulumi: ${{ steps.scope.outputs.pulumi }}", job_body("scope"))
-        pulumi_body = job_body("linux_pulumi")
+        self.assertIn(
+            "pulumi: ${{ steps.scope.outputs.pulumi }}",
+            extract_workflow_job_body(workflow_text, "scope"),
+        )
+        pulumi_body = extract_workflow_job_body(workflow_text, "linux_pulumi")
         self.assertRegex(pulumi_body, r"uses:\s*actions/setup-node@[0-9a-f]{40}")
         for snippet in (
             "runs-on: ubuntu-latest",
@@ -116,7 +103,7 @@ class PulumiCiScopeMixin:
             self.assertIn(snippet, pulumi_body)
         self.assertNotIn("cache: npm", pulumi_body)
 
-        linux_body = job_body("linux")
+        linux_body = extract_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None

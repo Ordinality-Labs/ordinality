@@ -186,7 +186,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         self.assertFalse(cargo_log.exists())
 
     def test_python_checks_are_isolated_from_hook_git_environment(self):
-        self.init_hook_repo(real_automation_runner=True, real_m8_lab=True)
+        self.init_hook_repo(real_automation_runner=True)
         write_text(
             self.repo / "scripts" / "automation" / "test_sample.py",
             "import subprocess\nimport tempfile\nimport unittest\nfrom pathlib import Path\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        with tempfile.TemporaryDirectory() as temp:\n            subprocess.run([\"git\", \"-C\", temp, \"init\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.name\", \"Sample\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"config\", \"user.email\", \"sample@example.invalid\"], check=True, capture_output=True)\n            Path(temp, \"ok.txt\").write_text(\"ok\\n\")\n            subprocess.run([\"git\", \"-C\", temp, \"add\", \"ok.txt\"], check=True, capture_output=True)\n            subprocess.run([\"git\", \"-C\", temp, \"commit\", \"-m\", \"sample\"], check=True, capture_output=True)\n",
@@ -459,7 +459,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 edited_sha = git(self.repo, "rev-parse", "HEAD")
                 self.assertEqual(
                     run_stub_args(edited_sha, stub_doc_sha),
-                    ['["--strict-baseline"]'],
+                    [f'["--strict-baseline", "--rev-range", "{stub_doc_sha}..{edited_sha}"]'],
                 )
 
         # End-to-end with real naming-guard.py: stale baseline entry on an untouched file

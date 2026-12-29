@@ -4,7 +4,7 @@
 //! new `ChangeId` with the remaining changes.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -73,7 +73,13 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    split_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    split_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -96,10 +102,12 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord split -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord split",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {
@@ -230,6 +238,7 @@ fn compute_split(
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
@@ -254,7 +263,7 @@ fn compute_split(
                     .to_owned(),
             ));
         }
-        materialize_selected_tree(store, hash_alg, &parent_tree, selection)?
+        materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());
@@ -353,6 +362,10 @@ fn compute_split(
         second_change_prefix: change_prefix(&second_change_id),
         second_rev_prefix: rev_prefix(&second_id),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

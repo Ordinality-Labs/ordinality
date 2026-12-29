@@ -860,11 +860,14 @@ fn hook_timeout_terminates_slow_hooks_in_save_and_git_push() {
     write(&ord, "a.txt", b"slow\n");
 
     let ops_before = op_types(&ord);
-    let out = ord
-        .command(["save", "-m", "should timeout"])
-        .env(pqvcs_cli::repo::HOOK_TIMEOUT_ENV, "100")
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["save", "-m", "should timeout"],
+        &[(
+            pqvcs_cli::repo::HOOK_TIMEOUT_ENV,
+            Some(std::ffi::OsStr::new("100")),
+        )],
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
     assert!(

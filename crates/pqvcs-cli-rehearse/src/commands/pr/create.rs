@@ -12,6 +12,7 @@ use pqvcs_cli_git::git::remotes::{
     resolve_remote_trunk,
 };
 use pqvcs_cli_git::git::GitUnavailablePolicy;
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::proof::{
@@ -19,14 +20,14 @@ use super::proof::{
     ProofReceiptSummary,
 };
 use super::stack::{
-    branch_revision_and_description, collect_ordered_stack, git_rev_parse_head, split_description,
-    upsert_stack_section, StackLink,
+    branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
+    split_description, upsert_stack_section,
 };
 use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
+use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, ChangeRequestSummary, ChangeRequestView,
@@ -92,6 +93,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let overrides = args.overrides.to_overrides();
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase(if args.stack {
+        "planning pull request stack..."
+    } else {
+        "planning pull request..."
+    });
 
     // Phase 1: open repository under LockMode::Read, gather all local metadata
     // (target, trunk, stack order, descriptions, unpushed branches, verified
@@ -120,6 +127,27 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
 
+    if ctx.in_agent_run() && !args.dry_run {
+        let repo_dir = repo.dir().to_path_buf();
+        drop(idx);
+        drop(repo);
+        let mode = if args.stack { "stacked" } else { "single" };
+        let push_note = if args.push { " (with --push)" } else { "" };
+        let summary = format!(
+            "{mode} {} in {} (remote: {remote}, base: {trunk}){push_note}",
+            target.kind.short_label(),
+            target.repo_arg(),
+        );
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(&repo_dir),
+            "ord pr create",
+            &summary,
+        )?;
+        repo = ctx.open_repo(LockMode::Read)?;
+        idx = open_index_read_only(&repo)?;
+    }
+
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
 
@@ -132,7 +160,9 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
                 drop(idx);
                 drop(repo);
+                progress.phase("exporting commits to git...");
                 export_colocated_git(ctx)?;
+                progress.phase("planning pull request stack...");
                 repo = ctx.open_repo(LockMode::Read)?;
                 idx = open_index_read_only(&repo)?;
                 stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
@@ -152,7 +182,11 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             push_branches =
                 filter_pushable_stack_branches(&repo, &idx, &git, &remote, &ordered_branches)?;
         }
-        for entry in stack {
+        let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
+        if attach_proof {
+            progress.phase_with_count("verifying proof bundles...", 0, Some(stack_total));
+        }
+        for (stack_idx, entry) in stack.into_iter().enumerate() {
             validate_branch_name(&entry.head_ref)?;
             validate_branch_name(&entry.base_ref)?;
             let (default_title, default_body) =
@@ -171,6 +205,8 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                     entry.git_head.as_deref(),
                     explicit_proof_path.as_deref(),
                 )?;
+                let done = u64::try_from(stack_idx.saturating_add(1)).unwrap_or(u64::MAX);
+                progress.set_count(done, Some(stack_total));
                 append_proof_summary(&mut body, &summary);
                 let digest = summary.proof_digest.clone();
                 (Some(digest), Some(summary))
@@ -203,7 +239,9 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
                 drop(idx);
                 drop(repo);
+                progress.phase("exporting commits to git...");
                 export_colocated_git(ctx)?;
+                progress.phase("planning pull request...");
                 repo = ctx.open_repo(LockMode::Read)?;
                 idx = open_index_read_only(&repo)?;
             }
@@ -232,6 +270,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         let title = args.title.clone().unwrap_or(default_title);
         let mut body = args.body.clone().unwrap_or(default_body);
         let (proof_digest, proof_summary) = if attach_proof {
+            progress.phase("verifying proof bundle...");
             let summary = load_and_verify_proof_for_branch(
                 &repo_root,
                 &head_ref,
@@ -282,6 +321,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 }
             })
             .collect();
+        progress.finish();
         return render_create_output(
             ctx,
             &target,
@@ -295,6 +335,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
 
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
+        progress.phase("pushing branches to remote...");
         let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
         git_args.push(OsStr::new(remote.as_str()));
         for branch in &push_branches {
@@ -309,6 +350,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     // with >100 open PRs never miss existing PRs or create duplicates.
     let mut existing_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     if args.stack {
+        progress.phase("checking existing pull requests...");
         let open_prs = adapter.list(&target, "open", OPEN_PR_LIST_LIMIT)?;
         let hit_limit = open_prs.len() >= OPEN_PR_LIST_LIMIT;
         for pr in open_prs {
@@ -326,10 +368,18 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 .map(|item| item.request.head_ref.as_str())
                 .collect();
             if !unmatched.is_empty() {
-                let fallback_matches =
-                    run_bounded_parallel(&unmatched, DEFAULT_FORGE_CONCURRENCY, |head_ref| {
-                        adapter.find_by_head(&target, head_ref, "open")
-                    })?;
+                let unmatched_total = u64::try_from(unmatched.len()).unwrap_or(u64::MAX);
+                progress.phase_with_count(
+                    "querying forge pull requests...",
+                    0,
+                    Some(unmatched_total),
+                );
+                let fallback_matches = run_bounded_parallel_with_progress(
+                    &unmatched,
+                    DEFAULT_FORGE_CONCURRENCY,
+                    |head_ref| adapter.find_by_head(&target, head_ref, "open"),
+                    |done, total| progress.set_count(done, Some(total)),
+                )?;
                 for (head_ref, matches) in unmatched.into_iter().zip(fallback_matches) {
                     if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
                         existing_by_head.insert(head_ref.to_owned(), existing);
@@ -346,10 +396,18 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         .enumerate()
         .filter(|(_, item)| !existing_by_head.contains_key(&item.request.head_ref))
         .collect();
-    let created_views =
-        run_bounded_parallel(&to_create, DEFAULT_FORGE_CONCURRENCY, |(_, item)| {
-            adapter.create(&target, &item.request)
-        })?;
+    let created_views = if to_create.is_empty() {
+        Vec::new()
+    } else {
+        let create_total = u64::try_from(to_create.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("creating pull requests...", 0, Some(create_total));
+        run_bounded_parallel_with_progress(
+            &to_create,
+            DEFAULT_FORGE_CONCURRENCY,
+            |(_, item)| adapter.create(&target, &item.request),
+            |done, total| progress.set_count(done, Some(total)),
+        )?
+    };
     let mut created_by_idx: BTreeMap<usize, ChangeRequestView> = to_create
         .into_iter()
         .map(|(idx, _)| idx)
@@ -395,15 +453,14 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
     // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
     if args.stack {
-        let links: Vec<StackLink> = outcomes
-            .iter()
-            .map(|o| StackLink {
-                number: o.number,
-                head_ref: o.head_ref.clone(),
-                base_ref: o.base_ref.clone(),
-                url: o.url.clone(),
-            })
-            .collect();
+        let links = build_stack_links(outcomes.iter().map(|o| {
+            (
+                o.number,
+                o.head_ref.as_str(),
+                o.base_ref.as_str(),
+                o.url.as_str(),
+            )
+        }));
 
         struct PendingEdit {
             outcome_idx: usize,
@@ -471,10 +528,18 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             }
         }
 
-        let edit_results =
-            run_bounded_parallel(&pending_edits, DEFAULT_FORGE_CONCURRENCY, |edit| {
-                adapter.edit(&target, &edit.request)
-            })?;
+        let edit_results = if pending_edits.is_empty() {
+            Vec::new()
+        } else {
+            let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
+            progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
+            run_bounded_parallel_with_progress(
+                &pending_edits,
+                DEFAULT_FORGE_CONCURRENCY,
+                |edit| adapter.edit(&target, &edit.request),
+                |done, total| progress.set_count(done, Some(total)),
+            )?
+        };
         for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
             if !edit.was_created
                 && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
@@ -487,6 +552,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         }
     }
 
+    progress.finish();
     render_create_output(
         ctx,
         &target,
@@ -543,47 +609,75 @@ fn render_create_output(
         ]);
         ctx.print_stdout(&json::success("pr create", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
-            let _ = writeln!(out, "Would push branches: {}", pushed.join(", "));
+            let branch_list = pushed
+                .iter()
+                .map(|b| super::render::style_branch(style, b))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                "{} {branch_list}",
+                style.warning("Would push branches:")
+            );
         }
         for o in outcomes {
             if dry_run {
                 let _ = writeln!(
                     out,
-                    "Would create {} for {} -> {}: {}",
+                    "{} {} for {}: {}",
+                    style.warning("Would create"),
                     target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref,
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
                     escape(o.title.as_bytes())
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
                 if let Some(cmd) = &o.command {
-                    let _ = writeln!(out, "  command: {}", cmd.join(" "));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        style.dim(&format!(
+                            "  command: {}",
+                            super::render::escape_command(cmd)
+                        ))
+                    );
                 }
             } else {
-                let num_part = if o.number > 0 {
-                    format!(" #{}", o.number)
+                let action_styled = match o.action {
+                    "created" | "updated" => style.ok(o.action),
+                    _ => style.dim(o.action),
+                };
+                let pr_part = if o.number > 0 {
+                    super::render::style_pr_id(style, target.kind.short_label(), o.number)
                 } else {
-                    String::new()
+                    target.kind.short_label().to_owned()
                 };
                 let url_part = if o.url.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", o.url)
+                    format!(" {}", style.dim(&format!("({})", escape(o.url.as_bytes()))))
                 };
                 let _ = writeln!(
                     out,
-                    "{} {}{num_part}: {} -> {}{url_part}",
-                    o.action,
-                    target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref
+                    "{action_styled} {pr_part}: {}{url_part}",
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
             }
         }

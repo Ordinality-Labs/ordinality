@@ -1,5 +1,5 @@
 //! Incremental tree patching (`TreeCache::patch_tree`) with cached subtree
-//! [`TreeStats`] reuse.
+//! [`TreeStats`] reuse and exact delta-accounting budget validation.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -9,82 +9,152 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
-use crate::wc::portable::NameFolding;
 use crate::wc::state::{Entry, FlatEntries};
 
-use super::{tree_entry_to_entry, EmptyDirs, TreeBudget, TreeCache, TreeStats};
+use super::{
+    tree_entry_to_entry, EmptyDirs, TreeBudget, TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES,
+    MAX_PATH_BYTES,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScopedPathMatch {
-    Outside,
-    AncestorOnly,
-    InScope,
-}
-
-fn path_under(path: &[u8], prefix: &[u8]) -> bool {
-    prefix.is_empty()
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
-}
-
-fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
-}
-
-fn classify_scoped_path(
-    path: &[u8],
-    path_scope: &[Vec<u8>],
-    scope_folded: &[Vec<u8>],
-    folding: NameFolding,
-) -> ScopedPathMatch {
-    if folding.any() {
-        let folded = folded_path_key(folding, path);
-        let mut ancestor = false;
-        for scope in scope_folded {
-            if path_under(&folded, scope) {
-                return ScopedPathMatch::InScope;
-            }
-            if path_under(scope, &folded) {
-                ancestor = true;
-            }
-        }
-        if ancestor {
-            ScopedPathMatch::AncestorOnly
-        } else {
-            ScopedPathMatch::Outside
-        }
-    } else {
-        let mut ancestor = false;
-        for scope in path_scope {
-            if path_under(path, scope) {
-                return ScopedPathMatch::InScope;
-            }
-            if path_under(scope, path) {
-                ancestor = true;
-            }
-        }
-        if ancestor {
-            ScopedPathMatch::AncestorOnly
-        } else {
-            ScopedPathMatch::Outside
-        }
-    }
-}
+mod scoped;
 
 #[derive(Default)]
 struct TreePatchNode<'a> {
     leaf: Option<Option<&'a Entry>>,
     children: BTreeMap<&'a [u8], TreePatchNode<'a>>,
+}
+
+/// Exact additive entry-count, path-byte, and depth-bound delta computed along
+/// modified ancestor paths during delta-validated [`TreeCache::patch_tree`] and
+/// [`TreeCache::splice`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct StatsDelta {
+    added_entries: u128,
+    removed_entries: u128,
+    added_path_bytes: u128,
+    removed_path_bytes: u128,
+    max_added_depth: usize,
+    max_removed_depth: usize,
+}
+
+impl StatsDelta {
+    pub(super) fn add_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
+        let l = u128::try_from(name_len).unwrap_or(u128::MAX);
+        self.added_entries = self.added_entries.saturating_add(1);
+        self.added_path_bytes = self.added_path_bytes.saturating_add(l);
+        if let Some(c) = child {
+            let ce = u128::try_from(c.entries).unwrap_or(u128::MAX);
+            let cpb = u128::try_from(c.path_bytes).unwrap_or(u128::MAX);
+            self.added_entries = self.added_entries.saturating_add(ce);
+            self.added_path_bytes = self
+                .added_path_bytes
+                .saturating_add(ce.saturating_mul(l.saturating_add(1)))
+                .saturating_add(cpb);
+            let d = c.max_depth.saturating_add(1);
+            if d > self.max_added_depth {
+                self.max_added_depth = d;
+            }
+        }
+    }
+
+    pub(super) fn remove_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
+        let l = u128::try_from(name_len).unwrap_or(u128::MAX);
+        self.removed_entries = self.removed_entries.saturating_add(1);
+        self.removed_path_bytes = self.removed_path_bytes.saturating_add(l);
+        if let Some(c) = child {
+            let ce = u128::try_from(c.entries).unwrap_or(u128::MAX);
+            let cpb = u128::try_from(c.path_bytes).unwrap_or(u128::MAX);
+            self.removed_entries = self.removed_entries.saturating_add(ce);
+            self.removed_path_bytes = self
+                .removed_path_bytes
+                .saturating_add(ce.saturating_mul(l.saturating_add(1)))
+                .saturating_add(cpb);
+            let d = c.max_depth.saturating_add(1);
+            if d > self.max_removed_depth {
+                self.max_removed_depth = d;
+            }
+        }
+    }
+
+    pub(super) fn lift_child(
+        &mut self,
+        name_len: usize,
+        child: Self,
+        dir_kept: bool,
+        dir_pruned: bool,
+    ) {
+        let prefix_step = u128::try_from(name_len)
+            .unwrap_or(u128::MAX)
+            .saturating_add(1);
+        self.added_entries = self.added_entries.saturating_add(child.added_entries);
+        self.added_path_bytes = self
+            .added_path_bytes
+            .saturating_add(child.added_path_bytes)
+            .saturating_add(child.added_entries.saturating_mul(prefix_step));
+        self.removed_entries = self.removed_entries.saturating_add(child.removed_entries);
+        self.removed_path_bytes = self
+            .removed_path_bytes
+            .saturating_add(child.removed_path_bytes)
+            .saturating_add(child.removed_entries.saturating_mul(prefix_step));
+        if dir_kept {
+            let d = child.max_added_depth.saturating_add(1);
+            if d > self.max_added_depth {
+                self.max_added_depth = d;
+            }
+            if child.max_removed_depth > 0 {
+                let rd = child.max_removed_depth.saturating_add(1);
+                if rd > self.max_removed_depth {
+                    self.max_removed_depth = rd;
+                }
+            }
+        } else if dir_pruned {
+            let rd = child.max_removed_depth.saturating_add(1);
+            if rd > self.max_removed_depth {
+                self.max_removed_depth = rd;
+            }
+        }
+    }
+
+    pub(super) fn apply_to(
+        self,
+        base: TreeStats,
+    ) -> Result<(usize, usize, Option<usize>), CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        if self.max_added_depth >= MAX_DEPTH {
+            return Err(exceeded("working-copy tree depth limit").into());
+        }
+        let base_entries = u128::try_from(base.entries).unwrap_or(u128::MAX);
+        let base_path_bytes = u128::try_from(base.path_bytes).unwrap_or(u128::MAX);
+        let new_entries_u128 = base_entries
+            .saturating_add(self.added_entries)
+            .checked_sub(self.removed_entries)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        let new_entries = usize::try_from(new_entries_u128)
+            .ok()
+            .filter(|&n| n <= MAX_ENTRIES)
+            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+        let new_path_bytes_u128 = base_path_bytes
+            .saturating_add(self.added_path_bytes)
+            .checked_sub(self.removed_path_bytes)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        let new_path_bytes = usize::try_from(new_path_bytes_u128)
+            .ok()
+            .filter(|&n| n <= MAX_PATH_BYTES)
+            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+        let exact_max_depth = if new_entries == 0 {
+            Some(0)
+        } else if self.max_added_depth >= base.max_depth {
+            Some(self.max_added_depth)
+        } else if self.max_removed_depth < base.max_depth {
+            Some(base.max_depth)
+        } else {
+            None
+        };
+        Ok((new_entries, new_path_bytes, exact_max_depth))
+    }
 }
 
 impl TreeCache<'_> {
@@ -111,214 +181,6 @@ impl TreeCache<'_> {
         )?;
         out.finish_unsorted();
         Ok(())
-    }
-
-    /// Flattens only the entries of `root_id` that lie at or beneath
-    /// `path_scope` (respecting `folding`), descending only into ancestor and
-    /// in-scope directory trees so unchanged sibling directory objects are
-    /// never opened.
-    pub fn flatten_entries_scoped(
-        &mut self,
-        root_id: &ObjectId,
-        path_scope: &[Vec<u8>],
-        folding: NameFolding,
-        out: &mut FlatEntries,
-        opaque: Option<&mut Vec<Vec<u8>>>,
-        empty_dirs: EmptyDirs,
-    ) -> Result<(), CliError> {
-        if path_scope.is_empty() || path_scope.iter().any(Vec::is_empty) {
-            return self.flatten_entries(root_id, out, opaque, empty_dirs);
-        }
-        let scope_folded: Vec<Vec<u8>> = if folding.any() {
-            path_scope
-                .iter()
-                .map(|p| folded_path_key(folding, p))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let root = self.load(root_id)?;
-        let mut path_buf = Vec::new();
-        let mut budget = TreeBudget::default();
-        self.flatten_entries_scoped_at(
-            &root,
-            &mut path_buf,
-            0,
-            path_scope,
-            &scope_folded,
-            folding,
-            out,
-            opaque,
-            empty_dirs,
-            &mut budget,
-        )?;
-        out.finish_unsorted();
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn flatten_entries_scoped_at(
-        &mut self,
-        tree: &Tree,
-        path_buf: &mut Vec<u8>,
-        depth: usize,
-        path_scope: &[Vec<u8>],
-        scope_folded: &[Vec<u8>],
-        folding: NameFolding,
-        out: &mut FlatEntries,
-        mut opaque: Option<&mut Vec<Vec<u8>>>,
-        empty_dirs: EmptyDirs,
-        budget: &mut TreeBudget,
-    ) -> Result<(), CliError> {
-        budget.check_depth(depth)?;
-        let prev_len = path_buf.len();
-        if !folding.any() {
-            let mut target_comps: Vec<&[u8]> = Vec::new();
-            for scope in path_scope {
-                let rest = if prev_len == 0 {
-                    Some(scope.as_slice())
-                } else {
-                    scope
-                        .strip_prefix(path_buf.as_slice())
-                        .and_then(|r| r.strip_prefix(b"/"))
-                };
-                if let Some(rest) = rest
-                    && !rest.is_empty()
-                {
-                    let comp = match rest.iter().position(|&b| b == b'/') {
-                        Some(cut) => rest.get(..cut).unwrap_or(rest),
-                        None => rest,
-                    };
-                    target_comps.push(comp);
-                }
-            }
-            target_comps.sort_unstable();
-            target_comps.dedup();
-            for comp in target_comps {
-                let Ok(idx) = tree
-                    .entries()
-                    .binary_search_by(|entry| entry.name.as_slice().cmp(comp))
-                else {
-                    continue;
-                };
-                let Some(entry) = tree.entries().get(idx) else {
-                    continue;
-                };
-                if prev_len > 0 {
-                    path_buf.push(b'/');
-                }
-                path_buf.extend_from_slice(&entry.name);
-                let scope_match = classify_scoped_path(path_buf, path_scope, scope_folded, folding);
-                self.visit_scoped_entry(
-                    entry,
-                    scope_match,
-                    path_buf,
-                    depth,
-                    path_scope,
-                    scope_folded,
-                    folding,
-                    out,
-                    opaque.as_deref_mut(),
-                    empty_dirs,
-                    budget,
-                )?;
-                path_buf.truncate(prev_len);
-            }
-            return Ok(());
-        }
-        for entry in tree.entries() {
-            if prev_len > 0 {
-                path_buf.push(b'/');
-            }
-            path_buf.extend_from_slice(&entry.name);
-            let scope_match = classify_scoped_path(path_buf, path_scope, scope_folded, folding);
-            if scope_match != ScopedPathMatch::Outside {
-                self.visit_scoped_entry(
-                    entry,
-                    scope_match,
-                    path_buf,
-                    depth,
-                    path_scope,
-                    scope_folded,
-                    folding,
-                    out,
-                    opaque.as_deref_mut(),
-                    empty_dirs,
-                    budget,
-                )?;
-            }
-            path_buf.truncate(prev_len);
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn visit_scoped_entry(
-        &mut self,
-        entry: &TreeEntry,
-        scope_match: ScopedPathMatch,
-        path_buf: &mut Vec<u8>,
-        depth: usize,
-        path_scope: &[Vec<u8>],
-        scope_folded: &[Vec<u8>],
-        folding: NameFolding,
-        out: &mut FlatEntries,
-        opaque: Option<&mut Vec<Vec<u8>>>,
-        empty_dirs: EmptyDirs,
-        budget: &mut TreeBudget,
-    ) -> Result<(), CliError> {
-        match scope_match {
-            ScopedPathMatch::Outside => Ok(()),
-            ScopedPathMatch::AncestorOnly => {
-                if entry.kind == EntryKind::Directory
-                    && let Some(sub) = self.try_load(&entry.target)?
-                    && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
-                {
-                    self.flatten_entries_scoped_at(
-                        &sub,
-                        path_buf,
-                        depth.saturating_add(1),
-                        path_scope,
-                        scope_folded,
-                        folding,
-                        out,
-                        opaque,
-                        empty_dirs,
-                        budget,
-                    )?;
-                }
-                Ok(())
-            }
-            ScopedPathMatch::InScope => {
-                if entry.kind == EntryKind::Directory {
-                    if let Some(sub) = self.try_load(&entry.target)? {
-                        if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
-                            let _ = self.flatten_entries_at(
-                                &entry.target,
-                                &sub,
-                                path_buf,
-                                out,
-                                opaque,
-                                empty_dirs,
-                                budget,
-                            )?;
-                            return Ok(());
-                        }
-                        self.stats
-                            .insert(entry.target.clone(), Some(TreeStats::default()));
-                    } else {
-                        self.stats.insert(entry.target.clone(), None);
-                    }
-                }
-                if matches!(entry.kind, EntryKind::Directory | EntryKind::Submodule)
-                    && let Some(opaque) = opaque
-                {
-                    opaque.push(path_buf.clone());
-                }
-                out.push_unsorted(path_buf, tree_entry_to_entry(entry));
-                Ok(())
-            }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,7 +232,7 @@ impl TreeCache<'_> {
                         continue;
                     }
                     let empty_stats = TreeStats::default();
-                    self.stats.insert(entry.target.clone(), Some(empty_stats));
+                    self.record_computed_stats(entry.target.clone(), Some(empty_stats));
                     if let Some(parent_stats) = stats.as_mut()
                         && parent_stats
                             .add_entry(entry.name.len(), Some(empty_stats))
@@ -400,7 +262,7 @@ impl TreeCache<'_> {
             path_buf.truncate(prev_len);
         }
         if let Some(tree_stats) = stats {
-            self.stats.insert(tree_id.clone(), Some(tree_stats));
+            self.record_computed_stats(tree_id.clone(), Some(tree_stats));
         }
         Ok(stats)
     }
@@ -408,70 +270,281 @@ impl TreeCache<'_> {
     /// Incrementally patches `old_root` with a sorted map of inserted, updated
     /// (`Some(entry)`), and deleted (`None`) leaf paths, writing only affected
     /// ancestor [`Tree`] objects to `write_store` and enforcing [`TreeBudget`]
-    /// inline via expanded DAG [`TreeStats`] aggregation.
+    /// inline.
+    ///
+    /// When `old_root` already has verified [`TreeStats`] in this cache,
+    /// budget validation uses exact delta accounting along modified ancestor
+    /// paths (`O(delta * depth)` store reads) without decoding unchanged
+    /// sibling directories. On a cold cache miss, this falls back to full
+    /// `subtree_stats_lenient` validation and caches the computed stats.
     pub fn patch_tree(
         &mut self,
         write_store: &dyn ObjectStore,
         old_root: &ObjectId,
         changes: &BTreeMap<Vec<u8>, Option<Entry>>,
     ) -> Result<ObjectId, CliError> {
-        self.patch_tree_inner(write_store, old_root, changes, true)
-    }
-
-    /// Like [`Self::patch_tree`], but skips decoding unchanged sibling
-    /// directory subtrees to compute [`TreeStats`]. Callers use this on the
-    /// delta-only scan fast path when `old_root` was already budget-validated
-    /// and the resulting entry count is well below [`TreeBudget`] limits, so
-    /// single-file edits decode only O(depth) ancestor trees.
-    pub fn patch_tree_delta(
-        &mut self,
-        write_store: &dyn ObjectStore,
-        old_root: &ObjectId,
-        changes: &BTreeMap<Vec<u8>, Option<Entry>>,
-    ) -> Result<ObjectId, CliError> {
-        self.patch_tree_inner(write_store, old_root, changes, false)
-    }
-
-    fn patch_tree_inner(
-        &mut self,
-        write_store: &dyn ObjectStore,
-        old_root: &ObjectId,
-        changes: &BTreeMap<Vec<u8>, Option<Entry>>,
-        validate_unchanged: bool,
-    ) -> Result<ObjectId, CliError> {
         if changes.is_empty() {
             return Ok(old_root.clone());
         }
+        let budget = TreeBudget::default();
         let mut root_patch = TreePatchNode::default();
         for (path, change) in changes {
             let mut node = &mut root_patch;
+            let mut depth = 0usize;
             for comp in path.split(|&b| b == b'/') {
+                budget.check_depth(depth)?;
                 node = node.children.entry(comp).or_default();
+                depth = depth.saturating_add(1);
             }
             node.leaf = Some(change.as_ref());
         }
         let old = self.load(old_root)?;
-        let (entries, stats) =
-            self.patch_level(write_store, Some(&old), &root_patch, 0, validate_unchanged)?;
-        if validate_unchanged {
-            stats.check_at(0, 0)?;
+        if let Some(base_stats) = self.cached_root_stats(old_root) {
+            let (entries, delta) =
+                self.patch_level_delta(write_store, Some(&old), &root_patch, 0)?;
+            let (new_entries, new_path_bytes, exact_max_depth) = delta.apply_to(base_stats)?;
+            if entries == old.entries() {
+                return Ok(old_root.clone());
+            }
+            let tree = Tree::new(entries)?;
+            let id = write_store.put(&tree.encode()?)?;
+            self.trees.insert(id.clone(), Some(Rc::new(tree)));
+            let new_stats = match exact_max_depth {
+                Some(max_depth) => TreeStats {
+                    entries: new_entries,
+                    path_bytes: new_path_bytes,
+                    max_depth,
+                },
+                None => self.subtree_stats_lenient(&id, 0)?.unwrap_or(TreeStats {
+                    entries: new_entries,
+                    path_bytes: new_path_bytes,
+                    max_depth: base_stats.max_depth,
+                }),
+            };
+            new_stats.check_at(0, 0)?;
+            self.record_computed_stats(id.clone(), Some(new_stats));
+            return Ok(id);
+        }
+
+        let (entries, stats) = self.patch_level_full(write_store, Some(&old), &root_patch, 0)?;
+        stats.check_at(0, 0)?;
+        if entries == old.entries() {
+            self.record_computed_stats(old_root.clone(), Some(stats));
+            return Ok(old_root.clone());
         }
         let tree = Tree::new(entries)?;
         let id = write_store.put(&tree.encode()?)?;
         self.trees.insert(id.clone(), Some(Rc::new(tree)));
-        if validate_unchanged {
-            self.stats.insert(id.clone(), Some(stats));
-        }
+        self.record_computed_stats(id.clone(), Some(stats));
         Ok(id)
     }
 
-    fn patch_level(
+    fn patch_level_delta(
         &mut self,
         write_store: &dyn ObjectStore,
         old: Option<&Tree>,
         patch: &TreePatchNode<'_>,
         depth: usize,
-        validate_unchanged: bool,
+    ) -> Result<(Vec<TreeEntry>, StatsDelta), CliError> {
+        TreeBudget::default().check_depth(depth)?;
+        let child_depth = depth.saturating_add(1);
+        let mut out = Vec::new();
+        let mut delta = StatsDelta::default();
+        let mut old_entries = old.map_or(&[][..], Tree::entries).iter().peekable();
+        let mut patch_entries = patch.children.iter().peekable();
+
+        while let (Some(&old_entry), Some(&(&patch_name, child_patch))) =
+            (old_entries.peek(), patch_entries.peek())
+        {
+            match old_entry.name.as_slice().cmp(patch_name) {
+                Ordering::Less => {
+                    old_entries.next();
+                    out.push(old_entry.clone());
+                }
+                Ordering::Greater => {
+                    patch_entries.next();
+                    self.apply_patched_entry_delta(
+                        write_store,
+                        patch_name,
+                        None,
+                        child_patch,
+                        child_depth,
+                        &mut delta,
+                        &mut out,
+                    )?;
+                }
+                Ordering::Equal => {
+                    old_entries.next();
+                    patch_entries.next();
+                    self.apply_patched_entry_delta(
+                        write_store,
+                        patch_name,
+                        Some(old_entry),
+                        child_patch,
+                        child_depth,
+                        &mut delta,
+                        &mut out,
+                    )?;
+                }
+            }
+        }
+        for old_entry in old_entries {
+            out.push(old_entry.clone());
+        }
+        for (&patch_name, child_patch) in patch_entries {
+            self.apply_patched_entry_delta(
+                write_store,
+                patch_name,
+                None,
+                child_patch,
+                child_depth,
+                &mut delta,
+                &mut out,
+            )?;
+        }
+        Ok((out, delta))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_patched_entry_delta(
+        &mut self,
+        write_store: &dyn ObjectStore,
+        name: &[u8],
+        old_entry: Option<&TreeEntry>,
+        child_patch: &TreePatchNode<'_>,
+        child_depth: usize,
+        delta: &mut StatsDelta,
+        out: &mut Vec<TreeEntry>,
+    ) -> Result<(), CliError> {
+        if let Some(Some(entry)) = child_patch.leaf {
+            if let Some(oe) = old_entry
+                && oe.kind == entry.kind
+                && oe.target == entry.target
+            {
+                out.push(oe.clone());
+                return Ok(());
+            }
+            if let Some(oe) = old_entry {
+                if oe.kind == EntryKind::Directory || entry.kind == EntryKind::Directory {
+                    let old_child = if oe.kind == EntryKind::Directory {
+                        self.subtree_stats_lenient(&oe.target, child_depth)?
+                    } else {
+                        None
+                    };
+                    let new_child = if entry.kind == EntryKind::Directory {
+                        self.subtree_stats_lenient(&entry.target, child_depth)?
+                    } else {
+                        None
+                    };
+                    delta.remove_entry(name.len(), old_child);
+                    delta.add_entry(name.len(), new_child);
+                }
+            } else {
+                let new_child = if entry.kind == EntryKind::Directory {
+                    self.subtree_stats_lenient(&entry.target, child_depth)?
+                } else {
+                    None
+                };
+                delta.add_entry(name.len(), new_child);
+            }
+            out.push(TreeEntry {
+                name: name.to_vec(),
+                kind: entry.kind,
+                target: entry.target.clone(),
+            });
+            return Ok(());
+        }
+
+        if !child_patch.children.is_empty() {
+            let old_sub = match old_entry {
+                Some(oe) if oe.kind == EntryKind::Directory => self.try_load(&oe.target)?,
+                _ => None,
+            };
+            let (sub_entries, sub_delta) =
+                self.patch_level_delta(write_store, old_sub.as_deref(), child_patch, child_depth)?;
+
+            if let Some(old_sub_tree) = old_sub {
+                let Some(oe) = old_entry else {
+                    return Ok(());
+                };
+                if sub_entries.is_empty() {
+                    delta.lift_child(name.len(), sub_delta, false, true);
+                    delta.remove_entry(name.len(), None);
+                    return Ok(());
+                }
+                if sub_entries == old_sub_tree.entries() {
+                    out.push(oe.clone());
+                    return Ok(());
+                }
+                delta.lift_child(name.len(), sub_delta, true, false);
+                let sub_tree = Tree::new(sub_entries)?;
+                let target = write_store.put(&sub_tree.encode()?)?;
+                self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
+                if let Some(old_sub_stats) = self.cached_root_stats(&oe.target)
+                    && let Ok((ne, npb, Some(md))) = sub_delta.apply_to(old_sub_stats)
+                {
+                    self.record_computed_stats(
+                        target.clone(),
+                        Some(TreeStats {
+                            entries: ne,
+                            path_bytes: npb,
+                            max_depth: md,
+                        }),
+                    );
+                }
+                out.push(TreeEntry {
+                    name: name.to_vec(),
+                    kind: EntryKind::Directory,
+                    target,
+                });
+                return Ok(());
+            }
+
+            if sub_entries.is_empty() {
+                if old_entry.is_some() {
+                    delta.remove_entry(name.len(), None);
+                }
+                return Ok(());
+            }
+            let (ne, npb, md) = sub_delta.apply_to(TreeStats::default())?;
+            let sub_stats = TreeStats {
+                entries: ne,
+                path_bytes: npb,
+                max_depth: md.unwrap_or(sub_delta.max_added_depth),
+            };
+            if old_entry.is_some() {
+                delta.remove_entry(name.len(), None);
+            }
+            delta.add_entry(name.len(), Some(sub_stats));
+            let sub_tree = Tree::new(sub_entries)?;
+            let target = write_store.put(&sub_tree.encode()?)?;
+            self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
+            self.record_computed_stats(target.clone(), Some(sub_stats));
+            out.push(TreeEntry {
+                name: name.to_vec(),
+                kind: EntryKind::Directory,
+                target,
+            });
+            return Ok(());
+        }
+
+        if let Some(oe) = old_entry {
+            let old_child = if oe.kind == EntryKind::Directory {
+                self.subtree_stats_lenient(&oe.target, child_depth)?
+            } else {
+                None
+            };
+            delta.remove_entry(name.len(), old_child);
+        }
+        Ok(())
+    }
+
+    fn patch_level_full(
+        &mut self,
+        write_store: &dyn ObjectStore,
+        old: Option<&Tree>,
+        patch: &TreePatchNode<'_>,
+        depth: usize,
     ) -> Result<(Vec<TreeEntry>, TreeStats), CliError> {
         TreeBudget::default().check_depth(depth)?;
         let child_depth = depth.saturating_add(1);
@@ -486,23 +559,16 @@ impl TreeCache<'_> {
             match old_entry.name.as_slice().cmp(patch_name) {
                 Ordering::Less => {
                     old_entries.next();
-                    self.keep_unchanged_entry(
-                        old_entry,
-                        child_depth,
-                        validate_unchanged,
-                        &mut stats,
-                        &mut out,
-                    )?;
+                    self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
                 }
                 Ordering::Greater => {
                     patch_entries.next();
-                    self.apply_patched_entry(
+                    self.apply_patched_entry_full(
                         write_store,
                         patch_name,
                         None,
                         child_patch,
                         child_depth,
-                        validate_unchanged,
                         &mut stats,
                         &mut out,
                     )?;
@@ -510,13 +576,12 @@ impl TreeCache<'_> {
                 Ordering::Equal => {
                     old_entries.next();
                     patch_entries.next();
-                    self.apply_patched_entry(
+                    self.apply_patched_entry_full(
                         write_store,
                         patch_name,
                         Some(old_entry),
                         child_patch,
                         child_depth,
-                        validate_unchanged,
                         &mut stats,
                         &mut out,
                     )?;
@@ -524,22 +589,15 @@ impl TreeCache<'_> {
             }
         }
         for old_entry in old_entries {
-            self.keep_unchanged_entry(
-                old_entry,
-                child_depth,
-                validate_unchanged,
-                &mut stats,
-                &mut out,
-            )?;
+            self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
         }
         for (&patch_name, child_patch) in patch_entries {
-            self.apply_patched_entry(
+            self.apply_patched_entry_full(
                 write_store,
                 patch_name,
                 None,
                 child_patch,
                 child_depth,
-                validate_unchanged,
                 &mut stats,
                 &mut out,
             )?;
@@ -551,43 +609,37 @@ impl TreeCache<'_> {
         &mut self,
         old_entry: &TreeEntry,
         child_depth: usize,
-        validate_unchanged: bool,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
-        if validate_unchanged {
-            let child_stats = if old_entry.kind == EntryKind::Directory {
-                self.subtree_stats_lenient(&old_entry.target, child_depth)?
-            } else {
-                None
-            };
-            stats.add_entry(old_entry.name.len(), child_stats)?;
-        }
+        let child_stats = if old_entry.kind == EntryKind::Directory {
+            self.subtree_stats_lenient(&old_entry.target, child_depth)?
+        } else {
+            None
+        };
+        stats.add_entry(old_entry.name.len(), child_stats)?;
         out.push(old_entry.clone());
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_patched_entry(
+    fn apply_patched_entry_full(
         &mut self,
         write_store: &dyn ObjectStore,
         name: &[u8],
         old_entry: Option<&TreeEntry>,
         child_patch: &TreePatchNode<'_>,
         child_depth: usize,
-        validate_unchanged: bool,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
         if let Some(Some(entry)) = child_patch.leaf {
-            if validate_unchanged {
-                let child_stats = if entry.kind == EntryKind::Directory {
-                    self.subtree_stats_lenient(&entry.target, child_depth)?
-                } else {
-                    None
-                };
-                stats.add_entry(name.len(), child_stats)?;
-            }
+            let child_stats = if entry.kind == EntryKind::Directory {
+                self.subtree_stats_lenient(&entry.target, child_depth)?
+            } else {
+                None
+            };
+            stats.add_entry(name.len(), child_stats)?;
             out.push(TreeEntry {
                 name: name.to_vec(),
                 kind: entry.kind,
@@ -600,23 +652,21 @@ impl TreeCache<'_> {
                 Some(oe) if oe.kind == EntryKind::Directory => self.try_load(&oe.target)?,
                 _ => None,
             };
-            let (sub_entries, sub_stats) = self.patch_level(
-                write_store,
-                old_sub.as_deref(),
-                child_patch,
-                child_depth,
-                validate_unchanged,
-            )?;
+            let (sub_entries, sub_stats) =
+                self.patch_level_full(write_store, old_sub.as_deref(), child_patch, child_depth)?;
             if !sub_entries.is_empty() {
-                if validate_unchanged {
-                    stats.add_entry(name.len(), Some(sub_stats))?;
+                stats.add_entry(name.len(), Some(sub_stats))?;
+                if let (Some(oe), Some(old_sub_tree)) = (old_entry, old_sub.as_deref())
+                    && sub_entries == old_sub_tree.entries()
+                {
+                    self.record_computed_stats(oe.target.clone(), Some(sub_stats));
+                    out.push(oe.clone());
+                    return Ok(());
                 }
                 let sub_tree = Tree::new(sub_entries)?;
                 let target = write_store.put(&sub_tree.encode()?)?;
                 self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
-                if validate_unchanged {
-                    self.stats.insert(target.clone(), Some(sub_stats));
-                }
+                self.record_computed_stats(target.clone(), Some(sub_stats));
                 out.push(TreeEntry {
                     name: name.to_vec(),
                     kind: EntryKind::Directory,
@@ -736,7 +786,7 @@ impl TreeCache<'_> {
             let Some(frame) = stack.pop() else {
                 return Ok(None);
             };
-            self.stats.insert(frame.id, Some(frame.stats));
+            self.record_computed_stats(frame.id, Some(frame.stats));
             if let Some(parent) = stack.last_mut() {
                 if let Some(name_len) = frame.parent_name_len {
                     parent.stats.add_entry(name_len, Some(frame.stats))?;

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/onramp/schemas/rekor-proof-v1.schema.json",
+  "title": "On-ramp Rekor v1 transparency log proof (ordinality.rekor-proof.v1)",
+  "description": "Offline-verifiable Sigstore Rekor v1 RFC 6962 SHA-256 Merkle inclusion proof, C2SP signed note checkpoint, and Signed Entry Timestamp sidecar (<FILE>.pqsig.tlog.json; 128 KiB cap).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "statement_id",
+    "uuid",
+    "log_id",
+    "log_index",
+    "integrated_time",
+    "body",
+    "signed_entry_timestamp",
+    "checkpoint_key_algorithm",
+    "checkpoint_public_key",
+    "inclusion_proof"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ordinality.rekor-proof.v1"
+    },
+    "statement_id": {
+      "type": "string",
+      "pattern": "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
+    },
+    "uuid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "log_id": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "log_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "integrated_time": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9+/=\\r\\n\\t ]+$"
+    },
+    "signed_entry_timestamp": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9+/=\\r\\n\\t ]+$"
+    },
+    "checkpoint_key_algorithm": {
+      "type": "string",
+      "enum": ["ed25519", "ecdsa-p256"]
+    },
+    "checkpoint_public_key": {
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{64}|04[0-9a-fA-F]{128})$"
+    },
+    "inclusion_proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "log_index",
+        "tree_size",
+        "root_hash",
+        "hashes",
+        "checkpoint"
+      ],
+      "properties": {
+        "log_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tree_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "root_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "hashes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          }
+        },
+        "checkpoint": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

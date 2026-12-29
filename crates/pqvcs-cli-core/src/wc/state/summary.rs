@@ -7,6 +7,7 @@ use pqvcs_kernel::history::EntryKind;
 
 use super::{PathState, WcState};
 use crate::wc::portable::{intrinsic_portability_summary, root_base_units, MAX_PATH_CHARS};
+use crate::wc::tree::TreeStats;
 
 impl WcState {
     /// Summary flag: the bound `base_tree` contains opaque empty-directory markers.
@@ -102,16 +103,28 @@ impl WcState {
         root_base_units(root).saturating_add(max_len) > MAX_PATH_CHARS
     }
 
-    /// Binds (or clears) `base_tree` and its `summary_flags`.
+    /// Binds (or clears) `base_tree` and its `summary_flags`, clearing `base_tree_stats`.
     pub fn set_base_tree(&mut self, base_tree: Option<ObjectId>, summary_flags: u64) {
+        self.set_base_tree_with_stats(base_tree, summary_flags, None);
+    }
+
+    /// Binds (or clears) `base_tree`, `summary_flags`, and optional verified `base_tree_stats`.
+    pub fn set_base_tree_with_stats(
+        &mut self,
+        base_tree: Option<ObjectId>,
+        summary_flags: u64,
+        base_tree_stats: Option<TreeStats>,
+    ) {
         match base_tree {
             Some(tree) => {
                 self.base_tree = Some(tree);
                 self.summary_flags = summary_flags & Self::KNOWN_SUMMARY_FLAGS;
+                self.base_tree_stats = base_tree_stats;
             }
             None => {
                 self.base_tree = None;
                 self.summary_flags = 0;
+                self.base_tree_stats = None;
             }
         }
     }

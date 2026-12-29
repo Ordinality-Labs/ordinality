@@ -4,6 +4,7 @@
 pub mod checkout;
 pub mod materialize;
 pub mod overlay;
+pub mod resolution_cache;
 pub mod scan;
 pub mod tree_merge;
 

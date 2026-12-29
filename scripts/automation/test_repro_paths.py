@@ -7,6 +7,17 @@ from types import ModuleType
 
 from scripts import ci_scope_graph as _ci_scope_graph
 
+try:
+    from scripts.automation.harness_helpers import (
+        extract_indented_block as _extract_indented_block,
+        strip_yaml_scalar as _strip_yaml_scalar,
+    )
+except ModuleNotFoundError:
+    from harness_helpers import (
+        extract_indented_block as _extract_indented_block,
+        strip_yaml_scalar as _strip_yaml_scalar,
+    )
+
 ROOT = Path(__file__).resolve().parents[2]
 REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
 CI_SCOPE_GRAPH = ROOT / "scripts" / "ci-scope-graph.py"
@@ -21,29 +32,6 @@ REQUIRED_EXCLUSIONS = (
 
 def _load_ci_scope_graph() -> ModuleType:
     return _ci_scope_graph
-
-
-def _strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def _extract_indented_block(lines: list[str], header_index: int, header_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[header_index + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= header_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_trigger_paths(workflow_text: str) -> dict[str, list[str]]:
@@ -179,6 +167,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
                     "pqvcs-hosted-client",
                     "pqvcs-hosted-net",
                     "pqvcs-kernel",
+                    "pqvcs-kernel-store",
                     "pqvcs-keystore",
                     "pqvcs-path-guard",
                     "pqvcs-platform-signers",

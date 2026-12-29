@@ -113,6 +113,21 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
+    /// A remote mutation (`ord git push`, `ord pr create`, or `ord pr merge`) was blocked during an `ord agent` session.
+    #[error(
+        "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+        crate::display::escape(.action.as_bytes()),
+        crate::display::escape(.policy.as_bytes()),
+        crate::display::escape(.reason.as_bytes())
+    )]
+    AgentRemoteActionBlocked {
+        /// The gated command or action label (e.g. `ord git push`).
+        action: String,
+        /// The resolved `agent.remote_actions` policy value (`deny` or `prompt`).
+        policy: String,
+        /// Specific reason the action was blocked (denied by policy, non-interactive, or declined).
+        reason: String,
+    },
     /// `ord gc --force` was passed during an `ord agent` session.
     #[error(
         "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
@@ -266,12 +281,34 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// A shell command run via `ord rebase --exec` or an `exec` todo step failed.
+    #[error(
+        "exec command failed (exit status {exit_status}): {}",
+        crate::display::escape(.command.as_bytes()),
+        exit_status = .status.map_or_else(|| "signal".to_owned(), |code| code.to_string())
+    )]
+    RebaseExecFailed {
+        /// The shell command that failed, before display escaping.
+        command: String,
+        /// The exit status, if the command exited normally rather than by signal.
+        status: Option<i32>,
+    },
     /// `ord apply` failed to parse, validate, or apply a patch.
     #[error("{0}")]
     Apply(String),
     /// Launching or reading the interactive description editor failed.
     #[error("{0}")]
     Editor(String),
+    /// A command or flag requires an interactive terminal or editor, which is
+    /// unavailable or disabled (for example by `--non-interactive`,
+    /// `ORD_NON_INTERACTIVE`, or an active agent run).
+    #[error("{message}")]
+    InteractiveRequired {
+        /// Plain-language explanation of what required an interactive terminal.
+        message: String,
+        /// Command-specific recovery hint.
+        hint: String,
+    },
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
@@ -343,6 +380,9 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to undo or restore across its `RUN_START` boundary.
+    #[error("{0}")]
+    AgentRunBoundary(String),
     /// An agent run exceeded its configured wall-clock timeout or delegation deadline.
     #[error(
         "agent run timed out after {limit} ({reason}{kill})",
@@ -539,6 +579,15 @@ impl CliError {
         }
     }
 
+    /// Constructs a [`CliError::InteractiveRequired`] with a summary message
+    /// and a command-specific recovery hint.
+    pub fn interactive_required(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self::InteractiveRequired {
+            message: message.into(),
+            hint: hint.into(),
+        }
+    }
+
     /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
@@ -565,6 +614,7 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave | Self::ProofNothingToCapture => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentRemoteActionBlocked { .. } => "agent_remote_action_blocked",
             Self::AgentGcForce => "agent_gc_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
@@ -596,8 +646,10 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
+            Self::RebaseExecFailed { .. } => "rebase_exec_failed",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
+            Self::InteractiveRequired { .. } => "interactive_required",
             Self::Tag(_) => "tag_error",
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",
@@ -616,6 +668,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentRunBoundary(_) => "agent_run_boundary",
             Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",

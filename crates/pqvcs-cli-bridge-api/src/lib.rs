@@ -160,6 +160,87 @@ pub trait GitBridgeCache: Any + Debug + Send + Sync {
     fn invalidate_after_export(&mut self);
 }
 
+/// Opaque post-commit finalizer for a staged colocated Git import, owned by
+/// `pqvcs-cli-git` and executed after the coalesced oplog commit (Barrier 2).
+pub trait StagedImportCommit: Debug + Send {
+    /// Runs post-import side effects (`head::reconcile_local_head_after_import`,
+    /// parked-ref warnings, `ref_state_cache::refresh_after_write`, and
+    /// [`BridgeContext`] updates) using the recorded `GIT_IMPORT` operation ID.
+    fn finish_after_commit(
+        self: Box<Self>,
+        repo: &Repo,
+        idx: &OpIndex,
+        import_op_id: &ObjectId,
+        ctx: &mut BridgeContext,
+    ) -> Result<(), CliError>;
+}
+
+/// Handle returned by [`stage_import_before_snapshot`] when colocated Git
+/// changes were staged into a caller-owned object store (typically
+/// `&FsStoreBatch`) and are waiting for Barrier 1 (`batch.finish()`) and
+/// Barrier 2 (`record_batch_coalesced_with_op_ids`).
+#[derive(Debug)]
+pub struct StagedImport {
+    /// Imported [`View`] staged into the caller's batch (not yet recorded in `OpIndex`).
+    pub view: View,
+    /// Content-addressed ID of [`Self::view`].
+    pub view_id: ObjectId,
+    /// Content-addressed ID of the staged [`GitSyncRecord`] for `GIT_IMPORT`.
+    pub sync_id: ObjectId,
+    /// Optional updated [`WcState`] produced during import (when special
+    /// path-state records were filtered), to feed into the working-copy scan
+    /// and persist after Barrier 2.
+    pub wc_state: Option<WcState>,
+    /// Summary of imported commits and parked refs.
+    pub summary: ImportSummary,
+    commit: Box<dyn StagedImportCommit>,
+}
+
+impl StagedImport {
+    /// Constructs a new [`StagedImport`] handle.
+    pub fn new(
+        view: View,
+        view_id: ObjectId,
+        sync_id: ObjectId,
+        wc_state: Option<WcState>,
+        summary: ImportSummary,
+        commit: Box<dyn StagedImportCommit>,
+    ) -> Self {
+        Self {
+            view,
+            view_id,
+            sync_id,
+            wc_state,
+            summary,
+            commit,
+        }
+    }
+
+    /// Executes post-import side effects after Barrier 2 using the recorded
+    /// `GIT_IMPORT` operation ID.
+    pub fn finish_after_commit(
+        self,
+        repo: &Repo,
+        idx: &OpIndex,
+        import_op_id: &ObjectId,
+        ctx: &mut BridgeContext,
+    ) -> Result<(), CliError> {
+        self.commit
+            .finish_after_commit(repo, idx, import_op_id, ctx)
+    }
+}
+
+/// Outcome of staging a colocated Git import into a caller-owned object store.
+#[derive(Debug)]
+pub enum StagedImportOutcome {
+    /// No `GIT_IMPORT` operation is needed (not colocated, already synced,
+    /// unborn/empty repository, or Git unavailable with `WarnAndContinue`).
+    NoOp(ImportSummary),
+    /// A `GIT_IMPORT` operation and its referenced objects were staged into the
+    /// caller's store and await Barrier 1 + Barrier 2.
+    Staged(Box<StagedImport>),
+}
+
 /// Cached per-invocation Git bridge and working-copy state shared across
 /// command preparation, rendering, and completion so routine colocated
 /// commands avoid repeating Git discovery, config reads, ref scans, mapping
@@ -350,6 +431,17 @@ pub trait BridgeProvider: Debug + Send + Sync {
         unavailable_policy: GitUnavailablePolicy,
     ) -> Result<ImportSummary, CliError>;
 
+    /// Stages colocated Git ref changes into `object_store` (typically a shared
+    /// `&FsStoreBatch`) without flushing objects or appending to `.ord/oplog`.
+    fn stage_import_before_snapshot(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        object_store: &dyn ObjectStore,
+        ctx: &mut BridgeContext,
+        unavailable_policy: GitUnavailablePolicy,
+    ) -> Result<StagedImportOutcome, CliError>;
+
     /// Completes a writing command by exporting to colocated Git when needed.
     fn finish_with_context(
         &self,
@@ -437,6 +529,7 @@ pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitW
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {
+            ignore_case: repo.config().case_insensitive,
             excludes: Some(Vec::new()),
             ..GitWcRules::default()
         });
@@ -451,6 +544,7 @@ pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {
+            ignore_case: repo.config().case_insensitive,
             excludes: Some(Vec::new()),
             ..GitWcRules::default()
         });
@@ -494,6 +588,25 @@ pub fn import_before_snapshot(
     Err(unregistered_provider_error())
 }
 
+/// Stages colocated Git ref changes into `object_store` (typically a shared
+/// `&FsStoreBatch`) through the registered bridge provider without flushing
+/// objects or recording an oplog operation.
+pub fn stage_import_before_snapshot(
+    repo: &Repo,
+    idx: &OpIndex,
+    object_store: &dyn ObjectStore,
+    ctx: &mut BridgeContext,
+    unavailable_policy: GitUnavailablePolicy,
+) -> Result<StagedImportOutcome, CliError> {
+    if let Some(p) = provider() {
+        return p.stage_import_before_snapshot(repo, idx, object_store, ctx, unavailable_policy);
+    }
+    if !fallback_is_colocated(repo) {
+        return Ok(StagedImportOutcome::NoOp(ImportSummary::default()));
+    }
+    Err(unregistered_provider_error())
+}
+
 /// Completes a writing command by exporting to colocated Git when needed.
 pub fn finish_with_context(
     repo: &Repo,
@@ -501,13 +614,17 @@ pub fn finish_with_context(
     signer: &dyn SignerProvider,
     ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
-    if let Some(p) = provider() {
-        return p.finish_with_context(repo, idx, signer, ctx);
+    let result = if let Some(p) = provider() {
+        p.finish_with_context(repo, idx, signer, ctx)
+    } else if !fallback_is_colocated(repo) {
+        Ok(())
+    } else {
+        Err(unregistered_provider_error())
+    };
+    if result.is_ok() {
+        idx.settle_checkpoint_if_needed(repo);
     }
-    if !fallback_is_colocated(repo) {
-        return Ok(());
-    }
-    Err(unregistered_provider_error())
+    result
 }
 
 /// Runs an explicit Git export for `ord git sync`.

@@ -21,7 +21,7 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{FsStore, FsStoreBatch};
+use pqvcs_kernel_store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
@@ -90,10 +90,7 @@ pub(crate) enum OplogCheck {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        // Truncate and close sidecar metadata while `_lock` is still held.
-        if let Some(lock_info) = self.lock_info.take() {
-            let _ = lock_info.set_len(0);
-        }
+        lock::release_repo_locks(self.lock_info.take(), self._lock.take());
     }
 }
 
@@ -826,10 +823,7 @@ fn owner_is_trusted(
 }
 
 #[cfg(windows)]
-fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
-    crate::windows_owner::builtin_administrators_sid()
-}
-#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ExpectedUserSid {
     CurrentProcess,
     #[cfg(test)]
@@ -852,6 +846,7 @@ impl ExpectedUserSid {
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WindowsOwnerChecker {
     user: ExpectedUserSid,
 }
@@ -882,7 +877,9 @@ impl WindowsOwnerChecker {
         let owner_is_administrators = if owner_is_user {
             false
         } else {
-            owner == *builtin_administrators_sid().map_err(|e| CliError::io(path, e))?
+            owner
+                == *crate::windows_owner::builtin_administrators_sid()
+                    .map_err(|e| CliError::io(path, e))?
         };
         let trusted = owner_is_trusted(
             owner_is_user,

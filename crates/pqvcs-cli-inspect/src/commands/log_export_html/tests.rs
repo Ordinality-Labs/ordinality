@@ -181,3 +181,303 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
     assert!(html.contains("&quot;"), "{html}");
     assert!(html.contains("&amp;"), "{html}");
 }
+
+#[test]
+fn html_uses_one_to_one_svg_viewport_and_css_pixel_camera() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Static SVG retains explicit viewBox for non-JS/standalone extraction.
+    assert!(
+        html.contains("<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "),
+        "static SVG markup must retain viewBox attribute"
+    );
+    assert!(html.contains("#dag-svg { display: block; width: 100%; height: 100%; }"));
+
+    // Runtime JS captures natural dimensions, removes viewBox for 1:1 CSS pixels,
+    // and initializes at scale 1 via resetView().
+    assert!(html.contains("svg.removeAttribute('viewBox');"));
+    assert!(html.contains("function computeFitScale("));
+    assert!(html.contains("function minScale("));
+    assert!(html.contains("function zoomAt("));
+    assert!(html.contains("resetView();\n})();"));
+
+    // Drag panning must translate in direct 1:1 CSS pixels without width-ratio scaling.
+    assert!(html.contains("tx = startTx + (e.clientX - startX);"));
+    assert!(html.contains("ty = startTy + (e.clientY - startY);"));
+    assert!(!html.contains("naturalW / rect.width"));
+
+    // centerNode must center within viewport.getBoundingClientRect(), not naturalW/naturalH.
+    assert!(html.contains("var viewW = rect.width || naturalW;"));
+    assert!(html.contains("var viewH = rect.height || naturalH;"));
+    assert!(html.contains("tx = viewW / 2 - nx * scale;"));
+    assert!(html.contains("ty = viewH / 2 - ny * scale;"));
+}
+
+#[test]
+fn html_enforces_flat_cobalt_tokens_focus_visible_and_cli_actions() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Zero decorative clutter, translucent overlays, off-brand indigo, or focus suppression.
+    assert!(
+        !html.contains("radial-gradient("),
+        "must not render dot-grid gradient"
+    );
+    assert!(
+        !html.contains("linear-gradient("),
+        "must not render linear gradients"
+    );
+    assert!(
+        !html.contains("box-shadow:"),
+        "must not render drop shadows"
+    );
+    assert!(
+        !html.contains("backdrop-filter:"),
+        "must not render backdrop blur"
+    );
+    assert!(
+        !html.contains("rgba("),
+        "must not use translucent rgba() tokens"
+    );
+    assert!(
+        !html.contains("#4f46e5"),
+        "must not use off-brand indigo accent"
+    );
+    assert!(
+        !html.contains("outline: none"),
+        "must not suppress keyboard focus rings"
+    );
+    assert!(
+        !html.contains("fill-opacity="),
+        "must not use translucent cluster fills"
+    );
+
+    // Flat Cobalt palette, minimum target size, and sharp SVG radii.
+    assert!(html.contains("--cobalt: #2151da;"));
+    assert!(html.contains("--accent: var(--cobalt);"));
+    assert!(html.contains("--target-size-min: 24px;"));
+    assert!(
+        html.contains("rx=\"4\""),
+        "cards and cluster frames must use sharp 4px radii"
+    );
+    assert!(
+        html.contains("rx=\"2\""),
+        "cluster pills must use sharp 2px radii"
+    );
+    assert!(!html.contains("rx=\"8\""));
+    assert!(!html.contains("rx=\"10\""));
+    assert!(!html.contains("rx=\"12\""));
+
+    // Explicit :focus-visible rules for DAG nodes and all interactive controls.
+    assert!(html.contains(".dag-node:focus-visible"));
+    assert!(html.contains(".controls button:focus-visible"));
+    assert!(html.contains(".copy-btn:focus-visible"));
+    assert!(html.contains(".parent-btn:focus-visible"));
+    assert!(html.contains(".cli-copy-btn:focus-visible"));
+
+    // Ready-to-copy CLI Actions previews and shell-safe argument escaping.
+    assert!(html.contains("function shellSafeArg("));
+    assert!(html.contains("'ord diff -r '"));
+    assert!(html.contains("'ord evolog -r '"));
+    assert!(html.contains("'ord rebase -s '"));
+    assert!(html.contains("'ord proof show '"));
+    assert!(html.contains("'ord undo --run '"));
+}
+
+fn parse_css_custom_properties(
+    css: &str,
+    selector: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut props = std::collections::HashMap::new();
+    let Some(start) = css.find(selector) else {
+        panic!("missing CSS selector block: {selector}");
+    };
+    let rest = css.get(start..).unwrap_or("");
+    let Some(open_brace) = rest.find('{') else {
+        panic!("missing opening brace for selector: {selector}");
+    };
+    let after_open = rest.get(open_brace.saturating_add(1)..).unwrap_or("");
+    let Some(close_brace) = after_open.find('}') else {
+        panic!("missing closing brace for selector: {selector}");
+    };
+    let body = after_open.get(..close_brace).unwrap_or("");
+    for decl in body.split(';') {
+        let trimmed = decl.trim();
+        if let Some((name, value)) = trimmed.split_once(':') {
+            let key = name.trim();
+            if key.starts_with("--") {
+                props.insert(key.to_owned(), value.trim().to_owned());
+            }
+        }
+    }
+    props
+}
+
+fn resolve_css_hex(token: &str, tokens: &std::collections::HashMap<String, String>) -> String {
+    let mut current = token.to_owned();
+    for _ in 0..8 {
+        let Some(raw) = tokens.get(&current) else {
+            panic!("missing CSS token: {current}");
+        };
+        let val = raw.trim();
+        if let Some(inner) = val.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+            current = inner.trim().to_owned();
+            continue;
+        }
+        assert!(
+            val.starts_with('#') && val.len() == 7,
+            "expected 6-digit hex color for {token}, got {val}"
+        );
+        return val.to_owned();
+    }
+    panic!("cyclic var() reference for CSS token: {token}");
+}
+
+fn relative_luminance(hex: &str) -> f64 {
+    let digits = hex.strip_prefix('#').unwrap_or(hex);
+    let r = u8::from_str_radix(digits.get(0..2).unwrap_or("00"), 16).unwrap_or(0);
+    let g = u8::from_str_radix(digits.get(2..4).unwrap_or("00"), 16).unwrap_or(0);
+    let b = u8::from_str_radix(digits.get(4..6).unwrap_or("00"), 16).unwrap_or(0);
+    let linearize = |channel: u8| -> f64 {
+        let srgb = f64::from(channel) / 255.0;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> f64 {
+    let l1 = relative_luminance(fg_hex);
+    let l2 = relative_luminance(bg_hex);
+    let (lighter, darker) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+#[test]
+fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
+    let css = super::assets::CSS;
+    let light = parse_css_custom_properties(css, ":root {");
+    let media_dark = parse_css_custom_properties(css, ":root:not([data-theme=\"light\"]) {");
+    let explicit_dark = parse_css_custom_properties(css, ":root[data-theme=\"dark\"] {");
+
+    assert_eq!(
+        media_dark, explicit_dark,
+        "@media (prefers-color-scheme: dark) and :root[data-theme=\"dark\"] must stay synchronized"
+    );
+
+    let mut dark = light.clone();
+    dark.extend(explicit_dark);
+
+    let text_pairs: &[(&str, &str)] = &[
+        ("--run-accent-0", "--card-bg"),
+        ("--run-accent-1", "--card-bg"),
+        ("--run-accent-2", "--card-bg"),
+        ("--run-accent-3", "--card-bg"),
+        ("--run-accent-4", "--card-bg"),
+        ("--run-accent-5", "--card-bg"),
+        ("--run-accent-0", "--card-selected-bg"),
+        ("--run-accent-1", "--card-selected-bg"),
+        ("--run-accent-2", "--card-selected-bg"),
+        ("--run-accent-3", "--card-selected-bg"),
+        ("--run-accent-4", "--card-selected-bg"),
+        ("--run-accent-5", "--card-selected-bg"),
+        ("--run-pill-fg", "--run-pill-bg-0"),
+        ("--run-pill-fg", "--run-pill-bg-1"),
+        ("--run-pill-fg", "--run-pill-bg-2"),
+        ("--run-pill-fg", "--run-pill-bg-3"),
+        ("--run-pill-fg", "--run-pill-bg-4"),
+        ("--run-pill-fg", "--run-pill-bg-5"),
+        ("--desc-empty", "--card-bg"),
+        ("--desc-empty", "--card-selected-bg"),
+        ("--desc-empty", "--surface-subtle"),
+        ("--muted", "--card-bg"),
+        ("--muted", "--card-selected-bg"),
+        ("--muted", "--surface-subtle"),
+    ];
+
+    let non_text_pairs: &[(&str, &str)] = &[
+        ("--run-accent-0", "--bg"),
+        ("--run-accent-1", "--bg"),
+        ("--run-accent-2", "--bg"),
+        ("--run-accent-3", "--bg"),
+        ("--run-accent-4", "--bg"),
+        ("--run-accent-5", "--bg"),
+        ("--run-pill-bg-0", "--bg"),
+        ("--run-pill-bg-1", "--bg"),
+        ("--run-pill-bg-2", "--bg"),
+        ("--run-pill-bg-3", "--bg"),
+        ("--run-pill-bg-4", "--bg"),
+        ("--run-pill-bg-5", "--bg"),
+        ("--card-link", "--bg"),
+        ("--card-border-regular", "--bg"),
+        ("--card-border-regular", "--card-bg"),
+        ("--border", "--bg"),
+        ("--border", "--surface"),
+        ("--border", "--surface-subtle"),
+        ("--control-border", "--surface"),
+        ("--control-border", "--surface-subtle"),
+        ("--focus-ring", "--bg"),
+        ("--focus-ring", "--surface"),
+        ("--focus-ring", "--surface-subtle"),
+        ("--focus-ring", "--card-bg"),
+        ("--focus-ring", "--card-selected-bg"),
+    ];
+
+    for (theme_name, tokens) in [("light", &light), ("dark", &dark)] {
+        for &(fg, bg) in text_pairs {
+            let fg_hex = resolve_css_hex(fg, tokens);
+            let bg_hex = resolve_css_hex(bg, tokens);
+            let ratio = contrast_ratio(&fg_hex, &bg_hex);
+            assert!(
+                ratio >= 4.5,
+                "{theme_name} text contrast {fg} ({fg_hex}) on {bg} ({bg_hex}) is {ratio:.2}:1 (< 4.5:1)"
+            );
+        }
+        for &(fg, bg) in non_text_pairs {
+            let fg_hex = resolve_css_hex(fg, tokens);
+            let bg_hex = resolve_css_hex(bg, tokens);
+            let ratio = contrast_ratio(&fg_hex, &bg_hex);
+            assert!(
+                ratio >= 3.0,
+                "{theme_name} non-text contrast {fg} ({fg_hex}) on {bg} ({bg_hex}) is {ratio:.2}:1 (< 3.0:1)"
+            );
+        }
+    }
+
+    // Verify all required :focus-visible selectors and SVG focus ring rules exist.
+    for selector in [
+        ".dag-node:focus-visible",
+        ".dag-node:focus-visible .node-card",
+        ".dag-node:focus-visible .node-focus-ring",
+        ".controls select:focus-visible",
+        ".controls input:focus-visible",
+        ".controls button:focus-visible",
+        ".copy-btn:focus-visible",
+        ".parent-btn:focus-visible",
+        ".badge.run:focus-visible",
+        ".cli-copy-btn:focus-visible",
+    ] {
+        assert!(
+            css.contains(selector),
+            "missing required :focus-visible selector: {selector}"
+        );
+    }
+
+    // Verify rendered SVG uses indexed theme-aware accent classes and dedicated outer focus ring.
+    let html = render_html(&rich_nodes());
+    assert!(html.contains("class=\"run-cluster-frame run-accent-0\""));
+    assert!(html.contains("class=\"run-cluster-pill run-accent-0\""));
+    assert!(html.contains("class=\"run-cluster-frame run-accent-1\""));
+    assert!(html.contains("class=\"run-cluster-pill run-accent-1\""));
+    assert!(html.contains("class=\"run-cluster-pill-text\""));
+    assert!(html.contains("class=\"card-refs card-refs-agent run-accent-0\""));
+    assert!(html.contains("class=\"node-focus-ring\""));
+    assert!(
+        !html.contains("fill=\"#ffffff\""),
+        "SVG must not hardcode inline white fills on run-cluster pills"
+    );
+}

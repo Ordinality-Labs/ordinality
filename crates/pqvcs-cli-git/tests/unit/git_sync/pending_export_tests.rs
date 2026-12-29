@@ -243,3 +243,111 @@ fn superseding_lock_deferred_marker_carries_forward_index_and_rescue() {
     );
     assert!(!marker_path(&scratch.fixture.repo).exists());
 }
+
+#[test]
+fn export_once_coalesced_marker_is_durable_at_marker_written_fault_for_ref_only_export() {
+    let mut scratch = Scratch::new();
+    scratch.save_empty(1);
+    scratch.export().unwrap();
+    let main_commit = scratch.main().unwrap();
+    let exports_before = scratch.export_operations();
+
+    // Create a second branch pointing at the already-exported tip so export_once
+    // stages no new Git loose objects (ref-only export).
+    let view_id = scratch.fixture.idx.current_view().unwrap().clone();
+    let current: View = load(&scratch.fixture.repo, &view_id).unwrap();
+    let tip = current.branches()[0].1.clone();
+    let mut branches = current.branches().to_vec();
+    branches.push((b"topic".to_vec(), tip));
+    let next_view = View::new(current.working_copy.clone(), branches).unwrap();
+    record(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        op_type::BRANCH,
+        &next_view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
+
+    let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
+    assert!(marker.exported.is_none());
+    assert!(marker.before_head.is_some());
+    assert!(marker.before_head_commit.is_some());
+    assert!(marker.before_refs.is_some());
+    assert!(marker.operation_cursor.is_some());
+
+    let planned: GitSyncRecord = load(&scratch.fixture.repo, &marker.sync).unwrap();
+    let planned_refs = sync_ref_map(&planned);
+    assert!(
+        planned_refs.contains_key(b"refs/heads/topic".as_slice()),
+        "planned sync record should include refs/heads/topic"
+    );
+
+    // MarkerWritten must fire before refs/HEAD/index are mutated.
+    let topic_before = real_git(
+        scratch.fixture.repo.root(),
+        &["rev-parse", "--verify", "-q", "refs/heads/topic"],
+    );
+    assert!(
+        !topic_before.status.success(),
+        "refs/heads/topic must not be created before MarkerWritten"
+    );
+    assert_eq!(scratch.export_operations(), exports_before);
+
+    scratch.resume().unwrap();
+    assert!(!marker_path(&scratch.fixture.repo).exists());
+    assert_eq!(scratch.export_operations(), exports_before + 1);
+    let topic_after = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(topic_after, main_commit);
+}
+
+#[test]
+fn export_once_coalesced_marker_is_durable_at_marker_written_fault_with_new_objects() {
+    let mut scratch = Scratch::new();
+    scratch.save_file(1, b"a.txt", b"v1\n");
+    scratch.export().unwrap();
+    let before_main = scratch.main().unwrap();
+    let exports_before = scratch.export_operations();
+
+    scratch.save_file(2, b"a.txt", b"v2\n");
+    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
+
+    let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
+    assert!(marker.exported.is_none());
+    assert!(marker.before_head.is_some());
+    assert!(marker.before_head_commit.is_some());
+    assert!(marker.before_refs.is_some());
+    assert!(marker.operation_cursor.is_some());
+
+    let planned: GitSyncRecord = load(&scratch.fixture.repo, &marker.sync).unwrap();
+    assert!(
+        !planned.commits.is_empty(),
+        "planned sync record should reference newly exported commit record"
+    );
+    let planned_commit = planned_main_commit(&scratch);
+    let planned_hex = hex::encode(planned_commit.bytes());
+    let cat_type = String::from_utf8(scratch.git(&["cat-file", "-t", &planned_hex]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(
+        cat_type, "commit",
+        "Git loose commit object must be durable before MarkerWritten"
+    );
+
+    // Refs must remain at the previous commit until after MarkerWritten.
+    assert_eq!(scratch.main().as_deref(), Some(before_main.as_str()));
+    assert_eq!(scratch.export_operations(), exports_before);
+
+    scratch.resume().unwrap();
+    assert!(!marker_path(&scratch.fixture.repo).exists());
+    assert_eq!(scratch.export_operations(), exports_before + 1);
+    assert_main_head_at(&scratch, &planned_commit);
+}

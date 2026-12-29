@@ -31,7 +31,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     let ord = OrdHarness::shared("resolve-merge-symlink-vs-file");
     init_repo(&ord);
     write_work(&ord, "entry", b"base\n");
-    let save_base = ord.run(["save", "-m", "base"]);
+    let save_base = ord.run_in_process(["save", "-m", "base"]);
     assert_eq!(
         save_base.status.code(),
         Some(0),
@@ -50,7 +50,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     // On main, replace `entry` with a symlink.
     fs::remove_file(ord.work().join("entry")).unwrap();
     symlink("target-main", ord.work().join("entry")).unwrap();
-    let save_main = ord.run(["save", "-m", "main symlink"]);
+    let save_main = ord.run_in_process(["save", "-m", "main symlink"]);
     assert_eq!(
         save_main.status.code(),
         Some(0),
@@ -104,7 +104,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     });
 
     // Merge `side` into `main` -> symlink-vs-file conflict.
-    let merge = ord.run(["merge", "side", "-m", "merge side"]);
+    let merge = ord.run_in_process(["merge", "side", "-m", "merge side"]);
     assert_eq!(merge.status.code(), Some(0), "{}", text(&merge.stderr));
 
     // Must not write a regular file with diff3 markers on disk.
@@ -113,7 +113,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
         "symlink-vs-file conflict must not materialize a regular file on disk"
     );
 
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
     let status_out = text(&status.stdout);
     assert!(status_out.contains("entry"), "{status_out}");
@@ -121,7 +121,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
 
     // Validate live `ord resolve --list --json` and `--show --json` payloads
     // for a real symlink conflict against `resolve-v1.schema.json`.
-    let list_json_out = ord.run(["resolve", "--list", "--json"]);
+    let list_json_out = ord.run_in_process(["resolve", "--list", "--json"]);
     assert_eq!(
         list_json_out.status.code(),
         Some(0),
@@ -133,7 +133,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     assert!(list_json.contains("\"hunk_count\":null"), "{list_json}");
     assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &list_json);
 
-    let show_json_out = ord.run(["resolve", "--show", "entry", "--json"]);
+    let show_json_out = ord.run_in_process(["resolve", "--show", "entry", "--json"]);
     assert_eq!(
         show_json_out.status.code(),
         Some(0),
@@ -147,7 +147,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &show_json);
 
     // Resolving with `--ours` restores the symlink entry and a real symlink on Unix.
-    let ours = ord.run(["resolve", "--take", "ours", "entry"]);
+    let ours = ord.run_in_process(["resolve", "--take", "ours", "entry"]);
     assert_eq!(ours.status.code(), Some(0), "{}", text(&ours.stderr));
     assert_eq!(root_entry_kind(&ord, b"entry"), Some(EntryKind::Symlink));
     assert_eq!(
@@ -158,6 +158,6 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
         "target-main"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
 }
