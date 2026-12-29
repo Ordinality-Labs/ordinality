@@ -25,7 +25,8 @@ class SiteCiScopeMixin:
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["site"], "true")
                 self.assertEqual(out["automation"], "true")
-                for key in ("rust", "linux_rust", "windows_rust", "macos_rust", "docs_static"):
+                self.assertEqual(out["docs_static"], "true")
+                for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(out[key], "false", f"expected {key}=false for {path}")
 
         self.assertEqual(
@@ -60,7 +61,8 @@ class SiteCiScopeMixin:
         )
         self.assertEqual(gha_site["site"], "true")
         self.assertEqual(gha_site["automation"], "true")
-        for key in ("rust", "linux_rust", "windows_rust", "macos_rust", "docs_static"):
+        self.assertEqual(gha_site["docs_static"], "true")
+        for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
             self.assertEqual(gha_site[key], "false", f"expected GHA {key}=false for site/build.mjs")
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

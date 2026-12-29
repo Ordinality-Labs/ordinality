@@ -35,16 +35,8 @@ class CiScopeWorkflowContractsTest(
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
-    _tracked_non_crate_check_scopes_cache: dict[str, dict[str, str]] | None = None
-
     def _get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
-        cls = type(self)
-        if cls._tracked_non_crate_check_scopes_cache is None:
-            tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
-            cls._tracked_non_crate_check_scopes_cache = {
-                p: self.run_classify_stdin(f"{p}\n", mode="check", include_metadata=True) for p in tracked
-            }
-        return cls._tracked_non_crate_check_scopes_cache
+        return self.get_tracked_non_crate_check_scopes()
 
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
@@ -202,7 +194,7 @@ class CiScopeWorkflowContractsTest(
         )
         self.assertNotIn("actions: write", dry_run_body)
         self.assertIn(
-            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run",
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
             dry_run_body,
         )
 
@@ -219,7 +211,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIn("cancel-in-progress: false", live_prune_body)
         self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
         self.assertIn(
-            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD"',
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
             live_prune_body,
         )
 

@@ -3,12 +3,14 @@ import atexit
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -56,9 +58,40 @@ ZERO_OID = "0" * 40
 from scripts import ci_scope_graph as _ci_scope_graph
 
 
+def is_repo_root_subscript(node: ast.AST) -> bool:
+    if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == 2):
+        return False
+    parents = node.value
+    if not (isinstance(parents, ast.Attribute) and parents.attr == "parents"):
+        return False
+    resolve_call = parents.value
+    if not (isinstance(resolve_call, ast.Call) and not resolve_call.args and isinstance(resolve_call.func, ast.Attribute) and resolve_call.func.attr == "resolve"):
+        return False
+    path_call = resolve_call.func.value
+    if not (isinstance(path_call, ast.Call) and len(path_call.args) == 1 and isinstance(path_call.args[0], ast.Name) and path_call.args[0].id == "__file__"):
+        return False
+    func = path_call.func
+    return (isinstance(func, ast.Name) and func.id == "Path") or (isinstance(func, ast.Attribute) and func.attr == "Path")
+
+
 def _load_ci_scope_graph_module() -> Any:
     return _ci_scope_graph
 
+
+_CLASSIFY_WORKER_FIELDS: tuple[str, ...] = (
+    "rust", "rust_compile", "linux_rust", "linux_rust_static", "cli_smoke",
+    "windows_rust", "macos_rust", "macos_specific", "rust_workspace",
+    "local_rust", "local_rust_workspace", "static_scripts", "conformance_static",
+    "docs_static", "prototype_browser", "binary_replay", "deps", "actions",
+    "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
+    "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui",
+    "vscode_extension", "pulumi", "site", "appliance_container", "tier", "affected_crates",
+)
+_CLASSIFY_FILTER_KEYS = frozenset({
+    "rust", "linux_rust", "windows_rust", "deps", "actions",
+    "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
+})
+_CLASSIFY_BATCH_CHUNK_SIZE = 128
 
 _CLASSIFY_WORKER_SCRIPT = (
     'source "$1"\n'
@@ -67,8 +100,9 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; _line="${_line%$\'\\r\'}"; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nrust_compile=%s\\nlinux_rust=%s\\nlinux_rust_static=%s\\ncli_smoke=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nmacos_specific=%s\\nrust_workspace=%s\\nlocal_rust=%s\\nlocal_rust_workspace=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\naction_cold=%s\\nsentry_sidecar=%s\\npulumi=%s\\nsite=%s\\nappliance_container=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates"\n'
+    '  printf "' + "\\t".join("%s" for _ in _CLASSIFY_WORKER_FIELDS) + '\\n" '
+    + " ".join(f'"${field}"' for field in _CLASSIFY_WORKER_FIELDS)
+    + "\n"
     "done\n"
 )
 
@@ -171,11 +205,22 @@ class _SharedCiScopeFixtures:
         self._root_cargo_bytes: bytes | None = None
         self._graph_cache_path: Path | None = None
         self._classify_worker: subprocess.Popen[bytes] | None = None
+        self._helper_worker: subprocess.Popen[bytes] | None = None
+        self._helper_addr: str | None = None
+        self._helper_token: str | None = None
+        self._tracked_non_crate_check_scopes: dict[str, dict[str, str]] | None = None
+        self._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
         self._template_repo: Path | None = None
         self._template_head_sha: str | None = None
         self._workspace_template_repo: Path | None = None
         self._workspace_base_sha: str | None = None
         self._workspace_pr_shas: dict[str, str] | None = None
+        self._check_workflow_template_repo: Path | None = None
+        self._check_workflow_base_sha: str | None = None
+        self._check_workflow_text: str | None = None
+        self._workspace_docs_template_repo: Path | None = None
+        self._workspace_docs_failed_sha: str | None = None
+        self._workspace_docs_head_sha: str | None = None
 
     def _ensure_pid(self) -> None:
         pid = os.getpid()
@@ -185,11 +230,22 @@ class _SharedCiScopeFixtures:
             self._tmp = None
             self._graph_cache_path = None
             self._classify_worker = None
+            self._helper_worker = None
+            self._helper_addr = None
+            self._helper_token = None
+            self._tracked_non_crate_check_scopes = None
+            self._referenced_repo_paths_cache = {}
             self._template_repo = None
             self._template_head_sha = None
             self._workspace_template_repo = None
             self._workspace_base_sha = None
             self._workspace_pr_shas = None
+            self._check_workflow_template_repo = None
+            self._check_workflow_base_sha = None
+            self._check_workflow_text = None
+            self._workspace_docs_template_repo = None
+            self._workspace_docs_failed_sha = None
+            self._workspace_docs_head_sha = None
 
     def _ensure_tmp_dir(self) -> Path:
         self._ensure_pid()
@@ -229,6 +285,87 @@ class _SharedCiScopeFixtures:
                 stderr=subprocess.PIPE,
             )
         return self._classify_worker
+
+    def run_classify_stdin_batch(
+        self,
+        items: Sequence[str],
+        mode: str | None = None,
+        include_metadata: bool = False,
+    ) -> list[dict[str, str]]:
+        if not items:
+            return []
+        effective_mode = mode or "check"
+        w = self.get_classify_worker()
+        assert w.stdin is not None and w.stdout is not None
+        results: list[dict[str, str]] = []
+        field_count = len(_CLASSIFY_WORKER_FIELDS)
+        for start in range(0, len(items), _CLASSIFY_BATCH_CHUNK_SIZE):
+            chunk = items[start : start + _CLASSIFY_BATCH_CHUNK_SIZE]
+            payload_parts: list[str] = []
+            for paths in chunk:
+                lines = paths.splitlines()
+                payload_parts.append(f"{effective_mode} {len(lines)}\n")
+                for ln in lines:
+                    payload_parts.append(f"{ln}\n")
+            w.stdin.write("".join(payload_parts).encode("utf-8"))
+            w.stdin.flush()
+            for _ in range(len(chunk)):
+                raw_ln = w.stdout.readline()
+                if not raw_ln:
+                    err_txt = w.stderr.read().decode("utf-8", errors="replace") if w.stderr else ""
+                    raise RuntimeError(f"classify worker exited unexpectedly: {err_txt}")
+                values = raw_ln.decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+                if len(values) != field_count:
+                    raise RuntimeError(
+                        f"classify worker returned {len(values)} fields, expected {field_count}: {values!r}"
+                    )
+                parsed = dict(zip(_CLASSIFY_WORKER_FIELDS, values))
+                if include_metadata:
+                    results.append(parsed)
+                else:
+                    results.append({k: parsed[k] for k in _CLASSIFY_FILTER_KEYS})
+        return results
+
+    def get_helper_worker(self) -> tuple[str, str]:
+        self._ensure_pid()
+        if (
+            self._helper_worker is None
+            or self._helper_worker.poll() is not None
+            or self._helper_addr is None
+            or self._helper_token is None
+        ):
+            token = secrets.token_hex(16)
+            proc = subprocess.Popen(
+                [sys.executable, str(GRAPH_HELPER), "--serve-tcp", "127.0.0.1:0", "--auth-token", token],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            assert proc.stdout is not None
+            ready_line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+            if not ready_line.startswith("READY "):
+                err_txt = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                proc.kill()
+                proc.wait()
+                raise RuntimeError(f"ci-scope helper worker failed to start: {ready_line!r} {err_txt}")
+            self._helper_worker = proc
+            self._helper_addr = ready_line.split(" ", 1)[1].strip()
+            self._helper_token = token
+        return self._helper_addr, self._helper_token
+
+    def get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
+        self._ensure_pid()
+        if self._tracked_non_crate_check_scopes is None:
+            tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
+            results = self.run_classify_stdin_batch(
+                [f"{p}\n" for p in tracked], mode="check", include_metadata=True
+            )
+            self._tracked_non_crate_check_scopes = dict(zip(tracked, results))
+        return self._tracked_non_crate_check_scopes
+
+    def get_referenced_repo_paths_cache(self) -> dict[Path, frozenset[str]]:
+        self._ensure_pid()
+        return self._referenced_repo_paths_cache
 
     def get_template_repo(self) -> tuple[Path, str]:
         self._ensure_pid()
@@ -291,28 +428,87 @@ class _SharedCiScopeFixtures:
             self._workspace_pr_shas = pr_shas
         return self._workspace_pr_shas
 
+    def get_check_workflow_template_repo(self) -> tuple[Path, str, str]:
+        self._ensure_pid()
+        if (
+            self._check_workflow_template_repo is None
+            or self._check_workflow_base_sha is None
+            or self._check_workflow_text is None
+        ):
+            ws_repo, _ = self.get_workspace_template_repo()
+            wf_repo = self._ensure_tmp_dir() / "check_workflow_repo"
+            shutil.copytree(ws_repo, wf_repo, ignore=shutil.ignore_patterns("*.lock"))
+            wf_path = wf_repo / ".github" / "workflows" / "check.yml"
+            wf_path.parent.mkdir(parents=True, exist_ok=True)
+            workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+            wf_path.write_text(workflow_text, encoding="utf-8")
+            git(wf_repo, "add", ".github/workflows/check.yml")
+            git(wf_repo, "commit", "-m", "add check.yml")
+            self._check_workflow_template_repo = wf_repo
+            self._check_workflow_base_sha = git(wf_repo, "rev-parse", "HEAD")
+            self._check_workflow_text = workflow_text
+        return self._check_workflow_template_repo, self._check_workflow_base_sha, self._check_workflow_text
+
+    def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
+        self._ensure_pid()
+        if (
+            self._workspace_docs_template_repo is None
+            or self._workspace_docs_failed_sha is None
+            or self._workspace_docs_head_sha is None
+        ):
+            ws_repo, _ = self.get_workspace_template_repo()
+            docs_repo = self._ensure_tmp_dir() / "workspace_docs_repo"
+            shutil.copytree(ws_repo, docs_repo, ignore=shutil.ignore_patterns("*.lock"))
+            (docs_repo / "docs").mkdir(parents=True, exist_ok=True)
+            (docs_repo / "docs" / "v1.md").write_text("v1\n", encoding="utf-8")
+            git(docs_repo, "add", "docs/v1.md")
+            git(docs_repo, "commit", "-m", "v1")
+            failed_sha = git(docs_repo, "rev-parse", "HEAD")
+            (docs_repo / "docs" / "v2.md").write_text("v2\n", encoding="utf-8")
+            git(docs_repo, "add", "docs/v2.md")
+            git(docs_repo, "commit", "-m", "v2")
+            head_sha = git(docs_repo, "rev-parse", "HEAD")
+            self._workspace_docs_template_repo = docs_repo
+            self._workspace_docs_failed_sha = failed_sha
+            self._workspace_docs_head_sha = head_sha
+        return (
+            self._workspace_docs_template_repo,
+            self._workspace_docs_failed_sha,
+            self._workspace_docs_head_sha,
+        )
+
+    @staticmethod
+    def _close_worker(worker: subprocess.Popen[bytes] | None) -> None:
+        if worker is None:
+            return
+        if worker.stdin is not None:
+            try:
+                worker.stdin.close()
+            except OSError:
+                pass
+        try:
+            worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+        for stream in (worker.stdout, worker.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def cleanup(self) -> None:
         if os.getpid() != self._owner_pid:
             return
         worker = self._classify_worker
         self._classify_worker = None
-        if worker is not None:
-            if worker.stdin is not None:
-                try:
-                    worker.stdin.close()
-                except OSError:
-                    pass
-            try:
-                worker.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                worker.kill()
-                worker.wait()
-            for stream in (worker.stdout, worker.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
+        self._close_worker(worker)
+        helper = self._helper_worker
+        self._helper_worker = None
+        self._helper_addr = None
+        self._helper_token = None
+        self._close_worker(helper)
         tmp = self._tmp
         self._tmp = None
         if tmp is not None:
@@ -336,11 +532,14 @@ class CiScopeTestBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._ci_scope_graph = _load_ci_scope_graph_module()
-        cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
 
     @classmethod
     def tearDownClass(cls) -> None:
         pass
+
+    @property
+    def _referenced_repo_paths_cache(self) -> dict[Path, frozenset[str]]:
+        return _SHARED_FIXTURES.get_referenced_repo_paths_cache()
 
     @property
     def _workspace_graph(self) -> Any:
@@ -437,29 +636,36 @@ class CiScopeTestBase(unittest.TestCase):
                         gh_txt = (tp / f"{i}.gh").read_text(encoding="utf-8").strip()
                         self.assertEqual(gh_txt, "" if expected_verify is None else expected_verify)
 
+    def run_classify_stdin_batch(
+        self,
+        items: Sequence[str],
+        mode: str | None = None,
+        include_metadata: bool = False,
+    ) -> list[dict[str, str]]:
+        return _SHARED_FIXTURES.run_classify_stdin_batch(items, mode=mode, include_metadata=include_metadata)
+
+    def get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
+        return _SHARED_FIXTURES.get_tracked_non_crate_check_scopes()
+
+    def init_check_workflow_workspace_repo(self) -> tuple[Path, str, str]:
+        template_repo, base_sha, workflow_text = _SHARED_FIXTURES.get_check_workflow_template_repo()
+        repo = self.tmp_root / f"check_workflow_repo_{len(list(self.tmp_root.iterdir()))}"
+        shutil.copytree(template_repo, repo)
+        return repo, base_sha, workflow_text
+
+    def get_workspace_docs_template_repo(self) -> tuple[Path, str, str]:
+        return _SHARED_FIXTURES.get_workspace_docs_template_repo()
+
     def run_classify_stdin(
         self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
     ) -> dict[str, str]:
         if use_subprocess:
             cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
             parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
-        else:
-            lines = paths.splitlines()
-            w = self._classify_worker
-            assert w.stdin is not None and w.stdout is not None
-            payload = f"{mode or 'check'} {len(lines)}\n" + "".join(f"{ln}\n" for ln in lines)
-            w.stdin.write(payload.encode("utf-8"))
-            w.stdin.flush()
-            out_lines: list[str] = []
-            while (raw_ln := w.stdout.readline()) and raw_ln.decode("utf-8", errors="replace").rstrip("\r\n") != "__END__":
-                out_lines.append(raw_ln.decode("utf-8", errors="replace"))
-            if not raw_ln:
-                err_txt = w.stderr.read().decode("utf-8", errors="replace") if w.stderr else ""
-                raise RuntimeError(f"classify worker exited unexpectedly: {err_txt}")
-            parsed = parse_kv("".join(out_lines))
-        if include_metadata:
-            return parsed
-        return {k: v for k, v in parsed.items() if k in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}}
+            if include_metadata:
+                return parsed
+            return {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
+        return self.run_classify_stdin_batch([paths], mode=mode, include_metadata=include_metadata)[0]
 
     def run_gha_mode(
         self,
@@ -467,11 +673,20 @@ class CiScopeTestBase(unittest.TestCase):
         env_overrides: dict[str, str],
         mode: str = "codeql",
         include_metadata: bool = False,
+        *,
+        use_persistent_helper: bool = True,
     ) -> dict[str, str]:
         output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
         output_file.write_text("", encoding="utf-8")
         env = os.environ.copy()
         env["GITHUB_OUTPUT"] = str(output_file)
+        if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
+            helper_addr, helper_token = _SHARED_FIXTURES.get_helper_worker()
+            env["CI_SCOPE_HELPER_ADDR"] = helper_addr
+            env["CI_SCOPE_HELPER_TOKEN"] = helper_token
+        elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
+            env.pop("CI_SCOPE_HELPER_ADDR", None)
+            env.pop("CI_SCOPE_HELPER_TOKEN", None)
         cache_env_key = self._ci_scope_graph.CI_SCOPE_GRAPH_CACHE_ENV
         if cache_env_key not in env_overrides:
             cargo_toml = cwd / "Cargo.toml"

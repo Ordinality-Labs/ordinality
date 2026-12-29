@@ -11,11 +11,9 @@ from pathlib import Path
 try:
     from scripts.automation import githooks_test_support
     from scripts.automation.ci_scope_test_support import _SHARED_FIXTURES
-    from scripts.automation.harness_helpers import parse_kv
 except ModuleNotFoundError:
     import githooks_test_support
     from ci_scope_test_support import _SHARED_FIXTURES
-    from harness_helpers import parse_kv
 
 ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which("bash") or "bash"
@@ -36,19 +34,7 @@ def extract_job_block(workflow_text: str, job_name: str) -> str:
 @unittest.skipUnless(shutil.which("bash"), "ci-scope.sh tests require bash")
 class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
     def classify_stdin(self, paths: str, mode: str = "check") -> dict[str, str]:
-        lines = paths.splitlines()
-        worker = _SHARED_FIXTURES.get_classify_worker()
-        assert worker.stdin is not None and worker.stdout is not None
-        payload = f"{mode} {len(lines)}\n" + "".join(f"{line}\n" for line in lines)
-        worker.stdin.write(payload.encode("utf-8"))
-        worker.stdin.flush()
-        out_lines: list[str] = []
-        while (raw_line := worker.stdout.readline()) and raw_line.decode("utf-8", errors="replace").rstrip("\r\n") != "__END__":
-            out_lines.append(raw_line.decode("utf-8", errors="replace"))
-        if not raw_line:
-            err_txt = worker.stderr.read().decode("utf-8", errors="replace") if worker.stderr else ""
-            raise RuntimeError(f"classify worker exited unexpectedly: {err_txt}")
-        return parse_kv("".join(out_lines))
+        return _SHARED_FIXTURES.run_classify_stdin_batch([paths], mode=mode, include_metadata=True)[0]
 
     def test_docs_static_classification_and_fail_open(self) -> None:
         for mode in ("check", "codeql"):
@@ -119,11 +105,24 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "actions/verify-proof/action.yml",
             "deploy/appliance/README.md",
             "infra/pulumi/README.md",
+            "site/status.html",
+            "site/try.html",
+            "site/README.md",
+            ".github/workflows/release.yml",
+            ".github/workflows/preview-release.yml",
+            "packaging/homebrew/ordinality.rb.tmpl",
         ):
             with self.subTest(expanded_non_rust_docs_path=expanded_non_rust_docs_path):
                 out = self.classify_stdin(f"{expanded_non_rust_docs_path}\n", mode="check")
                 self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["prototype_browser"], "false")
                 self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["rust"], "false")
+                if expanded_non_rust_docs_path.startswith(
+                    ("site/", ".github/workflows/", "packaging/homebrew/")
+                ):
+                    self.assertEqual(out["tier"], "automation")
+                    self.assertEqual(out["automation"], "true")
 
         for cli_src_path in (
             "crates/pqvcs-cli/src/cli.rs",
