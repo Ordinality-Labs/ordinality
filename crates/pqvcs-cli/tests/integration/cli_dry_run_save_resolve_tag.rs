@@ -8,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
-use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::wc::state::mtime_ns;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
@@ -218,7 +217,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     assert_eq!(snapshot_tree(ord.work()), before_dirty);
 
     // TTY without -m does NOT spawn an editor or write .ord/LAST_EDITMSG.
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = ctx.key_store().unwrap();
     let tty_args = SaveArgs {
         message: None,

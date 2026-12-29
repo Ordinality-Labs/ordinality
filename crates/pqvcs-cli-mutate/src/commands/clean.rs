@@ -118,6 +118,9 @@ impl ProtectedPaths {
 /// Previews or deletes ignored and oversized untracked artifacts in the working copy.
 pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let dry_run = args.dry_run || !args.force;
+    if !dry_run && ctx.in_agent_run() {
+        return Err(CliError::AgentCleanForce);
+    }
     let (include_ignored, include_too_large) = if !args.ignored && !args.too_large {
         (true, true)
     } else {
@@ -130,6 +133,7 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let idx = super::open_index_read_only(&repo)?;
     let folding = repo.config().name_folding();
 
@@ -406,27 +410,30 @@ fn load_protected_paths(
         for (path, _) in state.records.iter() {
             protected.insert(path.to_vec());
         }
-        return Ok(protected);
-    }
-
-    let mut tree_cache = TreeCache::new(repo.store());
-    let mut entries = FlatEntries::new();
-    tree_cache.flatten_entries_scoped(
-        &change.tree,
-        filters,
-        folding,
-        &mut entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-    for path in entries.keys() {
-        protected.insert(path.to_vec());
-    }
-
-    if let Some(wc_state) = wc_state {
-        for (path, _) in wc_state.records.iter() {
+    } else {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let mut entries = FlatEntries::new();
+        tree_cache.flatten_entries_scoped(
+            &change.tree,
+            filters,
+            folding,
+            &mut entries,
+            None,
+            EmptyDirs::Omit,
+        )?;
+        for path in entries.keys() {
             protected.insert(path.to_vec());
         }
+
+        if let Some(wc_state) = wc_state {
+            for (path, _) in wc_state.records.iter() {
+                protected.insert(path.to_vec());
+            }
+        }
+    }
+
+    for path in pqvcs_cli_engine::commands::colocated_tracked_paths_read_only(repo)? {
+        protected.insert(path);
     }
     Ok(protected)
 }

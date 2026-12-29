@@ -18,10 +18,8 @@ use super::{
     MAX_IN_FLIGHT_BYTES,
 };
 use crate::fs::{create_dirs_durably, create_temp, sync_dir};
-use crate::pack::delta::DeltaIndex;
 #[cfg(debug_assertions)]
 use crate::pack::publish_hook;
-use crate::pack::window::MAX_WINDOW_TOTAL_BYTES;
 use crate::pack::{
     alg_to_byte, invalid_data, LookupHit, PackSummary, PackVersion, VerifiedPackFile,
     ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, NEXT_PACK_ID, TRAILER_LEN,
@@ -103,7 +101,7 @@ impl StreamingPackWriter {
     pub(crate) fn prepare_single(id: ObjectId, raw: Vec<u8>) -> Result<PreparedEntry, KernelError> {
         let uncompressed_len = validate_raw_object(&raw)?;
         let format = PackVersion::V3;
-        let compressed = format.compress_base(&raw);
+        let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
         let window_key = build_window_key(&raw, format);
         Ok(PreparedEntry {
             seq: 0,
@@ -112,13 +110,12 @@ impl StreamingPackWriter {
             uncompressed_len,
             compressed,
             window_key,
-            prebuilt_index: None,
             _permit: None,
         })
     }
 
-    /// Compresses and builds delta indexes for a bounded slice of `(ObjectId, &[u8])`
-    /// items, using bounded worker threads when the chunk is large enough.
+    /// Compresses a bounded slice of `(ObjectId, &[u8])` items, using bounded
+    /// worker threads when the chunk is large enough.
     pub(crate) fn prepare_slice_parallel(
         items: &[(ObjectId, &[u8])],
     ) -> Result<Vec<PreparedEntry>, KernelError> {
@@ -136,13 +133,8 @@ impl StreamingPackWriter {
         try_map_parallel_with_bytes(items, total_bytes, |(id, bytes)| {
             let raw = bytes.to_vec();
             let uncompressed_len = validate_raw_object(&raw)?;
-            let compressed = format.compress_base(&raw);
+            let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
             let window_key = build_window_key(&raw, format);
-            let prebuilt_index = if window_key.is_some() && raw.len() <= MAX_WINDOW_TOTAL_BYTES {
-                Some(DeltaIndex::new(&raw))
-            } else {
-                None
-            };
             Ok(PreparedEntry {
                 seq: 0,
                 id: id.clone(),
@@ -150,7 +142,6 @@ impl StreamingPackWriter {
                 uncompressed_len,
                 compressed,
                 window_key,
-                prebuilt_index,
                 _permit: None,
             })
         })

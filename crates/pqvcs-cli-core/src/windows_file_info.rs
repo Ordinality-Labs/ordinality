@@ -16,11 +16,13 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFileType, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_WRITE_ATTRIBUTES,
 };
 
 use crate::wc::state::WcFingerprint;
@@ -293,6 +295,76 @@ pub(crate) fn is_true_symlink_reparse_point(path: &Path) -> io::Result<bool> {
     let info = unsafe { info.assume_init() };
     Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
         && info.ReparseTag == IO_REPARSE_TAG_SYMLINK)
+}
+
+/// Clears `FILE_ATTRIBUTE_READONLY` on `path` without following symlinks or
+/// Windows reparse points (such as NTFS directory junctions).
+///
+/// Opens `path` with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`
+/// so regular files, directories, and link entries themselves are updated in
+/// place without ever touching a symlink or junction target. Returns `Ok(true)`
+/// if `FILE_ATTRIBUTE_READONLY` was set and cleared, or `Ok(false)` if the
+/// attribute was not set.
+pub(crate) fn clear_readonly_no_follow(path: &Path) -> io::Result<bool> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+
+    let mut info = MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File`, and
+    // `FileBasicInfo` writes a `FILE_BASIC_INFO` struct of exact size
+    // `size_of::<FILE_BASIC_INFO>()`.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandleEx` succeeded and initialized `info`.
+    let current = unsafe { info.assume_init() };
+    if (current.FileAttributes & FILE_ATTRIBUTE_READONLY) == 0 {
+        return Ok(false);
+    }
+
+    let cleared = current.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+    // In `FILE_BASIC_INFO`, `FileAttributes == 0` means "leave attributes
+    // unchanged", so substitute `FILE_ATTRIBUTE_NORMAL` when clearing the last
+    // attribute bit.
+    let updated_attrs = if cleared == 0 {
+        FILE_ATTRIBUTE_NORMAL
+    } else {
+        cleared
+    };
+    let updated = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: updated_attrs,
+    };
+    // SAFETY: `handle` is a valid open Win32 handle with
+    // `FILE_WRITE_ATTRIBUTES` access, and `updated` points to a valid
+    // `FILE_BASIC_INFO` of exact size `size_of::<FILE_BASIC_INFO>()`.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileBasicInfo,
+            (&raw const updated).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
