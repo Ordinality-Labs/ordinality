@@ -431,5 +431,4 @@ pub fn resolve_git_dirs(root: &Path) -> Result<ResolvedGitDirs, CliError> {
 }
 
 #[cfg(test)]
-#[path = "git_dirs_tests.rs"]
 mod tests;

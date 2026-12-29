@@ -1,9 +1,17 @@
 use std::fs;
+#[cfg(windows)]
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::ops::test_support::TestDir;
+use crate::CliError;
 
-use super::*;
+use super::{
+    check_git_handle_owner, read_validated_git_meta_file, resolve_linked_worktree_gitfile_with,
+    validate_owned_real_dir, MAX_GITFILE_BYTES,
+};
+#[cfg(windows)]
+use super::{check_windows_git_owner, resolve_git_dirs, validate_owned_windows_dir};
 
 fn setup_linked_worktree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let primary_git = root.join("primary").join(".git");
