@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::Path;
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::{
-    byte_lines, is_valid_hex_id, packed_refs, valid_ref_name, RefUpdate, MAX_PACKED_REFS_BYTES,
+    byte_lines, fold_ref_key, is_valid_hex_id, packed_refs, valid_ref_name, RefUpdate,
+    MAX_PACKED_REFS_BYTES,
 };
 
 pub(super) type PackedRefsMap = BTreeMap<Vec<u8>, GitId>;
@@ -50,15 +51,16 @@ pub(super) fn has_folded_packed_df_conflict(
     has_btree_df_conflict(folded_packed, folded_name)
 }
 
-fn scan_raw_packed_refs_ignorecase(
+fn scan_raw_packed_refs_folding(
     data: &[u8],
     format: ObjectFormat,
     updates: &[&RefUpdate],
+    folding: NameFolding,
 ) -> bool {
     let mut folded_updates: BTreeMap<Vec<u8>, &RefUpdate> = BTreeMap::new();
     let mut folded_creates: BTreeMap<Vec<u8>, ()> = BTreeMap::new();
     for &update in updates {
-        let folded = fold_key(&update.name);
+        let folded = fold_ref_key(folding, &update.name);
         if update.old.is_none() {
             folded_creates.insert(folded.clone(), ());
         }
@@ -102,11 +104,7 @@ fn scan_raw_packed_refs_ignorecase(
             return true;
         }
         scratch.clear();
-        if name.is_ascii() {
-            scratch.extend(name.iter().map(u8::to_ascii_uppercase));
-        } else {
-            scratch.extend_from_slice(&fold_key(name));
-        }
+        scratch.extend_from_slice(&fold_ref_key(folding, name));
         if let Some(&update) = folded_updates.get(scratch.as_slice())
             && ((update.new.is_none() && update.old.is_some()) || update.name.as_slice() != name)
         {
@@ -130,6 +128,7 @@ enum PackedRefsState {
 pub(super) struct PackedRefsLoader<'a> {
     common_dir: &'a Path,
     format: ObjectFormat,
+    folding: NameFolding,
     state: PackedRefsState,
     #[cfg(test)]
     pub(super) raw_reads: usize,
@@ -138,10 +137,11 @@ pub(super) struct PackedRefsLoader<'a> {
 }
 
 impl<'a> PackedRefsLoader<'a> {
-    pub(super) fn new(common_dir: &'a Path, format: ObjectFormat) -> Self {
+    pub(super) fn new(common_dir: &'a Path, format: ObjectFormat, folding: NameFolding) -> Self {
         Self {
             common_dir,
             format,
+            folding,
             state: PackedRefsState::Unloaded,
             #[cfg(test)]
             raw_reads: 0,
@@ -168,19 +168,22 @@ impl<'a> PackedRefsLoader<'a> {
         Ok(())
     }
 
-    /// Scans raw `.git/packed-refs` ref names against `updates` for ignorecase
+    /// Scans raw `.git/packed-refs` ref names against `updates` for folded
     /// collisions, folded D/F conflicts on creates, or deletions of packed refs
     /// without parsing OIDs or allocating a `PackedRefsMap`.
-    pub(super) fn has_ignorecase_packed_conflict(
+    pub(super) fn has_folding_packed_conflict(
         &mut self,
         updates: &[&RefUpdate],
     ) -> Result<bool, CliError> {
         self.ensure_raw()?;
         match &self.state {
             PackedRefsState::Raw(None) => Ok(false),
-            PackedRefsState::Raw(Some(data)) => {
-                Ok(scan_raw_packed_refs_ignorecase(data, self.format, updates))
-            }
+            PackedRefsState::Raw(Some(data)) => Ok(scan_raw_packed_refs_folding(
+                data,
+                self.format,
+                updates,
+                self.folding,
+            )),
             PackedRefsState::Fallback | PackedRefsState::Unloaded | PackedRefsState::Parsed(_) => {
                 Ok(true)
             }
