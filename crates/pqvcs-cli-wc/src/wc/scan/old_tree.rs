@@ -74,6 +74,31 @@ impl<'a> OldTree<'a> {
         }
     }
 
+    pub(super) fn for_each_under(
+        self,
+        prefix: &[u8],
+        mut f: impl FnMut(&'a [u8], EntryKind, &'a ObjectId),
+    ) {
+        if prefix.is_empty() {
+            for idx in 0..self.len() {
+                if let Some((path, kind, target)) = self.get_index_ref(idx) {
+                    f(path, kind, target);
+                }
+            }
+            return;
+        }
+        if let Some(idx) = self.index_of(prefix)
+            && let Some((path, kind, target)) = self.get_index_ref(idx)
+        {
+            f(path, kind, target);
+        }
+        for idx in self.descendant_indices(prefix) {
+            if let Some((path, kind, target)) = self.get_index_ref(idx) {
+                f(path, kind, target);
+            }
+        }
+    }
+
     pub(super) fn any_nondirectory_under(self, path: &[u8]) -> bool {
         match self {
             Self::Flattened(f) => f.any_under(path, |e| e.kind != EntryKind::Directory),
@@ -150,15 +175,22 @@ pub(super) fn seed_fast_path_tree_stats(
     Ok(())
 }
 
-/// Loads `(FlatEntries, opaque)` for `base_tree_id`, deriving incrementally via
-/// [`derive_flat_entries_from_diff`] when `old_state` is synchronized with a
-/// different `prev_tree`, or falling back to [`TreeCache::flatten_entries`]
+/// Loads `(FlatEntries, opaque)` for `base_tree_id`, deriving directly from
+/// `old_state.records` when synchronized with `base_tree_id`, deriving
+/// incrementally via [`derive_flat_entries_from_diff`] when synchronized with
+/// a different `prev_tree`, or falling back to [`TreeCache::flatten_entries`]
 /// otherwise.
 pub(super) fn load_old_entries(
     tree_cache: &mut TreeCache<'_>,
     old_state: &WcState,
     base_tree_id: &ObjectId,
 ) -> Result<(FlatEntries, Vec<Vec<u8>>), CliError> {
+    if old_state.can_derive_flat_entries(base_tree_id) {
+        let old = FlatEntries::from_wc_records(&old_state.records);
+        let opaque = collect_fast_opaque(old_state);
+        seed_fast_path_tree_stats(tree_cache, old_state, base_tree_id)?;
+        return Ok((old, opaque));
+    }
     if let Some(prev_tree) = old_state.base_tree.as_ref()
         && prev_tree != base_tree_id
         && old_state.can_derive_flat_entries(prev_tree)

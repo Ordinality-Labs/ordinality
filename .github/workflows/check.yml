@@ -1179,8 +1179,32 @@ jobs:
             exit 1
           fi
           echo "ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
-      - name: Run agent workflows doc smoke test
-        run: bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"
+      - name: Run agent workflows doc smoke test (with ORD_KEY_DIR canary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          canary_dir="$(mktemp -d "${TMPDIR:-/tmp}/ord-key-canary.XXXXXX")"
+          trap 'rm -rf "$canary_dir"' EXIT
+          chmod 700 "$canary_dir"
+          ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"
+          if [[ -n "$(find "$canary_dir" -mindepth 1 -print -quit)" ]]; then
+            echo "error: scripts/agent-workflows-doc-smoke.sh leaked files into inherited ORD_KEY_DIR:" >&2
+            find "$canary_dir" -mindepth 1 >&2
+            exit 1
+          fi
+      - name: Run parallel agents demo (with ORD_KEY_DIR canary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          canary_dir="$(mktemp -d "${TMPDIR:-/tmp}/ord-key-canary.XXXXXX")"
+          trap 'rm -rf "$canary_dir"' EXIT
+          chmod 700 "$canary_dir"
+          ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"
+          if [[ -n "$(find "$canary_dir" -mindepth 1 -print -quit)" ]]; then
+            echo "error: examples/parallel-agents-demo/run.sh leaked files into inherited ORD_KEY_DIR:" >&2
+            find "$canary_dir" -mindepth 1 >&2
+            exit 1
+          fi
       - name: Run live prototype CLI audit
         run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
       - name: Run site try snippet smoke test
