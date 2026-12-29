@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import type * as ExtensionModule from "../src/extension";
-import type * as ProvidersModule from "../src/providers";
+import {
+  createMockUriApi,
+  MockEventEmitter,
+  MockRelativePattern,
+  MockThemeIcon,
+  MockTreeItem,
+  TreeItemCollapsibleState,
+  withMockedVscode,
+  type MockUri,
+} from "./vscodeTestHelpers";
 
 const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const REPO_ROOT = path.resolve(EXTENSION_DIR, "..", "..");
@@ -17,21 +24,6 @@ const ORD_BIN = path.join(
   "debug",
   process.platform === "win32" ? "ord.exe" : "ord"
 );
-
-type ModuleLoader = (
-  request: string,
-  parent: NodeJS.Module | undefined,
-  isMain: boolean
-) => unknown;
-
-const moduleApi = Module as unknown as { _load: ModuleLoader };
-
-interface MockUri {
-  scheme: string;
-  path: string;
-  fsPath: string;
-  query: string;
-}
 
 interface MockSourceControl {
   id: string;
@@ -76,65 +68,13 @@ function createMultiRootVscodeMock({
   const nextInputResponses: Array<string | undefined> = [];
   const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
 
-  class EventEmitter<T = unknown> {
-    private _listeners: Array<(data: T) => void> = [];
-    readonly event = (listener: (data: T) => void) => {
-      this._listeners.push(listener);
-      return { dispose() {} };
-    };
-    fire(data: T) {
-      for (const listener of this._listeners) {
-        listener(data);
-      }
-    }
-    dispose() {}
-  }
-
-  class TreeItem {
-    label: string;
-    collapsibleState: number;
-    constructor(label: string, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    base: unknown;
-    pattern: string;
-    constructor(base: unknown, pattern: string) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
-
   const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    ThemeIcon,
-    RelativePattern,
-    Uri: {
-      file: (fsPath: string): MockUri => ({
-        scheme: "file",
-        path: fsPath,
-        fsPath,
-        query: "",
-      }),
-      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
+    EventEmitter: MockEventEmitter,
+    TreeItem: MockTreeItem,
+    TreeItemCollapsibleState,
+    ThemeIcon: MockThemeIcon,
+    RelativePattern: MockRelativePattern,
+    Uri: createMockUriApi(),
     scm: {
       createSourceControl: (id: string, label: string, rootUri: MockUri) => {
         const groups = new Map<string, unknown>();
@@ -275,40 +215,6 @@ function createMultiRootVscodeMock({
   };
 }
 
-function clearModuleCache(): void {
-  delete require.cache[require.resolve("../src/extension")];
-  delete require.cache[require.resolve("../src/recoveryCommands")];
-  delete require.cache[require.resolve("../src/providers")];
-}
-
-function withMockedVscode<T>(
-  vscodeMock: unknown,
-  fn: (ext: typeof ExtensionModule) => T | Promise<T>
-): Promise<T> {
-  const originalLoad = moduleApi._load;
-  clearModuleCache();
-  moduleApi._load = function patchedLoad(
-    this: unknown,
-    request: string,
-    parent: NodeJS.Module | undefined,
-    isMain: boolean
-  ) {
-    if (request === "vscode") {
-      return vscodeMock;
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  return Promise.resolve()
-    .then(() => {
-      const ext = require("../src/extension") as typeof ExtensionModule;
-      return fn(ext);
-    })
-    .finally(() => {
-      moduleApi._load = originalLoad;
-      clearModuleCache();
-    });
-}
-
 test("multi-root workspace discovers .ord repos, registers native SCM + QuickDiff, reacts to folder changes, and guards squash/save", async () => {
   assert.ok(fs.existsSync(ORD_BIN), `expected built ord binary at ${ORD_BIN}`);
 
@@ -349,7 +255,7 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
       executablePath: ORD_BIN,
     });
 
-    await withMockedVscode(harness.vscodeMock, async ({ activate }) => {
+    await withMockedVscode(harness.vscodeMock, async ({ ext: { activate } }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
@@ -471,8 +377,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
       executablePath: ORD_BIN,
     });
 
-    await withMockedVscode(harness.vscodeMock, async ({ activate }) => {
-      const providers = require("../src/providers") as typeof ProvidersModule;
+    await withMockedVscode(harness.vscodeMock, async ({ ext: { activate }, providers }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
