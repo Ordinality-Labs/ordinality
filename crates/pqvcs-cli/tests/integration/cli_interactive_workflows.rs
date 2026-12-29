@@ -599,7 +599,7 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
 
 #[test]
 fn unisolated_in_process_run_context_cannot_write_device_keys_to_home() {
-    let ord = OrdHarness::new("unisolated-context-guardrail");
+    let ord = OrdHarness::shared("unisolated-context-guardrail");
     init_repo(&ord);
 
     let temp_home = pqvcs_cli_test_support::TestDir::new("unisolated-context-home");
@@ -742,17 +742,17 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_unified_base_exec_edit_guard_and_status() {
-    let ord = OrdHarness::new("interactive-rebase-unified-status");
+    let ord = OrdHarness::shared("interactive-rebase-unified-status");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "step1.txt", b"one\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     write(&ord, "step2.txt", b"two\n");
-    ok(ord.run(["save", "-m", "step 2"]));
+    ok(ord.run_in_process(["save", "-m", "step 2"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let noop_editor = write_executable_script(&scratch, "noop-editor.sh", "#!/bin/sh\nexit 0\n");
@@ -770,7 +770,7 @@ fn interactive_rebase_unified_base_exec_edit_guard_and_status() {
         stderr(&out)
     );
     assert_eq!(read(&ord, "step2.txt"), b"two\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // 2. `ord rebase -i <BASE>` supports `edit` and `exec` verbs in the todo list.
     let edit_and_exec_editor = write_executable_script(
@@ -818,12 +818,12 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
         !sentinel.exists(),
         "refuse_rebase_in_progress must fire before launching $EDITOR"
     );
-    let refused_dry_run = ord.run(["rebase", "--dry-run", "-d", "@---"]);
+    let refused_dry_run = ord.run_in_process(["rebase", "--dry-run", "-d", "@---"]);
     assert!(!refused_dry_run.status.success());
 
     // 4. `ord status`, `ord status --no-snapshot`, and `ord status --json` report paused rebase.
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-    let no_snap_out = stdout(&ok(ord.run(["status", "--no-snapshot"])));
+    let no_snap_out = stdout(&ok(ord.run_in_process(["status", "--no-snapshot"])));
     assert!(no_snap_out.contains("rebase: paused"), "{no_snap_out}");
     assert!(
         no_snap_out.contains("ord rebase --continue") && no_snap_out.contains("ord rebase --abort"),
@@ -835,10 +835,14 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
         "ord status --no-snapshot must not mutate .ord/oplog"
     );
 
-    let status_out = stdout(&ok(ord.run(["status"])));
+    let status_out = stdout(&ok(ord.run_in_process(["status"])));
     assert!(status_out.contains("rebase: paused"), "{status_out}");
 
-    let status_json = stdout(&ok(ord.run(["status", "--no-snapshot", "--json"])));
+    let status_json = stdout(&ok(ord.run_in_process([
+        "status",
+        "--no-snapshot",
+        "--json",
+    ])));
     assert!(
         status_json.contains("\"rebase\":{\"state\":\"paused\""),
         "{status_json}"
@@ -859,29 +863,33 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
     );
 
     // 5. Continue finishes the edit + exec + pick plan cleanly.
-    ok(ord.run(["rebase", "--continue"]));
+    ok(ord.run_in_process(["rebase", "--continue"]));
     assert!(!ord.work().join(".ord/rebase-state").exists());
     assert_eq!(read(&ord, "step2.txt"), b"two\n");
 
-    let done_json = stdout(&ok(ord.run(["status", "--no-snapshot", "--json"])));
+    let done_json = stdout(&ok(ord.run_in_process([
+        "status",
+        "--no-snapshot",
+        "--json",
+    ])));
     assert!(
         done_json.contains("\"rebase\":null"),
         "expected rebase to be null after completion, got: {done_json}"
     );
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_exec_failure_diagnostic_has_separate_hint_and_no_escaped_newlines() {
-    let ord = OrdHarness::new("interactive-rebase-exec-diag");
+    let ord = OrdHarness::shared("interactive-rebase-exec-diag");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "step1.txt", b"one\n");
-    ok(ord.run(["save", "-m", "step 1"]));
+    ok(ord.run_in_process(["save", "-m", "step 1"]));
 
     let scratch = ord.work().parent().unwrap().to_path_buf();
     let noop_editor = write_executable_script(&scratch, "noop-editor.sh", "#!/bin/sh\nexit 0\n");

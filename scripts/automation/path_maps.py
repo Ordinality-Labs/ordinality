@@ -43,6 +43,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
     "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
+    ".gitignore": ("test_stitch_loop_sync_hardening",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
         "test_stitch_loop_sync",
@@ -65,6 +66,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
         "test_workflow_concurrency",
+    ),
+    ".github/workflows/spannercg-scip-index.yml": (
+        "test_check_action_pins",
+        "test_stitch_loop_sync_hardening",
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": (
@@ -206,7 +214,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
     "scripts/aws_lc_prefix.py": ("test_aws_lc_prefix",),
     "Dockerfile": ("test_ci_runner", "test_preview_release"),
-    "rust-toolchain.toml": ("test_ci_runner",),
+    "rust-toolchain.toml": ("test_ci_runner", "test_stitch_loop_sync_hardening"),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
     "scripts/cargo-tee-active-units.sh": ("test_cargo_tee_active_units", "test_check_ps1", "test_check_static_workers"),
     "scripts/cargo-tee-active-units.cmd": ("test_cargo_tee_active_units", "test_check_ps1"),
@@ -337,6 +345,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_release_distribution",
         "test_repro_paths",
+        "test_stitch_loop_sync_hardening",
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
     ),
@@ -416,6 +425,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_test_support.py": (

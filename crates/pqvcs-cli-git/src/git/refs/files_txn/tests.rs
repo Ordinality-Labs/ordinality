@@ -39,6 +39,7 @@ fn files_test_config() -> crate::git::config::GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,

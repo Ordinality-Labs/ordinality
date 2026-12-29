@@ -24,6 +24,7 @@ mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
 mod unit_ops;
+mod unit_ops_lazy;
 mod unit_ops_v4;
 mod unit_proof;
 mod unit_repo;

@@ -8,7 +8,6 @@ raises ManifestError before any compatibility inventory is accepted.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import re
 import sys
@@ -457,14 +456,3 @@ def validate_manifest(manifest: dict, root: Path) -> None:
     _validate_tags(root, manifest)
     _validate_limits_profiles_and_open_points(root, manifest)
     _validate_verification(manifest)
-
-
-def validate_repository(root: Path) -> dict:
-    manifest = load_manifest(Path(root))
-    validate_manifest(manifest, Path(root))
-    return manifest
-
-
-def mutated_copy(manifest: dict) -> dict:
-    """Return a deep copy for negative-path tests."""
-    return copy.deepcopy(manifest)

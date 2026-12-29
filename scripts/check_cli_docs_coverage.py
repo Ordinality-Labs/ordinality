@@ -325,11 +325,6 @@ def extract_enum_variants(
     return _extract_enum_variants_at(stripped, match.end(), enum_name)
 
 
-def extract_cli_commands(main_rs_text: str) -> list[str]:
-    """Extract all top-level clap `enum Command` subcommand names from cli.rs."""
-    return [v.name for v in extract_enum_variants(main_rs_text, "Command")]
-
-
 def _extract_struct_subcommand_enum(
     struct_index: dict[str, list[tuple[str, int]]], struct_name: str
 ) -> str | None:
