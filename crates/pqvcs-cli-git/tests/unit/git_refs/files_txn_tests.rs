@@ -1,46 +1,29 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
-use pqvcs_kernel::git::{HeadState, ObjectFormat};
+use pqvcs_cli_core::ops::record;
+use pqvcs_cli_core::ops::test_support::{fixture, init};
+use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
 
-use super::{commit_file, git_ok, init_scratch, test_config};
-#[cfg(not(windows))]
-use pqvcs_cli_git::git::binary::test_support::shell_quote;
-use pqvcs_cli_git::git::binary::test_support::{fake_git, EnvGuard, TestDir};
-use pqvcs_cli_git::git::binary::{find_on_path, Git};
-use pqvcs_cli_git::git::config::RefStorage;
+use super::{commit_file, git_ok, init_scratch, logging_git_wrapper, output_text, test_config};
+use pqvcs_cli_git::bridge_context::BridgeContext;
+use pqvcs_cli_git::git::binary::test_support::{real_git, EnvGuard, TestDir};
+use pqvcs_cli_git::git::binary::Git;
+use pqvcs_cli_git::git::colocate;
+use pqvcs_cli_git::git::config::{self, RefStorage};
+use pqvcs_cli_git::git::import::import;
 use pqvcs_cli_git::git::refs::barriers::file_sync_log;
 use pqvcs_cli_git::git::refs::{read_state, transaction, HeadUpdate, RefError, RefUpdate};
-
-#[cfg(windows)]
-fn batch_path(path: &Path) -> String {
-    let text = path.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map_or_else(|| text.clone(), str::to_owned)
-}
-
-fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> std::path::PathBuf {
-    let real_git = find_on_path().unwrap();
-    #[cfg(not(windows))]
-    let unix = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
-        shell_quote(log_path),
-        shell_quote(&real_git),
-    );
-    #[cfg(not(windows))]
-    let windows = String::new();
-    #[cfg(windows)]
-    let unix = String::new();
-    #[cfg(windows)]
-    let windows = format!(
-        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-        batch_path(log_path),
-        batch_path(&real_git),
-    );
-    fake_git(bin_dir, "git-wrap", &unix, &windows)
-}
+use pqvcs_cli_git::git::sync::{try_stage_save_export, StagedSaveExportOutcome};
 
 #[test]
 fn ignorecase_non_colliding_update_and_head_runs_in_process_without_git() {
@@ -793,4 +776,225 @@ fn preexisting_empty_dirs_and_true_df_conflict_fall_back_to_git() {
         Some(&first)
     );
     assert!(!state.refs.contains_key(b"refs/heads/live".as_slice()));
+}
+
+fn spawn_pack_refs_loop(
+    work_dir: std::path::PathBuf,
+) -> (Arc<AtomicBool>, Arc<Barrier>, thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let barrier = Arc::new(Barrier::new(2));
+    let (stop_bg, barrier_bg) = (Arc::clone(&stop), Arc::clone(&barrier));
+    let handle = thread::spawn(move || {
+        barrier_bg.wait();
+        while !stop_bg.load(Ordering::Relaxed) {
+            let _ = real_git(&work_dir, &["pack-refs", "--all"]);
+        }
+    });
+    (stop, barrier, handle)
+}
+
+#[test]
+fn concurrent_pack_refs_never_resurrects_deleted_branches() {
+    let scratch = init_scratch("files-txn-race-pack-delete");
+    let head_id = commit_file(&scratch, "a.txt", "first");
+    let head_hex = hex::encode(head_id.bytes());
+    let branch_count = 24usize;
+    for i in 0..branch_count {
+        git_ok(&scratch, &["branch", &format!("del-{i:02}"), &head_hex]);
+    }
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let (stop, barrier, packer) = spawn_pack_refs_loop(scratch.work.clone());
+
+    barrier.wait();
+    for i in 0..branch_count {
+        let delete = [RefUpdate {
+            name: format!("refs/heads/del-{i:02}").into_bytes(),
+            new: None,
+            old: Some(head_id.clone()),
+        }];
+        transaction(&cfg, &git, &delete, None, "race delete").unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    packer.join().unwrap();
+
+    // Final pack-refs must not resurrect any deleted branch.
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    let state = read_state(git.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        state.refs.get(b"refs/heads/main".as_slice()),
+        Some(&head_id)
+    );
+    for i in 0..branch_count {
+        let name = format!("refs/heads/del-{i:02}");
+        assert!(
+            !state.refs.contains_key(name.as_bytes()),
+            "deleted branch {name} was resurrected after concurrent git pack-refs"
+        );
+    }
+    let heads = output_text(&git_ok(&scratch, &["show-ref", "--heads"]));
+    assert_eq!(heads, format!("{head_hex} refs/heads/main"));
+    assert!(!git.common_dir().join("packed-refs.lock").exists());
+}
+
+#[test]
+fn concurrent_pack_refs_preserves_cas_updates_and_creations() {
+    let scratch = init_scratch("files-txn-race-pack-cas");
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    let first_hex = hex::encode(first.bytes());
+    let branch_count = 16usize;
+    for i in 0..branch_count {
+        git_ok(&scratch, &["branch", &format!("cas-{i:02}"), &first_hex]);
+    }
+
+    let git = Git::find(&scratch.work).unwrap();
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let (stop, barrier, packer) = spawn_pack_refs_loop(scratch.work.clone());
+
+    barrier.wait();
+    for i in 0..branch_count {
+        let existing = format!("refs/heads/cas-{i:02}").into_bytes();
+        let bad_create = [RefUpdate {
+            name: existing.clone(),
+            new: Some(second.clone()),
+            old: None,
+        }];
+        assert!(matches!(
+            transaction(&cfg, &git, &bad_create, None, "bad create"),
+            Err(RefError::Moved)
+        ));
+
+        let bad_cas = [RefUpdate {
+            name: existing.clone(),
+            new: Some(second.clone()),
+            old: Some(second.clone()),
+        }];
+        assert!(matches!(
+            transaction(&cfg, &git, &bad_cas, None, "bad cas"),
+            Err(RefError::Moved)
+        ));
+
+        let good_cas = [RefUpdate {
+            name: existing,
+            new: Some(second.clone()),
+            old: Some(first.clone()),
+        }];
+        transaction(&cfg, &git, &good_cas, None, "good cas").unwrap();
+
+        let create_new = [RefUpdate {
+            name: format!("refs/heads/new-{i:02}").into_bytes(),
+            new: Some(second.clone()),
+            old: None,
+        }];
+        transaction(&cfg, &git, &create_new, None, "create new").unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    packer.join().unwrap();
+
+    let state = read_state(git.git_dir(), &cfg, &git).unwrap();
+    for i in 0..branch_count {
+        assert_eq!(
+            state.refs.get(format!("refs/heads/cas-{i:02}").as_bytes()),
+            Some(&second)
+        );
+        assert_eq!(
+            state.refs.get(format!("refs/heads/new-{i:02}").as_bytes()),
+            Some(&second)
+        );
+    }
+    assert!(!git.common_dir().join("packed-refs.lock").exists());
+}
+
+#[test]
+fn staged_save_export_deletion_under_concurrent_pack_refs_records_accurate_sync_state() {
+    let mut f = fixture();
+    let root = f.repo.root().to_path_buf();
+    init(&mut f);
+    assert!(real_git(&root, &["init", "-q", "-b", "main"])
+        .status
+        .success());
+    colocate::colocate(&f.repo).unwrap();
+    fs::write(root.join("a.txt"), b"hello\n").unwrap();
+    assert!(real_git(&root, &["add", "a.txt"]).status.success());
+    let commit = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@e",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    ];
+    assert!(real_git(&root, &commit).status.success());
+    let branch_count = 6usize;
+    for i in 0..branch_count {
+        let name = format!("drop-{i:02}");
+        assert!(real_git(&root, &["branch", &name, "HEAD"]).status.success());
+    }
+
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let git = Git::find(&root).unwrap();
+    let cfg = config::read(&git, &f.repo).unwrap();
+    let wc_state = WcState::load(&f.repo).unwrap();
+    let (stop, barrier, packer) = spawn_pack_refs_loop(root);
+
+    barrier.wait();
+    let mut view: View =
+        View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    for i in 0..branch_count {
+        let bm_name = format!("drop-{i:02}");
+        let next_branches: Vec<_> = view
+            .branches()
+            .iter()
+            .filter(|(name, _)| name.as_slice() != bm_name.as_bytes())
+            .cloned()
+            .collect();
+        view = View::new(view.working_copy, next_branches).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::BRANCH,
+            &view,
+            &[],
+            None,
+        )
+        .unwrap();
+        let batch = f.repo.store().batch();
+        let mut bridge = BridgeContext::default();
+        let outcome = try_stage_save_export(
+            &f.repo,
+            &f.idx,
+            &f.device,
+            &batch,
+            &view,
+            &wc_state,
+            &mut bridge,
+        )
+        .unwrap();
+        let StagedSaveExportOutcome::Staged(mut staged) = outcome else {
+            panic!("expected staged export for {bm_name}, got {outcome:?}");
+        };
+        staged.flush_with_batch(&f.repo, batch).unwrap();
+        staged
+            .finish(&f.repo, &mut f.idx, &f.device, &mut bridge)
+            .unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    packer.join().unwrap();
+
+    let sync_id = f.idx.git_syncs().last().unwrap();
+    let sync = GitSyncRecord::decode(&f.repo.store().get(sync_id).unwrap()).unwrap();
+    let actual = read_state(git.git_dir(), &cfg, &git).unwrap();
+    let sync_refs: std::collections::BTreeMap<Vec<u8>, _> = sync.refs().iter().cloned().collect();
+    assert_eq!(sync_refs, actual.refs);
+    for i in 0..branch_count {
+        let ref_name = format!("refs/heads/drop-{i:02}");
+        assert!(!actual.refs.contains_key(ref_name.as_bytes()));
+        assert!(!sync_refs.contains_key(ref_name.as_bytes()));
+    }
 }
