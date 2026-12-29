@@ -33,6 +33,9 @@ const MAX_INSERT_LEN: usize = 127;
 const PREFILTER_MIN_TARGET_LEN: usize = 1_024;
 /// Number of evenly spaced anchor positions probed by the similarity pre-filter.
 const PREFILTER_ANCHORS: usize = 16;
+/// Minimum number of matching interior anchors required for targets of at least
+/// `PREFILTER_MIN_TARGET_LEN` bytes to pass the similarity pre-filter.
+pub(super) const PREFILTER_MIN_ANCHOR_HITS: usize = 2;
 /// Upper bound on consecutive positions probed per anchor for very large strides.
 const PREFILTER_MAX_STRIDE_PROBES: usize = 64;
 /// Sentinel marking an empty hash bucket slot.
@@ -112,25 +115,38 @@ impl DeltaIndex {
             .saturating_mul(std::mem::size_of::<[u32; BUCKET_SLOTS]>())
     }
 
-    /// Fast deterministic similarity pre-filter for targets of at least
+    /// Fast deterministic similarity scorer for targets of at least
     /// `PREFILTER_MIN_TARGET_LEN` bytes.
     ///
     /// Probes `PREFILTER_ANCHORS` evenly spaced interior payload offsets
     /// strictly after `payload_start`, checking `self.stride` consecutive
-    /// positions per anchor (capped safely for large strides) for at least one
-    /// exact `HASH_LEN` byte match in `base` at or after `payload_start`.
-    fn has_anchor_match(&self, base: &[u8], target: &[u8], payload_start: usize) -> bool {
+    /// positions per anchor (capped safely for large strides) and returning the
+    /// number of anchors (`0..=PREFILTER_ANCHORS`) with an exact `HASH_LEN`
+    /// byte match in `base` at or after `payload_start`.
+    ///
+    /// Targets shorter than `PREFILTER_MIN_TARGET_LEN` bypass the pre-filter
+    /// and return `PREFILTER_ANCHORS`.
+    pub(super) fn anchor_match_count(
+        &self,
+        base: &[u8],
+        target: &[u8],
+        payload_start: usize,
+    ) -> usize {
+        if self.buckets.is_empty() {
+            return 0;
+        }
         if target.len() < PREFILTER_MIN_TARGET_LEN {
-            return true;
+            return PREFILTER_ANCHORS;
         }
         let max_t = target.len().saturating_sub(HASH_LEN);
         if payload_start > max_t {
-            return false;
+            return 0;
         }
         let probe_span = self.stride.clamp(1, PREFILTER_MAX_STRIDE_PROBES);
         let usable_max = max_t.saturating_sub(probe_span.saturating_sub(1));
         let span = usable_max.saturating_sub(payload_start);
         let denom = PREFILTER_ANCHORS.saturating_add(1);
+        let mut hits: usize = 0;
 
         for anchor_idx in 0..PREFILTER_ANCHORS {
             let offset_in_span = anchor_idx
@@ -139,6 +155,7 @@ impl DeltaIndex {
                 .checked_div(denom)
                 .unwrap_or(0);
             let anchor_start = payload_start.saturating_add(offset_in_span);
+            let mut matched = false;
             for delta in 0..probe_span {
                 let pos = anchor_start.saturating_add(delta);
                 let Some(window) = target.get(pos..pos.saturating_add(HASH_LEN)) else {
@@ -154,13 +171,25 @@ impl DeltaIndex {
                             && cand_b >= payload_start
                             && base.get(cand_b..cand_b.saturating_add(HASH_LEN)) == Some(window)
                         {
-                            return true;
+                            matched = true;
+                            break;
                         }
                     }
                 }
+                if matched {
+                    break;
+                }
+            }
+            if matched {
+                hits = hits.saturating_add(1);
             }
         }
-        false
+        hits
+    }
+
+    #[cfg(test)]
+    fn has_anchor_match(&self, base: &[u8], target: &[u8], payload_start: usize) -> bool {
+        self.anchor_match_count(base, target, payload_start) >= PREFILTER_MIN_ANCHOR_HITS
     }
 
     /// Encodes `target` as a delta against `base`, returning `None` if the
@@ -170,6 +199,7 @@ impl DeltaIndex {
     /// `payload_start` marks the first payload byte after any shared canonical
     /// header prefix so the anchor pre-filter ignores identical headers while
     /// full delta encoding can still emit `COPY` instructions from offset 0.
+    #[cfg(test)]
     pub(super) fn encode(
         &self,
         base: &[u8],
@@ -177,14 +207,25 @@ impl DeltaIndex {
         max_delta_len: usize,
         payload_start: usize,
     ) -> Option<Vec<u8>> {
+        if self.anchor_match_count(base, target, payload_start) < PREFILTER_MIN_ANCHOR_HITS {
+            return None;
+        }
+        self.encode_prefiltered(base, target, max_delta_len)
+    }
+
+    /// Encodes `target` as a delta against `base` after the caller has already
+    /// verified anchor similarity via [`Self::anchor_match_count`].
+    pub(super) fn encode_prefiltered(
+        &self,
+        base: &[u8],
+        target: &[u8],
+        max_delta_len: usize,
+    ) -> Option<Vec<u8>> {
         if self.buckets.is_empty()
             || base.len() < MIN_MATCH_LEN
             || target.len() < MIN_MATCH_LEN
             || max_delta_len == 0
         {
-            return None;
-        }
-        if !self.has_anchor_match(base, target, payload_start) {
             return None;
         }
         let base_len_u64 = u64::try_from(base.len()).ok()?;

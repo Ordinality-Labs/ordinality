@@ -12,6 +12,8 @@ mod create;
 mod lifecycle;
 mod proof;
 mod render;
+#[cfg(test)]
+mod render_tests;
 mod stack;
 mod stack_merge;
 #[cfg(test)]
@@ -553,7 +555,7 @@ pub(super) fn view_with_command_name(
         }
         if let Some(ref feedback) = reviews {
             let _ = writeln!(out);
-            comments::append_reviews_human(&mut out, feedback, args.unresolved);
+            comments::append_reviews_human(&mut out, feedback, args.unresolved, style);
         }
         if let Some(ref patch) = diff
             && !patch.is_empty()

@@ -23,7 +23,7 @@ use crate::commands::file::{
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
-    SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
+    RemoteArgs, SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -166,6 +166,9 @@ impl NestedChild {
             }
             Self::GitPull => Command::Git(GitCommand::Pull(PullArgs::from_arg_matches(matches)?)),
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitRemote => {
+                Command::Git(GitCommand::Remote(RemoteArgs::from_arg_matches(matches)?))
+            }
             Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
             Self::GitSubmodule => Command::Git(GitCommand::Submodule(
                 SubmoduleArgs::from_arg_matches(matches)?,

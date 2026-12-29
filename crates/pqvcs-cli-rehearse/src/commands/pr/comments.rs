@@ -5,6 +5,10 @@ use std::fmt::Write as _;
 
 use clap::Args;
 
+use super::render::{
+    sanitize_multiline_comment, style_review_decision, style_review_state_badge,
+    style_thread_status_badge,
+};
 use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -12,6 +16,7 @@ use crate::forge::{
     adapter_for, validate_pr_number, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment,
 };
 use crate::json::{self, Json};
+use crate::term::Style;
 
 /// Arguments of `ord pr comments`.
 #[derive(Debug, Args)]
@@ -44,16 +49,20 @@ pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), Cl
         fields.extend(reviews_json_fields(&feedback, args.unresolved));
         ctx.print_stdout(&json::success("pr comments", Json::Object(fields)))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} #{} review feedback ({}):",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{}",
+            style.header(&format!(
+                "{} #{} review feedback ({}):",
+                target.kind.short_label(),
+                args.number,
+                escape(target.repo_arg().as_bytes())
+            ))
         );
-        append_reviews_human(&mut out, &feedback, args.unresolved);
-        ctx.print_human(&out)
+        append_reviews_human(&mut out, &feedback, args.unresolved, style);
+        ctx.print_paged(&out)
     }
 }
 
@@ -90,60 +99,51 @@ pub(super) fn append_reviews_human(
     out: &mut String,
     feedback: &ReviewFeedback,
     unresolved_only: bool,
+    style: Style,
 ) {
-    let decision = feedback.review_decision.as_deref().unwrap_or("none");
-    let _ = writeln!(out, "Review decision: {decision}");
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.dim("Review decision:"),
+        style_review_decision(style, feedback.review_decision.as_deref())
+    );
 
-    let _ = writeln!(out, "Reviews:");
+    let _ = writeln!(out, "{}", style.header("Reviews:"));
     if feedback.reviews.is_empty() {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "{}", style.dim("  (none)"));
     } else {
         for review in &feedback.reviews {
-            let author = if review.author.is_empty() {
-                "unknown".to_owned()
-            } else {
-                escape(review.author.as_bytes())
-            };
+            let author = style_author(style, &review.author);
+            let state_badge = style_review_state_badge(style, &review.state);
             let body = review.body.trim();
             if body.is_empty() {
-                let _ = writeln!(out, "  [{}] @{author}", review.state);
+                let _ = writeln!(out, "  {state_badge} {author}");
             } else {
-                let _ = writeln!(
-                    out,
-                    "  [{}] @{author}: {}",
-                    review.state,
-                    escape(body.as_bytes())
-                );
+                let _ = write!(out, "  {state_badge} {author}: ");
+                append_multiline_body(out, body, "    ");
             }
         }
     }
 
-    let _ = writeln!(out, "Comments:");
+    let _ = writeln!(out, "{}", style.header("Comments:"));
     if feedback.comments.is_empty() {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "{}", style.dim("  (none)"));
     } else {
         for comment in &feedback.comments {
-            let author = if comment.author.is_empty() {
-                "unknown".to_owned()
-            } else {
-                escape(comment.author.as_bytes())
-            };
-            let _ = writeln!(
-                out,
-                "  @{author}: {}",
-                escape(comment.body.trim().as_bytes())
-            );
+            let author = style_author(style, &comment.author);
+            let _ = write!(out, "  {author}: ");
+            append_multiline_body(out, comment.body.trim(), "    ");
         }
     }
 
     let threads = feedback.sorted_threads(unresolved_only);
     if unresolved_only {
-        let _ = writeln!(out, "Inline threads (unresolved only):");
+        let _ = writeln!(out, "{}", style.header("Inline threads (unresolved only):"));
     } else {
-        let _ = writeln!(out, "Inline threads:");
+        let _ = writeln!(out, "{}", style.header("Inline threads:"));
     }
     if threads.is_empty() {
-        let _ = writeln!(out, "  (none)");
+        let _ = writeln!(out, "{}", style.dim("  (none)"));
     } else {
         for thread in threads {
             let path = if thread.path.is_empty() {
@@ -152,33 +152,51 @@ pub(super) fn append_reviews_human(
                 escape(thread.path.as_bytes())
             };
             let loc = match thread.line {
-                Some(line) => format!("{path}:{line}"),
-                None => path,
+                Some(line) => format!(
+                    "{}:{}",
+                    style.path(&path),
+                    style.line_number(&line.to_string())
+                ),
+                None => style.path(&path),
             };
-            let status = if thread.is_resolved {
-                "resolved"
-            } else {
-                "unresolved"
-            };
+            let status_badge = style_thread_status_badge(style, thread.is_resolved);
             let id_suffix = match thread.id.as_deref().filter(|s| !s.is_empty()) {
                 Some(id) => format!(" (thread: {})", escape(id.as_bytes())),
                 None => String::new(),
             };
-            let _ = writeln!(out, "  {loc} [{status}]{id_suffix}");
+            let _ = writeln!(out, "  {loc} {status_badge}{id_suffix}");
             for comment in &thread.comments {
-                let author = if comment.author.is_empty() {
-                    "unknown".to_owned()
-                } else {
-                    escape(comment.author.as_bytes())
-                };
-                let _ = writeln!(
-                    out,
-                    "    @{author}: {}",
-                    escape(comment.body.trim().as_bytes())
-                );
+                let author = style_author(style, &comment.author);
+                let _ = write!(out, "    {author}: ");
+                append_multiline_body(out, comment.body.trim(), "      ");
             }
         }
     }
+}
+
+fn style_author(style: Style, raw: &str) -> String {
+    let escaped = if raw.is_empty() {
+        "unknown".to_owned()
+    } else {
+        escape(raw.as_bytes())
+    };
+    style.timestamp(&format!("@{escaped}"))
+}
+
+fn append_multiline_body(out: &mut String, body: &str, continuation_indent: &str) {
+    let sanitized = sanitize_multiline_comment(body);
+    let mut lines = sanitized.split('\n');
+    if let Some(first) = lines.next() {
+        out.push_str(first);
+    }
+    for line in lines {
+        out.push('\n');
+        if !line.is_empty() {
+            out.push_str(continuation_indent);
+            out.push_str(line);
+        }
+    }
+    out.push('\n');
 }
 
 fn review_to_json(review: &ReviewEntry) -> Json {
