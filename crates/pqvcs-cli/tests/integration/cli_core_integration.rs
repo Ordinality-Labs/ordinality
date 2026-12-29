@@ -25,6 +25,7 @@ mod cli_gc;
 mod cli_gc_consolidation;
 mod cli_hooks;
 mod cli_hooks_gating;
+mod cli_hooks_staged;
 mod cli_hosted;
 mod cli_init;
 mod cli_json;

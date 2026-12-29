@@ -23,6 +23,7 @@ mod exec;
 #[cfg(any(windows, debug_assertions))]
 #[doc(hidden)]
 pub mod shebang;
+mod staged;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,10 @@ pub use self::exec::{
 use self::exec::{
     has_any_hook_candidate, hook_failed, resolve_hook_executable, run_hook_file, run_shell_command,
     TempHookMessageFile,
+};
+pub use self::staged::{PreSaveChanges, StagedEntryUpdate};
+use self::staged::{
+    SyntheticGitIndex, TempChangedFilesManifest, GIT_INDEX_FILE_ENV, HOOK_CHANGED_FILES_FILE_ENV,
 };
 
 /// Colocated Git hooks bridged by Ordinality.
@@ -280,34 +285,101 @@ pub fn run_pre_save(
     colocated: bool,
     signer_kind: SignerKind,
 ) -> Result<(), CliError> {
-    run_native_stage_hook(repo_root, config, HookStage::PreSave, signer_kind, &[], &[])?;
+    run_pre_save_with_changes(repo_root, config, colocated, signer_kind, None)
+}
+
+/// Runs all active pre-save hooks in deterministic order, exporting
+/// `ORD_CHANGED_FILES_FILE` to all pre-save hooks and a synthetic temporary
+/// `GIT_INDEX_FILE` to colocated Git `pre-commit` hooks when `changes` is provided.
+pub fn run_pre_save_with_changes(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+    signer_kind: SignerKind,
+    changes: Option<&PreSaveChanges>,
+) -> Result<(), CliError> {
+    let stage = HookStage::PreSave;
+    let native_hook = if stage.tracked_allowed(config) {
+        let native_base = stage.native_base_path(repo_root);
+        resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
+    } else {
+        warn_skipped_tracked_hook(repo_root, config, stage);
+        None
+    };
+    let git_hook = if config.git_pre_commit_enabled() && colocated {
+        resolve_git_hook(repo_root, "pre-commit")?
+    } else {
+        None
+    };
+
+    if native_hook.is_none() && config.pre_save_hook.is_none() && git_hook.is_none() {
+        return Ok(());
+    }
+
+    let manifest = match changes {
+        Some(changes) => Some(TempChangedFilesManifest::write(
+            &changes.changed_paths,
+            stage.as_str(),
+            stage.native_label(),
+        )?),
+        None => None,
+    };
+
+    let mut base_env: Vec<(&str, &OsStr)> = Vec::new();
+    if let Some(ref manifest) = manifest {
+        base_env.push((HOOK_CHANGED_FILES_FILE_ENV, manifest.path().as_os_str()));
+    }
+
+    if let Some(hook_path) = native_hook {
+        run_hook_file(
+            repo_root,
+            &hook_path,
+            stage.as_str(),
+            stage.native_label(),
+            signer_kind,
+            &[],
+            &base_env,
+            config.hook_timeout(),
+        )?;
+    }
 
     if let Some(command) = &config.pre_save_hook {
         run_shell_command(
             repo_root,
             command,
-            HookStage::PreSave.as_str(),
-            HookStage::PreSave.config_label(),
+            stage.as_str(),
+            stage.config_label(),
             signer_kind,
             &[],
-            &[],
+            &base_env,
             config.hook_timeout(),
         )?;
     }
 
-    if config.git_pre_commit_enabled()
-        && colocated
-        && let Some(git_hook) = resolve_git_hook(repo_root, "pre-commit")?
-    {
+    if let Some(git_hook) = git_hook {
         let label = format!("git pre-commit ({})", git_hook.display());
+        let synthetic_index = match changes {
+            Some(changes) => Some(SyntheticGitIndex::build(
+                repo_root,
+                &changes.staged_updates,
+                stage.as_str(),
+                &label,
+            )?),
+            None => None,
+        };
+        let index_path = synthetic_index.as_ref().map(SyntheticGitIndex::path);
+        let mut git_env = base_env;
+        if let Some(ref index_path) = index_path {
+            git_env.push((GIT_INDEX_FILE_ENV, index_path.as_os_str()));
+        }
         run_hook_file(
             repo_root,
             &git_hook,
-            HookStage::PreSave.as_str(),
+            stage.as_str(),
             &label,
             signer_kind,
             &[],
-            &[],
+            &git_env,
             config.hook_timeout(),
         )?;
     }
