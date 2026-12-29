@@ -163,7 +163,7 @@ class CiScopeMacosContractsMixin:
             "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
         for job_body, subcmd, targets_flags, suffix in (
-            (macos_build_body, "cargo build", "--lib --bins --tests", ""),
+            (macos_build_body, "cargo build", '"${macos_target_args[@]}"', ""),
             (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
@@ -179,6 +179,14 @@ class CiScopeMacosContractsMixin:
             for crate in macos_tested_crates:
                 self.assertIn(f"-p {crate}", job_body)
         self.assertNotIn("--examples", macos_build_body)
+        self.assertIn(
+            'macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_build_body,
