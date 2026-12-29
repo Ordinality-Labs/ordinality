@@ -683,7 +683,7 @@ Revision-mode flags (mutually exclusive with `--ops`):
 - `-G <regex>`: show only revisions with an inserted or deleted line matching `<regex>` in a changed text file.
 - `-T <template>` / `--template <template>`: format each revision using `<template>` (overrides `log.template`).
 - `--stat`: show per-revision changed-file statistics.
-- `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`).
+- `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`, plus `R` for renames reported with `--follow`).
 - `-p` / `--patch`: show unified diff patches for each listed revision.
 - `<path>...`: show only revisions where at least one requested file or directory changed relative to its parent; paths are read relative to the current directory and do not need to exist.
 
