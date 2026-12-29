@@ -406,10 +406,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord branch list' or 'ord status' to inspect branches and working-copy state",
         ),
-        CliError::Shelve(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",
-        ),
+        CliError::Shelve(msg) => {
+            let hint = if is_corrupt_shelf_message(msg) {
+                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove damaged shelf entries, or 'ord stash drop <name> --force' to delete a corrupt legacy shelf directly"
+            } else {
+                "run 'ord stash list' or 'ord status' to inspect local stashes and working-copy edits"
+            };
+            CliDiagnostic::with_hint(msg.clone(), hint)
+        }
         CliError::Stash(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
@@ -934,6 +938,15 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
             conflicted.join(", ")
         )
     }
+}
+
+fn is_corrupt_shelf_message(msg: &str) -> bool {
+    msg.contains("damaged shelf")
+        || msg.contains("unsupported shelf manifest")
+        || msg.contains("is not valid UTF-8")
+        || msg.contains("exceeds maximum size")
+        || msg.contains("unexpected non-file entry in shelves")
+        || msg.contains("unexpected non-directory shelves path")
 }
 
 fn untrusted_signer_hint(key_ids: &[String]) -> String {
