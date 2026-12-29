@@ -364,6 +364,9 @@ pub enum ConfirmAction {
     },
     Undo,
     Redo,
+    OpRestore {
+        op_id: String,
+    },
     ResolveTake {
         path: String,
         side: String,
