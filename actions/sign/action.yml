@@ -76,7 +76,7 @@ inputs:
     description: "Opt-in caching of the compiled `pqvcs-sign` binary and Cargo `target/` dependencies (`deps`, `build`, `.fingerprint`) via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
   timestamp-url:
-    description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.
+    description: "Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations in keyless OIDC mode (unused when `key` is set). Requires `openssl` on `PATH` in keyless OIDC mode and fails closed if `openssl` query creation, the TSA request, or the TSA response fails or is empty."
     default: ""
   binary-version:
     description: Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source.
