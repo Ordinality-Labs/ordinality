@@ -865,15 +865,15 @@ impl<S: StorageFs> IndependentStopObservation<S> {
         // `open` may discover objects left visible by an operation whose
         // directory sync failed. Make every validated object directory durable
         // before exposing replay or allowing a later state publication.
-        monitor.storage.sync_dir(&monitor.paths.state().parent())?;
+        let mut dirs =
+            Vec::with_capacity(monitor.accounts.len().saturating_mul(2).saturating_add(1));
+        dirs.push(monitor.paths.state().parent());
         for account in monitor.accounts.keys() {
-            monitor
-                .storage
-                .sync_dir(&monitor.paths.preimage(account, 0)?.parent())?;
-            monitor
-                .storage
-                .sync_dir(&monitor.paths.ticket(account, 0)?.parent())?;
+            dirs.push(monitor.paths.preimage(account, 0)?.parent());
+            dirs.push(monitor.paths.ticket(account, 0)?.parent());
         }
+        let dir_refs: Vec<&StoragePath> = dirs.iter().collect();
+        monitor.storage.sync_dirs(&dir_refs)?;
         Ok(monitor)
     }
 
@@ -1621,14 +1621,9 @@ fn read_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Vec<u8>, StopObservationError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(8192, Some(MAX_RECORD_BYTES));
-    options.clamp_to_adapter_max = true;
-    options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, MAX_RECORD_BYTES, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound.into())
         }

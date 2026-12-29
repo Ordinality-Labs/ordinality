@@ -35,7 +35,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
-| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
+| `ord branch` | Create, list, move, rename, track/untrack, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `rename`, `track`, `untrack`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
 | `ord stash` | Save, list, inspect, reapply, drop, or clear uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`; supports named stashes, `-p`/`--patch`, and pathspecs). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
@@ -67,12 +67,12 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord fix` | Format matching files across mutable revisions in one signed operation. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
-| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
+| `ord rebase` | Rebase revisions onto a new destination, replaying cached conflict resolutions (unless `--no-reuse-resolutions`) and preserving remaining conflicts. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
 | `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
-| `ord resolve` | Inspect and resolve working-copy conflicts. |
+| `ord resolve` | Inspect and resolve working-copy conflicts, and list or clear the local resolution cache (`--cache-list`, `--cache-clear`). |
 
 ### Agent control, proofs, and verification
 

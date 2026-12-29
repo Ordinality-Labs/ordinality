@@ -73,7 +73,7 @@ Writing commands open the repository with an exclusive write lock. Before doing 
 3. closes any dead agent run;
 4. snapshots the working copy.
 
-Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, or local hosted pin/policy state without snapshotting the working copy.
+Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), `ord resolve --cache-clear`, and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, `.ord/resolution-cache/`, or local hosted pin/policy state without snapshotting the working copy.
 
 A snapshot records changed files as a new revision of the working-copy change. If nothing changed, it records nothing. This is why an edit is not lost just because you did not save it.
 
@@ -104,7 +104,7 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
-- `ord resolve --list`, `ord resolve --show`, and `ord resolve --extract`;
+- `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve --cache-list`;
 - `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, `ord fix --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
@@ -828,7 +828,15 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions`, `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+
+#### Local resolution cache (`.ord/resolution-cache/`)
+
+When `merge.reuse_resolutions` is enabled (the default, `true`), `ord resolve` records committed conflict resolutions in `.ord/resolution-cache/` so `ord rebase` can replay identical conflicts automatically without altering any `pqvcs-kernel` object or signed-record format (override per rebase with `--no-reuse-resolutions`, or inspect and clear entries with `ord resolve --cache-list` and `ord resolve --cache-clear`).
+
+- **Key and filename**: Each entry is stored at `.ord/resolution-cache/<sha384-hex>.cache` (96 lowercase hex characters). The key is the SHA-384 digest of the domain prefix `ord/resolution-cache-key/v1\0` followed by the canonically encoded, sorted `(bases, adds)` conflict-side multisets (ignoring `ConflictOrigin` and side ordering while preserving multiplicity).
+- **Record format (`version = 1`)**: Atomically published UTF-8 `key = value` lines containing `version = 1`, `created_at` (Unix timestamp in seconds), `kind` (`absent`, `file`, `executable`, `symlink`, `directory`, or `submodule`; unresolved `conflict` entries are never cached), `target` (`<alg>:<hex>` object ID, omitted when `kind = absent`), and optional `path_hex` (hex-encoded repository-relative path hint).
+- **Bounds and graceful degradation**: Reads are capped at `MAX_CACHE_FILE_LEN = 4096` bytes per file, and pruning enforces `DEFAULT_MAX_CACHE_ENTRIES = 512` entries and `DEFAULT_MAX_CACHE_AGE_SECS = 2592000` (30 days). Missing, expired, corrupt, or dangling entries degrade silently to normal cache misses.
 
 Subcommands:
 
@@ -964,18 +972,21 @@ Example:
 ord blame -r main -L 1,20 src/lib.rs
 ```
 
-### `ord branch <list | create | set | delete>`
+### `ord branch <list | create | set | rename | track | untrack | delete>`
 
-Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`. Also available under the alias `ord bookmark`.
+Creates, lists, moves, renames, configures upstream tracking for, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`. Also available under the alias `ord bookmark`.
 
 Subcommands:
 
-- `ord branch [list] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. Bare `ord branch` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
-- `ord branch create <name> [-r <revision> | --revision <revision>] [--json]`: opens with an exclusive write lock and creates a new local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). Refuses to overwrite an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch [list] [-v | --verbose] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. Bare `ord branch` defaults to `list`. Pass `-v` / `--verbose` to show upstream tracking, ahead/behind counts, and `[gone]` status. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.head` and `data.branches`.
+- `ord branch create <name> [-r <revision> | --revision <revision>] [--track <upstream>] [--json]`: opens with an exclusive write lock and creates a new local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). Refuses to overwrite an existing branch. Pass `--track <upstream>` in a colocated Git repository to configure `branch.<name>.remote` and `branch.<name>.merge` in `.git/config`. Records a signed operation and syncs with colocated Git `refs/heads/*`.
 - `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock and creates or moves a local branch pointing to a saved revision (defaults to `@-`; `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch rename [<old>] <new> [-f | --force] [--json]`: opens with an exclusive write lock and renames `<old>` (or the currently active branch when `<old>` is omitted) to `<new>` in one signed `BRANCH` operation, updating `.ord/head` and colocated Git `HEAD` when active and migrating any `[branch "<old>"]` section to `[branch "<new>"]` in colocated `.git/config`. Refuses invalid names, path-prefix collisions with unrelated branches, overwriting an existing `<new>` branch, or renaming a branch checked out in another linked workspace unless `-f` / `--force` is passed. `ord undo` restores the signed branch name and `.ord/head` state, but does not revert external `.git/config` tracking edits.
+- `ord branch track <upstream> [<branch>] [--json]`: validates `<upstream>` (e.g. `origin/main` or `refs/remotes/origin/main`) against configured Git remotes and fetched remote-tracking refs, then writes `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` for `<branch>` (defaults to the active branch). Requires a colocated Git repository. Because `.git/config` lives outside the signed operation log, `ord undo` does not revert tracking edits.
+- `ord branch untrack [<branch>] [--json]`: clears `branch.<name>.remote` and `branch.<name>.merge` from colocated `.git/config` for `<branch>` (defaults to the active branch), removing the empty `[branch "<name>"]` section when no other keys remain. Requires a colocated Git repository.
 - `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock, removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
 
-### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>] [--track <upstream>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, guarding unsaved working-copy edits unless `--carry` or `--discard` is passed, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
 
@@ -984,6 +995,7 @@ Flags and forms:
 - `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
+- `--track <upstream>` (requires `-c`/`--create`): validates `<upstream>` in a colocated Git repository and configures `branch.<target>.remote` and `branch.<target>.merge` in `.git/config` (previewed without mutating disk state under `-n` / `--dry-run`). `ord undo` restores the signed branch and `.ord/head`, but does not revert `.git/config` tracking edits.
 - `--detach` (mutually exclusive with `-c`/`--create`): detaches `.ord/head` (and colocated Git `HEAD`) at `<target>` revision (defaults to `@-` when `<target>` is omitted; `@` is refused).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target branch or revision (copying directly when the target tree matches `@-`, or three-way merging and recording conflicts when divergent).
 - `--discard` (mutually exclusive with `--carry`): snapshots unsaved working-copy edits into the old working-copy revision, switches cleanly to the target tree, and prints the orphaned Change ID with `ord undo` and `ord restore --from <change_id>` recovery hints.

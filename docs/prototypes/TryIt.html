@@ -281,7 +281,7 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
               </svg>
             </button>
             <div id="faq-panel-2" class="accordion-content hidden ord-accordion-content">
-              No—dedicated hardware security keys are not supported in this preview. Everything runs locally on a standard laptop with automatic software keys protected by filesystem permissions and disk encryption.
+              No—<code>ord</code> device keys run locally on a standard laptop with automatic software keys protected by filesystem permissions and disk encryption, with no special hardware required (standalone <code>pqvcs-sign</code> optionally supports PKCS#11 modules via <code>PQVCS_PKCS11_HELPER</code> or source builds with <code>--features pkcs11</code>).
             </div>
           </div>
         </div>
