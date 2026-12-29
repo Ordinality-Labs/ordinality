@@ -79,6 +79,10 @@ fn go(
                 tlog_url: None,
                 ca_bundle: None,
                 profile,
+                bundle: false,
+                oidc_attestation: None,
+                revocation_file: None,
+                timestamp_token: None,
             };
             sign_with_env(&args, env)
         }

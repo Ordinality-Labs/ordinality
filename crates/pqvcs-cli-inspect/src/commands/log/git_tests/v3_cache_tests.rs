@@ -218,6 +218,7 @@ fn colocated_text_log_staleness_check_skips_full_mapping_cache_decode() {
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
 

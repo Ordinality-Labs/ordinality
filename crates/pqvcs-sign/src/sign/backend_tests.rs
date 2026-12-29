@@ -30,6 +30,10 @@ fn args(force: bool) -> SignArgs {
         tlog_url: None,
         ca_bundle: None,
         profile: None,
+        bundle: false,
+        oidc_attestation: None,
+        revocation_file: None,
+        timestamp_token: None,
     }
 }
 
