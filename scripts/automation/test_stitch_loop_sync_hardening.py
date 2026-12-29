@@ -208,8 +208,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
                     SYNC.validate_required_env(env, dry_run=True, using_spannercg_file=False)
 
-        # STITCH_API_URL placeholder is also rejected on --update.
-        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
+        # STITCH_API_URL placeholder is also rejected on --update without recommending unsetting it.
+        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder") as placeholder_ctx:
             SYNC.validate_required_env(
                 {
                     **base_env,
@@ -219,6 +219,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 dry_run=False,
                 using_spannercg_file=False,
             )
+        self.assertNotIn("unset STITCH_API_URL", str(placeholder_ctx.exception))
+        self.assertNotIn("default Stitch API", str(placeholder_ctx.exception))
 
         # End-to-end run_sync(--update and --dry-run) fail fast before making any HTTP calls.
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,6 +240,68 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                         )
                     self.assertEqual(rc, 1)
                     self.assertIn("placeholder", telemetry["error"])
+
+    def test_validate_required_env_requires_valid_https_stitch_api_url_on_update(self) -> None:
+        base_env = {
+            "SPANNERCG_PROJECT": "ordinality-spannercg",
+            "SPANNERCG_INSTANCE": "spannercg-free",
+            "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+            "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+            "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
+            "STITCH_API_KEY": "real-stitch-key-12345",
+        }
+        # dry_run=True succeeds without STITCH_API_URL.
+        dry_cfg = SYNC.validate_required_env(base_env, dry_run=True, using_spannercg_file=False)
+        self.assertEqual(dry_cfg["STITCH_API_URL"], "")
+
+        # dry_run=False fails fast on missing or whitespace STITCH_API_URL.
+        for missing_val in (None, "", "   "):
+            with self.subTest(missing_val=missing_val):
+                env = dict(base_env) if missing_val is None else {**base_env, "STITCH_API_URL": missing_val}
+                with self.assertRaisesRegex(SYNC.SyncError, "missing STITCH_API_URL"):
+                    SYNC.validate_required_env(env, dry_run=False, using_spannercg_file=False)
+
+        # dry_run=False fails fast on non-HTTPS or hostless URLs.
+        for bad_url in (
+            "http://stitch.ordinality.test/v1/snapshots",
+            "ftp://stitch.ordinality.test/v1/snapshots",
+            "stitch.ordinality.test/v1/snapshots",
+            "https://",
+            "https:///v1/snapshots",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaisesRegex(SYNC.SyncError, "https://"):
+                    SYNC.validate_required_env(
+                        {**base_env, "STITCH_API_URL": bad_url},
+                        dry_run=False,
+                        using_spannercg_file=False,
+                    )
+
+        # dry_run=False succeeds with a valid https:// non-placeholder URL.
+        ok_url = "https://stitch.ordinality.test/v1/snapshots"
+        ok_cfg = SYNC.validate_required_env(
+            {**base_env, "STITCH_API_URL": ok_url}, dry_run=False, using_spannercg_file=False
+        )
+        self.assertEqual(ok_cfg["STITCH_API_URL"], ok_url)
+
+        # End-to-end run_sync(--update) fails fast with zero HTTP requests when STITCH_API_URL is missing or http://.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_mini_git_repo(Path(tmp) / "repo")
+            for bad_url in ("", "http://stitch.ordinality.test/v1/snapshots"):
+                with self.subTest(run_sync_bad_url=bad_url):
+                    with (
+                        mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not call HTTP")),
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(io.StringIO()),
+                    ):
+                        rc, telemetry = SYNC.run_sync(
+                            repo_root=repo,
+                            dry_run=False,
+                            compact=True,
+                            env={**base_env, "STITCH_API_URL": bad_url},
+                        )
+                    self.assertEqual(rc, 1)
+                    self.assertIn("STITCH_API_URL", telemetry["error"])
 
     def test_bounded_polling_succeeds_after_indexing_and_stale_commit_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -585,6 +649,9 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
         self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
+        self.assertIn("DISPATCH_MODE: ${{ inputs.mode || '' }}", wf_text)
+        self.assertIn("HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}", wf_text)
+        self.assertIn("STITCH_API_URL: ${{ secrets.STITCH_API_URL || vars.STITCH_API_URL }}", wf_text)
 
         gate_script = self._extract_gate_bash_script()
         cases = (
@@ -673,6 +740,89 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "push_unenforced_missing_stitch_url_warns_and_skips",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "push_enforced_missing_stitch_url_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "workflow_dispatch_update_missing_stitch_url_fails_closed",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_MODE": "update",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                "enabled=false",
+                ("STITCH_API_URL",),
+            ),
+            (
+                "workflow_dispatch_dry_run_without_stitch_url_succeeds",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_MODE": "dry-run",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "push_with_stitch_url_succeeds",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "true",
                 },
                 0,
                 "enabled=true",
