@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::error::CliError;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::repo::{flush_dir, Repo};
 use crate::temp_name;
 
@@ -145,13 +146,12 @@ pub fn read_workspace_root(primary_dir: &Path, name: &str) -> Result<Option<Path
 pub fn remove_workspace_root(primary_dir: &Path, name: &str) -> Result<(), CliError> {
     Repo::validate_workspace_name(name)?;
     let dir = entry_dir(primary_dir, name);
-    match fs::remove_dir_all(&dir) {
-        Ok(()) => {}
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(CliError::Io { path: dir, source });
-        }
+        Err(source) => return Err(CliError::Io { path: dir, source }),
     }
+    remove_dir_tree_no_follow(&dir)?;
     let ws_parent = primary_dir.join(WORKSPACES_DIR);
     if ws_parent.is_dir() {
         flush_dir(&ws_parent)?;

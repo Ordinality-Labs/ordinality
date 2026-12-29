@@ -1,5 +1,6 @@
 //! Step 5 coalesced finalization helpers for [`super::execute_transaction`].
 
+use std::collections::HashMap;
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::fs::File;
@@ -13,11 +14,11 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
 
-use super::CoalescedRun;
+use super::{CoalescedRun, PreStagedWrites};
 #[cfg(target_os = "linux")]
 use crate::wc::checkout::sync::syncfs_dir;
 use crate::wc::checkout::{
-    is_real_dir, marker_path, plan, remove_marker, CheckoutReport, Ctx, MarkerDirty,
+    is_real_dir, marker_path, plan, remove_marker, Action, CheckoutReport, Ctx, MarkerDirty,
 };
 use crate::wc::state::{Entry, WcState, WcStateDelta};
 use crate::wc::tree::CachedTrees;
@@ -241,4 +242,52 @@ fn flush_surviving_dirs_fallback(
         let _ = sync_pool;
         Ok(())
     }
+}
+
+/// Commits pre-staged writes without extra sync barriers, falling back to `ctx.write_entries`.
+pub(in crate::wc::checkout) fn write_entries_with_prestaged(
+    ctx: &mut Ctx<'_>,
+    writes: &[(Vec<u8>, Entry)],
+    actions: &HashMap<Vec<u8>, Action>,
+    pre_staged: &mut PreStagedWrites,
+) -> Result<(), CliError> {
+    if pre_staged.is_empty() {
+        return ctx.write_entries(writes, actions);
+    }
+
+    let mut remaining_start = 0usize;
+    for (idx, (path, entry)) in writes.iter().enumerate() {
+        let Some(mut prepared) = pre_staged.remove(path) else {
+            break;
+        };
+        match actions.get(path) {
+            Some(Action::Proceed) => {
+                #[cfg(windows)]
+                ctx.commit_prepared_write(path, entry, prepared, None)?;
+                #[cfg(not(windows))]
+                ctx.commit_prepared_write(path, entry, prepared)?;
+                ctx.path_done()?;
+            }
+            Some(Action::Left) => {
+                prepared.cleanup();
+                ctx.leave(path);
+                ctx.path_done()?;
+            }
+            _ => {
+                prepared.cleanup();
+                ctx.path_done()?;
+            }
+        }
+        remaining_start = idx.saturating_add(1);
+    }
+
+    if let Some(rest) = writes.get(remaining_start..)
+        && !rest.is_empty()
+    {
+        // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
+        // stages with the same checkout nonce so temp names cannot collide.
+        *pre_staged = PreStagedWrites::default();
+        ctx.write_entries(rest, actions)?;
+    }
+    Ok(())
 }
