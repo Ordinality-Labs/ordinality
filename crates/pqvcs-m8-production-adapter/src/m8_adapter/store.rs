@@ -31,21 +31,18 @@ use super::common::{
 };
 use super::unsupported;
 
-struct ToggleCoverage {
-    allow: bool,
-    calls: u64,
-}
+struct ToggleCoverage(bool, std::sync::atomic::AtomicU64);
 
 impl ToggleCoverage {
     const fn new(allow: bool) -> Self {
-        Self { allow, calls: 0 }
+        Self(allow, std::sync::atomic::AtomicU64::new(0))
     }
 }
 
 impl TransactionCoverage for ToggleCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
-        self.calls = self.calls.saturating_add(1);
-        Ok(self.allow)
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(self.0)
     }
 }
 
@@ -251,12 +248,12 @@ fn execute_store_001(
 
     let (res1, res2) = std::thread::scope(|scope| {
         let h1 = scope.spawn(|| {
-            let mut coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
+            let coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
             let res = coord.execute(req1.clone());
             (coord.into_parts().0, res)
         });
         let h2 = scope.spawn(|| {
-            let mut coord = TransactionCoordinator::new(store2, ToggleCoverage::new(true));
+            let coord = TransactionCoordinator::new(store2, ToggleCoverage::new(true));
             let res = coord.execute(req2.clone());
             (coord.into_parts().0, res)
         });
@@ -277,7 +274,7 @@ fn execute_store_001(
     };
 
     // Negative control 1: loser retry at expected_revision=0 still conflicts
-    let mut coord_loser = TransactionCoordinator::new(loser_store, ToggleCoverage::new(true));
+    let coord_loser = TransactionCoordinator::new(loser_store, ToggleCoverage::new(true));
     let loser_retry = coord_loser
         .execute(loser_req)
         .expect_err("CAS loser retry must still conflict");
@@ -416,7 +413,7 @@ fn execute_store_002(
     // First attempt: coverage returns false -> host-indeterminate
     let store = open_pg_store(runtime, core_scope.clone())?;
     let first_err = {
-        let mut coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
+        let coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
         coord
             .execute(req.clone())
             .expect_err("lost ack / missing coverage must return Indeterminate")
@@ -431,7 +428,7 @@ fn execute_store_002(
     // Exact retry on fresh connection: returns InertRetry with original receipt
     let retry_store = open_pg_store(runtime, core_scope)?;
     let (retry_store, retry_ok) = {
-        let mut coord = TransactionCoordinator::new(retry_store, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(retry_store, ToggleCoverage::new(true));
         let ok = coord
             .execute(req.clone())
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: exact retry failed: {err}"))?;
@@ -449,7 +446,7 @@ fn execute_store_002(
     let mut conflicting = req;
     conflicting.intent.request_digest = sha384(b"store-002-changed-intent");
     let conflict_err = {
-        let mut coord = TransactionCoordinator::new(retry_store, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(retry_store, ToggleCoverage::new(true));
         coord
             .execute(conflicting)
             .expect_err("conflicting intent for same request_id must conflict")
@@ -538,7 +535,7 @@ fn execute_store_003(
 
     // Pre-commit worker reserves intent then dies before commit_operation
     {
-        let mut worker1 = open_pg_store(runtime, core_scope.clone())?;
+        let worker1 = open_pg_store(runtime, core_scope.clone())?;
         worker1
             .reserve_operation(&intent, &commit)
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: pre-commit reserve failed: {err}"))?;
@@ -580,7 +577,7 @@ fn execute_store_003(
     // Negative control 2: uncertain commit outcome returns Indeterminate
     let worker2 = open_pg_store(runtime, core_scope)?;
     let uncertain_err = {
-        let mut coord = TransactionCoordinator::new(worker2, ToggleCoverage::new(false));
+        let coord = TransactionCoordinator::new(worker2, ToggleCoverage::new(false));
         coord
             .execute(OperationRequest {
                 intent,
@@ -652,7 +649,7 @@ fn execute_store_004(
     // Generation 1 commit
     let store1 = open_pg_store(runtime, core_scope.clone())?;
     let (store1, gen1) = {
-        let mut coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
         let ok = coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -681,8 +678,8 @@ fn execute_store_004(
 
     // Restarted connection advances to generation 2
     let store2 = open_pg_store(runtime, core_scope)?;
-    let (mut store2, gen2) = {
-        let mut coord = TransactionCoordinator::new(store2, ToggleCoverage::new(true));
+    let (store2, gen2) = {
+        let coord = TransactionCoordinator::new(store2, ToggleCoverage::new(true));
         let ok = coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -710,8 +707,8 @@ fn execute_store_004(
     };
 
     // Stale writer from gen1 tries to write at gen1 fence -> Conflict
-    let (mut store1, stale_err) = {
-        let mut coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
+    let (store1, stale_err) = {
+        let coord = TransactionCoordinator::new(store1, ToggleCoverage::new(true));
         let err = coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -822,7 +819,7 @@ fn execute_store_005(
 
     // At-limit succeeds
     let (store_alpha, at_limit_ok) = {
-        let mut coord = TransactionCoordinator::new(store_alpha, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(store_alpha, ToggleCoverage::new(true));
         let ok = coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -855,7 +852,7 @@ fn execute_store_005(
 
     // One-over fails with QuotaExceeded before mutation
     let one_over_err = {
-        let mut coord = TransactionCoordinator::new(store_alpha, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(store_alpha, ToggleCoverage::new(true));
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -895,7 +892,7 @@ fn execute_store_005(
     let beta_scope = foreign_core_scope(&core_scope)?;
     let store_beta = open_pg_store(runtime, beta_scope)?;
     let beta_ok = {
-        let mut coord = TransactionCoordinator::new(store_beta, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(store_beta, ToggleCoverage::new(true));
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -1013,7 +1010,7 @@ fn execute_store_006(
     // Missing custody coverage withholds ack as Indeterminate
     let store = open_pg_store(runtime, core_scope.clone())?;
     let (store, withheld_err) = {
-        let mut coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
+        let coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
         let err = coord
             .execute(req.clone())
             .expect_err("missing custody coverage must withhold acknowledgement");
@@ -1028,7 +1025,7 @@ fn execute_store_006(
 
     // Retry while coverage is STILL missing must still return Indeterminate (never accepted)
     let still_missing_err = {
-        let mut coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
+        let coord = TransactionCoordinator::new(store, ToggleCoverage::new(false));
         coord
             .execute(req.clone())
             .expect_err("retry with missing coverage must remain Indeterminate")
@@ -1043,7 +1040,7 @@ fn execute_store_006(
     // Fresh authoritative coverage reread resolves original result without repeated mutation
     let fresh_store = open_pg_store(runtime, core_scope)?;
     let reconciled = {
-        let mut coord = TransactionCoordinator::new(fresh_store, ToggleCoverage::new(true));
+        let coord = TransactionCoordinator::new(fresh_store, ToggleCoverage::new(true));
         coord
             .execute(req)
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: fresh coverage reread failed: {err}"))?

@@ -816,14 +816,11 @@ fn read_object_bounded<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
     max_object_bytes: u64,
-    read_chunk_bytes: usize,
 ) -> Result<Vec<u8>, ObjectTransferError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let options = BoundedReadOptions::new(read_chunk_bytes, usize::try_from(max_object_bytes).ok());
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    let max_bytes = usize::try_from(max_object_bytes).unwrap_or(usize::MAX);
+    match storage.read_object_bounded(path, 0, max_bytes, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(ObjectTransferError::Storage(StorageFailure::NotFound))
         }
@@ -1003,7 +1000,6 @@ where
             &mut self.storage,
             storage_path,
             self.limits.max_object_bytes,
-            self.limits.read_chunk_bytes,
         )?;
         if winner != bytes {
             return Err(ObjectTransferError::CorruptWinner);
@@ -1030,12 +1026,8 @@ where
         match self.storage.create_exclusive(staging, bytes) {
             Ok(()) => Ok(()),
             Err(StorageFailure::AlreadyExists) => {
-                let existing = read_object_bounded(
-                    &mut self.storage,
-                    staging,
-                    self.limits.max_object_bytes,
-                    self.limits.read_chunk_bytes,
-                )?;
+                let existing =
+                    read_object_bounded(&mut self.storage, staging, self.limits.max_object_bytes)?;
                 if existing == bytes {
                     Ok(())
                 } else {
@@ -1071,18 +1063,14 @@ where
         request: &ObjectTransferRequest,
         sink: &mut K,
     ) -> Result<ObjectTransferReceipt, ObjectTransferError> {
-        let bytes = match read_object_bounded(
-            &mut self.storage,
-            storage_path,
-            request.announced_len,
-            self.limits.read_chunk_bytes,
-        ) {
-            Ok(bytes) => bytes,
-            Err(ObjectTransferError::Storage(
-                StorageFailure::NotFound | StorageFailure::PermissionDenied,
-            )) => return Err(ObjectTransferError::Concealed),
-            Err(error) => return Err(error),
-        };
+        let bytes =
+            match read_object_bounded(&mut self.storage, storage_path, request.announced_len) {
+                Ok(bytes) => bytes,
+                Err(ObjectTransferError::Storage(
+                    StorageFailure::NotFound | StorageFailure::PermissionDenied,
+                )) => return Err(ObjectTransferError::Concealed),
+                Err(error) => return Err(error),
+            };
         let actual_len = usize_to_u64(bytes.len()).ok_or(ObjectTransferError::resource(
             TransferResourceDimension::Arithmetic,
             0,
