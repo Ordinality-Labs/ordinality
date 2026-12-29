@@ -536,6 +536,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_preview_release",
                     "test_required_checks",
+                    "test_site_try_smoke",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
