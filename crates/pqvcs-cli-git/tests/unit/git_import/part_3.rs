@@ -4,8 +4,8 @@ use super::{
     prepare_import, reference_checkout_tree_for_move, refs, root, seed_special_wc_state,
     start_repo, store, store_blob, store_file, take_flatten_tree_calls, text, AttributeScratch,
     AttributesLoader, BTreeMap, CatFile, CheckoutMove, ChunkerParams, CliError, Entry, EntryKind,
-    FailingSigner, Git, GitId, GitUnavailablePolicy, HashMap, ParsedGitTreeCache, PathState,
-    TargetTreeReuse, Tree, TreeBudgetCache, TreeEntry, WcRecord, WcState,
+    FailingSigner, Git, GitId, GitUnavailablePolicy, HashMap, ObjectId, ParsedGitTreeCache,
+    PathState, TargetTreeReuse, Tree, TreeBudgetCache, TreeEntry, WcRecord, WcState,
 };
 
 #[test]

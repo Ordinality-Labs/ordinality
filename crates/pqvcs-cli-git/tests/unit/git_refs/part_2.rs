@@ -1,8 +1,8 @@
 #[cfg(unix)]
 use super::make_fifo;
 use super::{
-    commit_file, dangle_release, escape_bytes, files_state, find_git, fixed_id, fs, git_ok,
-    git_version_at_least, head_link_matches, head_ref_exists, init_repo, init_scratch,
+    case_folding, commit_file, dangle_release, escape_bytes, files_state, find_git, fixed_id, fs,
+    git_ok, git_version_at_least, head_link_matches, head_ref_exists, init_repo, init_scratch,
     loose_ref_text, output_text, parse_git_id, parse_head_file, read_files_head_link,
     read_files_state, read_files_state_with_limits, read_files_state_with_mapping, read_head_link,
     read_state, read_state_fallback, ref_exists, ref_get, rev_parse, test_config, transaction,

@@ -80,8 +80,6 @@
     "crates/pqvcs-cli-proof/src/proof/coalesced_export_tests.rs": 1,
     "crates/pqvcs-cli-proof/src/proof/tests.rs": 1,
     "crates/pqvcs-cli-rehearse/src/commands/pr/stack.rs": 1,
-    "crates/pqvcs-cli-rehearse/src/forge/github/mod.rs": 1,
-    "crates/pqvcs-cli-rehearse/src/forge/gitlab.rs": 1,
     "crates/pqvcs-cli-rehearse/src/forge/mod.rs": 1,
     "crates/pqvcs-cli-rehearse/src/forge/parallel/tests.rs": 1,
     "crates/pqvcs-cli-rehearse/src/forge/remote.rs": 1,
