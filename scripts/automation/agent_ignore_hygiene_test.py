@@ -379,3 +379,35 @@ class AgentIgnoreHygieneMixin:
             )
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
+
+    def test_searchable_package_manifests_use_general_size_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            manifest_size = MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024
+            self.assertLess(manifest_size, MAX_UNIGNORED_DOCS_BYTES)
+
+            for rel in (
+                "editors/vscode/package.json",
+                "sidecars/ord-tui/Cargo.toml",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"a" * manifest_size)
+
+            oversized_data = tmp_root / "editors" / "vscode" / "dump.json"
+            oversized_data.write_bytes(b"b" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1))
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [("editors/vscode/dump.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)],
+            )
+
+            oversized_manifest = tmp_root / "editors" / "vscode" / "package.json"
+            oversized_manifest.write_bytes(b"c" * (MAX_UNIGNORED_DOCS_BYTES + 1))
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [
+                    ("editors/vscode/dump.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1),
+                    ("editors/vscode/package.json", MAX_UNIGNORED_DOCS_BYTES + 1),
+                ],
+            )
