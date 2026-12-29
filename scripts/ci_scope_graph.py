@@ -296,6 +296,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/fetch-preview-binary.sh",
     "actions/sign/*",
     "actions/verify-proof/*",
+    "actions/verify-provenance/*",
     "deploy/appliance/*",
     "deploy/helm/*",
     "editors/vscode/*",
