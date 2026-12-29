@@ -78,7 +78,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     self.assertEqual(out["automation"], "true")
                     self.assertEqual(out["appliance_container"], "true")
                     self.assertEqual(out["tier"], "automation")
-                elif docs_path in ("CONTRIBUTING.md", "README.md"):
+                elif docs_path == "CONTRIBUTING.md":
                     self.assertEqual(out["automation"], "true")
                     self.assertEqual(out["tier"], "automation")
                 else:
@@ -161,11 +161,24 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             with self.subTest(cli_doc_path=path):
                 out = self.classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["automation"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["tier"], "docs")
+                self.assertNotIn(path, run_tests.EXACT_PATH_MODULES)
+
+        for script_path in (
+            "scripts/check-cli-docs-coverage.py",
+            "scripts/cli_docs_drift.py",
+        ):
+            with self.subTest(cli_docs_script=script_path):
+                out = self.classify_stdin(f"{script_path}\n", mode="check")
+                self.assertEqual(out["docs_static"], "true")
                 self.assertEqual(out["automation"], "true")
                 self.assertEqual(out["linux_rust"], "false")
-                selected = run_tests.select_modules_for_paths([path], discovered)
+                selected = run_tests.select_modules_for_paths([script_path], discovered)
                 self.assertIn("test_cli_docs_coverage", selected)
-                self.assertIn("test_cli_docs_drift", selected)
+                if script_path == "scripts/cli_docs_drift.py":
+                    self.assertIn("test_cli_docs_drift", selected)
 
         cli_src_paths = (
             "crates/pqvcs-cli/src/cli.rs",
@@ -575,6 +588,54 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
                 self.assertIn(f"FAILED [pre-push]: {expected_step}", fail_res.stderr)
                 self.assertFalse(check_log.exists())
 
+    def test_pre_push_docs_readme_runs_changed_honesty_and_cli_docs_without_automation(self) -> None:
+        gts, harness, base_sha, env, check_log, docs_log = self._setup_instrumented_hook_repo()
+        gts.git(harness.repo, "checkout", "-b", "docs-readme-only", base_sha)
+        automation_log = harness.tmp_root / "automation.log"
+        gts.write_text(
+            harness.repo / "scripts" / "automation" / "run_tests.py",
+            "import os\n"
+            "with open(os.environ['HOOK_TEST_AUTOMATION_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write('ran\\n')\n",
+        )
+        gts.git(harness.repo, "add", "scripts/automation/run_tests.py")
+        gts.git(harness.repo, "commit", "-m", "stub automation runner")
+        stub_base = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        gts.write_text(harness.repo / "docs" / "README.md", "# Ordinality Docs\n")
+        gts.git(harness.repo, "add", "docs/README.md")
+        gts.git(harness.repo, "commit", "-m", "update docs readme")
+        docs_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        run_env = env.copy()
+        run_env["HOOK_TEST_AUTOMATION_LOG"] = str(automation_log)
+        ok_res = harness.run_hook(
+            ".githooks/pre-push",
+            run_env,
+            f"refs/heads/docs-readme-only {docs_sha} refs/heads/docs-readme-only {stub_base}\n",
+            "origin",
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertFalse(check_log.exists(), "docs/README.md push must not invoke Rust check script")
+        self.assertFalse(automation_log.exists(), "docs/README.md push must not invoke scripts/automation/run_tests.py")
+        self.assertEqual(
+            set(docs_log.read_text(encoding="utf-8").splitlines()),
+            {"doc_honesty_changed:docs/README.md", "cli_docs"},
+        )
+
+        fail_env = run_env.copy()
+        fail_env["HOOK_FAIL_STEP"] = "cli_docs"
+        fail_res = harness.run_hook(
+            ".githooks/pre-push",
+            fail_env,
+            f"refs/heads/docs-readme-only {docs_sha} refs/heads/docs-readme-only {stub_base}\n",
+            "origin",
+        )
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertIn("FAILED [pre-push]: CLI user-guide documentation coverage", fail_res.stderr)
+        self.assertFalse(check_log.exists())
+        self.assertFalse(automation_log.exists())
+
     def test_pre_push_fail_open_on_full_env_and_scanner_edit(self) -> None:
         gts, harness, base_sha, env, check_log, docs_log = self._setup_instrumented_hook_repo()
         gts.git(harness.repo, "checkout", "-b", "contrib-full", base_sha)
@@ -612,6 +673,25 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
             "origin",
         )
         self.assertEqual(scanner_res.returncode, 0, scanner_res.stdout + scanner_res.stderr)
+        self.assertEqual(
+            set(docs_log.read_text(encoding="utf-8").splitlines()),
+            {"test_doc_honesty", "cli_docs", "prototype_audit"},
+        )
+
+        docs_log.unlink()
+        gts.git(harness.repo, "checkout", "-b", "drift-edit", base_sha)
+        gts.write_text(harness.repo / "scripts" / "cli_docs_drift.py", "# drift checker\n")
+        gts.git(harness.repo, "add", "scripts/cli_docs_drift.py")
+        gts.git(harness.repo, "commit", "-m", "touch cli docs drift checker")
+        drift_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        drift_res = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/drift-edit {drift_sha} refs/heads/drift-edit {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(drift_res.returncode, 0, drift_res.stdout + drift_res.stderr)
         self.assertEqual(
             set(docs_log.read_text(encoding="utf-8").splitlines()),
             {"test_doc_honesty", "cli_docs", "prototype_audit"},
