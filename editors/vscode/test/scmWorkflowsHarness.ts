@@ -64,6 +64,27 @@ process.stdout.write(JSON.stringify({
   return scriptPath;
 }
 
+export interface MockDecorationEntry {
+  renderOptions?: { after?: { contentText?: string } };
+}
+
+export function createMockTextEditor(
+  uri: MockUri,
+  decos: Array<MockDecorationEntry[]>
+) {
+  return {
+    document: {
+      uri,
+      version: 1,
+      lineAt: () => ({ range: { end: { character: 12 } } }),
+    },
+    selection: { active: { line: 0, character: 0 } },
+    setDecorations: (_type: unknown, d: MockDecorationEntry[]) => {
+      decos.push(d);
+    },
+  };
+}
+
 export function createVscodeHarness({
   folders = [],
   executablePath = "ord",
@@ -81,6 +102,13 @@ export function createVscodeHarness({
   disableConfigUpdate?: boolean;
   failConfigUpdate?: boolean;
 } = {}) {
+  let inlineBlameSetting = inlineBlameEnabled;
+  const configUpdates: Array<{
+    section: string;
+    key: string;
+    value: unknown;
+    target: unknown;
+  }> = [];
   const registeredCommands = new Map<string, CommandHandler>();
   const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const contentProviders = new Map<string, unknown>();
@@ -100,31 +128,9 @@ export function createVscodeHarness({
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
-  const configListeners: Array<{
-    listener: (event: { affectsConfiguration: (section: string) => boolean }) => void;
-    disposed: boolean;
-  }> = [];
-  const configUpdates: Array<{
-    section: string;
-    key: string;
-    value: unknown;
-    target: unknown;
-  }> = [];
-  let currentInlineBlameEnabled = inlineBlameEnabled;
-
-  const emitConfigurationChange = (affectedKeys: string[]) => {
-    const event = {
-      affectsConfiguration: (section: string) =>
-        affectedKeys.some(
-          (k) => k === section || k.startsWith(`${section}.`) || section.startsWith(`${k}.`)
-        ),
-    };
-    for (const entry of [...configListeners]) {
-      if (!entry.disposed) {
-        entry.listener(event);
-      }
-    }
-  };
+  const configChangeListeners: Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  > = [];
 
   class EventEmitter<T = unknown> {
     private _listeners: Array<(data: T) => void> = [];
@@ -207,6 +213,18 @@ export function createVscodeHarness({
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
 
+  const emitConfigurationChange = (changedSection: string) => {
+    const event = {
+      affectsConfiguration: (section: string) =>
+        section === changedSection ||
+        changedSection.startsWith(`${section}.`) ||
+        section.startsWith(`${changedSection}.`),
+    };
+    for (const listener of [...configChangeListeners]) {
+      listener(event);
+    }
+  };
+
   const vscodeMock = {
     EventEmitter,
     TreeItem,
@@ -242,14 +260,18 @@ export function createVscodeHarness({
       isTrusted,
       workspaceFolders,
       textDocuments: [],
-      getConfiguration: (section = "") => {
-        const baseConfig: Record<string, unknown> = {
+      getConfiguration: (section = "ordinality") => {
+        const cfg: {
+          get: (key: string, defaultValue?: unknown) => unknown;
+          inspect: (key: string) => unknown;
+          update?: (key: string, value: unknown, target?: unknown) => Promise<void>;
+        } = {
           get: (key: string, defaultValue?: unknown) => {
             if (key === "lockTimeout") {
               return "5s";
             }
             if (key === "inlineBlame.enabled") {
-              return currentInlineBlameEnabled;
+              return inlineBlameSetting;
             }
             return defaultValue;
           },
@@ -263,25 +285,18 @@ export function createVscodeHarness({
               : undefined,
         };
         if (!disableConfigUpdate) {
-          baseConfig.update = async (
-            key: string,
-            value: unknown,
-            target?: unknown
-          ) => {
+          cfg.update = async (key: string, value: unknown, target?: unknown) => {
             if (failConfigUpdate) {
               throw new Error("configuration update failed");
             }
             configUpdates.push({ section, key, value, target });
-            if (
-              (section === "ordinality" && key === "inlineBlame.enabled") ||
-              key === "ordinality.inlineBlame.enabled"
-            ) {
-              currentInlineBlameEnabled = Boolean(value);
-              emitConfigurationChange(["ordinality.inlineBlame.enabled"]);
+            if (section === "ordinality" && key === "inlineBlame.enabled") {
+              inlineBlameSetting = Boolean(value);
+              emitConfigurationChange("ordinality.inlineBlame.enabled");
             }
           };
         }
-        return baseConfig;
+        return cfg;
       },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         contentProviders.set(scheme, provider);
@@ -304,11 +319,13 @@ export function createVscodeHarness({
       onDidChangeConfiguration: (
         listener: (event: { affectsConfiguration: (section: string) => boolean }) => void
       ) => {
-        const entry = { listener, disposed: false };
-        configListeners.push(entry);
+        configChangeListeners.push(listener);
         return {
           dispose() {
-            entry.disposed = true;
+            const idx = configChangeListeners.indexOf(listener);
+            if (idx >= 0) {
+              configChangeListeners.splice(idx, 1);
+            }
           },
         };
       },
@@ -389,7 +406,13 @@ export function createVscodeHarness({
     infoMessages,
     errorMessages,
     configUpdates,
-    configListeners,
+    setInlineBlameEnabled(value: boolean) {
+      inlineBlameSetting = value;
+    },
+    emitConfigurationChange,
+    getConfigChangeListenerCount() {
+      return configChangeListeners.length;
+    },
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
     },
@@ -409,10 +432,5 @@ export function createVscodeHarness({
         l(doc);
       }
     },
-    setInlineBlameSetting(enabled: boolean) {
-      currentInlineBlameEnabled = enabled;
-      emitConfigurationChange(["ordinality.inlineBlame.enabled"]);
-    },
-    emitConfigurationChange,
   };
 }

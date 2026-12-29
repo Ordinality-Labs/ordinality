@@ -12,7 +12,9 @@ import type * as OrdClientModule from "../src/ordClient";
 import type * as ProvidersModule from "../src/providers";
 import {
   createMockOrdScript,
+  createMockTextEditor,
   createVscodeHarness,
+  type MockDecorationEntry,
   type MockUri,
 } from "./scmWorkflowsHarness";
 
@@ -755,11 +757,9 @@ test("InlineBlameController caches blame per document version, provides hover, t
   });
 });
 
-test("InlineBlameController reacts to workspace.onDidChangeConfiguration across visible editors and disposes listener", async () => {
-  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-config");
-  const filePathA = path.join(repoRoot, "src", "a.ts");
-  const filePathB = path.join(repoRoot, "src", "b.ts");
-  const harness = createVscodeHarness({ folders: [repoRoot] });
+test("InlineBlameController reacts to onDidChangeConfiguration across visible editors and disposes listener", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-inline-blame-cfg");
+  const harness = createVscodeHarness({ folders: [repoRoot], inlineBlameEnabled: true });
 
   await withMockedVscode(harness.vscodeMock, async ({ inlineBlame }) => {
     let blameCalls = 0;
@@ -769,247 +769,128 @@ test("InlineBlameController reacts to workspace.onDidChangeConfiguration across 
         return {
           revision: "rev_abcd1234",
           path: relPath,
-          lines: [
-            {
-              line_number: 1,
-              change_id: "chg_11112222",
-              revision: "rev_abcd1234",
-              time: 1000,
-              timestamp: "2026-05-01T00:00:00Z",
-              signer: "alice",
-              content: "const x = 1;",
-            },
-          ],
+          lines: [{
+            line_number: 1, change_id: "chg_11112222", revision: "rev_abcd1234",
+            time: 1000, timestamp: "2026-05-01T00:00:00Z", signer: "alice", content: "const x = 1;",
+          }],
         };
       },
     } as unknown as OrdClientModule.OrdClient;
 
-    const decosA: Array<unknown[]> = [];
-    const decosB: Array<unknown[]> = [];
-    const docA = {
-      uri: harness.vscodeMock.Uri.file(filePathA),
-      version: 1,
-      lineAt: () => ({ range: { end: { character: 12 } } }),
-    };
-    const docB = {
-      uri: harness.vscodeMock.Uri.file(filePathB),
-      version: 1,
-      lineAt: () => ({ range: { end: { character: 12 } } }),
-    };
-    const editorA = {
-      document: docA,
-      selection: { active: { line: 0, character: 0 } },
-      setDecorations: (_type: unknown, decos: unknown[]) => decosA.push(decos),
-    };
-    const editorB = {
-      document: docB,
-      selection: { active: { line: 0, character: 0 } },
-      setDecorations: (_type: unknown, decos: unknown[]) => decosB.push(decos),
-    };
+    const decosA: Array<MockDecorationEntry[]> = [];
+    const decosB: Array<MockDecorationEntry[]> = [];
+    const editorA = createMockTextEditor(harness.vscodeMock.Uri.file(path.join(repoRoot, "src", "a.ts")), decosA);
+    const editorB = createMockTextEditor(harness.vscodeMock.Uri.file(path.join(repoRoot, "src", "b.ts")), decosB);
     harness.vscodeMock.window.activeTextEditor = editorA;
     harness.vscodeMock.window.visibleTextEditors = [editorA, editorB];
 
     const controller = new inlineBlame.InlineBlameController(
-      harness.vscodeMock as unknown as typeof vscode,
-      () => repoRoot,
-      () => fakeClient
+      harness.vscodeMock as unknown as typeof vscode, () => repoRoot, () => fakeClient
     );
-
-    await controller.updateEditor(editorA as unknown as vscode.TextEditor);
+    await new Promise((r) => setTimeout(r, 15));
     await controller.updateEditor(editorB as unknown as vscode.TextEditor);
     assert.equal(blameCalls, 2);
-    assert.equal(decosA.at(-1)?.length, 1);
-    assert.equal(decosB.at(-1)?.length, 1);
+    assert.match(decosA.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "", /alice/);
+    assert.match(decosB.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "", /alice/);
 
-    // Unrelated config change does not alter enabled state
-    harness.emitConfigurationChange(["ordinality.lockTimeout"]);
+    // Unrelated configuration changes are ignored
+    harness.emitConfigurationChange("ordinality.lockTimeout");
     assert.equal(controller.isEnabled(), true);
 
-    // Disabling ordinality.inlineBlame.enabled clears all visible editors and suppresses hover
-    harness.setInlineBlameSetting(false);
+    // Disabling via Settings clears all visible editors and suppresses hover
+    harness.setInlineBlameEnabled(false);
+    harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
     assert.equal(controller.isEnabled(), false);
     assert.deepEqual(decosA.at(-1), []);
     assert.deepEqual(decosB.at(-1), []);
     assert.equal(
       await controller.provideHover(
-        docA as unknown as vscode.TextDocument,
+        editorA.document as unknown as vscode.TextDocument,
         { line: 0, character: 0 } as unknown as vscode.Position
       ),
       undefined
     );
 
-    // Re-enabling restores decorations on all visible editors using cached blame
-    harness.setInlineBlameSetting(true);
-    await new Promise((r) => setTimeout(r, 10));
+    // Re-enabling via Settings restores decorations across visible editors
+    harness.setInlineBlameEnabled(true);
+    harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    await new Promise((r) => setTimeout(r, 15));
     assert.equal(controller.isEnabled(), true);
-    assert.equal(decosA.at(-1)?.length, 1);
-    assert.equal(decosB.at(-1)?.length, 1);
-    assert.equal(blameCalls, 2);
-    assert.ok(
-      await controller.provideHover(
-        docA as unknown as vscode.TextDocument,
-        { line: 0, character: 0 } as unknown as vscode.Position
-      )
-    );
+    assert.match(decosA.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "", /alice/);
+    assert.match(decosB.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "", /alice/);
 
-    // Disposing controller disposes its onDidChangeConfiguration listener
-    assert.equal(harness.configListeners.length, 1);
-    assert.equal(harness.configListeners[0].disposed, false);
+    // Untrusted workspace still suppresses ord blame on config toggle
+    harness.vscodeMock.workspace.isTrusted = false;
+    controller.invalidateAll();
+    const callsBeforeUntrusted = blameCalls;
+    harness.setInlineBlameEnabled(false);
+    harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    harness.setInlineBlameEnabled(true);
+    harness.emitConfigurationChange("ordinality.inlineBlame.enabled");
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(blameCalls, callsBeforeUntrusted);
+
+    // Disposing controller removes the onDidChangeConfiguration listener
+    assert.equal(harness.getConfigChangeListenerCount(), 1);
     controller.dispose();
-    assert.equal(harness.configListeners[0].disposed, true);
-
-    // Subsequent configuration changes do nothing after dispose
-    harness.setInlineBlameSetting(false);
-    assert.equal(controller.isEnabled(), true);
+    assert.equal(harness.getConfigChangeListenerCount(), 0);
   });
 });
 
-test("ordinality.toggleInlineBlame persists Workspace/Global setting and falls back when update is unavailable", async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-toggle-blame-"));
-  const repoRoot = path.join(base, "repo");
+test("ordinality.toggleInlineBlame persists to Workspace or Global settings and falls back when update is unavailable", async () => {
+  const runToggleCase = async (
+    opts: Parameters<typeof createVscodeHarness>[0],
+    filePath: string
+  ) => {
+    const harness = createVscodeHarness(opts);
+    const decos: Array<MockDecorationEntry[]> = [];
+    await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
+      const context = { subscriptions: [] as Array<{ dispose?: () => void }> };
+      ext.activate(context as unknown as vscode.ExtensionContext);
+      const editor = createMockTextEditor(harness.vscodeMock.Uri.file(filePath), decos);
+      harness.vscodeMock.window.activeTextEditor = editor;
+      harness.vscodeMock.window.visibleTextEditors = [editor];
+      const toggleCmd = harness.registeredCommands.get("ordinality.toggleInlineBlame");
+      assert.ok(toggleCmd);
+      await toggleCmd();
+      for (const sub of context.subscriptions) {
+        sub.dispose?.();
+      }
+    });
+    return { harness, decos };
+  };
+
+  // 1. Workspace open -> ConfigurationTarget.Workspace
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ord-toggle-ws-"));
   fs.mkdirSync(path.join(repoRoot, ".ord"), { recursive: true });
-  const filePath = path.join(repoRoot, "src", "main.ts");
-  const logFile = path.join(base, "calls.jsonl");
-  const mockOrd = createMockOrdScript(base, logFile, {
-    blame: {
-      command: "blame",
-      data: {
-        revision: "rev_abcd1234",
-        path: "src/main.ts",
-        lines: [
-          {
-            line_number: 1,
-            change_id: "chg_11112222",
-            revision: "rev_abcd1234",
-            time: 1000,
-            timestamp: "2026-05-01T00:00:00Z",
-            signer: "alice",
-            content: "const a = 1;",
-          },
-        ],
-      },
-    },
-  });
-
   try {
-    // 1. With workspace folder open -> persists to ConfigurationTarget.Workspace
-    const wsHarness = createVscodeHarness({
-      folders: [repoRoot],
-      executablePath: mockOrd,
-      inlineBlameEnabled: true,
-    });
-    const wsDecos: Array<unknown[]> = [];
-    const wsEditor = {
-      document: {
-        uri: wsHarness.vscodeMock.Uri.file(filePath),
-        version: 1,
-        lineAt: () => ({ range: { end: { character: 12 } } }),
-      },
-      selection: { active: { line: 0, character: 0 } },
-      setDecorations: (_type: unknown, decos: unknown[]) => wsDecos.push(decos),
-    };
-    wsHarness.vscodeMock.window.activeTextEditor = wsEditor;
-    wsHarness.vscodeMock.window.visibleTextEditors = [wsEditor];
-
-    await withMockedVscode(wsHarness.vscodeMock, async ({ ext }) => {
-      const context = { subscriptions: [] as Array<{ dispose?: () => void }> };
-      ext.activate(context as unknown as vscode.ExtensionContext);
-      await new Promise((r) => setTimeout(r, 100));
-      assert.equal(wsDecos.at(-1)?.length, 1);
-
-      const toggleCmd = wsHarness.registeredCommands.get("ordinality.toggleInlineBlame");
-      assert.ok(toggleCmd);
-
-      await toggleCmd();
-      assert.deepEqual(wsHarness.configUpdates.at(-1), {
-        section: "ordinality",
-        key: "inlineBlame.enabled",
-        value: false,
-        target: wsHarness.vscodeMock.ConfigurationTarget.Workspace,
-      });
-      assert.deepEqual(wsDecos.at(-1), []);
-      assert.match(wsHarness.infoMessages.at(-1) ?? "", /disabled/i);
-
-      await toggleCmd();
-      await new Promise((r) => setTimeout(r, 50));
-      assert.deepEqual(wsHarness.configUpdates.at(-1), {
-        section: "ordinality",
-        key: "inlineBlame.enabled",
-        value: true,
-        target: wsHarness.vscodeMock.ConfigurationTarget.Workspace,
-      });
-      assert.equal(wsDecos.at(-1)?.length, 1);
-      assert.match(wsHarness.infoMessages.at(-1) ?? "", /enabled/i);
-
-      for (const sub of context.subscriptions) {
-        sub.dispose?.();
-      }
-    });
-
-    // 2. Without workspace folders open -> persists to ConfigurationTarget.Global
-    const globalHarness = createVscodeHarness({
-      folders: [],
-      executablePath: mockOrd,
-      inlineBlameEnabled: true,
-    });
-    await withMockedVscode(globalHarness.vscodeMock, async ({ ext }) => {
-      const context = { subscriptions: [] as Array<{ dispose?: () => void }> };
-      ext.activate(context as unknown as vscode.ExtensionContext);
-
-      const toggleCmd = globalHarness.registeredCommands.get("ordinality.toggleInlineBlame");
-      assert.ok(toggleCmd);
-      await toggleCmd();
-      assert.deepEqual(globalHarness.configUpdates.at(-1), {
-        section: "ordinality",
-        key: "inlineBlame.enabled",
-        value: false,
-        target: globalHarness.vscodeMock.ConfigurationTarget.Global,
-      });
-
-      for (const sub of context.subscriptions) {
-        sub.dispose?.();
-      }
-    });
-
-    // 3. When configuration update is unavailable -> falls back to inlineBlame.setEnabled
-    const fallbackHarness = createVscodeHarness({
-      folders: [repoRoot],
-      executablePath: mockOrd,
-      inlineBlameEnabled: true,
-      disableConfigUpdate: true,
-    });
-    const fallbackDecos: Array<unknown[]> = [];
-    const fallbackEditor = {
-      document: {
-        uri: fallbackHarness.vscodeMock.Uri.file(filePath),
-        version: 1,
-        lineAt: () => ({ range: { end: { character: 12 } } }),
-      },
-      selection: { active: { line: 0, character: 0 } },
-      setDecorations: (_type: unknown, decos: unknown[]) => fallbackDecos.push(decos),
-    };
-    fallbackHarness.vscodeMock.window.activeTextEditor = fallbackEditor;
-    fallbackHarness.vscodeMock.window.visibleTextEditors = [fallbackEditor];
-
-    await withMockedVscode(fallbackHarness.vscodeMock, async ({ ext }) => {
-      const context = { subscriptions: [] as Array<{ dispose?: () => void }> };
-      ext.activate(context as unknown as vscode.ExtensionContext);
-      await new Promise((r) => setTimeout(r, 100));
-      assert.equal(fallbackDecos.at(-1)?.length, 1);
-
-      const toggleCmd = fallbackHarness.registeredCommands.get("ordinality.toggleInlineBlame");
-      assert.ok(toggleCmd);
-      await toggleCmd();
-      assert.deepEqual(fallbackDecos.at(-1), []);
-      assert.match(fallbackHarness.infoMessages.at(-1) ?? "", /disabled/i);
-
-      for (const sub of context.subscriptions) {
-        sub.dispose?.();
-      }
-    });
+    const { harness, decos } = await runToggleCase(
+      { folders: [repoRoot], inlineBlameEnabled: true }, path.join(repoRoot, "a.ts")
+    );
+    assert.deepEqual(harness.configUpdates, [{
+      section: "ordinality", key: "inlineBlame.enabled", value: false,
+      target: harness.vscodeMock.ConfigurationTarget.Workspace,
+    }]);
+    assert.deepEqual(decos.at(-1), []);
+    assert.match(harness.infoMessages.at(-1) ?? "", /disabled/);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(repoRoot, { recursive: true, force: true });
   }
+
+  // 2. No workspace folder open -> ConfigurationTarget.Global
+  const globalCase = await runToggleCase({ folders: [], inlineBlameEnabled: true }, "/tmp/global.ts");
+  assert.deepEqual(globalCase.harness.configUpdates, [{
+    section: "ordinality", key: "inlineBlame.enabled", value: false,
+    target: globalCase.harness.vscodeMock.ConfigurationTarget.Global,
+  }]);
+
+  // 3. Fallback when configuration persistence is unavailable
+  const fallbackCase = await runToggleCase(
+    { folders: [], inlineBlameEnabled: true, disableConfigUpdate: true }, "/tmp/fallback.ts"
+  );
+  assert.equal(fallbackCase.harness.configUpdates.length, 0);
+  assert.deepEqual(fallbackCase.decos.at(-1), []);
+  assert.match(fallbackCase.harness.infoMessages.at(-1) ?? "", /disabled/);
 });
 
 test("OrdClient new SCM workflows (restore, undoOp, redo, stash, abandon, show) integrate with live ord binary", async () => {

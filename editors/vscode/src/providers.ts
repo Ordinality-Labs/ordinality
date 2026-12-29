@@ -653,19 +653,20 @@ export class ProofTreeProvider
   }
 
   public markStale(repoRoot?: string): void {
-    let changed = false;
-    if (repoRoot) {
+    if (repoRoot !== undefined) {
       const entry = this.verifyCache.get(path.resolve(repoRoot));
       if (entry && !entry.stale) {
         entry.stale = true;
-        changed = true;
+        this.onDidChangeEmitter.fire();
       }
-    } else {
-      for (const entry of this.verifyCache.values()) {
-        if (!entry.stale) {
-          entry.stale = true;
-          changed = true;
-        }
+      return;
+    }
+
+    let changed = false;
+    for (const entry of this.verifyCache.values()) {
+      if (!entry.stale) {
+        entry.stale = true;
+        changed = true;
       }
     }
     if (changed) {
@@ -706,21 +707,21 @@ export class ProofTreeProvider
         staleItem.description = `${verify.operations} ops · ${verify.objects} objects`;
         staleItem.iconPath = new vscode.ThemeIcon("warning");
         staleItem.tooltip =
-          "Repository changed since last offline verification. Run Verify Repository Offline to refresh.";
+          "Repository changed since last offline verification. Click to re-run ordinality.verifyRepo.";
         staleItem.command = {
           command: "ordinality.verifyRepo",
-          title: "Verify Repository Offline",
+          title: "Verify Repository (Offline)",
         };
         items.push(staleItem);
 
-        const rerunItem = new vscode.TreeItem("Re-run Offline Verification");
-        rerunItem.description = "Click to run ord verify";
-        rerunItem.iconPath = new vscode.ThemeIcon("shield");
-        rerunItem.command = {
+        const verifyAction = new vscode.TreeItem("Re-run Offline Verification");
+        verifyAction.description = "ordinality.verifyRepo";
+        verifyAction.iconPath = new vscode.ThemeIcon("refresh");
+        verifyAction.command = {
           command: "ordinality.verifyRepo",
-          title: "Verify Repository Offline",
+          title: "Verify Repository (Offline)",
         };
-        items.push(rerunItem);
+        items.push(verifyAction);
       } else {
         const pass = new vscode.TreeItem("Offline Verification: PASS");
         pass.description = `${verify.operations} ops · ${verify.objects} objects`;

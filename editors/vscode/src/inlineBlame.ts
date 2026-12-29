@@ -106,10 +106,7 @@ export class InlineBlameController
     if (typeof vscodeApi.workspace.onDidChangeConfiguration === "function") {
       this.disposables.push(
         vscodeApi.workspace.onDidChangeConfiguration((event) => {
-          if (
-            !this.disposed &&
-            event.affectsConfiguration("ordinality.inlineBlame.enabled")
-          ) {
+          if (event.affectsConfiguration("ordinality.inlineBlame.enabled")) {
             const nextCfg =
               this.vscodeApi.workspace.getConfiguration?.("ordinality");
             const nextEnabled =
@@ -125,30 +122,31 @@ export class InlineBlameController
     }
   }
 
-  public isEnabled(): boolean {
-    return this.enabled;
-  }
-
   private getTargetEditors(): vscode.TextEditor[] {
     const editors: vscode.TextEditor[] = [];
-    const seen = new Set<vscode.TextEditor>();
     const visible = this.vscodeApi.window.visibleTextEditors;
     if (Array.isArray(visible)) {
       for (const editor of visible) {
-        if (editor && !seen.has(editor)) {
-          seen.add(editor);
+        if (editor && !editors.includes(editor)) {
           editors.push(editor);
         }
       }
     }
     const active = this.vscodeApi.window.activeTextEditor;
-    if (active && !seen.has(active)) {
+    if (active && !editors.includes(active)) {
       editors.push(active);
     }
     return editors;
   }
 
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
   public setEnabled(enabled: boolean): void {
+    if (this.disposed) {
+      return;
+    }
     this.enabled = enabled;
     const editors = this.getTargetEditors();
     if (!enabled) {

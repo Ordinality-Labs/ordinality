@@ -274,7 +274,7 @@ pub(super) struct TempHookMessageFile {
     file: PathBuf,
 }
 
-fn create_private_temp_dir(
+pub(super) fn create_private_temp_dir(
     prefix: &str,
     kind: &str,
     stage: &str,
@@ -554,7 +554,7 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = OpenOptions::new()
         .write(true)
@@ -565,7 +565,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)
 }
