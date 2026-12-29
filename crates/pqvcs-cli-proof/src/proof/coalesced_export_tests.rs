@@ -204,7 +204,7 @@ fn warm_proof_create_and_agent_save_skip_read_uncached_and_keep_refusal_memory_o
     fs::write(repo_root.join("warm.txt"), b"v1\n").unwrap();
     save::save(
         &SaveArgs {
-            message: Some("warmup".to_owned()),
+            message: (Some("warmup".to_owned())).into(),
             include: Vec::new(),
             paths: Vec::new(),
             allow_empty: false,
@@ -303,7 +303,7 @@ fn warm_proof_create_and_agent_save_skip_read_uncached_and_keep_refusal_memory_o
     config::reset_read_uncached_count();
     save::save(
         &SaveArgs {
-            message: Some("warm agent save".to_owned()),
+            message: (Some("warm agent save".to_owned())).into(),
             include: Vec::new(),
             paths: Vec::new(),
             allow_empty: false,
