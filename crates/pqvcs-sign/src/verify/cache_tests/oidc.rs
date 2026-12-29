@@ -476,6 +476,7 @@ fn oidc_single_flight_cache_runs_verifier_once_for_concurrent_misses_and_never_c
         repository: Some("Ordinality-Labs/ordinality".to_owned()),
         subject: Some("repo:Ordinality-Labs/ordinality:ref:refs/heads/main".to_owned()),
         email: None,
+        unverified_email_ignored: false,
         workflow: None,
         sha: None,
         git_ref: None,

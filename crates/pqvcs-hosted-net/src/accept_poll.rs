@@ -24,6 +24,7 @@ pub struct CancellationToken(Arc<CancellationInner>);
 #[derive(Default, Debug)]
 struct CancellationInner {
     cancelled: AtomicBool,
+    parent: Option<Arc<CancellationInner>>,
     #[cfg(unix)]
     wakeups: Mutex<WakeupRegistry>,
 }
@@ -39,6 +40,7 @@ struct WakeupRegistry {
 pub(crate) struct WakeupRegistration {
     inner: Arc<CancellationInner>,
     id: u64,
+    _parent: Option<Box<WakeupRegistration>>,
 }
 
 #[cfg(unix)]
@@ -61,6 +63,17 @@ impl CancellationToken {
         Self::default()
     }
 
+    /// Creates a child token that observes cancellation of `self` without
+    /// propagating child cancellation back to `self`.
+    pub fn child(&self) -> Self {
+        Self(Arc::new(CancellationInner {
+            cancelled: AtomicBool::new(false),
+            parent: Some(Arc::clone(&self.0)),
+            #[cfg(unix)]
+            wakeups: Mutex::new(WakeupRegistry::default()),
+        }))
+    }
+
     /// Marks the operation cancelled and wakes any registered Unix accept loops.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
@@ -80,9 +93,16 @@ impl CancellationToken {
         }
     }
 
-    /// Returns whether cancellation was requested.
+    /// Returns whether cancellation was requested on this token or an ancestor.
     pub fn is_cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Acquire)
+        let mut current = Some(&self.0);
+        while let Some(inner) = current {
+            if inner.cancelled.load(Ordering::Acquire) {
+                return true;
+            }
+            current = inner.parent.as_ref();
+        }
+        false
     }
 
     /// Registers a wakeup pipe write handle if the token is not yet cancelled.
@@ -102,20 +122,32 @@ impl CancellationToken {
         &self,
         write_end: Arc<OwnedFd>,
     ) -> Option<WakeupRegistration> {
-        let mut registry = self
-            .0
+        Self::register_wakeup_inner(&self.0, &write_end)
+    }
+
+    #[cfg(unix)]
+    fn register_wakeup_inner(
+        inner: &Arc<CancellationInner>,
+        fd: &Arc<OwnedFd>,
+    ) -> Option<WakeupRegistration> {
+        let parent = match &inner.parent {
+            Some(parent) => Some(Box::new(Self::register_wakeup_inner(parent, fd)?)),
+            None => None,
+        };
+        let mut registry = inner
             .wakeups
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.0.cancelled.load(Ordering::Acquire) {
+        if inner.cancelled.load(Ordering::Acquire) {
             return None;
         }
         let id = registry.next_id;
         registry.next_id = registry.next_id.wrapping_add(1);
-        registry.writers.push((id, write_end));
+        registry.writers.push((id, Arc::clone(fd)));
         Some(WakeupRegistration {
-            inner: Arc::clone(&self.0),
+            inner: Arc::clone(inner),
             id,
+            _parent: parent,
         })
     }
 

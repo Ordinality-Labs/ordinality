@@ -11,6 +11,14 @@ use pqvcs_server_error::error::{
     BackendError, BackendErrorKind, DomainError, RefusalReason, StorageFailure,
 };
 
+mod bounded_read;
+use bounded_read::read_object_bounded_default;
+#[doc(hidden)]
+pub use bounded_read::{
+    read_bounded_object, read_bounded_object_with_scratch, verify_bounded_object_equals,
+    BoundedReadError, BoundedReadOptions, BoundedReadOutput, OutOfRangePolicy,
+};
+
 /// Maximum number of path segments accepted by [`StoragePath`].
 pub const MAX_STORAGE_SEGMENTS: usize = 16;
 /// Maximum length of one path segment in bytes.
@@ -213,6 +221,27 @@ pub trait StorageFs {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure>;
+
+    /// Reads an object (or bounded prefix/tail starting at `start_offset`)
+    /// with an upper bound of `max_bytes`.
+    ///
+    /// When `stop_at_limit` is `false`, objects extending beyond
+    /// `start_offset + max_bytes` fail with [`BoundedReadError::SizeLimitExceeded`].
+    /// When `stop_at_limit` is `true`, reading stops cleanly once `max_bytes`
+    /// bytes have been read.
+    ///
+    /// The default implementation delegates to [`read_bounded_object`] using
+    /// adaptive chunk sizing (`8 KiB` escalating to [`StorageFs::max_read_bytes`])
+    /// and `stop_on_short_read = true`.
+    fn read_object_bounded(
+        &mut self,
+        path: &StoragePath,
+        start_offset: u64,
+        max_bytes: usize,
+        stop_at_limit: bool,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        read_object_bounded_default(self, path, start_offset, max_bytes, stop_at_limit)
+    }
 
     /// Returns the current compare-and-publish metadata for `path`.
     ///
@@ -431,6 +460,56 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
         Ok(count)
     }
 
+    fn read_object_bounded(
+        &mut self,
+        path: &StoragePath,
+        start_offset: u64,
+        max_bytes: usize,
+        stop_at_limit: bool,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        self.check_file_path(path)
+            .map_err(BoundedReadError::Storage)?;
+        let bound_max_read = self.bounds.max_read_bytes();
+        let bound_max_object = self.bounds.max_object_bytes();
+        let effective_limit = max_bytes.min(bound_max_object);
+        let object_capped = max_bytes > bound_max_object;
+        let bytes = if bound_max_read < self.inner.max_read_bytes()
+            && (effective_limit > bound_max_read
+                || (!stop_at_limit && effective_limit == bound_max_read))
+        {
+            match read_object_bounded_default(
+                self,
+                path,
+                start_offset,
+                effective_limit,
+                stop_at_limit,
+            ) {
+                Ok(bytes) => bytes,
+                Err(BoundedReadError::SizeLimitExceeded { .. }) if object_capped => {
+                    return Err(BoundedReadError::Storage(StorageFailure::BoundsExceeded));
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            match self
+                .inner
+                .read_object_bounded(path, start_offset, effective_limit, stop_at_limit)
+            {
+                Ok(bytes) => bytes,
+                Err(BoundedReadError::SizeLimitExceeded { .. }) if object_capped => {
+                    return Err(BoundedReadError::Storage(StorageFailure::BoundsExceeded));
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        if bytes.len() > effective_limit {
+            return Err(BoundedReadError::ProtocolCountViolation {
+                bytes_read: bytes.len(),
+            });
+        }
+        Ok(bytes)
+    }
+
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         self.check_file_path(path)?;
         self.inner.stat(path)
@@ -500,19 +579,6 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
     }
 }
 
-/// How [`StorageFailure::OutOfRange`] is treated during [`read_bounded_object`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum OutOfRangePolicy {
-    /// Propagate `StorageFailure::OutOfRange` as an error.
-    Error,
-    /// Treat `StorageFailure::OutOfRange` as EOF only after at least one byte
-    /// has been read (`offset != options.start_offset`).
-    EofAfterStart,
-    /// Treat `StorageFailure::OutOfRange` as EOF at any offset.
-    EofAlways,
-}
-
 impl<T: StorageFs + ?Sized> StorageFs for &mut T {
     fn max_read_bytes(&self) -> usize {
         (**self).max_read_bytes()
@@ -529,6 +595,16 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
         (**self).read_at(path, offset, buf)
+    }
+
+    fn read_object_bounded(
+        &mut self,
+        path: &StoragePath,
+        start_offset: u64,
+        max_bytes: usize,
+        stop_at_limit: bool,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        (**self).read_object_bounded(path, start_offset, max_bytes, stop_at_limit)
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
@@ -571,13 +647,6 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
         (**self).list_prefix(prefix, max_entries)
     }
 }
-
-mod bounded_read;
-#[doc(hidden)]
-pub use bounded_read::{
-    read_bounded_object, read_bounded_object_with_scratch, verify_bounded_object_equals,
-    BoundedReadError, BoundedReadOptions, BoundedReadOutput,
-};
 
 /// Storage seam extended with `(generation, fence)` metadata reads for floor custody.
 pub trait FloorStorageFs: StorageFs {
@@ -667,5 +736,7 @@ pub trait HostedArchiveStore: std::fmt::Debug {
     ) -> Result<(), StorageFailure>;
 }
 
+#[cfg(test)]
+mod bounded_read_tests;
 #[cfg(test)]
 mod tests;

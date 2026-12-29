@@ -16,6 +16,7 @@ use super::super::binary::Git;
 use super::super::colocate;
 use super::super::config::{GitConfig, RefStorage};
 use super::super::export::ExportReport;
+use super::super::import::ref_state_cache::{self, ExportRefreshMode, PreExportBaseline};
 use super::super::index;
 use super::super::mapping::{self, Mapping};
 use super::super::objects::LooseWriter;
@@ -112,6 +113,7 @@ pub struct StagedSaveExport {
     defer_barrier: bool,
     marker_durable: bool,
     refs_applied: Option<ApplyRefsOutcome>,
+    pre_export_baseline: Option<PreExportBaseline>,
 }
 
 impl std::fmt::Debug for StagedSaveExport {
@@ -130,7 +132,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
     ) -> Result<(), CliError> {
         if let Some(writer) = self.writer.take() {
             super::super::export::flush_export_batch_and_writer(repo, &self.git, batch, writer)
@@ -153,7 +155,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
@@ -331,6 +333,14 @@ impl StagedSaveExport {
             new,
             old: self.report.observed.head.clone(),
         });
+        self.pre_export_baseline = ref_state_cache::capture_or_load_pre_export_baseline(
+            repo,
+            idx,
+            self.git.git_dir(),
+            self.git.common_dir(),
+            self.cfg.object_format,
+            &self.updates,
+        );
         let apply_outcome = match apply_refs_and_head_with_barrier(
             &self.cfg,
             &self.git,
@@ -477,13 +487,24 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier)?;
-            super::super::import::ref_state_cache::refresh_after_write_with_settled(
+            let refresh_mode = if prepared.interference.any() {
+                ExportRefreshMode::Unsettled
+            } else if prepared.derived_state {
+                ExportRefreshMode::Derived {
+                    baseline: self.pre_export_baseline.as_ref(),
+                    updates: &self.updates,
+                    actual_state: &prepared.actual_state,
+                }
+            } else {
+                ExportRefreshMode::Scanned
+            };
+            ref_state_cache::refresh_after_export(
                 repo,
                 idx,
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
-                !prepared.derived_state,
+                refresh_mode,
             );
         }
         bridge.set_git(self.git);
@@ -535,6 +556,14 @@ impl StagedSaveExport {
                 new,
                 old: self.report.observed.head.clone(),
             });
+            self.pre_export_baseline = ref_state_cache::capture_or_load_pre_export_baseline(
+                repo,
+                idx,
+                self.git.git_dir(),
+                self.git.common_dir(),
+                self.cfg.object_format,
+                &self.updates,
+            );
             match apply_refs_and_head_with_barrier(
                 &self.cfg,
                 &self.git,
@@ -621,13 +650,24 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier)?;
-            super::super::import::ref_state_cache::refresh_after_write_with_settled(
+            let refresh_mode = if interference.any() {
+                ExportRefreshMode::Unsettled
+            } else if derived_state {
+                ExportRefreshMode::Derived {
+                    baseline: self.pre_export_baseline.as_ref(),
+                    updates: &self.updates,
+                    actual_state: &actual_state,
+                }
+            } else {
+                ExportRefreshMode::Scanned
+            };
+            ref_state_cache::refresh_after_export(
                 repo,
                 idx,
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
-                !derived_state,
+                refresh_mode,
             );
         }
         bridge.set_git(self.git);
@@ -678,7 +718,7 @@ pub fn try_stage_save_export(
     repo: &Repo,
     idx: &OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    batch: &pqvcs_kernel::store::FsStoreBatch,
+    batch: &pqvcs_kernel_store::FsStoreBatch,
     next_view: &View,
     wc_state: &WcState,
     bridge: &mut BridgeContext,
@@ -839,6 +879,7 @@ pub fn try_stage_save_export(
             defer_barrier,
             marker_durable: false,
             refs_applied: None,
+            pre_export_baseline: None,
         },
     )))
 }

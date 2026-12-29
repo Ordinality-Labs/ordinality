@@ -47,10 +47,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStoreBatch;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::PackIndexSnapshot;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
@@ -499,7 +499,8 @@ pub fn retry_pending_with_state(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-    let cache = TreeCache::new(store);
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let mut ctx = Ctx::new(
         repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
     )?;
@@ -582,6 +583,7 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
+    ctx.cache.persist_local_stats(repo);
     let (report, mut next, delta, _, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
@@ -1879,6 +1881,7 @@ impl<'a> Ctx<'a> {
             std::slice::from_ref(&revision),
             None,
         )?;
+        self.cache.persist_local_stats(self.repo);
         for (p, e) in &items {
             self.known.insert(p.clone(), e.target.clone());
         }
@@ -2989,7 +2992,6 @@ fn run_with_coalesced(
     mut coalesced: Option<transaction::CoalescedRun<'_>>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
-    let store = repo.store();
     let old = match preloaded_state {
         Some(state) => state,
         None => WcState::load(repo)?,
@@ -3002,12 +3004,7 @@ fn run_with_coalesced(
         .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = match cached_trees {
-        Some(cached) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
-        }
-        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
-    };
+    let mut cache = plan::warm_tree_cache(repo, cached_trees, from, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -3199,6 +3196,7 @@ fn run_with_coalesced(
     // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
         && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
+    ctx.cache.persist_local_stats(repo);
     let (report, mut next, delta, cached_trees, _) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {

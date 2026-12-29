@@ -3,18 +3,27 @@
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, debug_assertions))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
+#[cfg(not(any(test, debug_assertions)))]
+use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
-    device_key_store, signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer, VerifiedKeyStore,
+    AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use pqvcs_cli_core::prefs::LayeredPreferences;
 use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
+#[cfg(any(test, debug_assertions))]
+use pqvcs_keystore::{DeviceKeyDirSource, KeyStoreError};
+
+#[cfg(any(test, debug_assertions))]
+static FORBID_PLATFORM_DEFAULT_KEY_STORE: AtomicBool = AtomicBool::new(false);
 
 use crate::error::CliError;
 use crate::term::Presentation;
@@ -655,11 +664,11 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
                 self.cache.lock().discovered_repo = Some(Some(discovered));
                 Ok(repo)
             }
@@ -686,11 +695,11 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
                 self.cache.lock().discovered_repo = Some(Some(discovered));
                 Ok(repo)
             }
@@ -716,20 +725,44 @@ impl RunContext {
         self.key_store_dir.as_deref()
     }
 
+    /// Test-only guardrail (debug and test builds only): instructs
+    /// [`Self::key_store`] to fail fast instead of falling back to the real
+    /// user home / platform default key directory when no explicit
+    /// `with_key_store_dir`, `ORD_KEY_DIR`, or `PQVCS_KEY_DIR` override is set.
+    #[cfg(any(test, debug_assertions))]
+    pub fn forbid_platform_default_key_store_for_test() {
+        FORBID_PLATFORM_DEFAULT_KEY_STORE.store(true, Ordering::Release);
+    }
+
     /// Resolves the [`KeyStore`] for this run context, using the explicit
     /// directory override when set and falling back to
     /// [`pqvcs_cli_core::keys::device_key_store`] otherwise.
     pub fn key_store(&self) -> Result<KeyStore, CliError> {
-        match &self.key_store_dir {
-            Some(dir) => Ok(KeyStore::file(dir.clone())),
-            None => {
-                let store = device_key_store()?;
-                if store.dir().is_relative() {
-                    Ok(KeyStore::file(self.external_dir.join(store.dir())))
-                } else {
-                    Ok(store)
-                }
+        if let Some(dir) = &self.key_store_dir {
+            return Ok(KeyStore::file(dir.clone()));
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        let store = device_key_store()?;
+        #[cfg(any(test, debug_assertions))]
+        let store = match KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os) {
+            Some((_, DeviceKeyDirSource::PlatformDefault))
+                if FORBID_PLATFORM_DEFAULT_KEY_STORE.load(Ordering::Acquire) =>
+            {
+                return Err(KernelError::InvalidParams(
+                    "in-process test attempted to resolve the platform default device key \
+                     directory without an explicit key-store override; use \
+                     OrdHarness::run_context(), RunContext::with_key_store_dir(...), or set \
+                     ORD_KEY_DIR",
+                )
+                .into());
             }
+            Some((store, _)) => store,
+            None => return Err(KeyStoreError::NoLocation.into()),
+        };
+        if store.dir().is_relative() {
+            Ok(KeyStore::file(self.external_dir.join(store.dir())))
+        } else {
+            Ok(store)
         }
     }
 
