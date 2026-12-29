@@ -95,6 +95,7 @@ fn follow_query<'a>(
         reverse,
         follow: true,
         find_renames: None,
+        show_signature: false,
         json,
         paths,
     }
@@ -322,6 +323,7 @@ fn log_follow_rejects_zero_paths_multiple_paths_and_ops() {
         reverse: false,
         follow: true,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
 
