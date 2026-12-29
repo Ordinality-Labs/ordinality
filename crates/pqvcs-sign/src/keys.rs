@@ -51,7 +51,7 @@ pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, wri
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
-/// The environment variable that carries a key URI for a pluggable signer backend (`keychain://` on macOS Keychain/Linux Secret Service/Windows Credential Manager, `pkcs11:` via native `cryptoki` or `PQVCS_PKCS11_HELPER`, or `awskms://`/`gcpkms://`/`azurekms://`/`kms://` via native HTTPS cloud KMS with `--features https-transport` or `PQVCS_KMS_ENDPOINT`/`PQVCS_KMS_HELPER`).
+/// The environment variable that carries a key URI for a pluggable signer backend (`keychain://` on macOS Keychain/Linux Secret Service/Windows Credential Manager, `pkcs11:` via native `cryptoki` with `--features pkcs11` or `PQVCS_PKCS11_HELPER`, or `awskms://`/`gcpkms://`/`azurekms://`/`kms://` via native HTTPS cloud KMS with `--features https-transport` or `PQVCS_KMS_ENDPOINT`/`PQVCS_KMS_HELPER`).
 pub(crate) const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
 /// The environment variable that carries a custom HTTPS cloud KMS proxy endpoint URL.
 pub(crate) const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
@@ -65,7 +65,7 @@ pub const KEY_DIR_NAME: &str = "pqvcs-sign";
 pub const KEY_FILE_NAME: &str = "signing-key";
 
 /// Shared `--signer-backend` CLI help text across `pqvcs-sign` subcommands.
-pub(crate) const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, native `os-keychain` on macOS Keychain / Linux Secret Service / Windows Credential Manager, native `pkcs11` via `cryptoki` or optional `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper `cloud-kms`; native HTTPS cloud KMS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).";
+pub(crate) const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, native `os-keychain` on macOS Keychain / Linux Secret Service / Windows Credential Manager, native `pkcs11` via `cryptoki` (requires `--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper `cloud-kms`; native HTTPS cloud KMS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).";
 /// Shared `--key-uri` CLI help text across `pqvcs-sign` subcommands.
 pub(crate) const KEY_URI_HELP: &str = "Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`).";
 
@@ -77,7 +77,7 @@ pub enum SignerBackendArg {
     /// Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
     #[value(name = "os-keychain")]
     OsKeychain,
-    /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
+    /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`, requires `--features pkcs11`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
     Pkcs11,
     /// Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
     #[value(name = "cloud-kms")]
@@ -231,7 +231,7 @@ pub enum KeySource {
     },
     /// Native OS keychain URI (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
     OsKeychain(String),
-    /// PKCS#11 URI (`pkcs11:...`; native `cryptoki` module loading or optional `PQVCS_PKCS11_HELPER` bridge).
+    /// PKCS#11 URI (`pkcs11:...`; native `cryptoki` module loading with `--features pkcs11` or optional `PQVCS_PKCS11_HELPER` bridge).
     Pkcs11(String),
     /// Cloud KMS URI (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; native HTTPS signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridge).
     CloudKms(String),

@@ -29,8 +29,6 @@ pub const CAS_NONCE_LEN: usize = 16;
 pub const DEFAULT_CAS_MAX_OBJECT_BYTES: usize = DEFAULT_MAX_OBJECT_BYTES;
 /// Default maximum bytes requested in one read while re-verifying an object.
 pub const DEFAULT_CAS_READ_CHUNK_BYTES: usize = DEFAULT_CAS_MAX_OBJECT_BYTES;
-/// Initial probe chunk size for `CasStore::get` before escalating to `read_chunk_bytes`.
-const CAS_GET_INITIAL_PROBE_BYTES: usize = 64 * 1024;
 
 /// Hashing boundary injected by the caller.
 ///
@@ -325,22 +323,13 @@ where
     S: StorageFs,
     H: ObjectHasher,
 {
-    fn read_object_with_chunks(
-        &mut self,
-        path: &StoragePath,
-        chunk_bytes: usize,
-        initial_chunk_bytes: Option<usize>,
-    ) -> Result<Vec<u8>, CasError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions,
-        };
-        let mut options =
-            BoundedReadOptions::new(chunk_bytes, Some(self.limits.max_object_bytes()));
-        options.initial_chunk_bytes = initial_chunk_bytes;
-        options.clamp_to_adapter_max = true;
-        options.stop_on_short_read = true;
-        match read_bounded_object(&mut self.storage, path, options) {
-            Ok(output) => Ok(output.bytes),
+    fn read_object(&mut self, path: &StoragePath) -> Result<Vec<u8>, CasError> {
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        match self
+            .storage
+            .read_object_bounded(path, 0, self.limits.max_object_bytes(), false)
+        {
+            Ok(bytes) => Ok(bytes),
             Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
                 Err(CasError::Storage(StorageFailure::NotFound))
             }
@@ -451,9 +440,7 @@ where
     /// present bytes with the wrong digest fail closed as [`CasError::CorruptWinner`].
     pub fn get(&mut self, digest: Digest48) -> Result<Vec<u8>, CasError> {
         let path = object_path(digest)?;
-        let max_chunk = self.limits.read_chunk_bytes();
-        let initial_chunk = CAS_GET_INITIAL_PROBE_BYTES.min(max_chunk);
-        let bytes = self.read_object_with_chunks(&path, max_chunk, Some(initial_chunk))?;
+        let bytes = self.read_object(&path)?;
         if self.hasher.digest(&bytes) == digest {
             Ok(bytes)
         } else {
