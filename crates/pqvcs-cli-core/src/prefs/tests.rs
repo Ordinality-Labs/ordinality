@@ -46,6 +46,12 @@ fn preferences_parse_render_and_roundtrip() {
         )
         .unwrap();
     prefs
+        .set(
+            PrefKey::BlameIgnoreRevsFile,
+            ".git-blame-ignore-revs".to_owned(),
+        )
+        .unwrap();
+    prefs
         .set(PrefKey::Alias("st".to_owned()), "status".to_owned())
         .unwrap();
     prefs

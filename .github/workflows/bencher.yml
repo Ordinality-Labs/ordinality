@@ -83,7 +83,7 @@ jobs:
           fi
       - name: Install mold
         if: steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
           tool: mold@3.0.0
       - name: Configure mold
@@ -180,7 +180,7 @@ jobs:
         env:
           BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}
           BENCHER_BRANCH: ${{ github.head_ref || github.ref_name }}
-        uses: bencherdev/bencher@b17f70b15606e3ff45fc2b7b6b31cb7aa92289c5 # v0.6.22
+        uses: bencherdev/bencher@29bf46f2b1786d92f560a12efd297b091798fae5 # v0.6.23
         with:
           args: >
             run

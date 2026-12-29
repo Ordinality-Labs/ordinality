@@ -40,7 +40,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -611,10 +611,15 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     // SAFETY: `wide` is NUL-terminated UTF-16, `sa` and its referenced
     // security descriptor and DACL remain alive for the entire `CreateFileW`
     // call.
+    // Request `WRITE_OWNER` so we can explicitly set the owner to `TokenUser`:
+    // Windows `CreateFileW` ignores the owner field of `lpSecurityDescriptor`
+    // and assigns the token's default owner (`TokenOwner`), which on elevated
+    // processes (including GitHub Actions Windows runners) is
+    // `BUILTIN\Administrators` rather than `TokenUser`.
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_WRITE,
+            GENERIC_WRITE | WRITE_OWNER,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             &sa,
             CREATE_NEW,
@@ -627,8 +632,27 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     }
 
     // SAFETY: `handle` is a valid newly opened file handle exclusively owned
-    // by this function and transferred to `File`.
-    Ok(unsafe { File::from_raw_handle(handle.cast()) })
+    // by this function and transferred to `File` so it is closed on any error.
+    let file = unsafe { File::from_raw_handle(handle.cast()) };
+
+    // SAFETY: `handle` is live for the duration of `file`, has `WRITE_OWNER`,
+    // and `user_sid.as_psid()` points to a valid static SID.
+    let owner_code = unsafe {
+        (api.set_security_info)(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            user_sid.as_psid(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if owner_code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(owner_code as i32));
+    }
+
+    Ok(file)
 }
 
 /// Verifies that the file at `path` is owned by the current process user SID
