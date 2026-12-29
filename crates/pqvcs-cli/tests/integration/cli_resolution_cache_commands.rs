@@ -373,9 +373,18 @@ fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
+fn ord_with_editor(ord: &OrdHarness, editor: &Path, args: &[&str]) -> std::process::Output {
+    ord.run_in_process_with_env(
+        &ord.work(),
+        args,
+        &[("VISUAL", None), ("EDITOR", Some(editor.as_os_str()))],
+    )
+}
+
+#[cfg(unix)]
 #[test]
 fn interactive_rebase_atomic_and_stateful_continue_reuse_cache_and_persist_no_reuse() {
-    let ord = OrdHarness::new("rescache-rebase-i");
+    let ord = OrdHarness::shared("rescache-rebase-i");
     init_repo(&ord);
     write_work(&ord, "conflict.txt", b"base\n");
     ord_ok(&ord, &["save", "-m", "base"]);
@@ -406,11 +415,7 @@ printf '%s\n%s\n%s\n' "$LINE_A" "$LINE_B" "$LINE_C" > "$FILE"
     );
 
     // 1. Run atomic `rebase -i` once to produce the conflict, resolve it to populate cache.
-    let out = ord
-        .command(["rebase", "-i", "@----"])
-        .env("EDITOR", &atomic_editor)
-        .output()
-        .unwrap();
+    let out = ord_with_editor(&ord, &atomic_editor, &["rebase", "-i", "@----"]);
     assert!(
         out.status.success(),
         "{}",
@@ -426,11 +431,7 @@ printf '%s\n%s\n%s\n' "$LINE_A" "$LINE_B" "$LINE_C" > "$FILE"
     ord_ok(&ord, &["undo"]);
 
     // 2. Atomic `rebase -i --json` hits cache and reports auto_resolved.
-    let atomic_hit = ord
-        .command(["--json", "rebase", "-i", "@----"])
-        .env("EDITOR", &atomic_editor)
-        .output()
-        .unwrap();
+    let atomic_hit = ord_with_editor(&ord, &atomic_editor, &["--json", "rebase", "-i", "@----"]);
     assert!(atomic_hit.status.success());
     let atomic_json = String::from_utf8_lossy(&atomic_hit.stdout);
     assert!(
@@ -445,11 +446,11 @@ printf '%s\n%s\n%s\n' "$LINE_A" "$LINE_B" "$LINE_C" > "$FILE"
 
     // 3. Atomic `rebase -i --no-reuse-resolutions` suppresses cache.
     ord_ok(&ord, &["undo"]);
-    let atomic_no_reuse = ord
-        .command(["rebase", "-i", "--no-reuse-resolutions", "@----"])
-        .env("EDITOR", &atomic_editor)
-        .output()
-        .unwrap();
+    let atomic_no_reuse = ord_with_editor(
+        &ord,
+        &atomic_editor,
+        &["rebase", "-i", "--no-reuse-resolutions", "@----"],
+    );
     assert!(atomic_no_reuse.status.success());
     assert!(has_conflicts(&ord));
     ord_ok(&ord, &["undo"]);
@@ -473,11 +474,7 @@ printf '%s\n%s\n%s\n' "$LINE_C" "$LINE_A" "$LINE_B" > "$FILE"
     );
 
     // 4a. Stateful with cache enabled: pauses at edit C, then `--continue` auto-resolves B!
-    let pause1 = ord
-        .command(["--json", "rebase", "-i", "@----"])
-        .env("EDITOR", &stateful_editor)
-        .output()
-        .unwrap();
+    let pause1 = ord_with_editor(&ord, &stateful_editor, &["--json", "rebase", "-i", "@----"]);
     assert!(
         pause1.status.success(),
         "{}",
@@ -500,11 +497,11 @@ printf '%s\n%s\n%s\n' "$LINE_C" "$LINE_A" "$LINE_B" > "$FILE"
 
     // 4b. Stateful with `--no-reuse-resolutions` on initial `rebase -i`:
     //     flag must persist in `.ord/rebase-state` so bare `rebase --continue` suppresses cache!
-    let pause2 = ord
-        .command(["rebase", "-i", "--no-reuse-resolutions", "@----"])
-        .env("EDITOR", &stateful_editor)
-        .output()
-        .unwrap();
+    let pause2 = ord_with_editor(
+        &ord,
+        &stateful_editor,
+        &["rebase", "-i", "--no-reuse-resolutions", "@----"],
+    );
     assert!(pause2.status.success());
     let state_text = fs::read_to_string(ord.work().join(".ord/rebase-state")).unwrap();
     assert!(
@@ -528,11 +525,7 @@ printf '%s\n%s\n%s\n' "$LINE_C" "$LINE_A" "$LINE_B" > "$FILE"
     ord_ok(&ord, &["rebase", "--abort"]);
 
     // 4c. Stateful WITHOUT `--no-reuse-resolutions` initially, overridden on `--continue`:
-    let pause3 = ord
-        .command(["rebase", "-i", "@----"])
-        .env("EDITOR", &stateful_editor)
-        .output()
-        .unwrap();
+    let pause3 = ord_with_editor(&ord, &stateful_editor, &["rebase", "-i", "@----"]);
     assert!(pause3.status.success());
     let cont3 = ord.run_in_process(["rebase", "--continue", "--no-reuse-resolutions"]);
     assert!(
