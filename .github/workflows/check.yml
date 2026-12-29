@@ -4439,7 +4439,17 @@ jobs:
           & (Join-Path $ciBin "cargo-nextest.exe") nextest --version
       - name: Run scripts/check.ps1 (-CiLane NoDefaultTests shard ${{ matrix.shard }}/2)
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane NoDefaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\windows-NoDefaultTests-archive.tar.zst"
+        run: ./scripts/check.ps1 -CiLane NoDefaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\windows-NoDefaultTests-archive.tar.zst" -JunitOutput "$env:RUNNER_TEMP\windows-no-default-shard-${{ matrix.shard }}-junit.xml"
+      - name: Upload Windows NoDefaultTests shard JUnit XML (shard ${{ matrix.shard }}/2)
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-shard-junit-no-default-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/windows-no-default-shard-${{ matrix.shard }}-lib-junit.xml
+            ${{ runner.temp }}/windows-no-default-shard-${{ matrix.shard }}-junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
