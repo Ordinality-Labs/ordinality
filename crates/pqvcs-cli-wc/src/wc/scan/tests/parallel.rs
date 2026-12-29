@@ -5,7 +5,9 @@ use crate::wc::scan::parallel::{
     reset_worker_budget_probe_count, run_panic_shutdown_probe, set_preread_budget_override,
     worker_budget_probe_count, WalkEvent, WorkQueue, PARALLEL_MIN_ENTRIES,
 };
-use crate::wc::scan::parallel_worker::{classify_file, classify_symlink};
+use crate::wc::scan::parallel_worker::classify_file;
+#[cfg(unix)]
+use crate::wc::scan::parallel_worker::classify_symlink;
 use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 
 use super::*;
