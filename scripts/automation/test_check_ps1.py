@@ -11,11 +11,13 @@ from pathlib import Path
 try:
     from scripts.automation.check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from scripts.automation.check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
+    from scripts.automation.check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
     from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
 except ModuleNotFoundError:
     from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
+    from check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
     from harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
 
@@ -25,6 +27,7 @@ PRUNE_SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 
 
 class CheckPs1ActiveUnitsTest(
+    CheckPs1PrCoreParityMixin,
     CheckPs1WorkerModeMixin,
     CheckPs1FaultWorkersMixin,
     unittest.TestCase,
@@ -93,9 +96,6 @@ class CheckPs1ActiveUnitsTest(
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
-        self.assertIn('[string]$ScopeE5 = "true"', text)
-        self.assertIn('throw "-ScopeE5 requires -CiBuild."', text)
-        self.assertIn('if ($ScopeE5 -ne "false") {', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
     def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
@@ -115,6 +115,7 @@ class CheckPs1ActiveUnitsTest(
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
+            '$archiveTargetArgs = @("--tests")',
             "cargo-tee-active-units.cmd",
             "cargo-tee-active-units.sh",
             "cargo-nextest nextest archive @archiveArgs",
@@ -126,7 +127,8 @@ class CheckPs1ActiveUnitsTest(
             'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
             '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
             'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
-            'Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
         ):
             self.assertIn(needle, text)
         ci_build_end = text.index("} elseif ($CiStatic) {")
@@ -176,7 +178,7 @@ class CheckPs1ActiveUnitsTest(
             'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
-            '"-p", "pqvcs-kernel"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
+            '"-p", "pqvcs-kernel"', '"-p", "pqvcs-kernel-store"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
             '"-p", "pqvcs-cli-core"', '"-p", "pqvcs-cli-wc"', '"-p", "pqvcs-cli-git"',
             '"-p", "pqvcs-cli"', '"-p", "pqvcs-proof-verifier"', '"-p", "pqvcs-test-git-shim"',
             'Step "cargo nextest list (precomputed Windows PR core list)"',
@@ -195,7 +197,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 1, invocations)
         self.assertEqual(invocations[0][:3], ["nextest", "run", "--locked"])
         for crate in (
-            "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
+            "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
             "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
         ):
             self.assertIn(crate, invocations[0])
@@ -226,7 +228,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[2][invocations[2].index("-E") + 1], "not test(/prop_/)")
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
         self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
-        for crate in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier"):
+        for crate in ("pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier"):
             self.assertIn(crate, invocations[1])
             self.assertIn(crate, invocations[2])
 

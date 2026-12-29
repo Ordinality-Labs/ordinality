@@ -12,8 +12,8 @@ use pqvcs_server_identity::verify::{
     WitnessQuorumStatus,
 };
 use pqvcs_server_ops_core::merge::{
-    merge_base_set, MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeOutcome,
-    MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+    is_supported_merge_engine_version as ok_ver, merge_base_set, MergeError, MergeErrorKind,
+    MergeInput, MergeOutcome, MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
 };
 use pqvcs_server_ops_core::merge_conflict::MergeConflict as MergeConflictObject;
 use pqvcs_server_proofs_core::proof_composition::{
@@ -27,10 +27,10 @@ pub use pqvcs_wire_proofs::change_proof::{
     checked_object_closure_roots, compute_evidence_digest, decode, decode_with_work_limit,
     domain_digest, durability_digest, durability_record, encode, encode_record_body, evaluate,
     evaluate_at, evaluate_at_with_objects, evaluate_at_with_objects_and_witness, evaluate_decoded,
-    evaluate_decoded_with_witness, evaluate_inner_impl, evaluate_inner_impl_with_witness,
-    evaluate_verified, evaluate_verified_with_objects, explicit_human_warrant_absence,
-    first_uncovered_sorted, integration_digest, integration_record, is_strictly_ascending,
-    list_field, missing_dependencies, object_closure_roots, policy_record,
+    evaluate_decoded_verified_with_objects, evaluate_decoded_with_witness, evaluate_inner_impl,
+    evaluate_inner_impl_with_witness, evaluate_verified, evaluate_verified_with_objects,
+    explicit_human_warrant_absence, first_uncovered_sorted, integration_digest, integration_record,
+    is_strictly_ascending, list_field, missing_dependencies, object_closure_roots, policy_record,
     projected_envelope_digest, proposal_digest, proposal_record, publication_digest,
     publication_record, recompute_proof_digests, record_field, refusal, repository_record, sha384,
     stored_digest, uint_field, use_key, verify_envelope_cryptography, warrant_digest,
@@ -163,7 +163,7 @@ impl CapturedIntegration {
     pub fn evaluation(&self) -> PccIntegrationEvaluation<'_> {
         PccIntegrationEvaluation {
             engine_id: MERGE_ENGINE_ID.to_vec(),
-            engine_version: u64::from(MERGE_ENGINE_VERSION),
+            engine_version: self.record.uint(2).unwrap_or(MERGE_ENGINE_VERSION.into()),
             maximal_bases: self.maximal_bases.clone(),
             base_tree: self.base_tree.clone(),
             main_tree: self.main_tree.clone(),
@@ -258,7 +258,7 @@ fn conflict_typed_id(bytes: &[u8], field: &'static str) -> Result<TypedId, PccRe
 
 fn encode_integration_conflicts(
     input: &IntegrationCaptureInput<'_>,
-    conflicts: &MergeConflictSet,
+    conflicts: &pqvcs_server_ops_core::merge::MergeConflictSet,
 ) -> Result<Vec<Vec<u8>>, PccRefusal> {
     if input.conflict_context.ctx.domain != input.merge.policy.domain
         || input.conflict_context.ctx.repo != input.merge.policy.repo
@@ -333,7 +333,7 @@ fn encode_integration_conflicts(
 pub fn capture_integration(
     input: IntegrationCaptureInput<'_>,
 ) -> Result<CapturedIntegration, IntegrationCaptureRefusal> {
-    if input.merge.engine_version != MERGE_ENGINE_VERSION {
+    if !ok_ver(input.merge.engine_version) {
         return Err(refusal(
             RefusalCode::PccMergeEngineMismatch,
             "integration.mergeEngineVersion",
@@ -411,7 +411,7 @@ pub fn capture_integration(
     let integrated_result_id = input.integrated_result_id.to_vec();
     let mut fields = IntegrationRecordFields {
         merge_engine_id: MERGE_ENGINE_ID.to_vec(),
-        merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
+        merge_engine_version: u64::from(input.merge.engine_version),
         maximal_bases: maximal_bases.clone(),
         base_tree: base_tree.clone(),
         main_tree: main_tree.clone(),
@@ -944,7 +944,7 @@ pub fn check_integration_facts(
     facts: &PccIntegrationEvaluation<'_>,
 ) -> Result<(), PccRefusal> {
     if facts.engine_id != MERGE_ENGINE_ID
-        || facts.engine_version != u64::from(MERGE_ENGINE_VERSION)
+        || !u32::try_from(facts.engine_version).is_ok_and(ok_ver)
         || facts.engine_id
             != bytes_field(
                 envelope,

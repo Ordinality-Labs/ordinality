@@ -168,6 +168,12 @@ class CheckScopeE5Test(unittest.TestCase):
         self.assertNotEqual(proc_bad.returncode, 0, proc_bad.stdout + proc_bad.stderr)
         self.assertIn("-ScopeE5 requires -CiBuild.", proc_bad.stdout + proc_bad.stderr)
 
+    def test_check_ps1_declares_scope_e5_contract(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('[string]$ScopeE5 = "true"', text)
+        self.assertIn('throw "-ScopeE5 requires -CiBuild."', text)
+        self.assertIn('if ($ScopeE5 -ne "false") {', text)
+
 
 if __name__ == "__main__":
     unittest.main()

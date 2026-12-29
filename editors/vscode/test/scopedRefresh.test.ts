@@ -1,27 +1,20 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import type * as ExtensionModule from "../src/extension";
 import { createMockOrdScript } from "./scmWorkflowsHarness";
-
-type ModuleLoader = (
-  request: string,
-  parent: NodeJS.Module | undefined,
-  isMain: boolean
-) => unknown;
-
-const moduleApi = Module as unknown as { _load: ModuleLoader };
-
-interface MockUri {
-  scheme: string;
-  path: string;
-  fsPath: string;
-  query: string;
-}
+import {
+  createMockUriApi,
+  MockEventEmitter,
+  MockRelativePattern,
+  MockThemeIcon,
+  MockTreeItem,
+  TreeItemCollapsibleState,
+  withMockedVscode,
+  type MockUri,
+} from "./vscodeTestHelpers";
 
 interface MockWatcher {
   pattern: unknown;
@@ -76,79 +69,18 @@ function createScopedRefreshHarness({
   > = [];
   const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
 
-  class EventEmitter<T = unknown> {
-    private _listeners: Array<(data: T) => void> = [];
-    readonly event = (listener: (data: T) => void) => {
-      this._listeners.push(listener);
-      return {
-        dispose: () => {
-          const idx = this._listeners.indexOf(listener);
-          if (idx >= 0) {
-            this._listeners.splice(idx, 1);
-          }
-        },
-      };
-    };
-    fire(data: T) {
-      for (const listener of [...this._listeners]) {
-        listener(data);
-      }
-    }
-    dispose() {
-      this._listeners.length = 0;
-    }
-  }
-
-  class TreeItem {
-    label: string;
-    collapsibleState: number;
-    constructor(label: string, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    base: unknown;
-    pattern: string;
-    constructor(base: unknown, pattern: string) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
-
   const workspaceFolders = folders.map((f) => ({
     name: path.basename(f),
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
 
   const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    ThemeIcon,
-    RelativePattern,
-    Uri: {
-      file: (fsPath: string): MockUri => ({
-        scheme: "file",
-        path: fsPath,
-        fsPath,
-        query: "",
-      }),
-      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
+    EventEmitter: MockEventEmitter,
+    TreeItem: MockTreeItem,
+    TreeItemCollapsibleState,
+    ThemeIcon: MockThemeIcon,
+    RelativePattern: MockRelativePattern,
+    Uri: createMockUriApi(),
     scm: {
       createSourceControl: (
         id: string,
@@ -201,9 +133,9 @@ function createScopedRefreshHarness({
         return { dispose() {} };
       },
       createFileSystemWatcher: (pattern: unknown) => {
-        const onChange = new EventEmitter<MockUri>();
-        const onCreate = new EventEmitter<MockUri>();
-        const onDelete = new EventEmitter<MockUri>();
+        const onChange = new MockEventEmitter<MockUri>();
+        const onCreate = new MockEventEmitter<MockUri>();
+        const onDelete = new MockEventEmitter<MockUri>();
         const watcher: MockWatcher = {
           pattern,
           disposed: false,
@@ -288,48 +220,6 @@ function createScopedRefreshHarness({
       nextQuickPickResponses.push(...vals);
     },
   };
-}
-
-function clearModuleCache(): void {
-  for (const modPath of [
-    require.resolve("../src/extension"),
-    require.resolve("../src/recoveryCommands"),
-    require.resolve("../src/scmCommands"),
-    require.resolve("../src/providers"),
-    require.resolve("../src/scmProvider"),
-    require.resolve("../src/workspaceManager"),
-    require.resolve("../src/watcherFilter"),
-  ]) {
-    delete require.cache[modPath];
-  }
-}
-
-function withMockedVscode<T>(
-  vscodeMock: unknown,
-  fn: (ext: typeof ExtensionModule) => T | Promise<T>
-): Promise<T> {
-  const originalLoad = moduleApi._load;
-  clearModuleCache();
-  moduleApi._load = function patchedLoad(
-    this: unknown,
-    request: string,
-    parent: NodeJS.Module | undefined,
-    isMain: boolean
-  ) {
-    if (request === "vscode") {
-      return vscodeMock;
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  return Promise.resolve()
-    .then(() => {
-      const ext = require("../src/extension") as typeof ExtensionModule;
-      return fn(ext);
-    })
-    .finally(() => {
-      moduleApi._load = originalLoad;
-      clearModuleCache();
-    });
 }
 
 function readLoggedCommands(logFile: string): string[][] {
@@ -426,7 +316,7 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       ],
     });
 
-    await withMockedVscode(harness.vscodeMock, async (ext) => {
+    await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
@@ -554,8 +444,9 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
         "file save must not clear ProofTreeProvider cache"
       );
 
-      // Mutating command (ordinality.save) refreshes both working-copy and history views
-      // without clearing ProofTreeProvider cache
+      // Mutating command (ordinality.save) refreshes working-copy and history views
+      // and marks repoA's cached proof stale without spawning ord verify
+      fs.writeFileSync(logFile, "");
       changedContentUris.length = 0;
       harness.sourceControls[0].inputBox.value = "saved change";
       const saveCommand = harness.registeredCommands.get("ordinality.save");
@@ -568,10 +459,50 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       assert.equal(refreshCounts.evolog, 1);
       assert.equal(refreshCounts.oplog, 1);
       assert.equal(refreshCounts.agents, 1);
-      assert.equal(refreshCounts.proof, 0);
+      assert.equal(refreshCounts.proof, 1);
       assert.deepEqual(changedContentUris, [revRepoAUri, blameRepoAUri]);
+      for (const args of readLoggedCommands(logFile)) {
+        assert.ok(!args.includes("verify"), "ordinality.save must not spawn ord verify");
+      }
+
+      // Rendering a stale proof entry must not call client.verify() and must expose re-verify action
+      fs.writeFileSync(logFile, "");
+      const staleAfterSave = (await proofProvider.getChildren()) as Array<{
+        label: string;
+        description?: string;
+        iconPath?: { id?: string };
+        command?: { command: string };
+      }>;
+      assert.equal(
+        readLoggedCommands(logFile).length,
+        0,
+        "getChildren on stale proof cache must not spawn ord verify"
+      );
+      assert.match(staleAfterSave[0].label, /STALE/i);
+      assert.equal(staleAfterSave[0].iconPath?.id, "warning");
+      assert.equal(staleAfterSave[0].command?.command, "ordinality.verifyRepo");
+      assert.ok(
+        staleAfterSave.some((item) => item.command?.command === "ordinality.verifyRepo"),
+        "stale proof view must include a clickable ordinality.verifyRepo command"
+      );
+
+      // Re-running ordinality.verifyRepo clears stale state and restores PASS
+      const verifyCommand = harness.registeredCommands.get("ordinality.verifyRepo");
+      assert.ok(verifyCommand);
+      harness.queueQuickPicks(
+        (items: Array<Record<string, unknown>>) =>
+          items.find((i) => i.root === repoA)
+      );
+      await verifyCommand();
+      assert.equal(refreshCounts.proof, 2);
+      const freshAfterVerify = (await proofProvider.getChildren()) as Array<{
+        label: string;
+      }>;
+      assert.equal(freshAfterVerify[0].label, "Offline Verification: PASS");
 
       // Explicit manual refresh (ordinality.refresh) refreshes all virtual docs + working-copy + history
+      // and marks cached proof stale without spawning ord verify
+      fs.writeFileSync(logFile, "");
       changedContentUris.length = 0;
       const refreshCommand = harness.registeredCommands.get("ordinality.refresh");
       assert.ok(refreshCommand);
@@ -583,34 +514,34 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       assert.equal(refreshCounts.evolog, 2);
       assert.equal(refreshCounts.oplog, 2);
       assert.equal(refreshCounts.agents, 2);
-      assert.equal(refreshCounts.proof, 0);
+      assert.equal(refreshCounts.proof, 3);
       assert.deepEqual(changedContentUris, [
         revRepoAUri,
         revRepoBUri,
         blameRepoAUri,
         unscopedRevUri,
       ]);
+      for (const args of readLoggedCommands(logFile)) {
+        assert.ok(!args.includes("verify"), "ordinality.refresh must not spawn ord verify");
+      }
 
-      // Targeted .ord/oplog mutation refreshes history & agent views for that repo without clearing proof cache
+      // Calling ordinality.refresh again while already stale must not fire duplicate proof refresh events
+      refreshCommand();
+      assert.equal(refreshCounts.proof, 3);
+
+      // Re-verify before testing .ord/oplog watcher invalidation
+      harness.queueQuickPicks(
+        (items: Array<Record<string, unknown>>) =>
+          items.find((i) => i.root === repoA)
+      );
+      await verifyCommand();
+      assert.equal(refreshCounts.proof, 4);
+
+      // Targeted .ord/oplog mutation refreshes history & agent views and marks proof cache stale without spawning ord verify
+      fs.writeFileSync(logFile, "");
       changedContentUris.length = 0;
       harness.watchers[0].emitChange(
         harness.vscodeMock.Uri.file(path.join(repoA, ".ord", "oplog"))
-      );
-      await new Promise((resolve) => setTimeout(resolve, 550));
-      assert.equal(refreshCounts.status, 4);
-      assert.equal(refreshCounts.conflicts, 4);
-      assert.equal(refreshCounts.log, 3);
-      assert.equal(refreshCounts.evolog, 3);
-      assert.equal(refreshCounts.oplog, 3);
-      assert.equal(refreshCounts.agents, 3);
-      assert.equal(refreshCounts.proof, 0);
-      assert.deepEqual(changedContentUris, [revRepoAUri, blameRepoAUri]);
-
-      // Targeted .ord/runs/<run_id>/active change refreshes history & agent views
-      harness.watchers[0].emitCreate(
-        harness.vscodeMock.Uri.file(
-          path.join(repoA, ".ord", "runs", "run123", "active")
-        )
       );
       await new Promise((resolve) => setTimeout(resolve, 550));
       assert.equal(refreshCounts.status, 5);
@@ -619,7 +550,38 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       assert.equal(refreshCounts.evolog, 4);
       assert.equal(refreshCounts.oplog, 4);
       assert.equal(refreshCounts.agents, 4);
-      assert.equal(refreshCounts.proof, 0);
+      assert.equal(refreshCounts.proof, 5);
+      assert.deepEqual(changedContentUris, [revRepoAUri, blameRepoAUri]);
+      for (const args of readLoggedCommands(logFile)) {
+        assert.ok(!args.includes("verify"), ".ord/oplog change must not spawn ord verify");
+      }
+
+      // Re-verify before testing .ord/runs watcher invalidation
+      harness.queueQuickPicks(
+        (items: Array<Record<string, unknown>>) =>
+          items.find((i) => i.root === repoA)
+      );
+      await verifyCommand();
+      assert.equal(refreshCounts.proof, 6);
+
+      // Targeted .ord/runs/<run_id>/active change refreshes history & agent views and marks proof cache stale without spawning ord verify
+      fs.writeFileSync(logFile, "");
+      harness.watchers[0].emitCreate(
+        harness.vscodeMock.Uri.file(
+          path.join(repoA, ".ord", "runs", "run123", "active")
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      assert.equal(refreshCounts.status, 6);
+      assert.equal(refreshCounts.conflicts, 6);
+      assert.equal(refreshCounts.log, 5);
+      assert.equal(refreshCounts.evolog, 5);
+      assert.equal(refreshCounts.oplog, 5);
+      assert.equal(refreshCounts.agents, 5);
+      assert.equal(refreshCounts.proof, 7);
+      for (const args of readLoggedCommands(logFile)) {
+        assert.ok(!args.includes("verify"), ".ord/runs change must not spawn ord verify");
+      }
 
       for (const sub of context.subscriptions) {
         sub.dispose?.();
@@ -710,7 +672,7 @@ process.exit(1);
       executablePath: scriptPath,
     });
 
-    await withMockedVscode(harness.vscodeMock, async (ext) => {
+    await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
@@ -795,6 +757,39 @@ process.exit(1);
         "switching back to repoB must reuse cached VerifyData"
       );
       assert.equal(itemsBAgain[0].description, "22 ops · 44 objects");
+
+      // 5. Mutating repoA (.ord/oplog) marks only repoA stale while repoB remains fresh
+      harness.watchers[0].emitChange(
+        harness.vscodeMock.Uri.file(path.join(repoA, ".ord", "oplog"))
+      );
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      assert.equal(
+        readVerifyCalls().length,
+        2,
+        "oplog mutation must not spawn ord verify"
+      );
+
+      // repoB is still active and must remain fresh PASS
+      const itemsBStillFresh = (await proofProvider.getChildren()) as Array<{
+        label: string;
+        description?: string;
+      }>;
+      assert.equal(itemsBStillFresh[0].label, "Offline Verification: PASS");
+      assert.equal(itemsBStillFresh[0].description, "22 ops · 44 objects");
+
+      // Switching back to repoA must show STALE with last known counts and zero extra verify calls
+      harness.setActiveTextEditor(
+        harness.vscodeMock.Uri.file(path.join(repoA, "a.ts"))
+      );
+      const itemsAStale = (await proofProvider.getChildren()) as Array<{
+        label: string;
+        description?: string;
+        command?: { command: string };
+      }>;
+      assert.equal(readVerifyCalls().length, 2);
+      assert.match(itemsAStale[0].label, /STALE/i);
+      assert.equal(itemsAStale[0].description, "11 ops · 33 objects");
+      assert.equal(itemsAStale[0].command?.command, "ordinality.verifyRepo");
 
       for (const sub of context.subscriptions) {
         sub.dispose?.();

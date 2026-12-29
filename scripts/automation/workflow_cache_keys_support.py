@@ -61,7 +61,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
-                    "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name in ("linux_ord_tui", "linux_vscode_extension"):
                 expected_mtime_if = (
@@ -124,7 +124,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             if job_name == "windows_e5":
                 expected_job_step = (
                     "      - name: Setup CI tools\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
                     "        uses: ./actions/setup-ci-tools\n"
                 )
             test_case.assertIn(expected_job_step, body)
@@ -494,14 +494,16 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
     for token in (
         "CARGO_PROFILE_DEV_DEBUG: 0",
         "CARGO_PROFILE_TEST_DEBUG: 0",
+        "CARGO_PROFILE_DEV_STRIP: symbols",
+        "CARGO_PROFILE_TEST_STRIP: symbols",
         "uses: ./actions/setup-ci-tools",
         "uses: ./actions/export-gha-cache-env",
         "SCCACHE_GHA_RW_MODE: READ_ONLY",
         "run: scripts/sccache-probe.sh",
         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         "uses: ./actions/restore-aws-lc-prefix",
-        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
-        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
         "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_",
@@ -844,3 +846,155 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     prune_body = _job_body("prune_target_caches")
     test_case.assertIn("linux_ord_tui", prune_body)
+
+
+def validate_download_artifact_steps(
+    rel_path: str,
+    text: str,
+    extract_steps,
+    strip_yaml_scalar,
+) -> list[str]:
+    """Fail if any actions/download-artifact step sets merge-multiple: true without pattern."""
+    violations: list[str] = []
+    for step in extract_steps(text):
+        if not step.uses_raw:
+            continue
+        uses_ref = strip_yaml_scalar(step.uses_raw)
+        if not uses_ref.startswith("actions/download-artifact@"):
+            continue
+        if step.with_inputs.get("merge-multiple", "").strip().lower() == "true":
+            if not step.with_inputs.get("pattern", "").strip():
+                label = f"{rel_path}:{step.line_no}" + (f" ({step.name})" if step.name else "")
+                violations.append(
+                    f"{label}: actions/download-artifact with merge-multiple: true must set a non-empty pattern"
+                )
+    return violations
+
+
+def assert_download_artifact_merge_multiple_requires_pattern(
+    test_case: unittest.TestCase,
+    iter_workflow_and_action_files,
+    extract_steps,
+    strip_yaml_scalar,
+) -> None:
+    """Verify every actions/download-artifact step with merge-multiple: true specifies pattern."""
+    yaml_files = iter_workflow_and_action_files()
+    test_case.assertTrue(yaml_files, "expected workflow/action YAML files to scan")
+    merge_multiple_steps = 0
+    violations: list[str] = []
+    for path in yaml_files:
+        rel_path = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for step in extract_steps(text):
+            if (
+                step.uses_raw
+                and strip_yaml_scalar(step.uses_raw).startswith("actions/download-artifact@")
+                and step.with_inputs.get("merge-multiple", "").strip().lower() == "true"
+            ):
+                merge_multiple_steps += 1
+        violations.extend(
+            validate_download_artifact_steps(rel_path, text, extract_steps, strip_yaml_scalar)
+        )
+    test_case.assertGreaterEqual(merge_multiple_steps, 4)
+    test_case.assertEqual(violations, [], "\n".join(violations))
+
+    compare_text = (ROOT / "actions" / "compare-repro-records" / "action.yml").read_text(
+        encoding="utf-8"
+    )
+    test_case.assertRegex(
+        compare_text,
+        r"(?m)^inputs:\n\s+record-pattern:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']record-\*[\"']",
+    )
+    dl_steps = [s for s in extract_steps(compare_text) if s.name == "Download build records"]
+    test_case.assertEqual(len(dl_steps), 1)
+    test_case.assertEqual(dl_steps[0].with_inputs.get("pattern"), "${{ inputs.record-pattern }}")
+    test_case.assertEqual(dl_steps[0].with_inputs.get("path"), "records")
+    test_case.assertEqual(dl_steps[0].with_inputs.get("merge-multiple"), "true")
+
+    synthetic_bad = (
+        "jobs:\n  demo:\n    steps:\n"
+        "      - name: Missing pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          path: out\n          merge-multiple: true\n"
+        "      - name: Blank pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          pattern: \"   \"\n          merge-multiple: true\n"
+        "      - name: Valid pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          pattern: record-*\n          merge-multiple: true\n"
+        "      - name: Non-merged download\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          name: single-artifact\n          merge-multiple: false\n"
+    )
+    bad_violations = validate_download_artifact_steps(
+        "synthetic.yml", synthetic_bad, extract_steps, strip_yaml_scalar
+    )
+    test_case.assertEqual(len(bad_violations), 2, "\n".join(bad_violations))
+    test_case.assertIn("Missing pattern", bad_violations[0])
+    test_case.assertIn("Blank pattern", bad_violations[1])
+
+
+EXPECTED_STRIP_ENV = (("CARGO_PROFILE_DEV_STRIP", "symbols"), ("CARGO_PROFILE_TEST_STRIP", "symbols"))
+
+
+def validate_target_cache_strip_state(workflow_texts: dict[str, str]) -> list[str]:
+    """Validate strip env parity and strip1 cache key tokens across all rust-target-* jobs."""
+    violations: list[str] = []
+    lane_members: dict[str, list[tuple[str, tuple[tuple[str, str], ...]]]] = {}
+    job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", re.M | re.S)
+    for rel_path, wf_text in workflow_texts.items():
+        if "\njobs:\n" not in wf_text:
+            continue
+        for match in job_re.finditer(wf_text.split("\njobs:\n", 1)[1]):
+            job_id, body = match.group(1), match.group(2)
+            if "key: rust-target-" not in body:
+                continue
+            label = f"{rel_path}:{job_id}"
+            env_m = re.search(r"^    env:\n((?:      [^\n]*\n)*)", body, flags=re.M)
+            strip_env = tuple(sorted(
+                (m.group(1), m.group(2).strip().strip("'\""))
+                for line in (env_m.group(1).splitlines() if env_m else ())
+                if (m := re.match(r"^\s+(CARGO_PROFILE_[A-Z0-9_]+_STRIP):\s*(.+?)\s*$", line))
+            ))
+            is_stripped = strip_env == EXPECTED_STRIP_ENV
+            if strip_env and not is_stripped:
+                violations.append(f"{label}: incomplete/unexpected strip env {dict(strip_env)}")
+            restore_m = re.search(r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)", body, re.M | re.S)
+            key_m = re.search(r"^\s+key:\s*(rust-target-.+?)\s*$", restore_m.group(1), flags=re.M) if restore_m else None
+            if restore_m is None or key_m is None:
+                violations.append(f"{label}: missing Restore target cache step or rust-target-* primary key")
+                continue
+            primary_key = key_m.group(1)
+            if lane_m := re.match(r"^(rust-target-[^-]+)-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-", primary_key):
+                lane_members.setdefault(lane_m.group(1), []).append((label, strip_env))
+            restore_keys = re.findall(r"^\s{12}(rust-target-.+?)\s*$", restore_m.group(1), flags=re.M)
+            half, state_tok, fb_tok = len(restore_keys) // 2, f"{AWS_LC_PREFIX_STATE_SEGMENT}-strip1-", "-awslc1-strip1-"
+            checks = [(primary_key, state_tok, "primary key")] + [(rk, state_tok, "restore-key") for rk in restore_keys[:half]] + [(rk, fb_tok, "fallback restore-key") for rk in restore_keys[half:]]
+            if prefix_m := re.search(r"^\s+CACHE_KEY_PREFIX:\s*(rust-target-.+?)\s*$", body, flags=re.M):
+                checks.append((prefix_m.group(1), state_tok, "CACHE_KEY_PREFIX"))
+            for val, tok, kind in checks:
+                if is_stripped and tok not in val:
+                    violations.append(f"{label}: stripped job {kind} must include strip1 after AWS-LC segment: {val}")
+                elif not strip_env and "-strip1-" in val:
+                    violations.append(f"{label}: unstripped job {kind} must omit strip1: {val}")
+    for lane, members in sorted(lane_members.items()):
+        if len({env for _, env in members}) > 1:
+            violations.append(f"lane {lane} has mismatched CARGO_PROFILE_*_STRIP settings: " + ", ".join(f"{lbl}={dict(env)}" for lbl, env in members))
+    return violations
+
+
+def assert_target_cache_strip_state_contract(test_case: unittest.TestCase) -> None:
+    """Verify real workflows and synthetic regressions for target cache strip-state parity."""
+    real_texts = {p: (ROOT / p).read_text(encoding="utf-8") for p in (".github/workflows/check.yml", ".github/workflows/nightly.yml", ".github/workflows/bencher.yml")}
+    violations = validate_target_cache_strip_state(real_texts)
+    test_case.assertEqual(violations, [], "\n".join(violations))
+    check_text = real_texts[".github/workflows/check.yml"]
+    sim_missing_env = re.sub(r"(  linux_ord_tui:\n.*?CARGO_PROFILE_DEV_STRIP: symbols\n)      CARGO_PROFILE_TEST_STRIP: symbols\n", r"\1", check_text, count=1, flags=re.S)
+    test_case.assertNotEqual(sim_missing_env, check_text)
+    env_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": sim_missing_env}))
+    test_case.assertIn("linux_ord_tui", env_violations)
+    test_case.assertIn("lane rust-target-build has mismatched CARGO_PROFILE_*_STRIP settings", env_violations)
+    sim_missing_key = re.sub(r"(  linux_build:\n.*?key: rust-target-build-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-" + re.escape(AWS_LC_PREFIX_STATE_SEGMENT) + r"-)strip1-", r"\1", check_text, count=1, flags=re.S)
+    test_case.assertNotEqual(sim_missing_key, check_text)
+    key_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": sim_missing_key}))
+    test_case.assertIn("linux_build: stripped job primary key must include strip1", key_violations)

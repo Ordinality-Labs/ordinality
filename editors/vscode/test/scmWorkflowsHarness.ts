@@ -1,12 +1,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import {
+  createMockUriApi,
+  MockEventEmitter,
+  MockRelativePattern,
+  MockThemeColor,
+  MockThemeIcon,
+  MockTreeItem,
+  TreeItemCollapsibleState,
+  type MockUri,
+} from "./vscodeTestHelpers";
 
-export interface MockUri {
-  scheme: string;
-  path: string;
-  fsPath: string;
-  query: string;
-}
+export type { MockUri } from "./vscodeTestHelpers";
 
 export type CommandHandler = (...args: unknown[]) => unknown;
 export type QuickPickSelector = (items: Array<Record<string, unknown>>) => unknown;
@@ -64,19 +69,51 @@ process.stdout.write(JSON.stringify({
   return scriptPath;
 }
 
+export interface MockDecorationEntry {
+  renderOptions?: { after?: { contentText?: string } };
+}
+
+export function createMockTextEditor(
+  uri: MockUri,
+  decos: Array<MockDecorationEntry[]>
+) {
+  return {
+    document: {
+      uri,
+      version: 1,
+      lineAt: () => ({ range: { end: { character: 12 } } }),
+    },
+    selection: { active: { line: 0, character: 0 } },
+    setDecorations: (_type: unknown, d: MockDecorationEntry[]) => {
+      decos.push(d);
+    },
+  };
+}
+
 export function createVscodeHarness({
   folders = [],
   executablePath = "ord",
   isTrusted = true,
   inlineBlameEnabled = true,
   failMergeEditor = false,
+  disableConfigUpdate = false,
+  failConfigUpdate = false,
 }: {
   folders?: string[];
   executablePath?: string;
   isTrusted?: boolean;
   inlineBlameEnabled?: boolean;
   failMergeEditor?: boolean;
+  disableConfigUpdate?: boolean;
+  failConfigUpdate?: boolean;
 } = {}) {
+  let inlineBlameSetting = inlineBlameEnabled;
+  const configUpdates: Array<{
+    section: string;
+    key: string;
+    value: unknown;
+    target: unknown;
+  }> = [];
   const registeredCommands = new Map<string, CommandHandler>();
   const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const contentProviders = new Map<string, unknown>();
@@ -96,54 +133,9 @@ export function createVscodeHarness({
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
-
-  class EventEmitter<T = unknown> {
-    private _listeners: Array<(data: T) => void> = [];
-    readonly event = (listener: (data: T) => void) => {
-      this._listeners.push(listener);
-      return { dispose() {} };
-    };
-    fire(data: T) {
-      for (const listener of [...this._listeners]) {
-        listener(data);
-      }
-    }
-    dispose() {
-      this._listeners.length = 0;
-    }
-  }
-
-  class TreeItem {
-    label: string;
-    collapsibleState: number;
-    constructor(label: string, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class ThemeColor {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    base: unknown;
-    pattern: string;
-    constructor(base: unknown, pattern: string) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
+  const configChangeListeners: Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  > = [];
 
   class Range {
     start: { line: number; character: number };
@@ -178,30 +170,30 @@ export function createVscodeHarness({
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
 
+  const emitConfigurationChange = (changedSection: string) => {
+    const event = {
+      affectsConfiguration: (section: string) =>
+        section === changedSection ||
+        changedSection.startsWith(`${section}.`) ||
+        section.startsWith(`${changedSection}.`),
+    };
+    for (const listener of [...configChangeListeners]) {
+      listener(event);
+    }
+  };
+
   const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    ThemeIcon,
-    ThemeColor,
-    RelativePattern,
+    EventEmitter: MockEventEmitter,
+    TreeItem: MockTreeItem,
+    TreeItemCollapsibleState,
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+    ThemeIcon: MockThemeIcon,
+    ThemeColor: MockThemeColor,
+    RelativePattern: MockRelativePattern,
     Range,
     MarkdownString,
     Hover,
-    Uri: {
-      file: (fsPath: string): MockUri => ({
-        scheme: "file",
-        path: fsPath,
-        fsPath,
-        query: "",
-      }),
-      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
+    Uri: createMockUriApi(),
     languages: {
       registerHoverProvider: (selector: unknown, provider: unknown) => {
         hoverProviders.push({ selector, provider });
@@ -212,25 +204,44 @@ export function createVscodeHarness({
       isTrusted,
       workspaceFolders,
       textDocuments: [],
-      getConfiguration: () => ({
-        get: (key: string, defaultValue?: unknown) => {
-          if (key === "lockTimeout") {
-            return "5s";
-          }
-          if (key === "inlineBlame.enabled") {
-            return inlineBlameEnabled;
-          }
-          return defaultValue;
-        },
-        inspect: (key: string) =>
-          key === "executablePath"
-            ? {
-                key: "ordinality.executablePath",
-                defaultValue: "ord",
-                globalValue: executablePath,
-              }
-            : undefined,
-      }),
+      getConfiguration: (section = "ordinality") => {
+        const cfg: {
+          get: (key: string, defaultValue?: unknown) => unknown;
+          inspect: (key: string) => unknown;
+          update?: (key: string, value: unknown, target?: unknown) => Promise<void>;
+        } = {
+          get: (key: string, defaultValue?: unknown) => {
+            if (key === "lockTimeout") {
+              return "5s";
+            }
+            if (key === "inlineBlame.enabled") {
+              return inlineBlameSetting;
+            }
+            return defaultValue;
+          },
+          inspect: (key: string) =>
+            key === "executablePath"
+              ? {
+                  key: "ordinality.executablePath",
+                  defaultValue: "ord",
+                  globalValue: executablePath,
+                }
+              : undefined,
+        };
+        if (!disableConfigUpdate) {
+          cfg.update = async (key: string, value: unknown, target?: unknown) => {
+            if (failConfigUpdate) {
+              throw new Error("configuration update failed");
+            }
+            configUpdates.push({ section, key, value, target });
+            if (section === "ordinality" && key === "inlineBlame.enabled") {
+              inlineBlameSetting = Boolean(value);
+              emitConfigurationChange("ordinality.inlineBlame.enabled");
+            }
+          };
+        }
+        return cfg;
+      },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         contentProviders.set(scheme, provider);
         return { dispose() {} };
@@ -249,10 +260,24 @@ export function createVscodeHarness({
         closeListeners.push(listener);
         return { dispose() {} };
       },
+      onDidChangeConfiguration: (
+        listener: (event: { affectsConfiguration: (section: string) => boolean }) => void
+      ) => {
+        configChangeListeners.push(listener);
+        return {
+          dispose() {
+            const idx = configChangeListeners.indexOf(listener);
+            if (idx >= 0) {
+              configChangeListeners.splice(idx, 1);
+            }
+          },
+        };
+      },
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
     window: {
       activeTextEditor: undefined as unknown,
+      visibleTextEditors: [] as unknown[],
       createTextEditorDecorationType: (opts: unknown) => ({
         opts,
         disposed: false,
@@ -324,6 +349,14 @@ export function createVscodeHarness({
     warningPrompts,
     infoMessages,
     errorMessages,
+    configUpdates,
+    setInlineBlameEnabled(value: boolean) {
+      inlineBlameSetting = value;
+    },
+    emitConfigurationChange,
+    getConfigChangeListenerCount() {
+      return configChangeListeners.length;
+    },
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
     },

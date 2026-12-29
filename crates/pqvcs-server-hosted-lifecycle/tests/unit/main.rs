@@ -15,6 +15,7 @@ mod physical_disposal;
 mod prepare;
 mod release_closure;
 mod root_operation_recovery;
+mod stop_observation;
 mod stop_priority;
 mod strict_readiness;
 mod tombstones;

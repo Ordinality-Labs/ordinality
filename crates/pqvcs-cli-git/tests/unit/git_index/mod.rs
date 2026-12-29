@@ -211,6 +211,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -369,6 +370,7 @@ mod dirc_codec;
 mod dirc_prune;
 mod dirc_single_pass;
 mod dirc_v3_sparse;
+mod dirc_v4;
 mod part_1;
 mod part_2;
 #[cfg(unix)]

@@ -14,27 +14,36 @@ mod jwks_cache;
 mod oidc;
 mod oidc_server;
 mod ops;
+mod saml;
+mod saml_cli;
+mod saml_xml;
 mod scim_api;
+mod scim_discovery;
+mod scim_groups;
 mod siem_forwarder;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
-    remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
-    RemoteAdminClientConfig,
+    remote_configure_oidc, remote_configure_saml, remote_export_audit, remote_register_repository,
+    remote_revoke_user, RemoteAdminClientConfig,
 };
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
-    configure_oidc, exchange_oidc_token, export_audit_jsonl, load_iam_state, register_repository,
-    revoke_user_credential, RegisterRepoOptions,
+    configure_oidc, configure_saml, exchange_oidc_token, export_audit_jsonl, load_iam_state,
+    register_repository, revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
 pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
+#[doc(hidden)]
+pub use jwks_cache::{tls_root_store_load_count, tls_root_store_load_count_for_path};
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
 };
 pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
+pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
+pub use saml_cli::run_saml_configure_cli;
 pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 
 use std::fs;

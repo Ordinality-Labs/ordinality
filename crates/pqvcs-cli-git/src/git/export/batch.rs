@@ -14,6 +14,8 @@ use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, FilterState};
+use super::super::drift::{ref_for_branch, ref_for_tag};
+use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
@@ -124,6 +126,8 @@ pub(crate) fn stage_export_with_batch(
         None => TreeCache::new(batch),
     };
     let mut tree_summary_cache = TreeSummaryCache::load(repo);
+    let mut budget_cache = TreeBudgetCache::new();
+    tree_summary_cache.seed_git_budget_cache(&mut budget_cache);
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
     tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
     if let Some(snapshot) = snapshot_tree {
@@ -148,6 +152,7 @@ pub(crate) fn stage_export_with_batch(
             verified_types: HashMap::new(),
         },
         attrs_loader,
+        budget_cache,
         scratch: AttributeScratch::new(repo, cfg),
         filter_state: FilterState::load(repo),
         driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
@@ -161,13 +166,35 @@ pub(crate) fn stage_export_with_batch(
         verified_stats_by_commit: HashMap::new(),
     };
     let working_copies: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
-    for revision in wc
-        .parents
-        .iter()
-        .chain(view.branches().iter().map(|(_, id)| id))
-        .chain(view.tags().iter().map(|(_, id)| id))
-    {
+    for revision in &wc.parents {
         exporter.resolve(revision, &working_copies)?;
+    }
+    let mut deferred_unchanged = Vec::new();
+    for (ref_name, revision) in view
+        .branches()
+        .iter()
+        .map(|(branch, revision)| (ref_for_branch(branch), revision))
+        .chain(
+            view.tags()
+                .iter()
+                .map(|(tag, revision)| (ref_for_tag(tag), revision)),
+        )
+    {
+        if !working_copies.contains(revision)
+            && let Some(git) = mapping.git_for_revision(revision)
+            && git.format() == cfg.object_format
+            && report.observed.refs.get(&ref_name) == Some(git)
+        {
+            deferred_unchanged.push((revision, git));
+        } else {
+            exporter.resolve(revision, &working_copies)?;
+        }
+    }
+    for (revision, git) in deferred_unchanged {
+        exporter
+            .resolved
+            .entry(revision.clone())
+            .or_insert_with(|| Ok(git.clone()));
     }
     plan_refs(
         repo,
@@ -189,6 +216,7 @@ pub(crate) fn stage_export_with_batch(
         }
     }
     exporter.filter_state.save_best_effort(repo);
+    tree_summary_cache.merge_git_budget_cache(&exporter.budget_cache);
     tree_summary_cache.merge_attrs_loader(&exporter.attrs_loader);
     tree_summary_cache.save_best_effort(repo);
     report
