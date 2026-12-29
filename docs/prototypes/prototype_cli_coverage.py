@@ -68,7 +68,9 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
+    "next": "Linear forward stack navigation to descendant revisions; terminal-first counterpart to the timeline scrubber.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; covered via ord cherry-pick.",
+    "prev": "Linear backward stack navigation to ancestor revisions; terminal-first counterpart to the timeline scrubber.",
     "push": "Remote Git push transport; covered via ord git push in Git Bridge prototype controls.",
     "show": "Single-revision metadata and diff printer; represented inline by Working Copy and Action Log views.",
 }
