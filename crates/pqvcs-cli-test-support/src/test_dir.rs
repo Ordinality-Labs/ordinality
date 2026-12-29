@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A directory under the test temp root, unique to this process and call,
-/// removed on drop unless constructed via [`Self::borrowed`].
+/// removed on drop unless created via [`TestDir::persistent`].
 pub struct TestDir {
     path: PathBuf,
     remove_on_drop: bool,
@@ -21,8 +21,9 @@ impl TestDir {
         p
     }
 
-    /// Wraps an existing directory whose lifetime is managed externally.
-    pub(crate) fn borrowed(path: PathBuf) -> Self {
+    /// Wraps an existing persistent or externally managed directory (such as a
+    /// cross-process template cache entry) without deleting it when dropped.
+    pub(crate) fn persistent(path: PathBuf) -> Self {
         pqvcs_cli::register_runtime_hooks();
         Self {
             path,
