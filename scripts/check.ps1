@@ -1931,7 +1931,7 @@ try {
                 if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                     $prefix = Join-Path $staticTmpDir "wildcard_reexports"
                     $workerOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix; Skipped = $false })
-                    $workerExecSpecs.Add(@{ Weight = 5; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-wildcard-reexports.py") + $wildcardArgs) })
+                    $workerExecSpecs.Add(@{ Weight = 5; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-wildcard-reexports.py", "--check-slack") + $wildcardArgs) })
                 }
             }
             if ($workerRunFirewall) {
@@ -2183,7 +2183,7 @@ try {
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"; $localStaticWildcardReceiptPath = Join-Path $localPreClippyTmpDir "wildcard-reexports.json"
             $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath) })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath) })
         }
         if ($runPythonImports) {
             $prefix = Join-Path $localPreClippyTmpDir "python_imports"; $localStaticPythonImportsReceiptPath = Join-Path $localPreClippyTmpDir "python-imports.json"

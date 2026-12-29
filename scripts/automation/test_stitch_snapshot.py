@@ -334,6 +334,8 @@ class StitchSnapshotTest(unittest.TestCase):
             },
         }
         self.assertEqual(stitch_snapshot.validate_spannercg_block(nested), [])
+        self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, "compiler_verified_pct": 88.4, "scip_coverage_pct": 94.2, "unresolved_refs": 12, "top_unresolved_refs": [{"name": "foo", "count": 3}]}), [])
+        self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, "compiler_verified_pct": None, "scip_coverage_pct": None, "unresolved_refs": None, "top_unresolved_refs": None}), [])
 
     def test_cli_build_compact_outputs_single_line_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -951,17 +953,13 @@ class StitchSnapshotTest(unittest.TestCase):
     def test_validate_spannercg_block_checks_ready_status_and_commit_sha(self) -> None:
         base = _sample_spannercg()
         sha = "a" * 40
-        self.assertEqual(
-            stitch_snapshot.validate_spannercg_block(
-                {**base, "commit_sha": sha}, expected_commit_sha=sha
-            ),
-            [],
-        )
-
-        mismatch_errors = stitch_snapshot.validate_spannercg_block(
-            {**base, "commit_sha": "b" * 40}, expected_commit_sha=sha
-        )
-        self.assertTrue(any("commit_sha mismatch" in e for e in mismatch_errors), mismatch_errors)
+        for field in ("commit_sha", "indexed_commit_sha"):
+            self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, field: sha}, expected_commit_sha=sha), [])
+            mismatch = stitch_snapshot.validate_spannercg_block({**base, field: "b" * 40}, expected_commit_sha=sha)
+            self.assertTrue(any(f"{field} mismatch" in e for e in mismatch), mismatch)
+            for blank in ("", "   ", None):
+                blank_err = stitch_snapshot.validate_spannercg_block({**base, field: blank}, expected_commit_sha=sha)
+                self.assertTrue(any(f"{field} must be a non-empty string" in e for e in blank_err), blank_err)
 
         for status in ("stale", "indexing", "pending", "queued"):
             status_errors = stitch_snapshot.validate_spannercg_block({**base, "status": status})

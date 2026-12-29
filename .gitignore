@@ -2,4 +2,5 @@
 /.worktrees
 /book
 **/*.rs.bk
+*.scip
 __pycache__/

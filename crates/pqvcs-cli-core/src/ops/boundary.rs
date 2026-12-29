@@ -35,7 +35,7 @@ pub(super) fn is_undoable_op(op: &IndexedOp) -> bool {
 impl OpIndex {
     /// Returns the first `op_type::RUN_START` Operation recorded for `run`.
     pub fn run_start_op(&self, run: &[u8]) -> Option<&IndexedOp> {
-        self.index
+        self.index_data()
             .ops
             .iter()
             .find(|op| op.op_type == op_type::RUN_START && op.run.as_deref() == Some(run))
@@ -47,7 +47,7 @@ impl OpIndex {
     /// operations have been undone.
     pub fn undo_target_for_run(&self, run: &[u8]) -> Option<&IndexedOp> {
         let start = self.run_start_op(run)?;
-        self.index
+        self.index_data()
             .ops
             .iter()
             .rev()
@@ -59,15 +59,15 @@ impl OpIndex {
     /// active agent run, stopping strictly after the run's `op_type::RUN_START`.
     pub fn redo_target_for_run(&self, run: &[u8]) -> Option<&IndexedOp> {
         let start = self.run_start_op(run)?;
-        for op in self
-            .index
+        let index = self.index_data();
+        for op in index
             .ops
             .iter()
             .rev()
             .take_while(|op| op.position > start.position)
         {
             if op.op_type == op_type::UNDO {
-                let has_active_marks = self.index.marks_set_by.contains_key(&op.position);
+                let has_active_marks = index.marks_set_by.contains_key(&op.position);
                 if has_active_marks && op.input_view.is_some() {
                     return Some(op);
                 }
