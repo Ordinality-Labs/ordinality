@@ -1,8 +1,9 @@
 //! Validation for user preference values set via `ord config set`.
 
 use pqvcs_cli_core::prefs::{
-    parse_diff_context, parse_diff_syntax, tokenize_alias_value, validate_agent_pref_value,
-    validate_fix_pref_value, validate_raw_value, LogTemplate, PrefKey,
+    parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
+    tokenize_alias_value, validate_agent_pref_value, validate_fix_pref_value, validate_raw_value,
+    LogTemplate, PrefKey,
 };
 use pqvcs_cli_engine::commands::{difftool, mergetool};
 use pqvcs_cli_runtime::term::{validate_pager_command, ColorChoice, TimePref};
@@ -41,6 +42,14 @@ pub(super) fn validate_pref_value(
         }
         PrefKey::DiffContext => {
             let _ = parse_diff_context(value)?;
+            Ok(())
+        }
+        PrefKey::DiffLayout => {
+            let _ = parse_diff_layout(value)?;
+            Ok(())
+        }
+        PrefKey::DiffSideBySideOverflow => {
+            let _ = parse_diff_side_by_side_overflow(value)?;
             Ok(())
         }
         PrefKey::DiffSyntax => {
