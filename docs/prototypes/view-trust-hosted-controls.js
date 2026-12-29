@@ -261,7 +261,7 @@
           escapeHtml(entryLabel) +
           '</span>' +
           '</div>' +
-          '<pre class="manifest-preview-pre" id="key-manifest-preview">' +
+          '<pre class="manifest-preview-pre" id="key-manifest-preview" tabindex="0" role="region" aria-label="Trust manifest preview">' +
           escapeHtml(formatManifestText(kt, state.keyManifestDryRun)) +
           '</pre>' +
           '<div class="lifecycle-actions-row lifecycle-actions-end">' +
@@ -393,6 +393,26 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'key-revoke-btn') {
+            return [
+              container.querySelector('#key-export-btn'),
+              container.querySelector('#key-label-save-btn'),
+              container.querySelector('#key-rotate-btn')
+            ];
+          }
+          if (key === 'key-import-apply-btn') {
+            return [
+              container.querySelector('#key-import-dryrun-btn'),
+              container.querySelector('#key-export-manifest-btn')
+            ];
+          }
+          return [
+            container.querySelector('#key-rotate-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }
@@ -658,6 +678,31 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'hosted-unenroll-btn') {
+            return [
+              container.querySelector('#hosted-enroll-btn'),
+              container.querySelector('#hosted-trust-publisher-btn'),
+              container.querySelector('#hosted-use-preview-digest-btn')
+            ];
+          }
+          if (
+            key === 'hosted-login-btn' ||
+            key === 'hosted-policy-pull-btn' ||
+            key === 'hosted-proof-push-btn' ||
+            key === 'hosted-sync-status-btn'
+          ) {
+            return [
+              container.querySelector('#hosted-client-mode-checkbox'),
+              container.querySelector('#hosted-enroll-btn')
+            ];
+          }
+          return [
+            container.querySelector('#hosted-enroll-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }
