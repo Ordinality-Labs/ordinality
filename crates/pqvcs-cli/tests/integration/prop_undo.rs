@@ -9,16 +9,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use pqvcs_cli::keys::{device_signer, Signer};
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::{record, OpIndex, PendingOp};
 use pqvcs_cli::repo::Repo;
-use pqvcs_cli::wc::scan;
+use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
@@ -26,6 +26,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::reference::undo_model::{
     FileState, ModelOp, OpKind, SaveResult, UndoModel,
 };
@@ -49,58 +50,103 @@ struct InitFixture {
     view: ObjectId,
 }
 
-fn init_repo(ord: &OrdHarness) -> InitFixture {
-    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(ord);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-
-    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: empty_tree,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), Vec::new()).unwrap();
-    let init_op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&revision),
-        None,
-    )
-    .unwrap();
-    let init_view = idx.by_id(&init_op).unwrap().output_view.clone();
-    let report = scan::snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
-    assert!(report.op.is_none());
-
-    InitFixture {
-        op: init_op,
-        view: init_view,
-    }
+struct ShardTemplate {
+    repo: RepoTemplate,
+    init: InitFixture,
+    agent: Signer,
 }
 
-fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
-    agent_signer_with_key(
-        repo,
-        device,
-        agent_secret.key_pair().unwrap(),
-        run,
-        b"local:undo-property",
-        false,
-    )
+fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
+    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let mut built = None;
+    let repo = RepoTemplate::sharing_keys(&format!("prop-undo-template-{shard}"), holder, |ord| {
+        let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let key_store = key_store(ord);
+        let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+
+        let batch = repo.store().batch();
+        let empty_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
+        let change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: Vec::new(),
+            predecessors: Vec::new(),
+            tree: empty_tree.clone(),
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let revision = batch.put(&change.encode().unwrap()).unwrap();
+        let view = View::new(revision.clone(), Vec::new()).unwrap();
+        batch.put(&view.encode().unwrap()).unwrap();
+        let res = execute_transaction(
+            &repo,
+            &mut idx,
+            &signer,
+            CheckoutTx {
+                from: &empty_tree,
+                to: &empty_tree,
+                ops: &[PendingOp {
+                    op_type: op_type::INIT,
+                    view: &view,
+                    created: std::slice::from_ref(&revision),
+                    second_input: None,
+                }],
+                batch: Some(batch),
+                wc_state: None,
+                cached_trees: None,
+                head_transition: None,
+                skip_checkout: true,
+            },
+        )
+        .unwrap();
+        let init_op = res.op;
+        let init_view = idx.by_id(&init_op).unwrap().output_view.clone();
+
+        let model = UndoModel::new();
+        let mut op_ids = vec![init_op.clone()];
+        let mut view_ids = vec![init_view.clone()];
+        verify_model(
+            ord,
+            &repo,
+            &idx,
+            &model,
+            &mut op_ids,
+            &mut view_ids,
+            &[],
+            "initial repository",
+        );
+
+        let agent = agent_signer_with_key(
+            &repo,
+            &signer,
+            agent_secret.key_pair().unwrap(),
+            [15; 16],
+            b"local:undo-property",
+            false,
+        );
+        built = Some((
+            InitFixture {
+                op: init_op,
+                view: init_view,
+            },
+            agent,
+        ));
+    });
+    let (init, agent) = built.unwrap();
+    ShardTemplate { repo, init, agent }
 }
 
-/// Adds rescue and run closed Operations that do not change the View. The
-/// reference model has the same three records, so a later plain undo must skip
-/// all of them when it chooses a target.
-fn inject_rescue_and_run_closed(ord: &OrdHarness, agent_secret: &SecretKey) {
+/// Adds rescue and run closed Operations that do not change the View, then
+/// verifies the updated Operation_Log inside the same write-repo handle.
+fn inject_rescue_and_run_closed(
+    ord: &OrdHarness,
+    agent: &Signer,
+    model: &UndoModel,
+    op_ids: &mut Vec<ObjectId>,
+    view_ids: &mut Vec<ObjectId>,
+    new_positions: &[usize],
+    context: &str,
+) {
     with_write_repo(ord, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
@@ -125,8 +171,7 @@ fn inject_rescue_and_run_closed(ord: &OrdHarness, agent_secret: &SecretKey) {
         )
         .unwrap();
 
-        let agent = agent_for(repo, signer, agent_secret, [15; 16]);
-        let start = record(repo, idx, &agent, op_type::RUN_START, &view, &[], None).unwrap();
+        let start = record(repo, idx, agent, op_type::RUN_START, &view, &[], None).unwrap();
         record(
             repo,
             idx,
@@ -137,6 +182,16 @@ fn inject_rescue_and_run_closed(ord: &OrdHarness, agent_secret: &SecretKey) {
             Some(&start),
         )
         .unwrap();
+        verify_model(
+            ord,
+            repo,
+            idx,
+            model,
+            op_ids,
+            view_ids,
+            new_positions,
+            context,
+        );
     });
 }
 
@@ -185,39 +240,41 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
     }
 }
 
-fn object_inventory(root: &Path) -> BTreeMap<String, u64> {
+fn object_inventory(root: &Path) -> BTreeMap<PathBuf, u64> {
     let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     if objects.exists() {
-        collect_objects(&objects, &objects, &mut out);
+        collect_objects(&objects, &mut out);
     }
     out
 }
 
-fn collect_objects(dir: &Path, root: &Path, out: &mut BTreeMap<String, u64>) {
+fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, u64>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
         if entry.file_type().unwrap().is_dir() {
-            collect_objects(&path, root, out);
+            collect_objects(&path, out);
         } else {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            out.insert(rel, entry.metadata().unwrap().len());
+            out.insert(path, entry.metadata().unwrap().len());
         }
     }
 }
 
-fn assert_objects_preserved(before: &BTreeMap<String, u64>, ord: &OrdHarness, context: &str) {
-    let after = object_inventory(&ord.work());
+fn assert_objects_preserved(before: &BTreeMap<PathBuf, u64>, context: &str) {
     for (path, len) in before {
+        let meta = fs::metadata(path)
+            .unwrap_or_else(|e| panic!("undo removed object {} in {context}: {e}", path.display()));
+        assert!(
+            meta.is_file(),
+            "undo replaced object {} with non-file in {context}",
+            path.display()
+        );
         assert_eq!(
-            after.get(path),
-            Some(len),
-            "undo removed or changed object {path} in {context}"
+            meta.len(),
+            *len,
+            "undo changed object {} in {context}",
+            path.display()
         );
     }
 }
@@ -225,6 +282,112 @@ fn assert_objects_preserved(before: &BTreeMap<String, u64>, ord: &OrdHarness, co
 /// Checks the whole Operation_Log against the model, learns the object IDs of
 /// newly appended Operations and Views, and compares both the disk and the
 /// current View's Tree with the model file state.
+#[allow(clippy::too_many_arguments)]
+fn verify_model(
+    ord: &OrdHarness,
+    repo: &Repo,
+    idx: &OpIndex,
+    model: &UndoModel,
+    op_ids: &mut Vec<ObjectId>,
+    view_ids: &mut Vec<ObjectId>,
+    new_positions: &[usize],
+    context: &str,
+) {
+    assert_eq!(
+        idx.ops().len(),
+        model.ops().len(),
+        "operation count mismatch in {context}"
+    );
+    for &position in new_positions {
+        assert_eq!(
+            position,
+            op_ids.len(),
+            "model positions are not contiguous in {context}"
+        );
+        op_ids.push(idx.ops()[position].op_id.clone());
+    }
+    assert_eq!(op_ids.len(), model.ops().len());
+
+    let flags = model.undone_flags();
+    for (position, (actual, expected)) in idx.ops().iter().zip(model.ops()).enumerate() {
+        let expected: &ModelOp = expected;
+        assert_eq!(
+            actual.op_type,
+            expected.kind.code(),
+            "operation type mismatch at {position} in {context}"
+        );
+        assert_eq!(
+            actual.undone, flags[position],
+            "undone flag mismatch at {position} in {context}"
+        );
+        assert_eq!(
+            actual.op_id, op_ids[position],
+            "operation id mismatch at {position} in {context}"
+        );
+        match expected.input_view {
+            Some(input) => assert_eq!(
+                actual.input_view.as_ref(),
+                Some(&view_ids[input]),
+                "input View mismatch at {position} in {context}"
+            ),
+            None => assert!(actual.input_view.is_none()),
+        }
+        if expected.output_view == view_ids.len() {
+            let output = actual.output_view.clone();
+            view_ids.push(output);
+        }
+        assert_eq!(
+            actual.output_view, view_ids[expected.output_view],
+            "output View mismatch at {position} in {context}"
+        );
+        if position > 0 {
+            assert_eq!(
+                actual.input_view.as_ref(),
+                Some(&idx.ops()[position - 1].output_view),
+                "view chain mismatch at {position} in {context}"
+            );
+        }
+        match expected.second_input {
+            Some(target) => assert_eq!(
+                actual.second_input.as_ref(),
+                Some(&op_ids[target]),
+                "second input mismatch at {position} in {context}"
+            ),
+            None => assert!(actual.second_input.is_none()),
+        }
+        let created = match expected.kind {
+            OpKind::Init | OpKind::Snapshot | OpKind::Restore | OpKind::Rescue => Some(1),
+            OpKind::Save => Some(2),
+            OpKind::Undo | OpKind::RunStart | OpKind::RunEnd | OpKind::RunClosed => Some(0),
+            OpKind::UndoRun => None,
+        };
+        if let Some(count) = created {
+            assert_eq!(
+                actual.created.len(),
+                count,
+                "created Revision count mismatch at {position} in {context}"
+            );
+        }
+    }
+
+    assert_eq!(
+        idx.current_view(),
+        Some(&view_ids[model.current_view()]),
+        "current View mismatch in {context}"
+    );
+    let want_disk = model.disk().clone();
+    assert_eq!(
+        disk_files(&ord.work()),
+        want_disk,
+        "working copy mismatch in {context}"
+    );
+    assert_eq!(
+        files_in_view(repo, idx.current_view().unwrap()),
+        model.current_files().clone(),
+        "current View tree mismatch in {context}"
+    );
+}
+
 fn sync_model(
     ord: &OrdHarness,
     model: &UndoModel,
@@ -234,98 +397,15 @@ fn sync_model(
     context: &str,
 ) {
     inspect_read_only(ord, |repo, idx| {
-        assert_eq!(
-            idx.ops().len(),
-            model.ops().len(),
-            "operation count mismatch in {context}"
-        );
-        for &position in new_positions {
-            assert_eq!(
-                position,
-                op_ids.len(),
-                "model positions are not contiguous in {context}"
-            );
-            op_ids.push(idx.ops()[position].op_id.clone());
-        }
-        assert_eq!(op_ids.len(), model.ops().len());
-
-        let flags = model.undone_flags();
-        for (position, (actual, expected)) in idx.ops().iter().zip(model.ops()).enumerate() {
-            let expected: &ModelOp = expected;
-            assert_eq!(
-                actual.op_type,
-                expected.kind.code(),
-                "operation type mismatch at {position} in {context}"
-            );
-            assert_eq!(
-                actual.undone, flags[position],
-                "undone flag mismatch at {position} in {context}"
-            );
-            assert_eq!(
-                actual.op_id, op_ids[position],
-                "operation id mismatch at {position} in {context}"
-            );
-            match expected.input_view {
-                Some(input) => assert_eq!(
-                    actual.input_view.as_ref(),
-                    Some(&view_ids[input]),
-                    "input View mismatch at {position} in {context}"
-                ),
-                None => assert!(actual.input_view.is_none()),
-            }
-            if expected.output_view == view_ids.len() {
-                let output = actual.output_view.clone();
-                view_ids.push(output);
-            }
-            assert_eq!(
-                actual.output_view, view_ids[expected.output_view],
-                "output View mismatch at {position} in {context}"
-            );
-            if position > 0 {
-                assert_eq!(
-                    actual.input_view.as_ref(),
-                    Some(&idx.ops()[position - 1].output_view),
-                    "view chain mismatch at {position} in {context}"
-                );
-            }
-            match expected.second_input {
-                Some(target) => assert_eq!(
-                    actual.second_input.as_ref(),
-                    Some(&op_ids[target]),
-                    "second input mismatch at {position} in {context}"
-                ),
-                None => assert!(actual.second_input.is_none()),
-            }
-            let created = match expected.kind {
-                OpKind::Init | OpKind::Snapshot | OpKind::Restore | OpKind::Rescue => Some(1),
-                OpKind::Save => Some(2),
-                OpKind::Undo | OpKind::RunStart | OpKind::RunEnd | OpKind::RunClosed => Some(0),
-                OpKind::UndoRun => None,
-            };
-            if let Some(count) = created {
-                assert_eq!(
-                    actual.created.len(),
-                    count,
-                    "created Revision count mismatch at {position} in {context}"
-                );
-            }
-        }
-
-        assert_eq!(
-            idx.current_view(),
-            Some(&view_ids[model.current_view()]),
-            "current View mismatch in {context}"
-        );
-        let want_disk = model.disk().clone();
-        assert_eq!(
-            disk_files(&ord.work()),
-            want_disk,
-            "working copy mismatch in {context}"
-        );
-        assert_eq!(
-            files_in_view(repo, idx.current_view().unwrap()),
-            model.current_files().clone(),
-            "current View tree mismatch in {context}"
+        verify_model(
+            ord,
+            repo,
+            idx,
+            model,
+            op_ids,
+            view_ids,
+            new_positions,
+            context,
         );
     });
 }
@@ -366,11 +446,20 @@ fn do_save(
         "ord save",
     );
     let context = format!("save at case {case} step {step}");
-    sync_model(ord, model, op_ids, view_ids, &expected.positions, &context);
-    assert_eq!(save_revisions.len(), expected.save_point);
-    let revision = inspect_read_only(ord, |_, idx| {
+    let revision = inspect_read_only(ord, |repo, idx| {
+        verify_model(
+            ord,
+            repo,
+            idx,
+            model,
+            op_ids,
+            view_ids,
+            &expected.positions,
+            &context,
+        );
         hex::encode(idx.ops()[expected.op_position].created[0].digest())
     });
+    assert_eq!(save_revisions.len(), expected.save_point);
     save_revisions.push(revision);
 }
 
@@ -438,7 +527,7 @@ fn do_plain_undo(
     run_ok(ord.run_in_process(["undo"]), "ord undo");
     let context = format!("plain undo at case {case} step {step}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
-    assert_objects_preserved(&before, ord, &context);
+    assert_objects_preserved(&before, &context);
 }
 
 fn choose_op_target(model: &UndoModel, rng: &mut Rng) -> Option<usize> {
@@ -476,7 +565,7 @@ fn do_op_undo(
         return false;
     };
     let is_redo = model.ops()[target].kind == OpKind::Undo;
-    let target_hex = inspect_read_only(ord, |_, idx| hex::encode(idx.ops()[target].op_id.digest()));
+    let target_hex = hex::encode(op_ids[target].digest());
     let before = object_inventory(&ord.work());
     let positions = model.undo_op(target);
     run_ok(
@@ -485,13 +574,13 @@ fn do_op_undo(
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
-    assert_objects_preserved(&before, ord, &context);
+    assert_objects_preserved(&before, &context);
     is_redo
 }
 
 fn do_inject(
     ord: &OrdHarness,
-    agent_secret: &SecretKey,
+    agent: &Signer,
     model: &mut UndoModel,
     op_ids: &mut Vec<ObjectId>,
     view_ids: &mut Vec<ObjectId>,
@@ -499,9 +588,8 @@ fn do_inject(
     step: usize,
 ) {
     let positions = model.inject_rescue_and_run_closed();
-    inject_rescue_and_run_closed(ord, agent_secret);
     let context = format!("rescue/run closed injection at case {case} step {step}");
-    sync_model(ord, model, op_ids, view_ids, &positions, &context);
+    inject_rescue_and_run_closed(ord, agent, model, op_ids, view_ids, &positions, &context);
 }
 
 /// Edit is weight 4, save 2, restore 2, plain undo 3, undo --op 2, and the
@@ -532,25 +620,16 @@ fn choose_action(
     unreachable!("weighted action choice fell through")
 }
 
-fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey) -> bool {
+fn run_case(case: u64, template: &ShardTemplate) -> bool {
     let mut rng = Rng::new(case);
     let name = format!("prop-undo-{case}");
-    let ord = OrdHarness::sharing_keys(&name, holder);
-    let fixture = init_repo(&ord);
+    let ord = template.repo.instantiate(&name);
     let mut model = UndoModel::new();
-    let mut op_ids = vec![fixture.op];
-    let mut view_ids = vec![fixture.view];
+    let mut op_ids = vec![template.init.op.clone()];
+    let mut view_ids = vec![template.init.view.clone()];
     let mut save_revisions = Vec::new();
     let mut injected = false;
     let mut redo_seen = false;
-    sync_model(
-        &ord,
-        &model,
-        &mut op_ids,
-        &mut view_ids,
-        &[],
-        "initial repository",
-    );
 
     let steps = rng.range(8, 11);
     for step in 0..steps {
@@ -599,7 +678,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey) -> bool {
             5 => {
                 do_inject(
                     &ord,
-                    agent_secret,
+                    &template.agent,
                     &mut model,
                     &mut op_ids,
                     &mut view_ids,
@@ -622,13 +701,13 @@ fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
         return;
     }
     let holder = common::shared_keys();
-    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let template = build_shard_template(shard, holder);
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
         |case| format!("undo property case seed {case} failed"),
         |&case| {
-            if run_case(case, holder, &agent_secret) {
+            if run_case(case, &template) {
                 cases_with_redo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(())

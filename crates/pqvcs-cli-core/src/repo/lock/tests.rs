@@ -519,3 +519,138 @@ fn single_workspace_skips_oplog_lock_and_secondary_workspace_creates_and_seriali
     assert!(ws2_guard.is_holding_lock());
     drop(ws2_guard);
 }
+
+#[test]
+fn lock_oplog_rejects_foreign_owned_oplog_lock_and_fallback_lock() {
+    let dir = TempDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let primary_ord = repo.dir().to_path_buf();
+    let oplog_lock = primary_ord.join(crate::repo_workspace::OPLOG_LOCK_FILE);
+    let primary_lock = primary_ord.join("lock");
+
+    // Single-workspace primary handle skips missing `.ord/oplog.lock` without
+    // invoking ownership checks or creating the file.
+    let mut checked_paths = Vec::new();
+    let guard = repo
+        .lock_oplog_checked(LockMode::Write, |path, _| {
+            checked_paths.push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!guard.is_holding_lock());
+    assert!(
+        checked_paths.is_empty(),
+        "single-workspace skip path must not run owner checks"
+    );
+    assert!(
+        !oplog_lock.exists(),
+        "single-workspace skip path must not create .ord/oplog.lock"
+    );
+    drop(guard);
+    drop(repo);
+
+    // Create a secondary workspace, which creates `<primary>/.ord/oplog.lock`.
+    let ws2 = TempDir::new();
+    let dummy_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev");
+    let ws2_repo = Repo::init_secondary_workspace(&ws2.0, "ws2", &primary_ord, &dummy_rev).unwrap();
+    let primary_writer = Repo::open(&dir.0, LockMode::Write).unwrap();
+
+    let reject_path = |target: PathBuf| {
+        move |path: &std::path::Path, _: &crate::repo::OwnerCheckSubject| {
+            if path == target {
+                Err(CliError::io(
+                    path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "foreign-owned oplog lock",
+                    ),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    };
+
+    // Foreign-owned `.ord/oplog.lock` must be rejected on both Read and Write
+    // for primary and secondary workspaces.
+    for mode in [LockMode::Read, LockMode::Write] {
+        for handle in [&primary_writer, &ws2_repo] {
+            let err = handle
+                .lock_oplog_checked(mode, reject_path(oplog_lock.clone()))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    CliError::Io { path, source }
+                        if path == &oplog_lock && source.kind() == std::io::ErrorKind::PermissionDenied
+                ),
+                "expected PermissionDenied for foreign-owned oplog.lock in {mode:?}, got {err:?}"
+            );
+        }
+    }
+
+    // Remove `.ord/oplog.lock` and verify secondary workspace `LockMode::Read`
+    // fallback to primary `.ord/lock` rejects a foreign-owned `.ord/lock`.
+    drop(primary_writer);
+    fs::remove_file(&oplog_lock).unwrap();
+    let err = ws2_repo
+        .lock_oplog_checked(LockMode::Read, reject_path(primary_lock.clone()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            CliError::Io { path, source }
+                if path == &primary_lock && source.kind() == std::io::ErrorKind::PermissionDenied
+        ),
+        "expected PermissionDenied for foreign-owned fallback .ord/lock, got {err:?}"
+    );
+    assert!(
+        !oplog_lock.exists(),
+        "LockMode::Read fallback must not create .ord/oplog.lock"
+    );
+
+    // Secondary workspace `LockMode::Write` recreates missing `.ord/oplog.lock`
+    // and enforces ownership verification on the newly created handle.
+    let err = ws2_repo
+        .lock_oplog_checked(LockMode::Write, reject_path(oplog_lock.clone()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            CliError::Io { path, source }
+                if path == &oplog_lock && source.kind() == std::io::ErrorKind::PermissionDenied
+        ),
+        "expected PermissionDenied when owner check fails after recreating oplog.lock, got {err:?}"
+    );
+    assert!(
+        oplog_lock.is_file(),
+        "LockMode::Write should have recreated missing .ord/oplog.lock"
+    );
+
+    // Current-process owner succeeds on the recreated `.ord/oplog.lock`.
+    let guard = ws2_repo.lock_oplog(LockMode::Write).unwrap();
+    assert!(guard.is_holding_lock());
+    drop(guard);
+
+    // Symlinked `.ord/oplog.lock` (live and dangling) must be refused on Unix.
+    #[cfg(unix)]
+    {
+        let target = dir.0.join("outside-oplog-lock");
+        fs::write(&target, b"not-a-lock").unwrap();
+        fs::remove_file(&oplog_lock).unwrap();
+        std::os::unix::fs::symlink(&target, &oplog_lock).unwrap();
+        assert!(
+            ws2_repo.lock_oplog(LockMode::Read).is_err(),
+            "lock_oplog(Read) must refuse live symlink .ord/oplog.lock"
+        );
+        assert!(
+            ws2_repo.lock_oplog(LockMode::Write).is_err(),
+            "lock_oplog(Write) must refuse live symlink .ord/oplog.lock"
+        );
+        fs::remove_file(&target).unwrap();
+        assert!(
+            ws2_repo.lock_oplog(LockMode::Write).is_err(),
+            "lock_oplog(Write) must refuse dangling symlink .ord/oplog.lock"
+        );
+    }
+}
