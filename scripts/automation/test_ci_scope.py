@@ -698,18 +698,19 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     },
                 )
 
-        for unix_path, expected_automation in (
-            ("scripts/onramp-action-test.sh", "false"),
-            ("scripts/sccache-probe.sh", "true"),
+        for unix_path, expected_automation, expected_sign_action in (
+            ("scripts/onramp-action-test.sh", "false", "true"),
+            ("scripts/sccache-probe.sh", "true", "false"),
         ):
-            with self.subTest(linux_and_macos=unix_path):
+            with self.subTest(scoped_unix_script=unix_path):
                 unix_out = self.run_classify_stdin(f"{unix_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(unix_out["rust"], "true")
-                self.assertEqual(unix_out["linux_rust"], "true")
+                self.assertEqual(unix_out["rust"], "false")
+                self.assertEqual(unix_out["linux_rust"], "false")
                 self.assertEqual(unix_out["windows_rust"], "false")
-                self.assertEqual(unix_out["macos_rust"], "true")
-                self.assertEqual(unix_out["macos_specific"], "true")
+                self.assertEqual(unix_out["macos_rust"], "false")
+                self.assertEqual(unix_out["macos_specific"], "false")
                 self.assertEqual(unix_out["automation"], expected_automation)
+                self.assertEqual(unix_out["sign_action"], expected_sign_action)
                 self.assertEqual(unix_out["cache_pruning"], "false")
 
         self.assertEqual(
@@ -836,7 +837,6 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/check.sh",
             "scripts/check.ps1",
             "scripts/cargo-env.sh",
-            "scripts/sccache-probe.sh",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
             "actions/cargo-registry-cache/action.yml",

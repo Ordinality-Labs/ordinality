@@ -466,6 +466,41 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                     )
                     self.assertNotEqual(res.returncode, 0, f"expected failure for profile={bad_profile!r}")
 
+    def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
+        verify_lines = {line.strip() for line in verify_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", verify_lines)
+        self.assertIn("needs: [scope, linux_build]", verify_lines)
+        self.assertIn(
+            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
+            verify_lines,
+        )
+        self.assertNotIn("contents: write", verify_body)
+        self.assertNotIn("linux-nextest-archive", verify_body)
+        self.assertIn("name: linux-ord-binary", verify_lines)
+        self.assertIn("path: ${{ runner.temp }}/ord-bin", verify_lines)
+        self.assertIn('chmod +x "$ord_bin"', verify_body)
+        self.assertIn('if [[ ! -x "$ord_bin" ]]; then', verify_body)
+        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
+        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
+        self.assertIn('verify-attestation: "false"', verify_lines)
+        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", verify_lines)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
+        self.assertIn("uses: ./actions/verify-proof", verify_lines)
+        self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
+        self.assertIn("pqvcs/proof-refusal/v1", verify_body)
+        self.assertNotIn("verify-proof-action-cold-fixtures", verify_body)
+
+        cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action_cold")
+        cold_lines = {line.strip() for line in cold_body.splitlines()}
+        self.assertIn("needs: [scope]", cold_lines)
+        self.assertNotIn("verify-proof-action-cold-fixtures", cold_body)
+        self.assertNotIn("actions/download-artifact", cold_body)
+        self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-proof-target"', cold_body)
+        self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then', cold_body)
+
 
 if __name__ == "__main__":
     unittest.main()

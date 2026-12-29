@@ -14,6 +14,7 @@
 use std::borrow::Cow;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::zstd_codec;
 use pqvcs_kernel::error::KernelError;
@@ -88,11 +89,18 @@ pub(crate) const LOOSE_COMP_LZ4: u8 = 1;
 /// Zstandard codec for compressed loose objects.
 pub(crate) const LOOSE_COMP_ZSTD: u8 = 2;
 
+static LOOSE_COMPRESSION_DISABLED: OnceLock<bool> = OnceLock::new();
+
+fn loose_compression_disabled() -> bool {
+    *LOOSE_COMPRESSION_DISABLED
+        .get_or_init(|| std::env::var_os("ORD_LOOSE_COMPRESSION").is_some_and(|v| v == "0"))
+}
+
 /// Encodes canonical object bytes for loose on-disk storage, returning a framed
 /// compressed payload when it is strictly smaller than `canonical`, or
 /// borrowing `canonical` raw otherwise.
 pub(super) fn encode_loose_bytes(canonical: &[u8]) -> Cow<'_, [u8]> {
-    if std::env::var_os("ORD_LOOSE_COMPRESSION").is_some_and(|v| v == "0") {
+    if loose_compression_disabled() {
         return Cow::Borrowed(canonical);
     }
     if canonical.len() <= LOOSE_HEADER_LEN {

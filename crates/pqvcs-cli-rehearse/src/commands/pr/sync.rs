@@ -23,7 +23,7 @@ use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_cli_wc::wc::checkout;
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
-use pqvcs_cli_wc::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::tree::{CachedTrees, TreeCache};
 use pqvcs_cli_wc::wc::tree_merge;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -518,84 +518,88 @@ fn apply_local_sync(
     }
     let mut processed_surviving: u64 = 0;
 
-    repo.with_store_batch(|batch| -> Result<(), CliError> {
-        let mut cache = TreeCache::new(batch);
-        for item in plan {
-            if item.merged {
-                continue;
-            }
-            processed_surviving = processed_surviving.saturating_add(1);
-            progress.set_count(processed_surviving, Some(surviving_total));
-            let Some(old_tip) = branch_tips.get(&item.head_ref).cloned() else {
-                continue;
-            };
-            let Some(new_base_tip) = branch_tips.get(&item.new_base_ref).cloned() else {
-                continue;
-            };
-            let orig_old_base_tip = view.branch(item.old_base_ref.as_bytes()).cloned();
-
-            let Some(to_replay) = plan_branch_replay(
-                cache.store(),
-                &old_tip,
-                orig_old_base_tip.as_ref(),
-                &new_base_tip,
-                merged_set.contains(item.old_base_ref.as_str()),
-                &mut orig_base_ancestors,
-                &mut change_cache,
-            )?
-            else {
-                continue;
-            };
-            let excluded = orig_old_base_tip
-                .as_ref()
-                .and_then(|tip| orig_base_ancestors.get(tip))
-                .unwrap_or(&empty_excluded);
-
-            let order = topo_sort_cached(cache.store(), &to_replay, &mut change_cache)?;
-            let mut branch_had_conflict = false;
-            for rev_id in &order {
-                let change = load_change_cached(cache.store(), rev_id, &mut change_cache)?.clone();
-                let mut new_parents = Vec::new();
-                for parent in &change.parents {
-                    if let Some(mapped) = rewritten.get(parent) {
-                        new_parents.push(mapped.clone());
-                    } else if excluded.contains(parent) {
-                        new_parents.push(new_base_tip.clone());
-                    } else {
-                        new_parents.push(parent.clone());
-                    }
-                }
-                let new_parents = dedup_preserving_order(new_parents);
-                if new_parents == change.parents {
+    let cached_trees: CachedTrees =
+        repo.with_store_batch(|batch| -> Result<CachedTrees, CliError> {
+            let mut cache = TreeCache::new(batch);
+            cache.load_local_stats(&repo);
+            for item in plan {
+                if item.merged {
                     continue;
                 }
-                let (new_id, conflicts, auto_resolved) = replay_revision(
-                    &mut cache,
-                    hash_alg,
-                    rev_id,
-                    &change,
-                    new_parents,
-                    now,
-                    res_cache.as_ref(),
-                )?;
-                if !conflicts.is_empty() {
-                    branch_had_conflict = true;
-                }
-                auto_resolved_paths.extend(auto_resolved);
-                rewritten.insert(rev_id.clone(), new_id.clone());
-                created.push(new_id);
-            }
+                processed_surviving = processed_surviving.saturating_add(1);
+                progress.set_count(processed_surviving, Some(surviving_total));
+                let Some(old_tip) = branch_tips.get(&item.head_ref).cloned() else {
+                    continue;
+                };
+                let Some(new_base_tip) = branch_tips.get(&item.new_base_ref).cloned() else {
+                    continue;
+                };
+                let orig_old_base_tip = view.branch(item.old_base_ref.as_bytes()).cloned();
 
-            if let Some(new_tip) = rewritten.get(&old_tip).cloned() {
-                branch_tips.insert(item.head_ref.clone(), new_tip);
-                rebased.push(item.head_ref.clone());
-                if branch_had_conflict {
-                    conflict_branches.push(item.head_ref.clone());
+                let Some(to_replay) = plan_branch_replay(
+                    cache.store(),
+                    &old_tip,
+                    orig_old_base_tip.as_ref(),
+                    &new_base_tip,
+                    merged_set.contains(item.old_base_ref.as_str()),
+                    &mut orig_base_ancestors,
+                    &mut change_cache,
+                )?
+                else {
+                    continue;
+                };
+                let excluded = orig_old_base_tip
+                    .as_ref()
+                    .and_then(|tip| orig_base_ancestors.get(tip))
+                    .unwrap_or(&empty_excluded);
+
+                let order = topo_sort_cached(cache.store(), &to_replay, &mut change_cache)?;
+                let mut branch_had_conflict = false;
+                for rev_id in &order {
+                    let change =
+                        load_change_cached(cache.store(), rev_id, &mut change_cache)?.clone();
+                    let mut new_parents = Vec::new();
+                    for parent in &change.parents {
+                        if let Some(mapped) = rewritten.get(parent) {
+                            new_parents.push(mapped.clone());
+                        } else if excluded.contains(parent) {
+                            new_parents.push(new_base_tip.clone());
+                        } else {
+                            new_parents.push(parent.clone());
+                        }
+                    }
+                    let new_parents = dedup_preserving_order(new_parents);
+                    if new_parents == change.parents {
+                        continue;
+                    }
+                    let (new_id, conflicts, auto_resolved) = replay_revision(
+                        &mut cache,
+                        hash_alg,
+                        rev_id,
+                        &change,
+                        new_parents,
+                        now,
+                        res_cache.as_ref(),
+                    )?;
+                    if !conflicts.is_empty() {
+                        branch_had_conflict = true;
+                    }
+                    auto_resolved_paths.extend(auto_resolved);
+                    rewritten.insert(rev_id.clone(), new_id.clone());
+                    created.push(new_id);
+                }
+
+                if let Some(new_tip) = rewritten.get(&old_tip).cloned() {
+                    branch_tips.insert(item.head_ref.clone(), new_tip);
+                    rebased.push(item.head_ref.clone());
+                    if branch_had_conflict {
+                        conflict_branches.push(item.head_ref.clone());
+                    }
                 }
             }
-        }
-        Ok(())
-    })?;
+            cache.persist_local_stats(&repo);
+            Ok(cache.into_cached_trees())
+        })?;
 
     // Determine whether the active branch was pruned; if so, switch HEAD to trunk.
     let before_head = head::read(&repo)?;
@@ -669,8 +673,8 @@ fn apply_local_sync(
                 .collect(),
         );
         let (replayed_wc_id, _, wc_auto_resolved) = repo.with_store_batch(|batch| {
-            let mut cache = TreeCache::new(batch);
-            replay_revision(
+            let mut cache = TreeCache::with_cached_trees(batch, cached_trees);
+            let res = replay_revision(
                 &mut cache,
                 hash_alg,
                 &active_wc_id,
@@ -678,7 +682,9 @@ fn apply_local_sync(
                 new_wc_parents,
                 now,
                 res_cache.as_ref(),
-            )
+            )?;
+            cache.persist_local_stats(&repo);
+            Ok(res)
         })?;
         auto_resolved_paths.extend(wc_auto_resolved);
         let replayed_wc = load_change(repo.store(), &replayed_wc_id)?;
