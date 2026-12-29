@@ -15,6 +15,7 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::commands::integrate::load_change;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::repo::Repo;
 use crate::wc::merge::looks_binary;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
@@ -48,6 +49,7 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
 }
 
 pub(super) fn plan_apply(
+    repo: Option<&Repo>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     active_wc: &ObjectId,
@@ -61,6 +63,11 @@ pub(super) fn plan_apply(
         Some(cached) => TreeCache::with_cached_trees(store, cached),
         None => TreeCache::new(store),
     };
+    if let Some(repo) = repo
+        && cache.cached_root_stats(&current.tree).is_none()
+    {
+        cache.load_local_stats(repo);
+    }
     let mut resolver = FoldedPathResolver::new(folding, current.tree.clone());
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();

@@ -509,6 +509,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_direct_store = CountingStore::new(&store);
     let cold_direct = plan_apply(
+        None,
         &cold_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -528,6 +529,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_direct_store = CountingStore::new(&store);
     let warm_direct = plan_apply(
+        None,
         &warm_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -565,6 +567,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_3w_store = CountingStore::new(&store);
     let cold_3w = plan_apply(
+        None,
         &cold_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
@@ -578,6 +581,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_3w_store = CountingStore::new(&store);
     let warm_3w = plan_apply(
+        None,
         &warm_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),

@@ -236,6 +236,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut plan = repo
         .with_store_batch(|batch| {
             plan_apply(
+                Some(&repo),
                 batch,
                 hash_alg,
                 &active_wc,
@@ -361,7 +362,9 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
     if let Some(cached_trees) = tx_result.cached_trees {
-        bridge.set_cached_trees(cached_trees);
+        let cache = crate::wc::tree::TreeCache::with_cached_trees(repo.store(), cached_trees);
+        cache.persist_local_stats(&repo);
+        bridge.set_cached_trees(cache.into_cached_trees());
     }
 
     let write_res = if ctx.is_json() {
@@ -426,6 +429,7 @@ fn apply_dry_run(
             })
             .map(|snapshot| snapshot.cached_trees.clone());
         let plan = plan_apply(
+            Some(state.repo),
             state.overlay,
             state.repo.config().hash,
             active_wc,

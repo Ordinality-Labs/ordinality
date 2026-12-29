@@ -79,6 +79,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let plan = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -113,6 +114,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let rev_plan = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &updated_wc,
@@ -136,6 +138,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let err = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -148,6 +151,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     assert!(err.to_string().contains("file already exists"), "{err}");
 
     let plan_3w = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -170,6 +174,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let plan_nested = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -191,6 +196,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let plan_del = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -211,6 +217,7 @@ fn plan_apply_case_insensitive_modify_create_delete_three_way_reverse_and_ancest
     )
     .unwrap();
     let plan_mod_3w = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -239,6 +246,7 @@ fn plan_apply_case_only_rename_delete_then_create_and_multi_patch() {
     )
     .unwrap();
     let plan_ren = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -263,6 +271,7 @@ fn plan_apply_case_only_rename_delete_then_create_and_multi_patch() {
     )
     .unwrap();
     let copy_err = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -287,6 +296,7 @@ fn plan_apply_case_only_rename_delete_then_create_and_multi_patch() {
     )
     .unwrap();
     let plan_dc = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -311,6 +321,7 @@ fn plan_apply_case_only_rename_delete_then_create_and_multi_patch() {
     )
     .unwrap();
     let plan_cm = plan_apply(
+        None,
         &store,
         HashAlgorithm::Sha384,
         &wc,
@@ -345,6 +356,7 @@ fn plan_apply_ambiguous_siblings_unicode_folding_and_case_sensitive() {
     )
     .unwrap();
     let err = plan_apply(
+        None,
         &amb_store,
         HashAlgorithm::Sha384,
         &amb_wc,
@@ -366,6 +378,7 @@ fn plan_apply_ambiguous_siblings_unicode_folding_and_case_sensitive() {
     )
     .unwrap();
     let exact_plan = plan_apply(
+        None,
         &amb_store,
         HashAlgorithm::Sha384,
         &amb_wc,
@@ -394,6 +407,7 @@ fn plan_apply_ambiguous_siblings_unicode_folding_and_case_sensitive() {
         };
         let parsed_uni = parse_patch(nfc_patch.as_bytes(), 1, false).unwrap();
         let uni_plan = plan_apply(
+            None,
             &uni_store,
             HashAlgorithm::Sha384,
             &uni_wc,
@@ -411,6 +425,7 @@ fn plan_apply_ambiguous_siblings_unicode_folding_and_case_sensitive() {
 
         let parsed_create = parse_patch(nfc_create.as_bytes(), 1, false).unwrap();
         let dup_err = plan_apply(
+            None,
             &uni_store,
             HashAlgorithm::Sha384,
             &uni_wc,
@@ -435,6 +450,7 @@ fn plan_apply_ambiguous_siblings_unicode_folding_and_case_sensitive() {
     )
     .unwrap();
     let cs_err = plan_apply(
+        None,
         &cs_store,
         HashAlgorithm::Sha384,
         &cs_wc,
