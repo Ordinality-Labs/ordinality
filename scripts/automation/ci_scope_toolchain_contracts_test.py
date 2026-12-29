@@ -195,6 +195,7 @@ class CiScopeToolchainContractsMixin:
                 graph_lanes = {
                     **self.classify_graph_in_process([path]),
                     **self.classify_action_graph_in_process([path]),
+                    **self.classify_visual_tool_graph_in_process([path]),
                     **self.classify_appliance_container_in_process([path]),
                 }
                 self.assertEqual(
@@ -206,6 +207,8 @@ class CiScopeToolchainContractsMixin:
                         "doctest": "false",
                         "sign_action": "false",
                         "verify_proof_action": "false",
+                        "ord_tui": "false",
+                        "vscode_extension": "false",
                         "appliance_container": "false",
                     },
                 )
