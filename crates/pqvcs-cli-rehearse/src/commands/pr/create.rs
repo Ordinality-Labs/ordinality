@@ -23,6 +23,7 @@ use super::stack::{
     branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
     split_description, upsert_stack_section,
 };
+use super::templates::{fill_from_git_commits, load_pr_template, merge_body_and_template};
 use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
@@ -30,8 +31,9 @@ use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, ChangeRequestSummary, ChangeRequestView,
-    CreateChangeRequest, EditChangeRequest, ForgeTarget, PlannedForgeOp,
+    adapter_for, validate_branch_name, validate_handle, validate_label_name, validate_milestone,
+    ChangeRequestSummary, ChangeRequestView, CreateChangeRequest, EditChangeRequest, ForgeTarget,
+    ListChangeRequestFilters, PlannedForgeOp,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
@@ -90,6 +92,18 @@ fn export_colocated_git(ctx: &RunContext) -> Result<(), CliError> {
 }
 
 pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    for r in &args.reviewers {
+        validate_handle(r, "reviewer")?;
+    }
+    for a in &args.assignees {
+        validate_handle(a, "assignee")?;
+    }
+    for l in &args.labels {
+        validate_label_name(l)?;
+    }
+    if let Some(m) = args.milestone.as_deref() {
+        validate_milestone(m)?;
+    }
     let overrides = args.overrides.to_overrides();
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
@@ -150,6 +164,11 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
+    let pr_template = if args.body.is_none() {
+        load_pr_template(&repo_root, target.kind)
+    } else {
+        None
+    };
 
     if args.stack {
         let mut stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
@@ -189,14 +208,21 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         for (stack_idx, entry) in stack.into_iter().enumerate() {
             validate_branch_name(&entry.head_ref)?;
             validate_branch_name(&entry.base_ref)?;
-            let (default_title, default_body) =
-                split_description(&entry.description, &entry.head_ref);
+            let (default_title, default_body) = if args.fill {
+                fill_from_git_commits(&git, &entry.base_ref, &entry.head_ref)
+                    .unwrap_or_else(|| split_description(&entry.description, &entry.head_ref))
+            } else {
+                split_description(&entry.description, &entry.head_ref)
+            };
             let title = if planned.is_empty() {
                 args.title.clone().unwrap_or(default_title)
             } else {
                 default_title
             };
-            let mut body = args.body.clone().unwrap_or(default_body);
+            let mut body = args
+                .body
+                .clone()
+                .unwrap_or_else(|| merge_body_and_template(default_body, pr_template.as_deref()));
             let (proof_digest, proof_summary) = if attach_proof {
                 let summary = load_and_verify_proof_for_branch(
                     &repo_root,
@@ -220,6 +246,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                     base_ref: entry.base_ref,
                     head_ref: entry.head_ref,
                     draft: args.draft,
+                    reviewers: args.reviewers.clone(),
+                    assignees: args.assignees.clone(),
+                    labels: args.labels.clone(),
+                    milestone: args.milestone.clone(),
+                    web: args.web,
+                    fill: args.fill,
                 },
                 proof_digest,
                 proof_summary,
@@ -266,9 +298,17 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         let (rev_opt, desc) = branch_revision_and_description(&repo, &idx, &head_ref)?;
         let git_head = git_rev_parse_head(&git, &head_ref);
-        let (default_title, default_body) = split_description(&desc, &head_ref);
+        let (default_title, default_body) = if args.fill {
+            fill_from_git_commits(&git, &trunk, &head_ref)
+                .unwrap_or_else(|| split_description(&desc, &head_ref))
+        } else {
+            split_description(&desc, &head_ref)
+        };
         let title = args.title.clone().unwrap_or(default_title);
-        let mut body = args.body.clone().unwrap_or(default_body);
+        let mut body = args
+            .body
+            .clone()
+            .unwrap_or_else(|| merge_body_and_template(default_body, pr_template.as_deref()));
         let (proof_digest, proof_summary) = if attach_proof {
             progress.phase("verifying proof bundle...");
             let summary = load_and_verify_proof_for_branch(
@@ -291,6 +331,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 base_ref: trunk,
                 head_ref,
                 draft: args.draft,
+                reviewers: args.reviewers.clone(),
+                assignees: args.assignees.clone(),
+                labels: args.labels.clone(),
+                milestone: args.milestone.clone(),
+                web: args.web,
+                fill: args.fill,
             },
             proof_digest,
             proof_summary,
@@ -351,7 +397,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let mut existing_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     if args.stack {
         progress.phase("checking existing pull requests...");
-        let open_prs = adapter.list(&target, "open", OPEN_PR_LIST_LIMIT)?;
+        let open_prs = adapter.list(
+            &target,
+            "open",
+            OPEN_PR_LIST_LIMIT,
+            &ListChangeRequestFilters::default(),
+        )?;
         let hit_limit = open_prs.len() >= OPEN_PR_LIST_LIMIT;
         for pr in open_prs {
             let should_replace = existing_by_head

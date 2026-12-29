@@ -350,6 +350,7 @@
       if (editBtn) editBtn.setAttribute('aria-expanded', state.editOpen ? 'true' : 'false');
       if (editForm) editForm.classList.toggle('is-hidden', !state.editOpen);
       if (editInput && state.editOpen) editInput.value = pr.title;
+      if (global.OrdShellBus && global.OrdShellBus.syncPrLifecycleGate) global.OrdShellBus.syncPrLifecycleGate(document.getElementById('pr-lifecycle-bar'), document.getElementById('pr-sync-btn'));
     }
 
     function submitInlineComment(lineIdx, text) {
@@ -777,15 +778,14 @@
       var forge = getForge();
       var repo = getRepoData();
       var cmd = 'ord pr sync --dry-run' + forgeSuffix();
+      var syncGate = global.OrdShellBus && global.OrdShellBus.store ? global.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
       setOutput(cmd, {
-        forge: forge.id,
-        repo: forge.repo,
-        base: repo.branch,
-        dry_run: true,
+        forge: forge.id, repo: forge.repo, base: repo.branch, dry_run: true,
+        hosted_sync_gate: syncGate.syncEnabled ? 'enabled' : 'local_only_disabled',
         rebased_branches: forge.items.map(function (it) { return it.branch; }),
         objects_written: 0
       });
-      announce('Previewed stack sync for ' + forge.repo + '.');
+      announce(syncGate.syncEnabled ? 'Previewed stack sync for ' + forge.repo + '.' : 'Hosted transfer sync disabled; local-only dry-run previewed for ' + forge.repo + '.');
     });
 
     bindClick('pr-checkout-btn', function () {
@@ -916,13 +916,14 @@
 
     document.addEventListener('ord:working-copy-change', function (e) {
       var detail = (e && e.detail) || {};
-      if (detail.repoId && detail.repoId !== state.repoId) {
-        setRepository(detail.repoId, { silent: true });
-      }
+      if (detail.repoId && detail.repoId !== state.repoId) setRepository(detail.repoId, { silent: true });
     });
-
-    renderAllPr();
-    renderInitialOutput();
+    if (global.OrdShellBus && global.OrdShellBus.store) {
+      var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
+      global.OrdShellBus.store.subscribe('pr-workbench', 'hosted-policy:sync-changed', onSyncGate);
+      global.OrdShellBus.store.subscribe('pr-workbench', 'store:reset', onSyncGate);
+    }
+    renderAllPr(); renderInitialOutput();
 
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
