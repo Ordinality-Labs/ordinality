@@ -210,30 +210,23 @@ classify_paths() {
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true; path_deps=true ;;
         esac
-        case "$path" in
-            actions/sign/*.md) ;;
-            actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|scripts/onramp-action-test.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
-        esac
+        case "$path" in actions/sign/*.md) ;; actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|scripts/onramp-action-test.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;; esac
         case "$path" in
             actions/verify-proof/*.md|crates/pqvcs-cli-test-support/*) ;;
             actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then verify_proof_action=true; fi ;;
         esac
-        case "$path" in
-            actions/sign/*.md|actions/verify-proof/*.md) ;;
-            actions/sign/*|actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
-        esac
+        case "$path" in actions/sign/*.md|actions/verify-proof/*.md) ;; actions/sign/*|actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;; esac
         case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
-        case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; sidecars/ord-tui/*|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
         case "$path" in
             crates/pqvcs-cli-test-support/*) ;;
-            editors/vscode/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;;
-            crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then vscode_extension=true; fi ;;
+            sidecars/ord-tui/*) ord_tui=true ;;
+            editors/vscode/*) vscode_extension=true ;;
+            Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true; vscode_extension=true ;;
+            crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
-        case "$path" in
-            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
-        esac
+        case "$path" in deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
 
         local crate_names="" _crate
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
@@ -497,10 +490,14 @@ map_failed_job_to_flags() {
         "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|windows_secondary_no_default_build|"check (windows NoDefaultTests shard "*|windows_secondary_no_default_shard) force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows sentry sidecar)"|windows_sentry_sidecar) force_sentry_sidecar=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows ord-tui)"|windows_ord_tui) force_ord_tui=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows vscode extension)"|windows_vscode_extension) force_vscode_extension=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos ord-tui)"|macos_ord_tui) force_ord_tui=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos vscode extension)"|macos_vscode_extension) force_vscode_extension=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
         "prune target caches"|prune_target_caches|"prune target caches (dry-run)"|prune_target_caches_dry_run) force_cache_pruning=true; saw_mapped_leaf_failure=true ;;
         *) return 1 ;;

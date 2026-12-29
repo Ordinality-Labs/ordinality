@@ -4,6 +4,26 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import {
+  AgentReviewDryRunOptions,
+  AgentRollbackOptions,
+  buildAgentCheckpointCreateArgs,
+  buildAgentReviewDryRunArgs,
+  buildAgentRollbackArgs,
+  buildCleanArgs,
+  buildGitPullArgs,
+  buildMergeArgs,
+  buildOpShowArgs,
+  buildResolveMarkResolvedArgs,
+  buildResolveTakeArgs,
+  buildRevertArgs,
+  buildSplitArgs,
+  CleanOptions,
+  GitPullOptions,
+  MergeOptions,
+  RevertOptions,
+  SplitOptions,
+} from "./opsArgs";
+import {
   buildGitFetchArgs,
   buildGitPushArgs,
   buildPrCheckArgs,
@@ -32,17 +52,28 @@ import {
 } from "./payloadValidation";
 import {
   AbandonData,
+  AgentCheckpointCreateData,
+  AgentCheckpointListData,
   AgentListData,
+  AgentReviewDryRunData,
+  AgentRollbackData,
   BlameData,
   BranchCreateData,
   BranchDeleteData,
   BranchListData,
+  CleanData,
   CliEnvelope,
   DescribeData,
   ENVELOPE_SCHEMA,
   EnvelopeError,
   EvologData,
+  GitColocateData,
+  GitFetchData,
+  GitPullData,
+  GitPushData,
+  GitSyncData,
   LogData,
+  MergeData,
   OpLogData,
   OpRestoreData,
   OpShowData,
@@ -61,15 +92,14 @@ import {
   PullData,
   RebaseData,
   RedoData,
-  GitFetchData,
-  GitPushData,
-  GitSyncData,
   ResolveApplyData,
   ResolveExtractData,
   ResolveListData,
   RestoreData,
+  RevertData,
   SaveData,
   ShowData,
+  SplitData,
   SquashData,
   StashApplyData,
   StashDropData,
@@ -83,6 +113,21 @@ import {
 } from "./types";
 
 const execFileAsync = promisify(execFile);
+
+export function resolveExecInvocation(
+  executablePath: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath
+): { command: string; args: string[] } {
+  if (platform === "win32" && /\.(?:m|c)?js$/i.test(executablePath)) {
+    return {
+      command: execPath,
+      args: [executablePath, ...args],
+    };
+  }
+  return { command: executablePath, args };
+}
 
 export class OrdClientError extends Error {
   public readonly kind: string;
@@ -234,10 +279,11 @@ export class OrdClient {
       "--json",
       ...args,
     ];
+    const invocation = resolveExecInvocation(this.executablePath, fullArgs);
     try {
       const { stdout, stderr } = await execFileAsync(
-        this.executablePath,
-        fullArgs,
+        invocation.command,
+        invocation.args,
         {
           maxBuffer: 16 * 1024 * 1024,
           env: this.env ?? process.env,
@@ -312,11 +358,16 @@ export class OrdClient {
       "--",
       relPath,
     ];
+    const invocation = resolveExecInvocation(this.executablePath, fullArgs);
     try {
-      const { stdout } = await execFileAsync(this.executablePath, fullArgs, {
-        maxBuffer: 16 * 1024 * 1024,
-        env: this.env ?? process.env,
-      });
+      const { stdout } = await execFileAsync(
+        invocation.command,
+        invocation.args,
+        {
+          maxBuffer: 16 * 1024 * 1024,
+          env: this.env ?? process.env,
+        }
+      );
       return stdout;
     } catch {
       return "";
@@ -643,35 +694,18 @@ export class OrdClient {
   ): Promise<ResolveApplyData> {
     const side = Array.isArray(first) ? (second as string) : first;
     const paths = Array.isArray(first) ? first : (second as string[]);
-    const args = ["resolve"];
-    if (options?.revision) {
-      args.push("-r", options.revision);
-    }
-    args.push("--take", side);
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    args.push("--", ...paths);
-    return this.callJson<ResolveApplyData>(args);
+    return this.callJson<ResolveApplyData>(
+      buildResolveTakeArgs(side, paths, options)
+    );
   }
 
   public resolveMarkResolved(
     paths: string[],
     options?: { revision?: string; dryRun?: boolean; allowMarkers?: boolean }
   ): Promise<ResolveApplyData> {
-    const args = ["resolve"];
-    if (options?.revision) {
-      args.push("-r", options.revision);
-    }
-    args.push("--mark-resolved");
-    if (options?.allowMarkers) {
-      args.push("--allow-markers");
-    }
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
-    args.push("--", ...paths);
-    return this.callJson<ResolveApplyData>(args);
+    return this.callJson<ResolveApplyData>(
+      buildResolveMarkResolvedArgs(paths, options)
+    );
   }
 
   public resolveExtract(
@@ -728,15 +762,7 @@ export class OrdClient {
     op: string,
     options?: { stat?: boolean; patch?: boolean }
   ): Promise<OpShowData> {
-    const args = ["op", "show"];
-    if (options?.stat) {
-      args.push("--stat");
-    }
-    if (options?.patch) {
-      args.push("--patch");
-    }
-    args.push("--", op);
-    return this.callJson<OpShowData>(args);
+    return this.callJson<OpShowData>(buildOpShowArgs(op, options));
   }
 
   public opRestore(
@@ -758,24 +784,116 @@ export class OrdClient {
     };
   }
 
-  public gitFetch(options?: GitFetchOptions & CallJsonOptions): Promise<GitFetchData> {
-    return this.callJson<GitFetchData>(buildGitFetchArgs(options), this.remoteOptions(options));
+  public gitColocate(options?: CallJsonOptions): Promise<GitColocateData> {
+    return this.callJson<GitColocateData>(
+      ["git", "colocate"],
+      this.remoteOptions(options)
+    );
+  }
+
+  public gitSync(
+    options?: { allowUnavailable?: boolean } & CallJsonOptions
+  ): Promise<GitSyncData> {
+    const args = ["git", "sync"];
+    if (options?.allowUnavailable) {
+      args.push("--allow-unavailable");
+    }
+    return this.callJson<GitSyncData>(args, this.remoteOptions(options));
+  }
+
+  public gitFetch(
+    options?: GitFetchOptions & CallJsonOptions
+  ): Promise<GitFetchData> {
+    return this.callJson<GitFetchData>(
+      buildGitFetchArgs(options),
+      this.remoteOptions(options)
+    );
   }
 
   public pull(options?: PullOptions & CallJsonOptions): Promise<PullData> {
-    return this.callJson<PullData>(buildPullArgs(options), this.remoteOptions(options));
+    return this.callJson<PullData>(
+      buildPullArgs(options),
+      this.remoteOptions(options)
+    );
   }
 
-  public gitPush(options?: GitPushOptions & CallJsonOptions): Promise<GitPushData> {
-    return this.callJson<GitPushData>(buildGitPushArgs(options), this.remoteOptions(options));
+  public gitPull(
+    options?: GitPullOptions & CallJsonOptions
+  ): Promise<GitPullData> {
+    return this.callJson<GitPullData>(
+      buildGitPullArgs(options),
+      this.remoteOptions(options)
+    );
   }
 
-  public gitSync(options?: CallJsonOptions): Promise<GitSyncData> {
-    return this.callJson<GitSyncData>(["git", "sync"], this.remoteOptions(options));
+  public gitPush(
+    options?: GitPushOptions & CallJsonOptions
+  ): Promise<GitPushData> {
+    return this.callJson<GitPushData>(
+      buildGitPushArgs(options),
+      this.remoteOptions(options)
+    );
+  }
+
+  public merge(
+    revisions: string[],
+    options?: MergeOptions
+  ): Promise<MergeData> {
+    return this.callJson<MergeData>(buildMergeArgs(revisions, options));
+  }
+
+  public split(options?: SplitOptions): Promise<SplitData> {
+    return this.callJson<SplitData>(buildSplitArgs(options));
+  }
+
+  public revert(
+    revisions: string[],
+    options?: RevertOptions
+  ): Promise<RevertData> {
+    return this.callJson<RevertData>(buildRevertArgs(revisions, options));
+  }
+
+  public clean(options?: CleanOptions): Promise<CleanData> {
+    return this.callJson<CleanData>(buildCleanArgs(options));
+  }
+
+  public agentReviewDryRun(
+    runId: string,
+    options?: AgentReviewDryRunOptions
+  ): Promise<AgentReviewDryRunData> {
+    return this.callJson<AgentReviewDryRunData>(
+      buildAgentReviewDryRunArgs(runId, options)
+    );
+  }
+
+  public agentCheckpointCreate(
+    name: string,
+    options?: { message?: string }
+  ): Promise<AgentCheckpointCreateData> {
+    return this.callJson<AgentCheckpointCreateData>(
+      buildAgentCheckpointCreateArgs(name, options)
+    );
+  }
+
+  public agentCheckpointList(runId?: string): Promise<AgentCheckpointListData> {
+    const args = ["agent", "checkpoint", "list"];
+    if (runId) {
+      args.push("--run", runId);
+    }
+    return this.callJson<AgentCheckpointListData>(args);
+  }
+
+  public agentRollback(
+    options: AgentRollbackOptions
+  ): Promise<AgentRollbackData> {
+    return this.callJson<AgentRollbackData>(buildAgentRollbackArgs(options));
   }
 
   public prStatus(options?: CallJsonOptions): Promise<PrStatusData> {
-    return this.callJson<PrStatusData>(["pr", "status"], this.remoteOptions(options));
+    return this.callJson<PrStatusData>(
+      ["pr", "status"],
+      this.remoteOptions(options)
+    );
   }
 
   public prStackStatus(
@@ -806,7 +924,10 @@ export class OrdClient {
     );
   }
 
-  public prChecks(number: number, options?: CallJsonOptions): Promise<PrChecksData> {
+  public prChecks(
+    number: number,
+    options?: CallJsonOptions
+  ): Promise<PrChecksData> {
     return this.callJson<PrChecksData>(
       ["pr", "checks", String(number)],
       this.remoteOptions(options)
@@ -823,16 +944,28 @@ export class OrdClient {
     );
   }
 
-  public prCheck(options?: PrCheckOptions & CallJsonOptions): Promise<PrReadinessData> {
+  public prCheck(
+    options?: PrCheckOptions & CallJsonOptions
+  ): Promise<PrReadinessData> {
     return this.callJson<PrReadinessData>(buildPrCheckArgs(options), options);
   }
 
-  public prCreate(options?: PrCreateOptions & CallJsonOptions): Promise<PrCreateData> {
-    return this.callJson<PrCreateData>(buildPrCreateArgs(options), this.remoteOptions(options));
+  public prCreate(
+    options?: PrCreateOptions & CallJsonOptions
+  ): Promise<PrCreateData> {
+    return this.callJson<PrCreateData>(
+      buildPrCreateArgs(options),
+      this.remoteOptions(options)
+    );
   }
 
-  public prSync(options?: PrSyncOptions & CallJsonOptions): Promise<PrSyncData> {
-    return this.callJson<PrSyncData>(buildPrSyncArgs(options), this.remoteOptions(options));
+  public prSync(
+    options?: PrSyncOptions & CallJsonOptions
+  ): Promise<PrSyncData> {
+    return this.callJson<PrSyncData>(
+      buildPrSyncArgs(options),
+      this.remoteOptions(options)
+    );
   }
 
   public prCheckout(

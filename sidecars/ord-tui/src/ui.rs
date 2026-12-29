@@ -108,7 +108,14 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         sanitize_display(&repo_dir),
         change
     ))];
-    if app.is_loading() {
+    if app.is_git_remote_loading() {
+        header_spans.push(Span::styled(
+            "[Git... Ctrl+x] ",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if app.is_loading() {
         header_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
@@ -130,7 +137,7 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
     if tight_padding {
-        tabs = tabs.padding("", "");
+        tabs = tabs.padding("", "").divider("|");
     }
     frame.render_widget(tabs, area);
 }
@@ -201,7 +208,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => {
             let mut first_line = prefix_spans;
             first_line.push(Span::raw(
-                "1-9,0,-/[/]: Tabs | Tab: Focus | //f: Filter | F/p/P/Y: Remote | s/d/c/u/U: VCS | r: Refresh | ?: Help | q: Quit",
+                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit",
             ));
             vec![Line::from(first_line)]
         }
