@@ -974,24 +974,20 @@ fn resolve_signer_kind_with_cached<'a>(
     Ok((kind, verified))
 }
 
-mod commit;
-pub(crate) use commit::stage_saved_revision_in_batch;
-pub use commit::{
-    record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
+pub(crate) use pqvcs_cli_engine::commands::save_helpers::stage_saved_revision_in_batch;
+pub use pqvcs_cli_engine::commands::save_helpers::{
+    attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings,
+    record_save_commit, record_saved_revision, stage_save_objects_in_batch, write_stdout,
+    RecordedSave, SyncPointBranch,
 };
-use commit::{stage_save_objects_with_trees_in_batch, stage_saved_revision_with_next_tree};
-
-mod branch;
-pub use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
+use pqvcs_cli_engine::commands::save_helpers::{
+    stage_save_objects_with_trees_in_batch, stage_saved_revision_with_next_tree,
+};
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
     let empty = Tree::empty().encode()?;
     Ok(ObjectId::of_encoded(repo.config().hash, &empty))
 }
-
-pub use pqvcs_cli_engine::commands::save_helpers::{
-    id_prefix, print_snapshot_warnings, write_stdout,
-};
 
 #[cfg(test)]
 mod tests;
