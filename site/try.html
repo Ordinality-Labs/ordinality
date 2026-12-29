@@ -175,11 +175,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     <div>
       <div class="micro kicker">03 / Review a change</div>
       <h2>Check a <em>proof.</em></h2>
-      <p>Imagine a teammate sends you a file called <code>change.ocp</code>. You want to know whether their agent had permission to make the recorded edit.</p>
-      <p>This script copies a sample proof into an empty folder and checks it there. The signatures and permissions are in the file, so you can run the check offline.</p>
+      <p>Imagine a teammate sends you a proof bundle called <code>change.ocp</code> along with their public signer directory. You want to check the signed record offline before reviewing the code.</p>
+      <p>This script creates a temporary repository, produces a signed proof bundle, copies <code>change.ocp</code> and the public <code>.ord/signers</code> directory into a clean folder, and verifies the proof offline against those trust anchors.</p>
       <figure class="reference-example">
         <code>"accepted": true &nbsp; "code": "OK"</code>
-        <figcaption>Look for these two fields. They mean the signed evidence checked out and the recorded change was authorized. You still review the code itself.</figcaption>
+        <figcaption>Look for these two fields. They mean the signed evidence checked out against the copied public signer keys. You still review the code itself.</figcaption>
       </figure>
     </div>
     <div>
@@ -194,10 +194,16 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
-  FIXTURES="crates/pqvcs-cli/tests/fixtures"
-  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
-  cd "$CHECK"
-  "$ORD" proof verify change.ocp --json
+  export ORD_KEY_DIR="$CHECK/ord-keys"
+  mkdir "$CHECK/repo" "$CHECK/verify"
+  cd "$CHECK/repo"
+  "$ORD" init --no-git
+  printf 'signed change\n' &gt; notes.txt
+  "$ORD" proof create -m 'signed change' --output change.ocp
+  cp change.ocp "$CHECK/verify/change.ocp"
+  cp -R .ord/signers "$CHECK/verify/signers"
+  cd "$CHECK/verify"
+  "$ORD" proof verify change.ocp --trust-anchors signers --json
 )</code></pre>
         <p role="status"></p>
       </div>
@@ -207,10 +213,16 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d)"
-  FIXTURES="crates/pqvcs-cli/tests/fixtures"
-  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
-  cd "$CHECK"
-  "$ORD" proof verify change.ocp --json
+  export ORD_KEY_DIR="$CHECK/ord-keys"
+  mkdir "$CHECK/repo" "$CHECK/verify"
+  cd "$CHECK/repo"
+  "$ORD" init --no-git
+  printf 'signed change\n' &gt; notes.txt
+  "$ORD" proof create -m 'signed change' --output change.ocp
+  cp change.ocp "$CHECK/verify/change.ocp"
+  cp -R .ord/signers "$CHECK/verify/signers"
+  cd "$CHECK/verify"
+  "$ORD" proof verify change.ocp --trust-anchors signers --json
 )</code></pre>
         <p role="status"></p>
       </div>
@@ -220,12 +232,22 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   $ErrorActionPreference = 'Stop'
   $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
-  New-Item -ItemType Directory -Path $Check | Out-Null
-  $Fixtures = 'crates\pqvcs-cli\tests\fixtures'
-  Copy-Item "$Fixtures\positive-agent-change.ocp" "$Check\change.ocp"
-  Push-Location -LiteralPath $Check
-  try { &amp; $Ord proof verify change.ocp --json }
-  finally { Pop-Location }
+  New-Item -ItemType Directory -Path "$Check\repo", "$Check\verify" | Out-Null
+  $Prior = $env:ORD_KEY_DIR
+  Push-Location -LiteralPath "$Check\repo"
+  try {
+    $env:ORD_KEY_DIR = "$Check\ord-keys"
+    &amp; $Ord init --no-git
+    Set-Content notes.txt 'signed change'
+    &amp; $Ord proof create -m 'signed change' --output change.ocp
+    Copy-Item 'change.ocp' "$Check\verify\change.ocp"
+    Copy-Item -Recurse '.ord\signers' "$Check\verify\signers"
+    Set-Location -LiteralPath "$Check\verify"
+    &amp; $Ord proof verify change.ocp --trust-anchors signers --json
+  } finally {
+    Pop-Location
+    $env:ORD_KEY_DIR = $Prior
+  }
 }</code></pre>
         <p role="status"></p>
       </div>
@@ -261,7 +283,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
       </div>
       <div>
-        <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --json" data-note="Check the signatures and permissions in a proof someone shared with you.">proof verify</button>
+        <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
         <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
         <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
         <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
