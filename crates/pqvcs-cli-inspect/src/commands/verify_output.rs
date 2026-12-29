@@ -16,6 +16,8 @@ use crate::term::Style;
 pub struct ObjectKindCounts {
     /// Decoded `View` objects.
     pub views: u64,
+    /// Decoded `Tag` objects.
+    pub tags: u64,
     /// Decoded `Change` objects.
     pub changes: u64,
     /// Decoded `Tree` objects.
@@ -44,6 +46,7 @@ impl ObjectKindCounts {
         for kind in kinds {
             match kind {
                 Some(ObjectKind::View) => counts.views = counts.views.saturating_add(1),
+                Some(ObjectKind::Tag) => counts.tags = counts.tags.saturating_add(1),
                 Some(ObjectKind::Change) => counts.changes = counts.changes.saturating_add(1),
                 Some(ObjectKind::Tree) => counts.trees = counts.trees.saturating_add(1),
                 Some(ObjectKind::Blob) => counts.blobs = counts.blobs.saturating_add(1),
@@ -71,6 +74,7 @@ impl ObjectKindCounts {
     fn format_parts(&self) -> Vec<String> {
         let entries = [
             (self.views, "view", "views"),
+            (self.tags, "tag", "tags"),
             (self.changes, "change", "changes"),
             (self.trees, "tree", "trees"),
             (self.blobs, "blob", "blobs"),

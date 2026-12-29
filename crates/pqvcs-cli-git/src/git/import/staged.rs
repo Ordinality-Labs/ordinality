@@ -225,3 +225,24 @@ pub(crate) fn stage_import_with_context_and_policy(
         ))),
     }
 }
+
+/// Imports against a transient recovery baseline; the baseline only decides
+/// which Git values count as drift while the recorded Sync_Point stays actual.
+pub(crate) fn import_with_baseline(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    baseline: Option<&GitSyncRecord>,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<(), CliError> {
+    import_impl(
+        repo,
+        idx,
+        signer,
+        baseline,
+        None,
+        ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )?;
+    Ok(())
+}

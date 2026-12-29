@@ -28,6 +28,7 @@ fn save_with_tags(
     tip: &ObjectId,
     branches: &[(&[u8], &ObjectId)],
     tags: &[(&[u8], &ObjectId)],
+    tag_objects: &[(&[u8], &ObjectId)],
 ) -> View {
     let empty = store(&s.fixture.repo, &Tree::empty()).unwrap();
     let wc = s.revision(99, &empty, std::slice::from_ref(tip));
@@ -37,8 +38,14 @@ fn save_with_tags(
             .map(|(n, id)| (n.to_vec(), (*id).clone()))
             .collect()
     };
-    let view =
-        View::new_with_workspaces(wc.clone(), to_vec(branches), to_vec(tags), vec![]).unwrap();
+    let view = View::new_with_tag_objects(
+        wc.clone(),
+        to_vec(branches),
+        to_vec(tags),
+        vec![],
+        to_vec(tag_objects),
+    )
+    .unwrap();
     let f = &mut s.fixture;
     record(
         &f.repo,
@@ -69,14 +76,14 @@ fn export_skips_object_probes_for_unchanged_packed_loose_and_annotated_tags() {
     let main1 = file_rev(&s, 40, b"v1\n", None);
     let tag_refs: Vec<(&[u8], &ObjectId)> =
         tag_specs.iter().map(|(n, id)| (n.as_slice(), id)).collect();
-    let view1 = save_with_tags(&mut s, &main1, &[(b"main", &main1)], &tag_refs);
+    let view1 = save_with_tags(&mut s, &main1, &[(b"main", &main1)], &tag_refs, &[]);
     let report1 = s.plan();
     s.remember_export(&view1, &report1);
     s.git(&["gc", "--prune=now", "--quiet"]);
 
     // Packed mode: changing only `main` must not probe the 16 unchanged packed tags.
     let main2 = file_rev(&s, 41, b"v2\n", Some(&main1));
-    let view2 = save_with_tags(&mut s, &main2, &[(b"main", &main2)], &tag_refs);
+    let view2 = save_with_tags(&mut s, &main2, &[(b"main", &main2)], &tag_refs, &[]);
     let _ = (
         take_pack_read_stats(),
         take_cat_file_starts(),
@@ -103,10 +110,11 @@ fn export_skips_object_probes_for_unchanged_packed_loose_and_annotated_tags() {
     let mut all_tags = tag_refs;
     all_tags.push((b"loose-tag", &loose_rev));
     all_tags.push((b"annot-tag", &annot_rev));
-    let view3 = save_with_tags(&mut s, &main2, &[(b"main", &main2)], &all_tags);
+    let view3 = save_with_tags(&mut s, &main2, &[(b"main", &main2)], &all_tags, &[]);
     let report3 = s.plan();
     s.remember_export(&view3, &report3);
     let annot_git = exported_git(&report3, &annot_rev);
+    let annot_hex = git_hex(&annot_git);
     s.git(&[
         "tag",
         "-f",
@@ -114,13 +122,32 @@ fn export_skips_object_probes_for_unchanged_packed_loose_and_annotated_tags() {
         "annot-tag",
         "-m",
         "annotated",
-        &git_hex(&annot_git),
+        &annot_hex,
     ]);
+    let annot_body = s.git(&["cat-file", "tag", "annot-tag"]);
+    let annot_obj = store(
+        &s.fixture.repo,
+        &pqvcs_kernel::tag::Tag {
+            target: annot_rev.clone(),
+            tagger: b"Test <t@example.com>".to_vec(),
+            time: 0,
+            message: b"annotated\n".to_vec(),
+            signature: None,
+            git_tag_body: Some(annot_body),
+        },
+    )
+    .unwrap();
     s.remove_object(&exported_git(&report3, &loose_rev));
     s.remove_object(&annot_git);
 
     let main3 = file_rev(&s, 44, b"v3\n", Some(&main2));
-    save_with_tags(&mut s, &main3, &[(b"main", &main3)], &all_tags);
+    save_with_tags(
+        &mut s,
+        &main3,
+        &[(b"main", &main3)],
+        &all_tags,
+        &[(b"annot-tag", &annot_obj)],
+    );
     let report4 = s.plan();
     assert_eq!((report4.commits.len(), report4.updates.len()), (1, 1));
     assert_eq!(report4.commits[0].revision, main3);
