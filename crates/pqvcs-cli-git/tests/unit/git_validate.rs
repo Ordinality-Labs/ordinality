@@ -444,3 +444,32 @@ fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
     .unwrap_err();
     assert_eq!(err, BridgeViolation::ChildBeforeParent);
 }
+
+#[test]
+fn bridge_violation_display_uses_plain_language_without_debug_tokens() {
+    let format_msg = BridgeViolation::FormatMismatch {
+        context: "git link".to_owned(),
+        expected: ObjectFormat::Sha256,
+        actual: ObjectFormat::Sha1,
+    }
+    .to_string();
+    assert!(
+        format_msg.contains("SHA-1 instead of SHA-256"),
+        "{format_msg}"
+    );
+    assert!(!format_msg.contains("Sha1"), "{format_msg}");
+    assert!(!format_msg.contains("Sha256"), "{format_msg}");
+
+    let origin_msg = BridgeViolation::WrongOrigin {
+        commit_id: oid(1),
+        expected: Origin::Exported,
+        actual: Origin::Observed,
+    }
+    .to_string();
+    assert!(
+        origin_msg.contains("origin observed instead of exported"),
+        "{origin_msg}"
+    );
+    assert!(!origin_msg.contains("Observed"), "{origin_msg}");
+    assert!(!origin_msg.contains("Exported"), "{origin_msg}");
+}
