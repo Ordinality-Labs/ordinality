@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 /// A fresh directory under the system temp dir, removed on drop.

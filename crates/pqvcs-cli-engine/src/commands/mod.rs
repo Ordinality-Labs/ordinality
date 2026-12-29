@@ -3,6 +3,9 @@
 pub mod agent_scope;
 pub mod apply_core;
 mod bridge_finish;
+pub mod message;
+#[cfg(test)]
+mod message_tests;
 pub mod remote_gate;
 /// Active-bisect guard and random-bytes helper shared by CLI command crates.
 pub mod bisect {
@@ -237,6 +240,7 @@ pub mod log_helpers;
 pub mod mergetool;
 pub mod rebase_state;
 pub mod restore_paths;
+pub mod run_meta;
 pub mod save_helpers;
 pub mod shelve_store;
 pub mod undo_engine;

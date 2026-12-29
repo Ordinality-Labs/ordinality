@@ -272,8 +272,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     )?;
     if ctx.is_json() {
         let rev_hex = hex::encode(prepared.rev_id.digest());
-        let path_bytes = join_names(&names);
-        let path_str = bytes_to_json_str(&path_bytes);
+        let path_str = bytes_to_json_str(&prepared.target_path);
         return json::print_success_stream(ctx, "file annotate", |w| {
             w.object(|data| {
                 data.field_str("revision", &rev_hex);
@@ -285,7 +284,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
-                        let origin_path_str = (meta.origin_path != path_bytes)
+                        let origin_path_str = (meta.origin_path != prepared.target_path)
                             .then(|| bytes_to_json_str(&meta.origin_path));
                         for offset in 0..run.len {
                             let line_no = prepared
@@ -321,6 +320,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
 
 struct PreparedAnnotate {
     rev_id: ObjectId,
+    target_path: Vec<u8>,
     target_bytes: Rc<Vec<u8>>,
     start_idx: usize,
     end_exclusive: usize,
@@ -448,6 +448,7 @@ fn prepare_annotate<S: ObjectStore>(
 
     Ok(PreparedAnnotate {
         rev_id,
+        target_path,
         target_bytes,
         start_idx,
         end_exclusive,
@@ -479,11 +480,47 @@ fn stream_annotate_human(
         .iter()
         .map(|meta| format_timestamp(meta.time, presentation.time, now_ms))
         .collect();
+    let change_width = prepared
+        .rev_meta
+        .iter()
+        .map(|m| display_width(prefix(&m.change_id, CHANGE_PREFIX)))
+        .max()
+        .unwrap_or(CHANGE_PREFIX);
+    let rev_width = prepared
+        .rev_meta
+        .iter()
+        .map(|m| display_width(&m.revision_prefix))
+        .max()
+        .unwrap_or(HEX_PREFIX);
     let max_time_width = formatted_times.iter().map(String::len).max().unwrap_or(0);
     let max_signer_width = prepared
         .rev_meta
         .iter()
         .map(|m| display_width(&m.signer))
+        .max()
+        .unwrap_or(0);
+    let has_rename_origin = prepared
+        .rev_meta
+        .iter()
+        .any(|m| m.origin_path != prepared.target_path);
+    let escaped_origins: Vec<String> = if has_rename_origin {
+        prepared
+            .rev_meta
+            .iter()
+            .map(|m| {
+                if m.origin_path != prepared.target_path {
+                    escape(&m.origin_path)
+                } else {
+                    String::new()
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let max_origin_width = escaped_origins
+        .iter()
+        .map(|o| display_width(o))
         .max()
         .unwrap_or(0);
     let line_no_width = prepared.end_exclusive.max(1).to_string().len();
@@ -493,7 +530,8 @@ fn stream_annotate_human(
         .rev_meta
         .iter()
         .zip(formatted_times.iter())
-        .map(|(meta, time_plain)| {
+        .enumerate()
+        .map(|(idx, (meta, time_plain))| {
             let change_u = change_unique
                 .get(&meta.change_id)
                 .copied()
@@ -513,9 +551,36 @@ fn stream_annotate_human(
             let time_styled = style.timestamp(&time_padded);
             let signer_padded = pad_right_display_width(&meta.signer, max_signer_width);
             let signer_styled = style.signer(&signer_padded);
-            format!("{change_styled} {rev_styled} {time_styled} {signer_styled}")
+            if has_rename_origin {
+                let origin_plain = escaped_origins.get(idx).map_or("", String::as_str);
+                let origin_padded = pad_right_display_width(origin_plain, max_origin_width);
+                let origin_styled = if origin_plain.is_empty() {
+                    origin_padded
+                } else {
+                    style.path(&origin_padded)
+                };
+                format!(
+                    "{change_styled} {rev_styled} {time_styled} {signer_styled} {origin_styled}"
+                )
+            } else {
+                format!("{change_styled} {rev_styled} {time_styled} {signer_styled}")
+            }
         })
         .collect();
+    let origin_col_width = if has_rename_origin {
+        max_origin_width.saturating_add(1)
+    } else {
+        0
+    };
+    let blank_prefix_width = change_width
+        .saturating_add(1)
+        .saturating_add(rev_width)
+        .saturating_add(1)
+        .saturating_add(max_time_width)
+        .saturating_add(1)
+        .saturating_add(max_signer_width)
+        .saturating_add(origin_col_width);
+    let blank_prefix = " ".repeat(blank_prefix_width);
 
     let mut line_buf = String::with_capacity(256);
     let mut lines_iter = iter_blame_lines(&prepared.target_bytes).skip(prepared.start_idx);
@@ -544,9 +609,14 @@ fn stream_annotate_human(
             line_buf.clear();
             let line_no_padded = format!("{line_no:>line_no_width$}");
             let line_no_styled = style.line_number(&line_no_padded);
+            let prefix_col = if offset == 0 {
+                rev_prefix.as_str()
+            } else {
+                blank_prefix.as_str()
+            };
             let _ = writeln!(
                 line_buf,
-                "{rev_prefix} {line_no_styled}: {}",
+                "{prefix_col} {line_no_styled}: {}",
                 escape(line_bytes),
             );
             writer.write_str(&line_buf)?;
@@ -603,10 +673,9 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
         range,
         blame_options,
     )?;
-    let path_bytes = join_names(names);
     if as_json {
         let rev_hex = hex::encode(prepared.rev_id.digest());
-        let path_str = bytes_to_json_str(&path_bytes);
+        let path_str = bytes_to_json_str(&prepared.target_path);
         let out = json::success_stream("file annotate", 256, |w| {
             w.object(|data| {
                 data.field_str("revision", &rev_hex);
@@ -618,7 +687,7 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
-                        let origin_path_str = (meta.origin_path != path_bytes)
+                        let origin_path_str = (meta.origin_path != prepared.target_path)
                             .then(|| bytes_to_json_str(&meta.origin_path));
                         for offset in 0..run.len {
                             let line_no = prepared
