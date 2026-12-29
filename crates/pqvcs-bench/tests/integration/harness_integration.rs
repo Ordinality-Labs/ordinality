@@ -45,6 +45,7 @@ fn small_run_writes_all_three_files_with_every_metric() {
         .args(["--actions-per-config", ACTIONS])
         .args(["--batch-size", BATCH_SIZE])
         .args(["--chunking-file-mib", "2"])
+        .args(["--storage-scale", "small"])
         .args(["--seed", "7"])
         .arg("--out")
         .arg(&dir)
@@ -74,6 +75,7 @@ fn storage_only_suites_flag_skips_action_log_and_chunking() {
     let dir = out_dir("storage-only");
     let output = Command::new(bench_binary())
         .args(["--suites", "read,packfile,fs-batch,crc32c"])
+        .args(["--storage-scale", "small"])
         .args(["--seed", "7"])
         .arg("--out")
         .arg(&dir)
@@ -122,6 +124,37 @@ fn storage_only_suites_flag_skips_action_log_and_chunking() {
     assert!(json.contains(r#""suites": ["read", "packfile", "fs-batch", "crc32c"]"#));
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn help_documents_storage_scale_flag() {
+    let output = Command::new(bench_binary())
+        .arg("--help")
+        .output()
+        .expect("the benchmark binary starts");
+    assert!(
+        output.status.success(),
+        "exit {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--storage-scale <STORAGE_SCALE>"),
+        "missing --storage-scale in --help:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("[default: standard]"),
+        "missing default standard in --help:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("- standard:"),
+        "missing standard possible value in --help:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("- small:"),
+        "missing small possible value in --help:\n{stdout}"
+    );
 }
 
 fn is_storage_prefix(alg: &str) -> bool {
@@ -310,8 +343,8 @@ fn check_storage_rows(storage: &HashMap<String, Config>) {
 
     for batch_case in [
         "fs-batch:1-objects",
-        "fs-batch:500-objects",
-        "fs-batch:2000-objects",
+        "fs-batch:16-objects",
+        "fs-batch:64-objects",
     ] {
         assert!(number(&has(batch_case, "fs_batch_ingest_time", "median").0) > 0.0);
         assert!(number(&has(batch_case, "fs_batch_commit_time", "median").0) > 0.0);
@@ -348,8 +381,8 @@ fn check_storage_markdown(md: &str) {
         "| pack:pack-objects |",
         "| pack:consolidate-packs |",
         "| fs-batch:1-objects |",
-        "| fs-batch:500-objects |",
-        "| fs-batch:2000-objects |",
+        "| fs-batch:16-objects |",
+        "| fs-batch:64-objects |",
         "| crc32c:4kib |",
         "| crc32c:64kib |",
         "| crc32c:1mib |",
