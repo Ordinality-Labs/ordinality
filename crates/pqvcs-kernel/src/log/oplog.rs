@@ -52,7 +52,7 @@ pub const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 
 /// Strict tail rule for the Operation_Log: at most one maximum frame and no
 /// hidden `StoredRecord` frame with a valid CRC32C.
-const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
+pub(super) const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
     max_tail: MAX_TAIL,
     body_prefix: STORED_RECORD_PREFIX,
 };
@@ -60,17 +60,17 @@ const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
 /// An open Operation_Log retaining only lightweight frame offsets in memory.
 #[derive(Debug)]
 pub struct OpLogFile {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// Open file handle (`Some` for both writable and read-only opens; taken
     /// only temporarily during `append_batch`).
     #[doc(hidden)]
     pub file: Option<File>,
-    writable: bool,
-    frames: Vec<Frame>,
+    pub(super) writable: bool,
+    pub(super) frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
     #[doc(hidden)]
     pub end: u64,
-    append_state: AppendState,
+    pub(super) append_state: AppendState,
 }
 
 /// The good prefix of an Operation_Log scanned for an audit without write access.
@@ -182,7 +182,7 @@ fn decode_signed_operation_entry(body: &[u8]) -> Option<DecodedOpLogEntry> {
 /// on disk and that its canonical payload satisfies `expected_last_payload`.
 /// Returns `Ok(false)` on any boundary mismatch or frame-level discrepancy so
 /// callers can fall back transparently to a full byte-0 scan.
-fn verify_boundary_frame(
+pub(super) fn verify_boundary_frame(
     file: &File,
     start_offset: u64,
     prefix_frames: &[Frame],
