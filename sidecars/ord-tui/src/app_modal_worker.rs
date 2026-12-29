@@ -385,6 +385,58 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
+            WorkerPayload::OpRestoreDryRun { op_id, result } => {
+                if !self.take_modal_read_if_latest(id) {
+                    return;
+                }
+                match result {
+                    Ok(plan) => {
+                        let target_short = short_id(&plan.target_op_id, 12);
+                        let mut lines = vec![format!(
+                            "Target operation: {target_short} ({})",
+                            plan.target_op_type
+                        )];
+                        if plan.working_copy_changes.is_empty() {
+                            lines.push("No working-copy file changes.".to_owned());
+                        } else {
+                            lines.push("Planned working-copy actions:".to_owned());
+                            append_file_plan_lines(&mut lines, &plan.working_copy_changes);
+                        }
+                        if plan.branches.is_empty() {
+                            lines.push("No branch changes.".to_owned());
+                        } else {
+                            lines.push("Planned branch deltas:".to_owned());
+                            for delta in &plan.branches {
+                                let before = delta
+                                    .before
+                                    .as_deref()
+                                    .map(|b| short_id(b, 8))
+                                    .unwrap_or("-");
+                                let after = delta
+                                    .after
+                                    .as_deref()
+                                    .map(|a| short_id(a, 8))
+                                    .unwrap_or("-");
+                                lines.push(format!(
+                                    "  - [{}] {}: {before} -> {after}",
+                                    delta.status, delta.name
+                                ));
+                            }
+                        }
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Operation Restore ".to_owned(),
+                            header: format!("Dry-Run Preview: ord op restore {target_short}"),
+                            lines,
+                            confirm_prompt:
+                                "Press [y] to execute `ord op restore --json`, or [n]/[Esc] to cancel."
+                                    .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::OpRestore { op_id },
+                        }));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
             WorkerPayload::SwitchDryRun {
                 target,
                 carry,
@@ -774,6 +826,24 @@ impl App {
                         self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "redid {} (op {})",
+                            res.target_op_type,
+                            short_id(op, 12)
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::OpRestore(result) => {
+                if !self.take_write_mutation_if_active(id) {
+                    return;
+                }
+                match result {
+                    Ok(res) => {
+                        let op = res.op_id.as_deref().unwrap_or("-");
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "restored operation {} ({}) as {}",
+                            short_id(&res.target_op_id, 12),
                             res.target_op_type,
                             short_id(op, 12)
                         ));
