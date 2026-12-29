@@ -139,7 +139,7 @@ impl Repo {
         });
         if let Err(e) = built {
             // Best effort: the temporary directory is ours and useless now.
-            let _ = fs::remove_dir_all(&temp);
+            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
             return Err(e);
         }
         Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
