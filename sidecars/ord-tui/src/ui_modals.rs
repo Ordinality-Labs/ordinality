@@ -250,7 +250,7 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
         Line::from(""),
-        Line::from("  1..9 / [ / ]           : Switch tabs (lazy-loaded on first visit)"),
+        Line::from("  1..9, 0 / [ / ]        : Switch tabs (9:PRs is opt-in offline by default)"),
         Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
@@ -259,7 +259,7 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  PgUp / PgDn            : Scroll detail pane by 10 lines"),
         Line::from("  / (non-Log) / f        : Filter active list (Enter: keep, Esc: clear)"),
         Line::from("  / (on Log)             : Filter log by revset (`ord log -r`, empty clears)"),
-        Line::from("  Enter                  : Open diff for selected file or revision"),
+        Line::from("  Enter                  : Open diff (Status/Log) or load PR details (PRs)"),
         Line::from("  b (on Status)          : Open Blame for selected file"),
         Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
         Line::from("  s (on Status / Log)    : Save working copy (`ord save --non-interactive`)"),
@@ -268,10 +268,15 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  x (on Status)          : Dry-run restore selected file (`ord restore`)"),
         Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
-        Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
-        Line::from("  u (other tabs) / U     : Dry-run preview of `ord undo` / `ord redo`"),
-        Line::from("  r                      : Refresh active tab (marks other tabs dirty)"),
-        Line::from("  ? / Esc                : Toggle help / Cancel modal / Clear filter"),
+        Line::from("  u / U                  : Dry-run Undo (or Agent run undo) / Redo"),
+        Line::from("  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync"),
+        Line::from(
+            "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
+        ),
+        Line::from("  r                      : Refresh active tab (fetches forge on 9:PRs)"),
+        Line::from(
+            "  ? / Esc                : Toggle help / Cancel remote or modal / Clear filter",
+        ),
         Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
     ];
     let help = Paragraph::new(lines)

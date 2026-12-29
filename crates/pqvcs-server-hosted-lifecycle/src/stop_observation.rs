@@ -865,15 +865,15 @@ impl<S: StorageFs> IndependentStopObservation<S> {
         // `open` may discover objects left visible by an operation whose
         // directory sync failed. Make every validated object directory durable
         // before exposing replay or allowing a later state publication.
-        monitor.storage.sync_dir(&monitor.paths.state().parent())?;
+        let mut dirs =
+            Vec::with_capacity(monitor.accounts.len().saturating_mul(2).saturating_add(1));
+        dirs.push(monitor.paths.state().parent());
         for account in monitor.accounts.keys() {
-            monitor
-                .storage
-                .sync_dir(&monitor.paths.preimage(account, 0)?.parent())?;
-            monitor
-                .storage
-                .sync_dir(&monitor.paths.ticket(account, 0)?.parent())?;
+            dirs.push(monitor.paths.preimage(account, 0)?.parent());
+            dirs.push(monitor.paths.ticket(account, 0)?.parent());
         }
+        let dir_refs: Vec<&StoragePath> = dirs.iter().collect();
+        monitor.storage.sync_dirs(&dir_refs)?;
         Ok(monitor)
     }
 

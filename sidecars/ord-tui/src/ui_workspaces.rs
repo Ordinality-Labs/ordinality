@@ -1,4 +1,4 @@
-//! Ratatui renderer for the `9:Workspaces` live supervision tab in `ord-tui`.
+//! Ratatui renderer for the `0:Workspaces` live supervision tab in `ord-tui`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};

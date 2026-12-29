@@ -99,8 +99,8 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     app.watch_interval = "50ms".to_owned();
     assert!(app.wait_for_idle(Duration::from_secs(10)));
 
-    // Press '9' to open Tab::Workspaces.
-    app.handle_key(key(KeyCode::Char('9')));
+    // Press '0' to open Tab::Workspaces.
+    app.handle_key(key(KeyCode::Char('0')));
     assert_eq!(app.active_tab, Tab::Workspaces);
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert_eq!(
@@ -185,7 +185,7 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
         }
         text.push('\n');
     }
-    assert!(text.contains("9:Workspaces"), "{text}");
+    assert!(text.contains("0:Workspaces"), "{text}");
     assert!(text.contains("worker-a"), "{text}");
     assert!(text.contains("live.txt"), "{text}");
     assert!(text.contains("LIVE"), "{text}");
