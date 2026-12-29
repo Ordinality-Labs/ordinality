@@ -63,7 +63,7 @@ fn op_count(ord: &OrdHarness) -> usize {
 
 #[test]
 fn agent_review_selective_hunks_split_and_save_promotion() {
-    let ord = OrdHarness::new("agent-review-split-save");
+    let ord = OrdHarness::shared("agent-review-split-save");
     init_repo(&ord);
 
     // Base file with lines separated by 1 context line so edits form a compound hunk.
@@ -72,7 +72,7 @@ fn agent_review_selective_hunks_split_and_save_promotion() {
         "parser.rs",
         b"fn a() { 1 }\n// keep context\nfn b() { 2 }\n",
     );
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let run_id = [0xaa; 16];
     let start_op_id = with_write_repo(&ord, |repo, idx, device| {
@@ -151,8 +151,8 @@ fn agent_review_selective_hunks_split_and_save_promotion() {
     }
 
     // Offline verification and provenance must pass.
-    ok(ord.run(["verify"]));
-    let prov = stdout(&ok(ord.run(["provenance", "@-"])));
+    ok(ord.run_in_process(["verify"]));
+    let prov = stdout(&ok(ord.run_in_process(["provenance", "@-"])));
     assert!(
         !prov.is_empty(),
         "ord provenance should emit attribution summary"
@@ -161,11 +161,11 @@ fn agent_review_selective_hunks_split_and_save_promotion() {
 
 #[test]
 fn agent_review_accept_all_skips_undo_run_and_records_save() {
-    let ord = OrdHarness::new("agent-review-accept-all");
+    let ord = OrdHarness::shared("agent-review-accept-all");
     init_repo(&ord);
 
     write(&ord, "lib.rs", b"fn one() {}\n");
-    ok(ord.run(["save", "-m", "init lib"]));
+    ok(ord.run_in_process(["save", "-m", "init lib"]));
 
     let run_id = [0xbb; 16];
     with_write_repo(&ord, |repo, idx, device| {
@@ -199,18 +199,18 @@ fn agent_review_accept_all_skips_undo_run_and_records_save() {
         "accepting every change must skip recording UNDO_RUN"
     );
     assert_eq!(idx.ops().last().unwrap().op_type, op_type::SAVE);
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
 fn agent_review_handles_later_human_edits_via_merge_and_conflict() {
-    let ord = OrdHarness::new("agent-review-later-edits");
+    let ord = OrdHarness::shared("agent-review-later-edits");
     init_repo(&ord);
 
     let base: String = (1..=10).map(|i| format!("line {i}\n")).collect();
     write(&ord, "merge.txt", base.as_bytes());
     write(&ord, "conflict.txt", b"original\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let run_id = [0xcc; 16];
     with_write_repo(&ord, |repo, idx, device| {
@@ -237,7 +237,7 @@ fn agent_review_handles_later_human_edits_via_merge_and_conflict() {
         .replacen("line 10\n", "AGENT_TEN\n", 1);
     write(&ord, "merge.txt", human_merge.as_bytes());
     write(&ord, "conflict.txt", b"human edit\n");
-    ok(ord.run(["save", "-m", "later human edits"]));
+    ok(ord.run_in_process(["save", "-m", "later human edits"]));
 
     // Review: conflict.txt (reject -> conflict), merge.txt (accept hunk 1, reject hunk 2 -> clean 3-way merge).
     {
@@ -272,12 +272,12 @@ fn agent_review_handles_later_human_edits_via_merge_and_conflict() {
         "rejected hunk 2 must not remain:\n{merged}"
     );
 
-    let resolve_list = stdout(&ok(ord.run(["resolve", "--list"])));
+    let resolve_list = stdout(&ok(ord.run_in_process(["resolve", "--list"])));
     assert!(
         resolve_list.contains("conflict.txt"),
         "overlapping later edit must record a first-class conflict, got: {resolve_list}"
     );
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 /// Reader that mutates a working-copy file while waiting for user input to simulate drift.
@@ -309,11 +309,11 @@ impl BufRead for DriftingInput {
 
 #[test]
 fn agent_review_quit_abort_and_drift_leave_repo_unchanged() {
-    let ord = OrdHarness::new("agent-review-abort-drift");
+    let ord = OrdHarness::shared("agent-review-abort-drift");
     init_repo(&ord);
 
     write(&ord, "file.txt", b"before\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let run_id = [0xdd; 16];
     with_write_repo(&ord, |repo, idx, device| {
@@ -390,11 +390,11 @@ fn agent_review_quit_abort_and_drift_leave_repo_unchanged() {
 
 #[test]
 fn agent_review_dry_run_json_active_refusal_and_non_interactive_fail_closed() {
-    let ord = OrdHarness::new("agent-review-cli-guards");
+    let ord = OrdHarness::shared("agent-review-cli-guards");
     init_repo(&ord);
 
     write(&ord, "a.txt", b"a1\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let finished_run = [0xee; 16];
     let active_run = [0xef; 16];
@@ -487,7 +487,7 @@ fn agent_review_dry_run_json_active_refusal_and_non_interactive_fail_closed() {
 
 #[test]
 fn agent_review_save_rejects_empty_diff_with_nothing_to_save() {
-    let ord = OrdHarness::new("agent-review-save-empty-diff");
+    let ord = OrdHarness::shared("agent-review-save-empty-diff");
     init_repo(&ord);
 
     write(&ord, "file.txt", b"base\n");
@@ -554,7 +554,7 @@ fn agent_review_save_rejects_empty_diff_with_nothing_to_save() {
 
 #[test]
 fn agent_review_save_conflict_returns_integrate_when_sync_succeeds() {
-    let ord = OrdHarness::new("agent-review-save-conflict-ok");
+    let ord = OrdHarness::shared("agent-review-save-conflict-ok");
     init_repo(&ord);
 
     write(&ord, "conflict.txt", b"original\n");
@@ -607,7 +607,7 @@ fn agent_review_save_conflict_propagates_bridge_sync_error_as_recorded_then_fail
     use pqvcs_kernel::history::Change;
     use pqvcs_kernel::store::ObjectStore;
 
-    let ord = OrdHarness::new("agent-review-save-conflict-sync-err");
+    let ord = OrdHarness::shared("agent-review-save-conflict-sync-err");
     init_git(&ord, "false");
     ok(ord.run_in_process(["init"]));
 
@@ -686,7 +686,7 @@ fn agent_review_save_without_message_opens_editor_unlocked_and_handles_abort_and
     use pqvcs_kernel::history::Change;
     use pqvcs_kernel::store::ObjectStore;
 
-    let ord = OrdHarness::new("agent-review-save-editor");
+    let ord = OrdHarness::shared("agent-review-save-editor");
     init_repo(&ord);
 
     write(&ord, "lib.rs", b"fn one() {}\n");

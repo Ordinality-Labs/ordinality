@@ -482,7 +482,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
     pqvcs_cli_core::keys::reset_key_store_check_count();
     save::save_with_terminal_for_test(
         &save::SaveArgs {
-            message: Some("x".to_owned()),
+            message: (Some("x".to_owned())).into(),
             include: Vec::new(),
             allow_empty: true,
             no_verify: false,

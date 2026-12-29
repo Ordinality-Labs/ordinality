@@ -1370,16 +1370,6 @@ def create_appcontainer_profile() -> AppContainerProfile:
     return AppContainerProfile(api, name, sid)
 
 
-def appcontainer_sid_string(api: Win32Apis, sid: ctypes.c_void_p) -> str:
-    value = W32_LPCWSTR()
-    if not api.advapi32.ConvertSidToStringSidW(sid, ctypes.byref(value)):
-        return "<unavailable>"
-    try:
-        return value.value or "<unavailable>"
-    finally:
-        api.kernel32.LocalFree(ctypes.cast(value, ctypes.c_void_p))
-
-
 def set_acl_entry(path: Path, sid: ctypes.c_void_p, mode: int, mask: int, inheritance: int) -> None:
     api = win32_api()
     old_dacl = ctypes.c_void_p()

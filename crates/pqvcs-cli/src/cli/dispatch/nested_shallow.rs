@@ -131,6 +131,8 @@ impl NestedChild {
             Self::AgentReview => "review",
             Self::AgentCheckpoint => "checkpoint",
             Self::AgentRollback => "rollback",
+            Self::AgentCompare => "compare",
+            Self::AgentPromote => "promote",
             Self::BranchList => "list",
             Self::BranchCreate => "create",
             Self::BranchSet => "set",

@@ -42,8 +42,9 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentCheckpointArgs, AgentCloseArgs, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
+    AgentCheckpointArgs, AgentCloseArgs, AgentCompareArgs, AgentDiffArgs, AgentListArgs,
+    AgentPolicyArgs, AgentPromoteArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -186,6 +187,8 @@ pub(in crate::cli) enum NestedChild {
     AgentReview,
     AgentCheckpoint,
     AgentRollback,
+    AgentCompare,
+    AgentPromote,
     BranchList,
     BranchCreate,
     BranchSet,
@@ -329,6 +332,8 @@ impl NestedChild {
             (TopCommand::Agent, "review") => Some(Self::AgentReview),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
+            (TopCommand::Agent, "compare") => Some(Self::AgentCompare),
+            (TopCommand::Agent, "promote") => Some(Self::AgentPromote),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
@@ -499,6 +504,8 @@ impl NestedChild {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
             }
             Self::AgentRollback => AgentRollbackArgs::augment_args(ClapCommand::new("rollback")),
+            Self::AgentCompare => AgentCompareArgs::augment_args(ClapCommand::new("compare")),
+            Self::AgentPromote => AgentPromoteArgs::augment_args(ClapCommand::new("promote")),
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
@@ -655,6 +662,8 @@ impl NestedChild {
             }
             Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
             Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
+            Self::AgentCompare => "Compare two or more recorded agent runs side by side",
+            Self::AgentPromote => "Promote a finished winning agent run into the current workspace",
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
