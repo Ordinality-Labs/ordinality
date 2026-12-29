@@ -15,36 +15,16 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation.agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from scripts.automation.agent_hook_hygiene_test import AgentHookHygieneMixin
     from scripts.automation.agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from scripts.automation.agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -59,36 +39,16 @@ try:
         parse_ignore_patterns,
     )
 except ModuleNotFoundError:
-    from agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from agent_hook_hygiene_test import AgentHookHygieneMixin
     from agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -153,6 +113,7 @@ REQUIRED_IGNORE_ENTRIES = (
     "artifacts/**/*.schema.json",
     "supply-chain/approved-graph.toml",
     ".config/windows-shard-weights.json",
+    ".config/macos-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
@@ -394,6 +355,7 @@ class AgentNavigationHygieneTest(
             "infra/pulumi/package-lock.json",
             "infra/pulumi/policy/package-lock.json",
             ".config/windows-shard-weights.json",
+            ".config/macos-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
@@ -810,6 +772,8 @@ class AgentNavigationHygieneTest(
         guide_texts[".entire/agent-guide.md"] = ENTIRE_AGENT_GUIDE_PATH.read_text(encoding="utf-8")
         violations = find_entire_guide_hygiene_violations(guide_texts)
         self.assertEqual(violations, [], "\n".join(violations))
+        self.assertIn(".entire/agent-guide.md", guide_texts["AGENTS.md"])
+        self.assertIn(".entire/stream-guide.md", guide_texts["AGENTS.md"])
 
     def test_entire_guide_hygiene_detector_catches_regressions(self) -> None:
         synthetic_regressions = (
@@ -855,6 +819,40 @@ class AgentNavigationHygieneTest(
                     "AGENTS.md": "Run entire stream list when helpful.",
                 },
             ),
+            (
+                "AGENTS.md eager agent-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, read .entire/agent-guide.md; retire on failure.\n"
+                        "@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "AGENTS.md eager stream-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, check live stream; retire on failure.\n"
+                        "@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager agent-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager stream-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
         )
         for label, guide_texts in synthetic_regressions:
             with self.subTest(regression=label):
@@ -864,9 +862,13 @@ class AgentNavigationHygieneTest(
         self.assertEqual(
             find_entire_guide_hygiene_violations(
                 {
+                    "AGENTS.md": (
+                        "Read .entire/agent-guide.md only when `entire` is on PATH.\n"
+                        "Retire checks on failure. The whole guide: .entire/stream-guide.md\n"
+                    ),
                     "CLAUDE.md": (
                         "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md) for all repository workflow rules."
-                    )
+                    ),
                 }
             ),
             [],

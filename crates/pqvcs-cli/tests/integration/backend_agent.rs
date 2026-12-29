@@ -43,9 +43,7 @@ fn set_mode(path: &Path, mode: u32) {
 fn set_mode(_path: &Path, _mode: u32) {}
 
 pub(crate) fn ord_with_private_key_dir(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
-    set_mode(&ord.key_dir(), 0o700);
-    ord
+    OrdHarness::shared(name)
 }
 
 /// Builds a repository in `ord`'s working directory. Its init Operation is
@@ -1061,7 +1059,7 @@ fn empty_agent_placeholders_allow_a_new_run() {
 
 #[test]
 fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
-    let ord = ord_with_private_key_dir("agent-hours");
+    let ord = OrdHarness::new("agent-hours");
     for hours in ["0", "169"] {
         let out = ord.run(vec![
             "agent".to_string(),

@@ -41,7 +41,7 @@ def make_clean_repo_data() -> dict:
             "with signed operation history, offline proof receipts, and "
             "one-command rollback (early preview)."
         ),
-        "homepage": "",
+        "homepage": storefront_audit.DEFAULT_HOMEPAGE_URL,
         "has_pages": True,
         "has_discussions": True,
         "delete_branch_on_merge": True,
@@ -84,6 +84,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         drift.extend(
             storefront_audit.find_repo_settings_drift(
                 repo_data,
+                homepage_checker=lambda url: (True, "HTTP 200"),
                 walkthrough_checker=lambda url: (True, "HTTP 200"),
             )
         )
@@ -153,12 +154,13 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             walkthrough_checker=lambda url: (True, "HTTP 200"),
         )
         joined = "\n".join(drift)
+        self.assertIn("expected 'https://ordinality.dev/'", joined)
         self.assertIn("HTTP 404", joined)
         self.assertIn("has_discussions", joined)
         self.assertIn("delete_branch_on_merge", joined)
 
         ok_repo = make_clean_repo_data()
-        ok_repo["homepage"] = "https://example.org"
+        ok_repo["homepage"] = "https://ordinality.dev"
         self.assertEqual(
             storefront_audit.find_repo_settings_drift(
                 ok_repo,
@@ -184,6 +186,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         repo_data["has_pages"] = False
         drift = storefront_audit.find_repo_settings_drift(
             repo_data,
+            homepage_checker=lambda url: (True, "HTTP 200"),
             walkthrough_checker=failing_walkthrough,
         )
         self.assertEqual(probed_urls, ["https://ordinality-labs.github.io/ordinality/"])
@@ -198,6 +201,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         missing_pages_repo.pop("has_pages")
         missing_drift = storefront_audit.find_repo_settings_drift(
             missing_pages_repo,
+            homepage_checker=lambda url: (True, "HTTP 200"),
             walkthrough_checker=lambda url: (True, "HTTP 200"),
         )
         self.assertEqual(missing_drift, ["has_pages: expected True, got None"])
@@ -208,6 +212,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             self.assertIsNone(storefront_audit.extract_readme_walkthrough_url(empty_readme))
             readme_drift = storefront_audit.find_repo_settings_drift(
                 make_clean_repo_data(),
+                homepage_checker=lambda url: (True, "HTTP 200"),
                 readme_path=empty_readme,
             )
             self.assertEqual(
@@ -386,6 +391,9 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 side_effect=lambda url, *, token, max_pages=50: [],
             ),
             mock.patch.object(
+                storefront_audit, "check_homepage_url", return_value=(True, "HTTP 200")
+            ),
+            mock.patch.object(
                 storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")
             ),
             mock.patch.object(
@@ -509,6 +517,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             ),
             mock.patch.object(
                 storefront_audit,
+                "check_homepage_url",
+                return_value=(True, "HTTP 200"),
+            ),
+            mock.patch.object(
+                storefront_audit,
                 "check_walkthrough_url",
                 return_value=(True, "HTTP 200"),
             ),
@@ -555,6 +568,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     storefront_audit,
                     "github_api_get_paginated",
                     side_effect=fake_paginated_many,
+                ),
+                mock.patch.object(
+                    storefront_audit,
+                    "check_homepage_url",
+                    return_value=(True, "HTTP 200"),
                 ),
                 mock.patch.object(
                     storefront_audit,

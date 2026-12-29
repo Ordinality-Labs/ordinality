@@ -80,7 +80,10 @@ class NoDefaultPackageParityTest(unittest.TestCase):
         sh_tests = _parse_sh_array_packages(sh_text, "interim_tests")
         sh_union = set(sh_lib) | set(sh_tests)
 
-        ps1_archive = _parse_ps1_array_packages(ps1_text, "interim")
+        self.assertIsNone(
+            re.search(r"^\s*\$interim\s*=", ps1_text, re.MULTILINE),
+            "check.ps1 must not define combined $interim array; use split $interimLib/$interimTests",
+        )
         ps1_lib = _parse_ps1_array_packages(ps1_text, "interimLib")
         ps1_tests = _parse_ps1_array_packages(ps1_text, "interimTests")
         ps1_union = set(ps1_lib) | set(ps1_tests)
@@ -98,7 +101,6 @@ class NoDefaultPackageParityTest(unittest.TestCase):
         for label, items in (
             ("check.sh interim_lib", sh_lib),
             ("check.sh interim_tests", sh_tests),
-            ("check.ps1 $interim", ps1_archive),
             ("check.ps1 $interimLib", ps1_lib),
             ("check.ps1 $interimTests", ps1_tests),
             ("feature_qualification.rs INTERIM_PACKAGES", rust_interim),
@@ -110,7 +112,6 @@ class NoDefaultPackageParityTest(unittest.TestCase):
         # Exact 7-package union parity across all manifests.
         self.assertEqual(set(rust_interim), EXPECTED_ACTIVE_PACKAGES)
         self.assertEqual(sh_union, set(rust_interim))
-        self.assertEqual(set(ps1_archive), set(rust_interim))
         self.assertEqual(ps1_union, set(rust_interim))
         self.assertEqual(adapter_union, set(rust_interim))
 

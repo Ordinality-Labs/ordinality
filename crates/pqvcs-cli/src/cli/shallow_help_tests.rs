@@ -97,8 +97,8 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
     assert_eq!(short_help.exit_code(), 0);
     let short_text = short_help.render().to_string();
     assert!(
-        short_text.lines().count() <= 40,
-        "expected shallow `ord -h` <= 40 lines, got {}:\n{short_text}",
+        short_text.lines().count() <= 42,
+        "expected shallow `ord -h` <= 42 lines, got {}:\n{short_text}",
         short_text.lines().count()
     );
 }
@@ -541,24 +541,24 @@ fn pure_group_help_uses_shallow_children_without_args() {
         }
     }
     assert_eq!(
-        group_count, 14,
-        "expected 14 pure subcommand groups in TopCommand::ALL"
+        group_count, 15,
+        "expected 15 pure subcommand groups in TopCommand::ALL"
     );
 }
 
 #[test]
 fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
-    let mut shallow_err = build_shallow_error_command();
-    shallow_err.build();
+    let shallow_err = build_shallow_error_command();
+    assert!(
+        !shallow_err.is_disable_help_subcommand_set(),
+        "shallow error command must use clap's built-in help subcommand"
+    );
     assert_eq!(
         count_subcommands(&shallow_err),
-        TopCommand::ALL.len() + 1,
-        "shallow error command must register only TopCommand::ALL stubs plus one lightweight help stub"
+        TopCommand::ALL.len(),
+        "shallow error command must register only TopCommand::ALL stubs before clap attaches built-in help"
     );
-    let top_subs: Vec<&ClapCommand> = shallow_err
-        .get_subcommands()
-        .filter(|sub| sub.get_name() != "help")
-        .collect();
+    let top_subs: Vec<&ClapCommand> = shallow_err.get_subcommands().collect();
     assert_eq!(top_subs.len(), TopCommand::ALL.len());
     for sub in top_subs {
         assert_eq!(
@@ -574,12 +574,32 @@ fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
             sub.get_name()
         );
     }
+
+    for args in [
+        &["ord", "help", "bogus"][..],
+        &["ord", "help", "-h"],
+        &["ord", "help", "--bogus"],
+        &["ord", "help", "--all", "--json"],
+        &["ord", "--json", "help", "bogus"],
+        &["ord", "help", "statu"],
+        &["ord", "help", "--json"],
+        &["ord", "help", "help", "bogus"],
+    ] {
+        let err = build_shallow_error_command()
+            .try_get_matches_from(args)
+            .expect_err(&format!("expected shallow error for {args:?}"));
+        assert_eq!(
+            err.kind(),
+            ErrorKind::InvalidSubcommand,
+            "expected ErrorKind::InvalidSubcommand directly from build_shallow_error_command for {args:?}, got:\n{}",
+            err.render(),
+        );
+    }
 }
 
 #[test]
 fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
     let mut full = build_cli_command();
-    full.build();
 
     for args in [
         // Pure group help
@@ -598,6 +618,19 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
         &["stack", "--help"],
         &["hlp"],
         &["help", "unknown"],
+        &["help", "bogus"],
+        &["help", "-h"],
+        &["help", "--bogus"],
+        &["help", "--all", "--json"],
+        &["--json", "help", "bogus"],
+        &["help", "statu"],
+        &["help", "--json"],
+        &["help", "help", "bogus"],
+        // Valid help fallback paths that reach build_shallow_error_command()
+        &["help", "help"],
+        &["-vC", ".", "help"],
+        &["-vC", ".", "help", "status"],
+        &["-vC", ".", "help", "git", "sync"],
         &["git", "unknown-child"],
         &["git", "syn"],
         // Unknown top-level flags, combined short conflicts, and missing subcommand with global flags

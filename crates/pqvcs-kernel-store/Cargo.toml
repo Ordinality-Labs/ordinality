@@ -8,7 +8,6 @@ license.workspace = true
 autotests = false
 
 [lib]
-test = false
 bench = false
 doctest = false
 
@@ -21,6 +20,12 @@ test = false
 name = "pack_writer_bench"
 path = "examples/pack_writer_bench.rs"
 test = false
+
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = ["mldsa-context", "pqvcs-kernel/default"]
+mldsa-context = ["pqvcs-kernel/mldsa-context"]
 
 [dependencies]
 # Keep default-features = false so interim (--no-default-features) CLI builds
