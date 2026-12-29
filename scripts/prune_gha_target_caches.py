@@ -198,12 +198,6 @@ class PrunePlan:
     family_stats: dict[str, FamilyStats]
 
 
-def extract_lane_key(cache_key: str) -> str | None:
-    """Extract `rust-target-<lane>-<os>-<arch>` from a full target cache key."""
-    match = LANE_KEY_RE.match(cache_key)
-    return match.group(1) if match else None
-
-
 def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
@@ -572,37 +566,6 @@ def plan_cache_pruning(
         if vals[0] > 0 or vals[2] > 0
     }
     return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats)
-
-
-def select_superseded_caches(
-    caches: list[dict[str, Any]],
-    *,
-    target_ref: str = "refs/heads/main",
-    keep: int = 1,
-    main_max_age_days: int = 5,
-    sccache_max_mib: int = 512,
-    buildkit_max_mib: int = DEFAULT_BUILDKIT_MAX_MIB,
-    pr_states: dict[int, str | None] | None = None,
-    pr_max_age_days: int = 3,
-    pr_max_mib: int = 512,
-    prune_stale_prs: bool = True,
-    now: datetime | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Partition matching managed caches into `(kept, to_delete)`."""
-    plan = plan_cache_pruning(
-        caches,
-        target_ref=target_ref,
-        keep=keep,
-        main_max_age_days=main_max_age_days,
-        sccache_max_mib=sccache_max_mib,
-        buildkit_max_mib=buildkit_max_mib,
-        pr_states=pr_states,
-        pr_max_age_days=pr_max_age_days,
-        pr_max_mib=pr_max_mib,
-        prune_stale_prs=prune_stale_prs,
-        now=now,
-    )
-    return plan.kept, [action.entry for action in plan.to_delete]
 
 
 def list_caches(

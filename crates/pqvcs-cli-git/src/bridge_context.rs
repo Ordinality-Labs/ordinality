@@ -390,7 +390,7 @@ pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
 /// Like [`git_wc_rules_read_only`], reusing and populating cached Git handles
 /// and configuration in `ctx` so downstream read-only observers avoid a second
 /// Git probe on cache miss.
-pub fn git_wc_rules_read_only_with_context(
+pub(crate) fn git_wc_rules_read_only_with_context(
     repo: &Repo,
     ctx: Option<&mut BridgeContext>,
 ) -> Result<GitWcRules, CliError> {
