@@ -32,6 +32,7 @@ pub(crate) mod stash_ops;
 pub mod switch;
 pub mod workspace;
 pub(crate) mod workspace_lifecycle;
+pub(crate) mod workspace_status;
 
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as agent;
 pub(crate) use pqvcs_cli_engine::commands::diff_core as diff;

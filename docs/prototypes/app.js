@@ -482,19 +482,21 @@
 
   function switchView(viewName, updateHash, options) {
     var opts = options || {};
-    if (ALL_VIEWS.indexOf(viewName) === -1) {
-      viewName = 'working-copy';
-    }
+    if (ALL_VIEWS.indexOf(viewName) === -1) viewName = 'working-copy';
     var prevView = state.activeView;
+    var activeEl = document.activeElement;
+    var outgoingPanel = activeEl && activeEl.closest ? activeEl.closest('.view-panel') : null;
+    var moreMenu = document.getElementById('more-views-menu');
+    var morePopover = moreMenu ? moreMenu.querySelector('.more-views-popover') : null;
+    var shouldRelocateFocus = Boolean(
+      (outgoingPanel && outgoingPanel.getAttribute('data-view-panel') !== viewName) ||
+        (moreMenu && moreMenu.open && morePopover && morePopover.contains(activeEl))
+    );
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
-      if (tab.getAttribute('data-view') === viewName) {
-        tab.setAttribute('aria-current', 'page');
-      } else {
-        tab.removeAttribute('aria-current');
-      }
+      if (tab.getAttribute('data-view') === viewName) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
     });
-    var moreMenu = document.getElementById('more-views-menu');
     if (moreMenu) {
       var isMoreActive = MORE_VIEWS.indexOf(viewName) !== -1;
       moreMenu.open = false;
@@ -502,8 +504,11 @@
       var moreSummary = moreMenu.querySelector('.more-views-summary');
       if (moreSummary) moreSummary.textContent = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views';
     }
+    var incomingPanel = null;
     document.querySelectorAll('.view-panel').forEach(function (panel) {
-      panel.classList.toggle('is-active', panel.getAttribute('data-view-panel') === viewName);
+      var isTarget = panel.getAttribute('data-view-panel') === viewName;
+      panel.classList.toggle('is-active', isTarget);
+      if (isTarget) incomingPanel = panel;
     });
     if (shellBus.store) {
       shellBus.store.clearViewImpact(viewName);
@@ -514,15 +519,10 @@
     else if (viewName === 'action-log') renderActionLog();
     else if (viewName === 'offline-proofs') renderOfflineProofs();
     else if (viewName === 'git-bridge') renderGitBridge();
-    if (VIEW_TITLES[viewName]) {
-      document.title = VIEW_TITLES[viewName];
-    }
-    if (updateHash !== false) {
-      window.history.replaceState(null, '', serializeHashRoute(viewName));
-    }
-    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) {
-      announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
-    }
+    if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
+    if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
+    if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
+    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
@@ -2640,19 +2640,13 @@
               '</span>' +
               '</div>' +
               '<ul class="dry-run-files" aria-label="Planned file operations">' +
-              undoCfg.files
-                .map(function (f) {
-                  return (
-                    '<li><span class="dry-run-op' +
-                    (f.keep ? ' dry-run-op-keep' : '') +
-                    '">' +
-                    escapeHtml(f.op) +
-                    '</span><span>' +
-                    escapeHtml(f.label) +
-                    '</span></li>'
-                  );
-                })
-                .join('') +
+              (window.OrdActionLogControls
+                ? window.OrdActionLogControls.renderDryRunFilesHtml({
+                    undoCfg: undoCfg, state: state, escapeHtml: escapeHtml, activeAction: getSelectedActionLogEntry()
+                  })
+                : undoCfg.files.map(function (f) {
+                    return '<li><span class="dry-run-op' + (f.keep ? ' dry-run-op-keep' : '') + '">' + escapeHtml(f.op) + '</span><span>' + escapeHtml(f.label) + '</span></li>';
+                  }).join('')) +
               '</ul>' +
               '<div class="dry-run-controls">' +
               '<button class="btn-confirm" id="confirm-undo-btn" type="button"' +
@@ -2812,6 +2806,7 @@
           btn.setAttribute('aria-pressed', String(idx === state.actionLogFileIndex));
           btn.addEventListener('click', function () {
             state.actionLogFileIndex = idx;
+            renderActionLogStream();
             renderActionLogInspector();
           });
           diffFileSwitcher.appendChild(btn);
@@ -2823,12 +2818,14 @@
     var diffFilename = panel.querySelector('#diff-filename');
     var diffStats = panel.querySelector('#diff-stats');
     var diffLines = panel.querySelector('#diff-lines');
+    var changedBtn = document.getElementById('al-diff-changed-only-btn');
+    if (changedBtn) { changedBtn.setAttribute('aria-pressed', String(Boolean(state.actionLogChangedOnly))); changedBtn.classList.toggle('is-active', Boolean(state.actionLogChangedOnly)); }
     if (diffFilename && activeFile) diffFilename.textContent = activeFile.path;
     if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
     if (diffLines && activeFile) {
       diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
       diffLines.innerHTML = '';
-      activeFile.lines.forEach(function (line) {
+      (state.actionLogChangedOnly ? activeFile.lines.filter(function (l) { return l.kind !== 'ctx'; }) : activeFile.lines).forEach(function (line) {
         var row = document.createElement('div');
         row.className = 'diff-line diff-line-' + line.kind;
 
@@ -2892,6 +2889,7 @@
     setText('summary-pcc-hash', pccHashText);
     applySigStatusStyle('summary-sig-status');
     setText('summary-verified-at', action.proof.verifiedAt);
+    if (window.OrdActionLogControls) window.OrdActionLogControls.syncVerifiedBanner(sigVerdict, sigStatusText);
     setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
     setText('proof-pcc-hash', pccHashText);
     applySigStatusStyle('proof-sig-status');
@@ -4068,6 +4066,7 @@
       if (actionCardsEl) {
         actionCardsEl.addEventListener('click', function (event) {
           var target = event.target;
+          if (window.OrdActionLogControls && window.OrdActionLogControls.handleDryRunClick(target, { state: state, getActionLogUndo: getActionLogUndo, getSelectedActionLogEntry: getSelectedActionLogEntry, findActionLogEntryById: findActionLogEntryById, syncSharedRevisionContext: syncSharedRevisionContext, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderAll: function () { renderActionLog(); renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); }, switchView: switchView, announceStatus: announceStatus })) return;
           if (target.closest('#preview-undo-btn')) {
             var undoCfg = getActionLogUndo();
             if (undoCfg) syncSharedRevisionContext(undoCfg.targetRevId, {});
@@ -4138,6 +4137,7 @@
         });
       }
 
+      if (window.OrdActionLogControls) window.OrdActionLogControls.bindInspectorUtilities({ state: state, getSelectedActionLogEntry: getSelectedActionLogEntry, renderActionLogInspector: renderActionLogInspector, copyValueText: copyValueText, appendCliLog: appendCliLog, announceStatus: announceStatus });
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {
@@ -4536,13 +4536,13 @@
       } else {
         st.sync_enabled = nextEnabled;
       }
-      var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
+      var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync && ord hosted status --json' : '$ ord hosted disable-sync && ord hosted status --json';
       var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
       document.getElementById('hosted-sync-feedback').textContent = syncMsg;
       announceStatus(syncMsg);
-      appendCliLog('$ ord hosted ' + subcmd + ' && ord hosted status --json', cliEnvelope('hosted status', st));
+      appendCliLog(syncCmd, cliEnvelope('hosted status', st));
       renderHostedPolicy();
     });
 
@@ -4837,7 +4837,7 @@
     renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
   }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge };
   wireEvents();
   renderAll();
   if (window.location.hash) {

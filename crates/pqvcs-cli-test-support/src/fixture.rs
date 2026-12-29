@@ -692,6 +692,31 @@ fn copy_dir_linking_objects_inner(
             }
         } else {
             fs::copy(&src, &target).unwrap();
+            make_writable(&target);
+        }
+    }
+}
+
+fn make_writable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            let mode = meta.permissions().mode();
+            if mode & 0o200 == 0 {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
         }
     }
 }

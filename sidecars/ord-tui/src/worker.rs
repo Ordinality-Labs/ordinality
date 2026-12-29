@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -11,8 +12,9 @@ use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
-    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
-    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
+    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, ResolveShowData,
+    RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData,
+    VerifyData, WatchEvent, WorkspaceListData,
 };
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
@@ -38,6 +40,7 @@ pub enum CancelSlot {
     Blame,
     Evolog,
     Conflicts,
+    ConflictShow,
     Agents,
     AgentShow,
     Verify,
@@ -45,6 +48,7 @@ pub enum CancelSlot {
     RehearsePlan,
     UndoDryRun,
     UndoConfirm,
+    Workspaces,
     RemoteSync,
     PrStatus,
     PrStackStatus,
@@ -87,6 +91,9 @@ pub enum RequestKind {
         target: String,
     },
     Conflicts,
+    ConflictShow {
+        path: String,
+    },
     Agents,
     AgentShow {
         run_id: String,
@@ -102,6 +109,7 @@ pub enum RequestKind {
     UndoConfirm {
         run_id: String,
     },
+    Workspaces,
     GitFetch {
         prune: bool,
     },
@@ -249,6 +257,7 @@ impl RequestKind {
             Self::Blame { .. } => CancelSlot::Blame,
             Self::Evolog { .. } => CancelSlot::Evolog,
             Self::Conflicts => CancelSlot::Conflicts,
+            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
             Self::Agents => CancelSlot::Agents,
             Self::AgentShow { .. } => CancelSlot::AgentShow,
             Self::Verify => CancelSlot::Verify,
@@ -256,6 +265,7 @@ impl RequestKind {
             Self::RehearsePlan => CancelSlot::RehearsePlan,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::Workspaces => CancelSlot::Workspaces,
             Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
                 CancelSlot::RemoteSync
             }
@@ -323,6 +333,7 @@ pub enum WorkerPayload {
         result: Result<EvologData, ClientError>,
     },
     Conflicts(Result<ResolveListData, ClientError>),
+    ConflictShow(Result<ResolveShowData, ClientError>),
     Agents(Result<AgentListData, ClientError>),
     AgentShow(Result<AgentShowData, ClientError>),
     Verify(Result<VerifyData, ClientError>),
@@ -336,6 +347,7 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
+    Workspaces(Result<WorkspaceListData, ClientError>),
     GitFetch(Result<GitFetchData, ClientError>),
     Pull {
         stack: bool,
@@ -460,6 +472,17 @@ pub enum WorkerPayload {
     Skipped,
 }
 
+/// Incremental message emitted by the background `ord agent watch --all --json` stream.
+#[derive(Debug)]
+pub enum WatchStreamMessage {
+    /// One parsed NDJSON watch event from `ord agent watch --all --json`.
+    Event(WatchEvent),
+    /// The watch stream exited cleanly (e.g., all active runs ended or none were active).
+    Ended,
+    /// The watch stream terminated with an error.
+    Error(ClientError),
+}
+
 /// Response sent from the background worker pool back to the UI thread.
 #[derive(Debug)]
 pub struct WorkerResponse {
@@ -492,12 +515,18 @@ struct Coordinator {
 pub struct WorkerHandle {
     coordinator: Option<Arc<Coordinator>>,
     rx: Receiver<WorkerResponse>,
+    watch_client: Option<OrdClient>,
+    watch_handle: Mutex<Option<Arc<ProcessHandle>>>,
+    watch_generation: AtomicU64,
+    watch_tx: Sender<(u64, WatchStreamMessage)>,
+    watch_rx: Receiver<(u64, WatchStreamMessage)>,
 }
 
 impl WorkerHandle {
     /// Spawns a pool of [`WORKER_POOL_SIZE`] background worker threads backed by `client`.
     pub fn spawn(client: OrdClient) -> Self {
         let (resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<(u64, WatchStreamMessage)>();
         let coordinator = Arc::new(Coordinator::default());
 
         for idx in 0..WORKER_POOL_SIZE {
@@ -512,15 +541,86 @@ impl WorkerHandle {
         Self {
             coordinator: Some(coordinator),
             rx: resp_rx,
+            watch_client: Some(client),
+            watch_handle: Mutex::new(None),
+            watch_generation: AtomicU64::new(0),
+            watch_tx,
+            watch_rx,
         }
     }
 
     /// Creates a disconnected worker handle for offline unit tests.
     pub fn disconnected() -> Self {
         let (_resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<(u64, WatchStreamMessage)>();
         Self {
             coordinator: None,
             rx: resp_rx,
+            watch_client: None,
+            watch_handle: Mutex::new(None),
+            watch_generation: AtomicU64::new(0),
+            watch_tx,
+            watch_rx,
+        }
+    }
+
+    /// Starts (or restarts) a dedicated cancellable `ord agent watch --all --json` stream.
+    /// Any previously running watch stream is terminated cleanly first.
+    pub fn start_watch_stream(&self, interval: &str) -> bool {
+        let Some(client) = self.watch_client.clone() else {
+            return false;
+        };
+        let generation = self.watch_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let handle = ProcessHandle::new();
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.replace(Arc::clone(&handle))
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+        let tx = self.watch_tx.clone();
+        let interval_owned = interval.to_owned();
+        let _ = thread::Builder::new()
+            .name("ord-tui-watch".to_owned())
+            .spawn(move || {
+                let res =
+                    client.stream_agent_watch_all_cancellable(&interval_owned, &handle, |event| {
+                        let _ = tx.send((generation, WatchStreamMessage::Event(event)));
+                    });
+                match res {
+                    Ok(()) => {
+                        let _ = tx.send((generation, WatchStreamMessage::Ended));
+                    }
+                    Err(ClientError::Cancelled { .. }) => {}
+                    Err(err) => {
+                        let _ = tx.send((generation, WatchStreamMessage::Error(err)));
+                    }
+                }
+            });
+        true
+    }
+
+    /// Terminates and reaps any active `ord agent watch --all --json` child process.
+    pub fn stop_watch_stream(&self) {
+        self.watch_generation.fetch_add(1, Ordering::SeqCst);
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+    }
+
+    /// Non-blocking poll for the next watch stream message from the active stream generation.
+    pub fn try_recv_watch(&self) -> Result<WatchStreamMessage, TryRecvError> {
+        let current_generation = self.watch_generation.load(Ordering::SeqCst);
+        loop {
+            let (generation, msg) = self.watch_rx.try_recv()?;
+            if generation == current_generation {
+                return Ok(msg);
+            }
         }
     }
 
@@ -570,6 +670,7 @@ impl WorkerHandle {
 
     /// Shuts down the worker pool, terminating and reaping all active child processes cleanly.
     pub fn shutdown(&self) {
+        self.stop_watch_stream();
         let Some(coord) = &self.coordinator else {
             return;
         };
