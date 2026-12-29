@@ -920,7 +920,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
-        use pqvcs_cli::commands::RunContext;
         use pqvcs_cli::test_env::EnvGuard;
         use pqvcs_keystore::KeyStore;
 
@@ -952,7 +951,7 @@ mod tests {
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_path = ord.work().join(".ord/oplog");
         let oplog_before = fs::read(&oplog_path).unwrap();
-        let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+        let ctx = ord.run_context();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
             message: None,

@@ -8,6 +8,8 @@ pub(crate) mod read;
 
 use std::path::Path;
 
+use clap::ValueEnum;
+
 use crate::runner::BenchError;
 use crate::suites::Suite;
 
@@ -15,6 +17,18 @@ pub(crate) use self::crc32c::Crc32cBenchReport;
 pub(crate) use self::fs_batch::FsBatchBenchReport;
 pub(crate) use self::packfile::PackfileBenchReport;
 pub(crate) use self::read::ReadBenchReport;
+
+/// Workload scale preset for the storage benchmark suites (`--storage-scale`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum StorageScale {
+    /// Production-scale storage benchmark workloads (default).
+    #[default]
+    #[value(name = "standard")]
+    Standard,
+    /// Reduced-scale storage benchmark workloads for fast integration checks.
+    #[value(name = "small")]
+    Small,
+}
 
 /// Aggregated results from whichever storage suites were enabled for a run.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,29 +44,47 @@ pub struct StorageReports {
 }
 
 impl StorageReports {
-    /// Runs every enabled storage suite in `suites` deterministically from `seed`.
+    /// Runs every enabled storage suite in `suites` deterministically from `seed`
+    /// using the selected workload `scale`.
     pub fn run_selected(
         suites: &[Suite],
         seed: u64,
+        scale: StorageScale,
         scratch: &Path,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self, BenchError> {
         let mut reports = Self::default();
         if suites.contains(&Suite::Read) {
             progress("storage suite: read");
-            reports.read = read::run_read_suite(seed, scratch)?;
+            let config = match scale {
+                StorageScale::Standard => read::ReadSuiteConfig::standard(seed),
+                StorageScale::Small => read::ReadSuiteConfig::small(seed),
+            };
+            reports.read = read::run_read_suite_with_config(&config, scratch)?;
         }
         if suites.contains(&Suite::Packfile) {
             progress("storage suite: packfile");
-            reports.packfile = packfile::run_packfile_suite(seed, scratch)?;
+            let config = match scale {
+                StorageScale::Standard => packfile::PackfileSuiteConfig::standard(seed),
+                StorageScale::Small => packfile::PackfileSuiteConfig::small(seed),
+            };
+            reports.packfile = packfile::run_packfile_suite_with_config(&config, scratch)?;
         }
         if suites.contains(&Suite::FsBatch) {
             progress("storage suite: fs-batch");
-            reports.fs_batch = fs_batch::run_fs_batch_suite(seed, scratch)?;
+            let config = match scale {
+                StorageScale::Standard => fs_batch::FsBatchSuiteConfig::standard(seed),
+                StorageScale::Small => fs_batch::FsBatchSuiteConfig::small(seed),
+            };
+            reports.fs_batch = fs_batch::run_fs_batch_suite_with_config(&config, scratch)?;
         }
         if suites.contains(&Suite::Crc32c) {
             progress("storage suite: crc32c");
-            reports.crc32c = crc32c::run_crc32c_suite(seed, scratch)?;
+            let config = match scale {
+                StorageScale::Standard => crc32c::Crc32cSuiteConfig::standard(seed),
+                StorageScale::Small => crc32c::Crc32cSuiteConfig::small(seed),
+            };
+            reports.crc32c = crc32c::run_crc32c_suite_with_config(&config, scratch)?;
         }
         Ok(reports)
     }

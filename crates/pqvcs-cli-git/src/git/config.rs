@@ -232,7 +232,7 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
     super::colocate::validate_git_dir(git.git_dir())?;
     let config = match binary {
         Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary, true)?,
-        _ => read_uncached(&git)?,
+        _ => read_uncached_for(&git, Some(repo))?,
     };
     Ok(FoundGitConfig::Ready(git, Box::new(config)))
 }
@@ -275,7 +275,7 @@ fn read_fresh(
     binary: FileKey,
     check_discovery: bool,
 ) -> Result<GitConfig, CliError> {
-    let probed = probe_uncached_with_binary(git, repo.root(), binary, check_discovery)?;
+    let probed = probe_uncached_with_binary(git, Some(repo), repo.root(), binary, check_discovery)?;
     write_cache(cache_path, &probed.cache)?;
     Ok(probed.cache.config)
 }
@@ -300,22 +300,29 @@ impl ProbedConfig {
     }
 }
 
+fn require_repo_config(git: &Git, repo: Option<&Repo>, root: &Path) -> bool {
+    repo.is_some_and(super::colocate::is_colocated)
+        || super::colocate::is_colocated_at(root)
+        || git.git_dir() != git.common_dir()
+}
+
 /// Probes Git discovery and effective configuration without reading or writing
 /// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
-    probe_uncached_with_binary(git, root, binary, true)
+    probe_uncached_with_binary(git, None, root, binary, true)
 }
 
 fn probe_uncached_with_binary(
     git: &Git,
+    repo: Option<&Repo>,
     root: &Path,
     binary: FileKey,
     check_discovery: bool,
 ) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
-    check_repo_config_regular(git.common_dir(), super::colocate::is_colocated_at(root))?;
+    check_repo_config_regular(git.common_dir(), require_repo_config(git, repo, root))?;
     // A fresh reading first lets Git discover the repository itself, so its
     // ownership check can refuse a repository owned by someone else.
     if check_discovery {
@@ -431,12 +438,14 @@ pub(crate) fn read_cache_valid_after_dot_git_check(
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
+    read_uncached_for(git, None)
+}
+
+fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliError> {
     #[cfg(debug_assertions)]
     READ_UNCACHED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    check_repo_config_regular(
-        git.common_dir(),
-        super::colocate::is_colocated_at(git.work_tree()),
-    )?;
+    let require = require_repo_config(git, repo, git.work_tree());
+    check_repo_config_regular(git.common_dir(), require)?;
     git.check_discovery()?;
     let output = git.run(
         &[

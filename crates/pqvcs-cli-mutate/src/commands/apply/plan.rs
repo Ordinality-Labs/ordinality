@@ -1,6 +1,6 @@
 //! Atomic in-memory staging and tree planning for `ord apply`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pqvcs_cli_engine::commands::apply_core::hunk::{
     apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
@@ -15,7 +15,9 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::commands::integrate::load_change;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::repo::Repo;
 use crate::wc::merge::looks_binary;
+use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::{CachedTrees, TreeCache};
 use crate::wc::tree_merge::merge_trees_with_cache;
@@ -46,12 +48,15 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_apply(
+    repo: Option<&Repo>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     active_wc: &ObjectId,
     patches: &[FilePatch],
     three_way: bool,
+    folding: NameFolding,
     cached_trees: Option<CachedTrees>,
 ) -> Result<ApplyPlan, CliError> {
     let current = load_change(store, active_wc)?;
@@ -59,6 +64,12 @@ pub(super) fn plan_apply(
         Some(cached) => TreeCache::with_cached_trees(store, cached),
         None => TreeCache::new(store),
     };
+    if let Some(repo) = repo
+        && cache.cached_root_stats(&current.tree).is_none()
+    {
+        cache.load_local_stats(repo);
+    }
+    let mut resolver = FoldedPathResolver::new(folding, current.tree.clone());
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_base: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
@@ -74,12 +85,15 @@ pub(super) fn plan_apply(
 
         match fp.op {
             PatchOp::Create => {
+                let create_res = resolver.resolve_create_target(&mut cache, &fp.path)?;
+                let target_path = create_res.target_path;
+                let lookup_path = create_res.collision.as_deref().unwrap_or(&target_path);
                 let existing = load_staged_entry(
                     &mut cache,
                     store,
                     &current.tree,
                     &mut staged,
-                    &fp.path,
+                    lookup_path,
                     allow_binary_target,
                 )?;
                 let created_bytes = if let Some(ref bp) = fp.binary {
@@ -104,23 +118,24 @@ pub(super) fn plan_apply(
                         let blob_id =
                             store_file(store, hash_alg, &created_bytes, &ChunkerParams::default())?;
                         exact_changes.insert(
-                            fp.path.clone(),
+                            target_path.clone(),
                             Some(Entry {
                                 kind,
                                 target: blob_id,
                             }),
                         );
                         staged.insert(
-                            fp.path.clone(),
+                            target_path.clone(),
                             StagedFile::Present {
                                 bytes: created_bytes,
                                 kind,
                             },
                         );
+                        resolver.mark_created(&target_path, kind);
                         hunks_applied = hunks_applied.saturating_add(hunk_count);
                         record_file_outcome(
                             &mut file_records,
-                            &fp.path,
+                            &target_path,
                             None,
                             FileOutcomeStatus::Created,
                             hunk_count,
@@ -136,9 +151,9 @@ pub(super) fn plan_apply(
                         }
                         let blob_id =
                             store_file(store, hash_alg, &created_bytes, &ChunkerParams::default())?;
-                        three_way_base.insert(fp.path.clone(), None);
+                        three_way_base.insert(lookup_path.to_vec(), None);
                         three_way_theirs.insert(
-                            fp.path.clone(),
+                            lookup_path.to_vec(),
                             Some(Entry {
                                 kind,
                                 target: blob_id,
@@ -147,7 +162,7 @@ pub(super) fn plan_apply(
                         hunks_conflicted = hunks_conflicted.saturating_add(hunk_count.max(1));
                         record_file_outcome(
                             &mut file_records,
-                            &fp.path,
+                            lookup_path,
                             None,
                             FileOutcomeStatus::Conflicted,
                             hunk_count,
@@ -157,12 +172,13 @@ pub(super) fn plan_apply(
                 }
             }
             PatchOp::Delete => {
+                let target_path = resolver.resolve_existing(&mut cache, &fp.path)?;
                 let existing = load_staged_entry(
                     &mut cache,
                     store,
                     &current.tree,
                     &mut staged,
-                    &fp.path,
+                    &target_path,
                     allow_binary_target || fp.old_path.is_some(),
                 )?;
                 let expected_bytes = if let Some(ref bp) = fp.binary {
@@ -172,12 +188,13 @@ pub(super) fn plan_apply(
                     }
                 } else if let Some(ref src_path) = fp.old_path {
                     // Reversed copy: reconstruct expected copied bytes from source when present.
+                    let canonical_src = resolver.resolve_existing(&mut cache, src_path)?;
                     let src = load_staged_entry(
                         &mut cache,
                         store,
                         &current.tree,
                         &mut staged,
-                        src_path,
+                        &canonical_src,
                         true,
                     )?;
                     match src {
@@ -208,7 +225,7 @@ pub(super) fn plan_apply(
                         }
                         record_file_outcome(
                             &mut file_records,
-                            &fp.path,
+                            &target_path,
                             None,
                             FileOutcomeStatus::Deleted,
                             hunk_count,
@@ -219,12 +236,13 @@ pub(super) fn plan_apply(
                         let matches_expected =
                             expected_bytes.as_ref().is_none_or(|exp| bytes == *exp);
                         if matches_expected {
-                            exact_changes.insert(fp.path.clone(), None);
-                            staged.insert(fp.path.clone(), StagedFile::Absent);
+                            exact_changes.insert(target_path.clone(), None);
+                            staged.insert(target_path.clone(), StagedFile::Absent);
+                            resolver.mark_deleted(&target_path);
                             hunks_applied = hunks_applied.saturating_add(hunk_count);
                             record_file_outcome(
                                 &mut file_records,
-                                &fp.path,
+                                &target_path,
                                 None,
                                 FileOutcomeStatus::Deleted,
                                 hunk_count,
@@ -248,17 +266,17 @@ pub(super) fn plan_apply(
                             let base_blob =
                                 store_file(store, hash_alg, &exp, &ChunkerParams::default())?;
                             three_way_base.insert(
-                                fp.path.clone(),
+                                target_path.clone(),
                                 Some(Entry {
                                     kind,
                                     target: base_blob,
                                 }),
                             );
-                            three_way_theirs.insert(fp.path.clone(), None);
+                            three_way_theirs.insert(target_path.clone(), None);
                             hunks_conflicted = hunks_conflicted.saturating_add(hunk_count.max(1));
                             record_file_outcome(
                                 &mut file_records,
-                                &fp.path,
+                                &target_path,
                                 None,
                                 FileOutcomeStatus::Conflicted,
                                 hunk_count,
@@ -269,12 +287,13 @@ pub(super) fn plan_apply(
                 }
             }
             PatchOp::Modify => {
+                let target_path = resolver.resolve_existing(&mut cache, &fp.path)?;
                 let existing = load_staged_entry(
                     &mut cache,
                     store,
                     &current.tree,
                     &mut staged,
-                    &fp.path,
+                    &target_path,
                     allow_binary_target,
                 )?;
                 match existing {
@@ -292,14 +311,14 @@ pub(super) fn plan_apply(
                         let theirs_blob =
                             store_file(store, hash_alg, &theirs_bytes, &ChunkerParams::default())?;
                         three_way_base.insert(
-                            fp.path.clone(),
+                            target_path.clone(),
                             Some(Entry {
                                 kind: EntryKind::File,
                                 target: base_blob,
                             }),
                         );
                         three_way_theirs.insert(
-                            fp.path.clone(),
+                            target_path.clone(),
                             Some(Entry {
                                 kind: EntryKind::File,
                                 target: theirs_blob,
@@ -308,7 +327,7 @@ pub(super) fn plan_apply(
                         hunks_conflicted = hunks_conflicted.saturating_add(hunk_count.max(1));
                         record_file_outcome(
                             &mut file_records,
-                            &fp.path,
+                            &target_path,
                             None,
                             FileOutcomeStatus::Conflicted,
                             hunk_count,
@@ -326,14 +345,14 @@ pub(super) fn plan_apply(
                                 &ChunkerParams::default(),
                             )?;
                             exact_changes.insert(
-                                fp.path.clone(),
+                                target_path.clone(),
                                 Some(Entry {
                                     kind: new_kind,
                                     target: blob_id,
                                 }),
                             );
                             staged.insert(
-                                fp.path.clone(),
+                                target_path.clone(),
                                 StagedFile::Present {
                                     bytes: updated_bytes,
                                     kind: new_kind,
@@ -341,7 +360,7 @@ pub(super) fn plan_apply(
                             );
                             record_file_outcome(
                                 &mut file_records,
-                                &fp.path,
+                                &target_path,
                                 None,
                                 FileOutcomeStatus::Modified,
                                 0,
@@ -357,14 +376,14 @@ pub(super) fn plan_apply(
                                         &ChunkerParams::default(),
                                     )?;
                                     exact_changes.insert(
-                                        fp.path.clone(),
+                                        target_path.clone(),
                                         Some(Entry {
                                             kind: new_kind,
                                             target: blob_id,
                                         }),
                                     );
                                     staged.insert(
-                                        fp.path.clone(),
+                                        target_path.clone(),
                                         StagedFile::Present {
                                             bytes: updated_bytes,
                                             kind: new_kind,
@@ -373,7 +392,7 @@ pub(super) fn plan_apply(
                                     hunks_applied = hunks_applied.saturating_add(hunk_count);
                                     record_file_outcome(
                                         &mut file_records,
-                                        &fp.path,
+                                        &target_path,
                                         None,
                                         FileOutcomeStatus::Modified,
                                         hunk_count,
@@ -401,14 +420,14 @@ pub(super) fn plan_apply(
                                         &ChunkerParams::default(),
                                     )?;
                                     three_way_base.insert(
-                                        fp.path.clone(),
+                                        target_path.clone(),
                                         Some(Entry {
                                             kind,
                                             target: base_blob,
                                         }),
                                     );
                                     three_way_theirs.insert(
-                                        fp.path.clone(),
+                                        target_path.clone(),
                                         Some(Entry {
                                             kind: new_kind,
                                             target: theirs_blob,
@@ -418,7 +437,7 @@ pub(super) fn plan_apply(
                                         hunks_conflicted.saturating_add(hunk_count.max(1));
                                     record_file_outcome(
                                         &mut file_records,
-                                        &fp.path,
+                                        &target_path,
                                         None,
                                         FileOutcomeStatus::Modified,
                                         hunk_count,
@@ -438,12 +457,13 @@ pub(super) fn plan_apply(
                         escape(&fp.path)
                     ))
                 })?;
+                let canonical_src = resolver.resolve_existing(&mut cache, src_path)?;
                 let src_state = load_staged_entry(
                     &mut cache,
                     store,
                     &current.tree,
                     &mut staged,
-                    src_path,
+                    &canonical_src,
                     allow_binary_target,
                 )?;
                 let StagedFile::Present { bytes, kind } = src_state else {
@@ -453,13 +473,33 @@ pub(super) fn plan_apply(
                         escape(src_path)
                     )));
                 };
-                if src_path != fp.path.as_slice() {
+                if is_rename {
+                    resolver.mark_deleted(&canonical_src);
+                }
+                let dst_res = resolver.resolve_create_target(&mut cache, &fp.path)?;
+                let canonical_dst = dst_res.target_path;
+                if let Some(ref colliding) = dst_res.collision {
                     let dst_state = load_staged_entry(
                         &mut cache,
                         store,
                         &current.tree,
                         &mut staged,
-                        &fp.path,
+                        colliding,
+                        true,
+                    )?;
+                    if matches!(dst_state, StagedFile::Present { .. }) {
+                        return Err(CliError::Apply(format!(
+                            "patch failed for {}: destination file already exists",
+                            escape(&fp.path)
+                        )));
+                    }
+                } else if !folding.any() && canonical_src != canonical_dst {
+                    let dst_state = load_staged_entry(
+                        &mut cache,
+                        store,
+                        &current.tree,
+                        &mut staged,
+                        &canonical_dst,
                         true,
                     )?;
                     if matches!(dst_state, StagedFile::Present { .. }) {
@@ -481,29 +521,30 @@ pub(super) fn plan_apply(
                 let new_kind = effective_kind(kind, fp.mode_executable);
                 let blob_id =
                     store_file(store, hash_alg, &updated_bytes, &ChunkerParams::default())?;
-                if is_rename && src_path != fp.path.as_slice() {
-                    exact_changes.insert(src_path.to_vec(), None);
-                    staged.insert(src_path.to_vec(), StagedFile::Absent);
+                if is_rename && canonical_src != canonical_dst {
+                    exact_changes.insert(canonical_src.clone(), None);
+                    staged.insert(canonical_src.clone(), StagedFile::Absent);
                 }
                 exact_changes.insert(
-                    fp.path.clone(),
+                    canonical_dst.clone(),
                     Some(Entry {
                         kind: new_kind,
                         target: blob_id,
                     }),
                 );
                 staged.insert(
-                    fp.path.clone(),
+                    canonical_dst.clone(),
                     StagedFile::Present {
                         bytes: updated_bytes,
                         kind: new_kind,
                     },
                 );
+                resolver.mark_created(&canonical_dst, new_kind);
                 hunks_applied = hunks_applied.saturating_add(hunk_count);
                 record_file_outcome(
                     &mut file_records,
-                    &fp.path,
-                    Some(src_path.to_vec()),
+                    &canonical_dst,
+                    Some(canonical_src),
                     if is_rename {
                         FileOutcomeStatus::Renamed
                     } else {
@@ -673,5 +714,284 @@ fn record_file_outcome(
                 binary,
             },
         );
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DirEntryInfo {
+    kind: EntryKind,
+    tree_target: Option<ObjectId>,
+}
+
+#[derive(Debug, Default)]
+struct DirIndex {
+    entries: BTreeMap<Vec<u8>, DirEntryInfo>,
+    by_folded: HashMap<Vec<u8>, Vec<Vec<u8>>>,
+}
+
+impl DirIndex {
+    fn insert(&mut self, name: Vec<u8>, info: DirEntryInfo, folding: NameFolding) {
+        let key = folding.key(&name);
+        let bucket = self.by_folded.entry(key).or_default();
+        if !bucket.iter().any(|existing| existing == &name) {
+            bucket.push(name.clone());
+        }
+        self.entries.insert(name, info);
+    }
+
+    fn remove(&mut self, name: &[u8], folding: NameFolding) {
+        if self.entries.remove(name).is_some() {
+            let key = folding.key(name);
+            if let Some(bucket) = self.by_folded.get_mut(&key) {
+                bucket.retain(|existing| existing.as_slice() != name);
+                if bucket.is_empty() {
+                    self.by_folded.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn lookup(
+        &self,
+        comp: &[u8],
+        full_path: &[u8],
+        folding: NameFolding,
+    ) -> Result<Option<(Vec<u8>, DirEntryInfo)>, CliError> {
+        if let Some(info) = self.entries.get(comp) {
+            return Ok(Some((comp.to_vec(), info.clone())));
+        }
+        let key = folding.key(comp);
+        match self.by_folded.get(&key).map(Vec::as_slice) {
+            None | Some([]) => Ok(None),
+            Some([only]) => Ok(self
+                .entries
+                .get(only)
+                .map(|info| (only.clone(), info.clone()))),
+            Some(_) => Err(CliError::AmbiguousPath(full_path.to_vec())),
+        }
+    }
+}
+
+struct CreateResolution {
+    target_path: Vec<u8>,
+    collision: Option<Vec<u8>>,
+}
+
+struct FoldedPathResolver {
+    folding: NameFolding,
+    root_tree: ObjectId,
+    dirs: HashMap<Vec<u8>, DirIndex>,
+}
+
+impl FoldedPathResolver {
+    fn new(folding: NameFolding, root_tree: ObjectId) -> Self {
+        Self {
+            folding,
+            root_tree,
+            dirs: HashMap::new(),
+        }
+    }
+
+    fn ensure_dir_indexed(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+        dir_path: &[u8],
+        tree_target: Option<&ObjectId>,
+    ) -> Result<&DirIndex, CliError> {
+        if !self.dirs.contains_key(dir_path) {
+            let mut index = DirIndex::default();
+            let loaded = if dir_path.is_empty() {
+                Some(cache.load(&self.root_tree)?)
+            } else if let Some(target) = tree_target {
+                cache.load_if_tree(target)?
+            } else {
+                None
+            };
+            if let Some(tree) = loaded {
+                for entry in tree.entries() {
+                    let target = (entry.kind == EntryKind::Directory).then(|| entry.target.clone());
+                    index.insert(
+                        entry.name.clone(),
+                        DirEntryInfo {
+                            kind: entry.kind,
+                            tree_target: target,
+                        },
+                        self.folding,
+                    );
+                }
+            }
+            self.dirs.insert(dir_path.to_vec(), index);
+        }
+        Ok(self.dirs.entry(dir_path.to_vec()).or_default())
+    }
+
+    fn resolve_existing(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+        path: &[u8],
+    ) -> Result<Vec<u8>, CliError> {
+        if !self.folding.any() || path.is_empty() {
+            return Ok(path.to_vec());
+        }
+        let components: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
+        let mut cur_dir = Vec::new();
+        let mut cur_target = Some(self.root_tree.clone());
+
+        for (idx, &comp) in components.iter().enumerate() {
+            let folding = self.folding;
+            let dir = self.ensure_dir_indexed(cache, &cur_dir, cur_target.as_ref())?;
+            let matched = dir.lookup(comp, path, folding)?;
+            let Some((matched_name, info)) = matched else {
+                for &rem in components.get(idx..).unwrap_or_default() {
+                    push_path_component(&mut cur_dir, rem);
+                }
+                return Ok(cur_dir);
+            };
+            push_path_component(&mut cur_dir, &matched_name);
+            let next_idx = idx.saturating_add(1);
+            if next_idx == components.len() {
+                return Ok(cur_dir);
+            }
+            if info.kind != EntryKind::Directory {
+                for &rem in components.get(next_idx..).unwrap_or_default() {
+                    push_path_component(&mut cur_dir, rem);
+                }
+                return Ok(cur_dir);
+            }
+            cur_target = info.tree_target;
+        }
+        Ok(cur_dir)
+    }
+
+    fn resolve_create_target(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+        path: &[u8],
+    ) -> Result<CreateResolution, CliError> {
+        if !self.folding.any() || path.is_empty() {
+            return Ok(CreateResolution {
+                target_path: path.to_vec(),
+                collision: None,
+            });
+        }
+        let components: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
+        let Some((&leaf, ancestors)) = components.split_last() else {
+            return Ok(CreateResolution {
+                target_path: path.to_vec(),
+                collision: None,
+            });
+        };
+        let mut cur_dir = Vec::new();
+        let mut cur_target = Some(self.root_tree.clone());
+
+        for (idx, &comp) in ancestors.iter().enumerate() {
+            let folding = self.folding;
+            let dir = self.ensure_dir_indexed(cache, &cur_dir, cur_target.as_ref())?;
+            let matched = dir.lookup(comp, path, folding)?;
+            let Some((matched_name, info)) = matched else {
+                for &rem in components.get(idx..).unwrap_or_default() {
+                    push_path_component(&mut cur_dir, rem);
+                }
+                return Ok(CreateResolution {
+                    target_path: cur_dir,
+                    collision: None,
+                });
+            };
+            push_path_component(&mut cur_dir, &matched_name);
+            if info.kind != EntryKind::Directory {
+                return Err(CliError::Apply(format!(
+                    "patch failed for {}: parent '{}' is not a directory",
+                    escape(path),
+                    escape(&cur_dir)
+                )));
+            }
+            cur_target = info.tree_target;
+        }
+
+        let folding = self.folding;
+        let parent_dir = self.ensure_dir_indexed(cache, &cur_dir, cur_target.as_ref())?;
+        let leaf_match = parent_dir.lookup(leaf, path, folding)?;
+        let mut target_path = cur_dir.clone();
+        push_path_component(&mut target_path, leaf);
+        let collision = leaf_match.map(|(matched_name, _)| {
+            let mut p = cur_dir;
+            push_path_component(&mut p, &matched_name);
+            p
+        });
+        Ok(CreateResolution {
+            target_path,
+            collision,
+        })
+    }
+
+    fn mark_created(&mut self, path: &[u8], kind: EntryKind) {
+        if !self.folding.any() || path.is_empty() {
+            return;
+        }
+        let components: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
+        let Some((&leaf, ancestors)) = components.split_last() else {
+            return;
+        };
+        let mut cur_dir = Vec::new();
+        for &comp in ancestors {
+            let dir = self.dirs.entry(cur_dir.clone()).or_default();
+            if !dir.entries.contains_key(comp) {
+                dir.insert(
+                    comp.to_vec(),
+                    DirEntryInfo {
+                        kind: EntryKind::Directory,
+                        tree_target: None,
+                    },
+                    self.folding,
+                );
+            }
+            push_path_component(&mut cur_dir, comp);
+        }
+        let parent = self.dirs.entry(cur_dir).or_default();
+        parent.insert(
+            leaf.to_vec(),
+            DirEntryInfo {
+                kind,
+                tree_target: None,
+            },
+            self.folding,
+        );
+    }
+
+    fn mark_deleted(&mut self, path: &[u8]) {
+        if !self.folding.any() || path.is_empty() {
+            return;
+        }
+        let mut cur_path = path.to_vec();
+        loop {
+            let (parent, name) = split_parent(&cur_path);
+            let Some(dir) = self.dirs.get_mut(parent) else {
+                break;
+            };
+            dir.remove(name, self.folding);
+            if !dir.entries.is_empty() || parent.is_empty() {
+                break;
+            }
+            let parent_owned = parent.to_vec();
+            self.dirs.remove(&parent_owned);
+            cur_path = parent_owned;
+        }
+    }
+}
+
+fn push_path_component(buf: &mut Vec<u8>, comp: &[u8]) {
+    if !buf.is_empty() {
+        buf.push(b'/');
+    }
+    buf.extend_from_slice(comp);
+}
+
+fn split_parent(path: &[u8]) -> (&[u8], &[u8]) {
+    match path.iter().rposition(|&b| b == b'/') {
+        Some(pos) => (
+            path.get(..pos).unwrap_or_default(),
+            path.get(pos.saturating_add(1)..).unwrap_or_default(),
+        ),
+        None => (b"", path),
     }
 }

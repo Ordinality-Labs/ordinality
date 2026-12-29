@@ -633,3 +633,122 @@ fn finish_with_context_exports_when_unexported_save_precedes_git_import() {
         "unexported-topic branch must be exported to Git"
     );
 }
+
+#[test]
+fn linked_worktree_fallback_excludes_preserved_when_git_unavailable_or_ownership_refused() {
+    use std::path::PathBuf;
+
+    use pqvcs_cli_core::repo::Repo;
+    use pqvcs_cli_git::git::binary::test_support::TestDir;
+
+    let (f, mut env, _home) = init_colocated();
+
+    fs::write(f.repo.root().join("base.txt"), b"base\n").unwrap();
+    assert!(real_git(f.repo.root(), &["add", "base.txt"])
+        .status
+        .success());
+    assert!(real_git(f.repo.root(), &["commit", "-q", "-m", "initial"])
+        .status
+        .success());
+
+    let wt_dir = TestDir::new("bridge-ctx-wt-fallback");
+    let wt_root = wt_dir.path().join("linked-wt");
+    assert!(real_git(
+        f.repo.root(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-fallback",
+            wt_root.to_str().unwrap(),
+            "HEAD",
+        ],
+    )
+    .status
+    .success());
+
+    let wt_repo = Repo::init(
+        &wt_root,
+        pqvcs_kernel::hash::HashAlgorithm::Sha384,
+        pqvcs_kernel::crypto::keys::Profile::Default,
+    )
+    .unwrap();
+    colocate::colocate(&wt_repo).unwrap();
+
+    let resolved = colocate::resolve_git_dirs(&wt_root).unwrap();
+    assert!(resolved.is_linked_worktree);
+
+    let custom_excludes = wt_dir.path().join("custom-excludes.txt");
+    fs::write(&custom_excludes, b"*.secret\n").unwrap();
+    assert!(real_git(
+        &wt_root,
+        &[
+            "config",
+            "core.excludesFile",
+            &custom_excludes.to_string_lossy().replace('\\', "/"),
+        ],
+    )
+    .status
+    .success());
+
+    // Remove config-cache so `Unavailable` has no cached config to reuse.
+    let cache_path = wt_repo.workspace_dir().join("git").join("config-cache");
+    if cache_path.exists() {
+        fs::remove_file(&cache_path).unwrap();
+    }
+
+    // 1. Unavailable without cache -> git_wc_rules leaves excludes = None,
+    //    routing scans through pqvcs_cli_core::wc::ignore::git_excludes.
+    env.set("ORD_GIT", wt_dir.path().join("missing-git-binary"));
+    let unavail_rules = git_wc_rules(&wt_repo, None).unwrap();
+    assert!(
+        unavail_rules.excludes.is_none(),
+        "uncached Unavailable path should fall back to ignore::git_excludes"
+    );
+    let fallback_excludes = pqvcs_cli_core::wc::ignore::git_excludes(wt_repo.root(), wt_repo.dir())
+        .expect("linked worktree fallback excludes must resolve");
+    assert_eq!(
+        fallback_excludes,
+        vec![
+            (
+                ExcludeSource::ExcludesFile,
+                PathBuf::from(custom_excludes.to_string_lossy().replace('\\', "/")),
+            ),
+            (ExcludeSource::InfoExclude, resolved.info_exclude_path()),
+        ]
+    );
+
+    // 2. GitOwnershipRefused -> git_wc_rules leaves excludes = None,
+    //    routing scans through pqvcs_cli_core::wc::ignore::git_excludes.
+    #[cfg(windows)]
+    let fake_git = {
+        let path = wt_dir.path().join("fake-git-ownership.cmd");
+        fs::write(
+            &path,
+            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",
+        )
+        .unwrap();
+        path
+    };
+    #[cfg(not(windows))]
+    let fake_git = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = wt_dir.path().join("fake-git-ownership.sh");
+        fs::write(
+            &path,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    env.set("ORD_GIT", &fake_git);
+    let refused_rules = git_wc_rules(&wt_repo, None).unwrap();
+    assert!(
+        refused_rules.excludes.is_none(),
+        "GitOwnershipRefused path should fall back to ignore::git_excludes"
+    );
+    let refused_fallback = pqvcs_cli_core::wc::ignore::git_excludes(wt_repo.root(), wt_repo.dir())
+        .expect("linked worktree ownership-refused fallback excludes must resolve");
+    assert_eq!(refused_fallback, fallback_excludes);
+}

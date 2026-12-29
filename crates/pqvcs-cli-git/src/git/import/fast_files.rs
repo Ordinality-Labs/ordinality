@@ -1,12 +1,23 @@
+use std::collections::HashSet;
+
+use pqvcs_cli_core::wc::portable::{fold_key, NameFolding};
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+
+use super::super::colocate::ResolvedGitDirs;
+use super::super::refs::files_name_folding;
+use super::super::MAX_GIT_CONFIG_BYTES;
 use super::{
-    read_bounded, refs, same_state, BoundedFile, CliError, Git, GitConfig, GitState, GitSyncRecord,
-    HeadState, Mapping, ObjectFormat, OpIndex, RefStorage, Repo, MAX_GIT_CONFIG_BYTES,
+    config, refs, same_state, CliError, Git, GitConfig, GitState, GitSyncRecord, HeadState,
+    Mapping, ObjectFormat, OpIndex, RefStorage, Repo,
 };
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub enum FastFilesRead {
-    State(GitState),
+    State {
+        state: GitState,
+        ignorecase: Option<bool>,
+    },
     Fallback {
         git_dir: std::path::PathBuf,
         common_dir: std::path::PathBuf,
@@ -15,40 +26,97 @@ pub enum FastFilesRead {
     Skipped,
 }
 
-#[doc(hidden)]
-pub fn fast_files_state_with_mapping(
-    repo: &Repo,
-    git_dir: &std::path::Path,
-    common_dir: &std::path::Path,
-    format: pqvcs_kernel::git::ObjectFormat,
-    mapping: Option<&Mapping>,
-    sync_point: Option<&GitSyncRecord>,
-) -> FastFilesRead {
+fn config_looks_like_files_backend(common_dir: &std::path::Path) -> bool {
+    if common_dir.join("reftable").exists() {
+        return false;
+    }
     let Ok(BoundedFile::Bytes(config)) =
         read_bounded(&common_dir.join("config"), MAX_GIT_CONFIG_BYTES)
     else {
-        return FastFilesRead::Skipped;
+        return false;
     };
     let lower = config.to_ascii_lowercase();
-    if lower
+    !(lower
         .windows(b"refstorage".len())
         .any(|w| w == b"refstorage")
-        && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
-    {
-        return FastFilesRead::Skipped;
+        && lower.windows(b"reftable".len()).any(|w| w == b"reftable"))
+}
+
+/// Returns `true` when `state` (scanned with `ignorecase = false`) is
+/// guaranteed to be identical under `ignorecase = true`: no two refs fold to
+/// the same case-folded key, and an unborn symbolic `HEAD` has no case-folded
+/// match in `state.refs`.
+fn state_is_ignorecase_invariant(state: &GitState) -> bool {
+    let mut folded = HashSet::with_capacity(state.refs.len());
+    for name in state.refs.keys() {
+        if !folded.insert(fold_key(name)) {
+            return false;
+        }
     }
+    if let HeadState::Unborn(target) = &state.head
+        && folded.contains(&fold_key(target))
+    {
+        return false;
+    }
+    true
+}
+
+#[doc(hidden)]
+pub fn fast_files_state_with_mapping(
+    repo: &Repo,
+    git_dirs: &ResolvedGitDirs,
+    format: pqvcs_kernel::git::ObjectFormat,
+    cached_config: Option<&GitConfig>,
+    mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
+) -> FastFilesRead {
+    let loaded_config;
+    let authoritative_cfg = match cached_config {
+        Some(cfg) => Some(cfg),
+        None => match config::read_cached_config_after_dot_git_check(repo, git_dirs) {
+            Ok(Some((cfg, _hint))) => {
+                loaded_config = cfg;
+                Some(&loaded_config)
+            }
+            Ok(None) => None,
+            Err(_) => return FastFilesRead::Skipped,
+        },
+    };
+    // Folding follows the authoritative Git config: a `core.ignorecase` /
+    // normalization setting that disagrees with Ord's config must not change how
+    // the fast scan matches ref names, or it would disagree with the slow path.
+    let folding = authoritative_cfg.map_or_else(NameFolding::default, files_name_folding);
+    let ignorecase = match authoritative_cfg {
+        Some(cfg) => {
+            if !matches!(cfg.ref_storage, RefStorage::Files) || cfg.object_format != format {
+                return FastFilesRead::Skipped;
+            }
+            Some(cfg.ignorecase)
+        }
+        None => {
+            if !config_looks_like_files_backend(&git_dirs.common_dir) {
+                return FastFilesRead::Skipped;
+            }
+            None
+        }
+    };
     match refs::read_files_state_fast(
-        git_dir,
-        common_dir,
+        &git_dirs.git_dir,
+        &git_dirs.common_dir,
         format,
-        repo.config().name_folding(),
+        folding,
         mapping,
         sync_point,
     ) {
-        Ok(Some(state)) => FastFilesRead::State(state),
+        Ok(Some(state)) => {
+            if ignorecase.is_none() && !state_is_ignorecase_invariant(&state) {
+                return FastFilesRead::Skipped;
+            }
+            FastFilesRead::State { state, ignorecase }
+        }
         Ok(None) => FastFilesRead::Fallback {
-            git_dir: git_dir.to_path_buf(),
-            common_dir: common_dir.to_path_buf(),
+            git_dir: git_dirs.git_dir.clone(),
+            common_dir: git_dirs.common_dir.clone(),
             format,
         },
         Err(_) => FastFilesRead::Skipped,
@@ -68,18 +136,14 @@ pub(super) fn resolve_fast_state(
     cfg: &GitConfig,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
-    fast_state: Option<(
-        std::path::PathBuf,
-        std::path::PathBuf,
-        ObjectFormat,
-        GitState,
-    )>,
-    fast_fallback: Option<(std::path::PathBuf, std::path::PathBuf, ObjectFormat)>,
+    fast_state: Option<FastStateEntry>,
+    fast_fallback: Option<FastFallbackEntry>,
 ) -> Result<GitState, CliError> {
     match fast_state {
-        Some((git_dir, common_dir, format, state))
+        Some((git_dir, common_dir, format, fast_ignorecase, state))
             if matches!(cfg.ref_storage, RefStorage::Files)
                 && format == cfg.object_format
+                && fast_ignorecase.is_none_or(|flag| flag == cfg.ignorecase)
                 && same_git_dir(git.git_dir(), &git_dir)
                 && same_git_dir(git.common_dir(), &common_dir) =>
         {
@@ -149,6 +213,7 @@ pub(super) type FastStateEntry = (
     std::path::PathBuf,
     std::path::PathBuf,
     ObjectFormat,
+    Option<bool>,
     GitState,
 );
 pub(super) type FastFallbackEntry = (std::path::PathBuf, std::path::PathBuf, ObjectFormat);
@@ -161,12 +226,14 @@ pub(super) enum FastImportAttempt {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn try_fast_import(
     repo: &Repo,
     idx: &OpIndex,
-    git_dirs: super::super::colocate::ResolvedGitDirs,
+    git_dirs: ResolvedGitDirs,
     format: ObjectFormat,
     has_publish: bool,
+    cached_config: Option<&GitConfig>,
     mapping: Option<&Mapping>,
     effective_sync: Option<&GitSyncRecord>,
 ) -> FastImportAttempt {
@@ -187,13 +254,13 @@ pub(super) fn try_fast_import(
     }
     match fast_files_state_with_mapping(
         repo,
-        &git_dirs.git_dir,
-        &git_dirs.common_dir,
+        &git_dirs,
         format,
+        cached_config,
         mapping,
         effective_sync,
     ) {
-        FastFilesRead::State(state) => {
+        FastFilesRead::State { state, ignorecase } => {
             if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
                 if !has_publish {
                     super::ref_state_cache::refresh_after_write(
@@ -207,7 +274,13 @@ pub(super) fn try_fast_import(
                 return FastImportAttempt::Synced(state);
             }
             FastImportAttempt::Continue {
-                state: Some((git_dirs.git_dir, git_dirs.common_dir, format, state)),
+                state: Some((
+                    git_dirs.git_dir,
+                    git_dirs.common_dir,
+                    format,
+                    ignorecase,
+                    state,
+                )),
                 fallback: None,
             }
         }
@@ -283,3 +356,6 @@ pub fn observe_git_state(
     bridge.set_git_state(state.clone());
     Ok(state)
 }
+
+#[cfg(test)]
+mod tests;

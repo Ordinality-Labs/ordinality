@@ -4,7 +4,6 @@ use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
-use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -418,7 +417,7 @@ fn save_non_tty_without_message_records_empty_description_without_editor() {
 fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
     let ord = OrdHarness::shared("save-tty-no-editor");
     init_repo(&ord);
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -500,7 +499,7 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     env.set("VISUAL", script.as_os_str());
     env.set("EDITOR", "nonexistent-editor-binary");
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -590,7 +589,7 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
     let wc_state_before = fs::read(ord.work().join(".ord/wc-state")).unwrap();
     let ops_before = op_types(&ord);
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -738,7 +737,7 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
     fs::write(&nano_ed, "#!/bin/sh\nprintf 'from-nano\\n' > \"$1\"\n").unwrap();
     fs::set_permissions(&nano_ed, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,
@@ -817,7 +816,7 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
     ok(ord.run_in_process(["save", "-m", "initial"]));
 
     let helper_dir = pqvcs_cli_test_support::TestDir::new("save-reuse-helpers");
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: None,

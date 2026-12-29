@@ -654,3 +654,25 @@ pub(super) fn rescue_parent(
     let wc = repo.workspace_working_copy(&view).cloned();
     Ok(wc.unwrap_or(view.working_copy))
 }
+
+/// Constructs a checkout [`TreeCache`] with configured blob budgets and warms
+/// `.ord/tree-stats.cache` when `from` does not already have cached root stats.
+pub(super) fn warm_tree_cache<'a>(
+    repo: &'a pqvcs_cli_core::repo::Repo,
+    cached_trees: Option<crate::wc::tree::CachedTrees>,
+    from: &ObjectId,
+    blob_budget: usize,
+    max_blob_bytes: usize,
+) -> TreeCache<'a> {
+    let store = repo.store();
+    let mut cache = match cached_trees {
+        Some(cached) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
+        }
+        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    };
+    if cache.cached_root_stats(from).is_none() {
+        cache.load_local_stats(repo);
+    }
+    cache
+}

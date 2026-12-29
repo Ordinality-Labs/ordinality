@@ -26,9 +26,7 @@ use super::drift::{
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
-use super::{
-    git_unavailable_error, GitUnavailablePolicy, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES,
-};
+use super::{git_unavailable_error, GitUnavailablePolicy, MAX_SHALLOW_FILE_BYTES};
 use crate::bridge_context::{set_mapping_or_sync_point, BridgeContextGitExt};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -1314,6 +1312,7 @@ fn stage_import_impl(
             git_dirs,
             bridge.object_format,
             publish.is_some(),
+            ctx.as_deref().and_then(BridgeContextGitExt::config),
             mapping.as_ref(),
             effective_sync,
         ) {

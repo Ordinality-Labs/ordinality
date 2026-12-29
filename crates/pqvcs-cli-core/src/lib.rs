@@ -26,6 +26,7 @@ mod display_tests;
 pub mod env;
 pub mod error;
 pub mod executable;
+pub mod git_dirs;
 pub mod head;
 pub mod helpers;
 pub mod keys;
