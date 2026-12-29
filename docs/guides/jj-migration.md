@@ -92,6 +92,7 @@ verify completely offline.
 | `jj rebase -d <dest>` | `ord rebase -d <dest>` | Rebases revisions while preserving conflicts. |
 | `jj new <rev1> <rev2>` (merge) | `ord merge <rev>...` | Creates a multi-parent merge revision. |
 | `jj duplicate <rev>` | `ord duplicate <rev>` | Copies revisions with new Change IDs onto an optional destination. |
+| `jj revert -r <rev>` | `ord revert <rev>` | Creates inverse commit(s) on the active branch without rewriting history (alias `backout`). |
 | `jj abandon <rev>` | `ord abandon <rev>` | Removes revisions from active history and reparents children. |
 | `jj resolve` | `ord resolve` | Inspects and resolves working-copy conflicts. |
 | `jj workspace <add\|list\|forget\|update-stale>` | `ord workspace <add\|list\|forget\|update-stale>` | Manages linked working copies sharing one `.ord` store and signed oplog. |
@@ -165,7 +166,7 @@ For agent-authored changes, issue a one-time `.acw` warrant from outside the
 agent run (`ord proof warrant --run <run-id> --output change.acw`), create the
 bundle inside the run (`ord proof create --warrant change.acw --output
 change.ocp`), and verify it offline in CI with `ord proof verify` or the
-[`actions/verify-proof`](../../actions/verify-proof/README.md) GitHub Action.
+[`actions/verify-proof`](https://github.com/Ordinality-Labs/ordinality/blob/main/actions/verify-proof/README.md) GitHub Action.
 
 ---
 

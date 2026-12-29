@@ -1,65 +1,14 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::{discover_ordered_stack_branches_from_store, reachable_children_from_view};
 
-struct CountingStore {
-    inner: MemoryStore,
-    reads: Mutex<HashMap<ObjectId, usize>>,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            reads: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn reset_counts(&self) {
-        self.reads.lock().expect("lock").clear();
-    }
-
-    fn total_reads(&self) -> usize {
-        self.reads.lock().expect("lock").values().sum()
-    }
-
-    fn max_reads_per_object(&self) -> usize {
-        self.reads
-            .lock()
-            .expect("lock")
-            .values()
-            .copied()
-            .max()
-            .unwrap_or(0)
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        let mut reads = self.reads.lock().expect("lock");
-        let entry = reads.entry(id.clone()).or_insert(0);
-        *entry = entry.saturating_add(1);
-        drop(reads);
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
-
-fn empty_tree(store: &CountingStore) -> ObjectId {
+fn empty_tree(store: &CountingStore<MemoryStore>) -> ObjectId {
     let tree = Tree::new(Vec::new()).expect("empty tree");
     store
         .put(&tree.encode().expect("encode tree"))
@@ -67,7 +16,7 @@ fn empty_tree(store: &CountingStore) -> ObjectId {
 }
 
 fn commit(
-    store: &CountingStore,
+    store: &CountingStore<MemoryStore>,
     tree: &ObjectId,
     parents: Vec<ObjectId>,
     desc: &str,
@@ -88,7 +37,7 @@ fn commit(
 
 #[test]
 fn reachable_children_from_view_decodes_each_reachable_change_once() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     let mut trunk = commit(&store, &tree, Vec::new(), "root", 1);
@@ -109,21 +58,21 @@ fn reachable_children_from_view_decodes_each_reachable_change_once() {
     )
     .expect("view");
 
-    store.reset_counts();
+    store.reset();
     let mut cache = HashMap::new();
     let children = reachable_children_from_view(&store, &view, &mut cache).expect("children");
     assert_eq!(children.get(&s1), Some(&vec![s2]));
     assert_eq!(
-        store.total_reads(),
+        store.get_count(),
         123,
         "reachable_children_from_view must decode each reachable Change once"
     );
-    assert_eq!(store.max_reads_per_object(), 1);
+    assert_eq!(store.max_gets_per_object(), 1);
 }
 
 #[test]
 fn discover_ordered_stack_branches_handles_linear_diamond_and_unrelated_branches() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     let mut trunk = commit(&store, &tree, Vec::new(), "root", 1);
@@ -167,7 +116,7 @@ fn discover_ordered_stack_branches_handles_linear_diamond_and_unrelated_branches
     branches.push((b"stack/top".to_vec(), top));
 
     let view = View::new(wc.clone(), branches).expect("view");
-    store.reset_counts();
+    store.reset();
 
     let ordered = discover_ordered_stack_branches_from_store(
         &store,
@@ -185,6 +134,6 @@ fn discover_ordered_stack_branches_handles_linear_diamond_and_unrelated_branches
         "diamond stack must order bottom-up with alphabetical tie-breaking"
     );
     // 150 trunk + 20 other + 4 stack + 1 wc = 175 reachable Changes, each read once.
-    assert_eq!(store.total_reads(), 175);
-    assert_eq!(store.max_reads_per_object(), 1);
+    assert_eq!(store.get_count(), 175);
+    assert_eq!(store.max_gets_per_object(), 1);
 }

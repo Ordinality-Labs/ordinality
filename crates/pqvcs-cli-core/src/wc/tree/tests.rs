@@ -140,46 +140,7 @@ fn build_tree_round_trips_through_flatten() {
     assert!(empty.entries().is_empty());
 }
 
-pub(super) struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: std::cell::RefCell<Vec<ObjectId>>,
-    puts: std::cell::RefCell<Vec<ObjectId>>,
-}
-
-impl<'a> CountingStore<'a> {
-    pub(super) fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: std::cell::RefCell::new(Vec::new()),
-            puts: std::cell::RefCell::new(Vec::new()),
-        }
-    }
-
-    pub(super) fn read_ids(&self) -> Vec<ObjectId> {
-        self.gets.borrow().clone()
-    }
-
-    fn put_ids(&self) -> Vec<ObjectId> {
-        self.puts.borrow().clone()
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        let id = self.inner.put(encoded)?;
-        self.puts.borrow_mut().push(id.clone());
-        Ok(id)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+pub(super) use pqvcs_kernel_test_support::CountingStore;
 
 fn oracle_diff(
     store: &dyn ObjectStore,
@@ -417,7 +378,7 @@ fn diff_trees_matches_flatten_oracle_across_entry_kinds_and_shapes() {
     let actual = cache.diff_trees(&old_root, &new_root).unwrap();
     assert_eq!(actual, expected);
     assert!(
-        !counting.read_ids().contains(&unchanged_dir),
+        !counting.get_ids().contains(&unchanged_dir),
         "unchanged sibling directory must not be read from the object store"
     );
 
@@ -942,7 +903,7 @@ fn patch_tree_and_validate_cached_enforce_dag_budgets_identically() {
     let counting = CountingStore::new(&store);
     let mut cache = TreeCache::new(&counting);
     validate_ord_tree_budget_cached(&mut cache, &shared_root, b"").unwrap();
-    let reads = counting.read_ids();
+    let reads = counting.get_ids();
     assert_eq!(reads.len(), 2);
     assert!(reads.contains(&shared_root));
     assert!(reads.contains(&leaf_tree));
@@ -1068,7 +1029,7 @@ fn diff_trees_omit_matches_flatten_oracle_and_skips_unchanged() {
         .unwrap();
     assert_eq!(actual, expected);
     assert!(
-        !counting.read_ids().contains(&unchanged_dir),
+        !counting.get_ids().contains(&unchanged_dir),
         "unchanged sibling directory must not be read"
     );
 }
@@ -1112,7 +1073,7 @@ fn inspect_object_reads_each_unique_object_at_most_once() {
         cache.inspect_object(&blob_id).unwrap(),
         CachedObject::Other(Some(ObjectKind::Blob))
     ));
-    assert_eq!(counting.read_ids().len(), 2);
+    assert_eq!(counting.get_ids().len(), 2);
 }
 
 #[test]
@@ -1142,13 +1103,13 @@ fn splice_matches_build_tree_and_only_reads_and_writes_ancestors() {
     expected_map.insert(b"dir_00/sub/f_00.txt".to_vec(), mk_entry(b"new"));
     assert_eq!(spliced, build_tree(&store, &expected_map).unwrap());
     // Warm-cache splice after TreeStats population performs zero extra reads.
-    let reads_after_first = counting.read_ids().len();
+    let reads_after_first = counting.get_ids().len();
     let spliced2 = cache
         .splice(&spliced, &set(b"dir_00/sub/f_01.txt", b"new2"))
         .unwrap();
     expected_map.insert(b"dir_00/sub/f_01.txt".to_vec(), mk_entry(b"new2"));
     assert_eq!(spliced2, build_tree(&store, &expected_map).unwrap());
-    assert_eq!(counting.read_ids().len(), reads_after_first);
+    assert_eq!(counting.get_ids().len(), reads_after_first);
 
     // Removing a non-existent child beneath an existing file must leave the file intact.
     let untouched = cache
@@ -1382,22 +1343,22 @@ fn tree_cache_with_max_entries_evicts_least_recently_used() {
     cache.load(&t1).unwrap();
     cache.load(&t2).unwrap();
     assert_eq!(cache.trees.len(), 2);
-    assert_eq!(counting.read_ids().len(), 2);
+    assert_eq!(counting.get_ids().len(), 2);
 
     // Touch t1 so t2 becomes least recently used.
     cache.load(&t1).unwrap();
-    assert_eq!(counting.read_ids().len(), 2);
+    assert_eq!(counting.get_ids().len(), 2);
 
     // Loading t3 must evict t2 while keeping t1 cached.
     cache.load(&t3).unwrap();
     assert_eq!(cache.trees.len(), 2);
-    assert_eq!(counting.read_ids().len(), 3);
+    assert_eq!(counting.get_ids().len(), 3);
 
     // t1 is still a cache hit; t2 requires a fresh store read.
     cache.load(&t1).unwrap();
-    assert_eq!(counting.read_ids().len(), 3);
+    assert_eq!(counting.get_ids().len(), 3);
     cache.load(&t2).unwrap();
-    assert_eq!(counting.read_ids().len(), 4);
+    assert_eq!(counting.get_ids().len(), 4);
     assert_eq!(cache.trees.len(), 2);
 }
 
@@ -1495,7 +1456,7 @@ fn inspect_object_caches_blobs_within_budget_and_skips_oversized_or_manifest() {
     assert!(cache.get_blob(&manifest_id).is_none());
 
     // Exactly one store.get per unique object inspected.
-    assert_eq!(counting.read_ids().len(), 5);
+    assert_eq!(counting.get_ids().len(), 5);
 
     // take_blob removes entry and releases bytes; retain_blobs prunes the rest.
     assert_eq!(

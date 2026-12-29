@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
@@ -100,6 +101,7 @@ fn ctrl_c_quits_from_main_screen_help_overlay_and_undo_modal() {
         header: "Dry-Run Preview: ord undo --run run-123".to_owned(),
         lines: vec![],
         confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        scroll: 0,
         action: ConfirmAction::AgentUndo {
             run_id: "run-123".to_owned(),
             plan: UndoPlanData {
@@ -131,6 +133,7 @@ fn non_repo_preserves_first_fatal_error_and_tracks_per_pane_error_counts() {
 
     let client = OrdClient::new(ord, empty_dir.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     let initial_banner = app.banner.clone().expect("initial error banner");
     assert!(initial_banner.is_error);
@@ -155,6 +158,7 @@ fn non_repo_preserves_first_fatal_error_and_tracks_per_pane_error_counts() {
     // Switching to another tab triggers another failure, but must NOT overwrite
     // the initial fatal error or its recovery hint.
     app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.active_tab, Tab::Log);
     assert_eq!(app.pane_error_count(Tab::Log), 1);
     assert_eq!(app.total_error_count(), 2);
@@ -208,6 +212,7 @@ exit 1
 
     let client = OrdClient::new(stub, base.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     let read_lines = || -> Vec<String> {
         fs::read_to_string(&log_file)
@@ -230,6 +235,7 @@ exit 1
 
     // Switching to Log loads it once.
     app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     let calls = read_lines();
     assert_eq!(
         calls.len(),
@@ -251,6 +257,7 @@ exit 1
 
     // Pressing 'r' on Log refreshes ONLY Log (1 additional command).
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     let calls = read_lines();
     assert_eq!(
         calls.len(),

@@ -46,9 +46,8 @@ use pqvcs_nextest_adapter_common::{
     run_nextest_with_env as run_nextest_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
-    compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
-    OutcomeStatus, QualificationVerification, RunEvidence, RunKind, RunPlan, TestOutcome,
-    QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
+    m4_feature_qualification_ref, ListedTest, OutcomeStatus, QualificationVerification,
+    RunEvidence, RunKind, RunPlan, TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -1392,9 +1391,7 @@ fn collect_evidence_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Adap
 fn evaluate_executed_runs(
     owned_evidence: &[ExecutedRun],
 ) -> Result<QualificationVerification, AdapterError> {
-    let qualification = m4_feature_qualification()
-        .map_err(|error| AdapterError::Qualification(error.to_string()))?;
-    compile_qualification(QUALIFICATION_SCHEMA_VERSION, &feature_qualification_plan())
+    let qualification = m4_feature_qualification_ref()
         .map_err(|error| AdapterError::Qualification(error.to_string()))?;
 
     let mut evidence = Vec::new();
@@ -1609,7 +1606,7 @@ fn write_lane_evidence_with_runner_and_weights(
         ));
     }
 
-    let qualification = m4_feature_qualification()
+    let qualification = m4_feature_qualification_ref()
         .map_err(|error| AdapterError::Qualification(error.to_string()))?;
     let plan = qualification.plan(lane).ok_or_else(|| {
         evidence_error(
@@ -1927,9 +1924,7 @@ fn verify_execution_with_runner(
     runner: &mut CargoRunner<'_>,
 ) -> Result<QualificationVerification, AdapterError> {
     validate_cargo_args(cargo_args)?;
-    let qualification = m4_feature_qualification()
-        .map_err(|error| AdapterError::Qualification(error.to_string()))?;
-    compile_qualification(QUALIFICATION_SCHEMA_VERSION, &feature_qualification_plan())
+    let qualification = m4_feature_qualification_ref()
         .map_err(|error| AdapterError::Qualification(error.to_string()))?;
 
     let debug_evidence_dir =

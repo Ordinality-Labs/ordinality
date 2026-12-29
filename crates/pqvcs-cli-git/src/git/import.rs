@@ -797,10 +797,10 @@ pub fn filter_wc_state(
         }
     });
     if state.records.len() != before {
-        Ok(Some(state))
-    } else {
-        Ok(None)
+        state.set_base_tree(None, 0);
+        return Ok(Some(state));
     }
+    Ok(None)
 }
 
 pub use pqvcs_cli_bridge_api::ImportSummary;
@@ -1224,7 +1224,7 @@ pub fn prepare_import(
 
     ImportCaches::save_slot_best_effort(&mut caches, repo);
     let view = View::new_with_workspaces(
-        old_view.working_copy.clone(),
+        old_view.default_working_copy().clone(),
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         old_view.workspaces().to_vec(),

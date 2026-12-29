@@ -62,10 +62,15 @@ runs:
             ''
           }
           if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
-            $updatedRustflags = if ($existingRustflags) {
-              "$existingRustflags -C link-arg=/DEBUG:NONE"
-            } else {
+            $extraRustflags = if ($existingRustflags -match '(?i)(?:^|\s|=)/OPT(?::|\s|$)') {
               '-C link-arg=/DEBUG:NONE'
+            } else {
+              '-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF'
+            }
+            $updatedRustflags = if ($existingRustflags) {
+              "$existingRustflags $extraRustflags"
+            } else {
+              $extraRustflags
             }
             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$updatedRustflags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             Write-Host "using rustflags: $updatedRustflags"

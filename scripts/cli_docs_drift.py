@@ -13,7 +13,9 @@ Verifies that:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 DOCS_COMMAND_COUNT_RE = re.compile(
     r"\b(\d+)\s+"
@@ -121,6 +123,38 @@ def check_readme_command_count_and_visibility(
                     f"but cli.rs exposes {expected_count} visible top-level commands."
                 )
 
+        in_fence = False
+        table_lines: list[str] = []
+        for line in section.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if not in_fence and stripped.startswith("|"):
+                table_lines.append(stripped)
+
+        if table_lines:
+            overview_commands: set[str] = set()
+            for row in table_lines:
+                for cmd_match in ORD_COMMAND_REF_RE.finditer(row):
+                    overview_commands.add(cmd_match.group(1))
+            for cmd in sorted(visible_commands - overview_commands):
+                errors.append(
+                    f"{doc_label} `## Command overview` table is missing visible "
+                    f"command `ord {cmd}`."
+                )
+            for cmd in sorted(overview_commands - visible_commands):
+                if cmd in hidden_commands:
+                    errors.append(
+                        f"{doc_label} `## Command overview` table must not list hidden "
+                        f"preview command `ord {cmd}`."
+                    )
+                else:
+                    errors.append(
+                        f"{doc_label} `## Command overview` table lists removed or "
+                        f"unknown command `ord {cmd}`."
+                    )
+
     for block in _iter_blocks(readme_text):
         if not HIDDEN_CLAIM_RE.search(block) or HIDDEN_NEGATION_RE.search(block):
             continue
@@ -134,4 +168,513 @@ def check_readme_command_count_and_visibility(
                     f"default `ord --help`, but cli.rs exposes `ord {cmd}` visibly."
                 )
 
+    return errors
+
+
+_RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_RUST_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_JSON_SECTION_HEADING_RE = re.compile(
+    r"^###\s+`ordinality\.cli\.v1`\s+envelope\s+commands\s*$",
+    re.MULTILINE,
+)
+_CONFIG_SECTION_HEADING_RE = re.compile(r"^###\s+`ord\s+config\b[^\n]*$", re.MULTILINE)
+_NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
+_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+_CFG_ATTR_RE = re.compile(r"#\[cfg\([^)]*\)\]")
+_REVSETS_HELP_START_RE = re.compile(r'\bconst\s+REVSETS_HELP\s*:\s*&str\s*=\s*"')
+_REVSETS_PATH_RE = re.compile(
+    r"(?:files\(\s*([^)\s,'\"]+)\s*\)|\b((?:crates|docs|scripts|actions)/[A-Za-z0-9_./-]+))"
+)
+
+
+def _strip_comments(source: str) -> str:
+    text = _RUST_BLOCK_COMMENT_RE.sub("", source) if "/*" in source else source
+    return _RUST_LINE_COMMENT_RE.sub("", text) if "//" in text else text
+
+
+def _to_kebab(name: str) -> str:
+    step1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", step1).lower()
+
+
+def _extract_balanced(text: str, open_idx: int, open_ch: str = "{", close_ch: str = "}") -> str:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx]
+    return ""
+
+
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = bracket = brace = 0
+    for ch in text:
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        if ch == sep and paren == 0 and bracket == 0 and brace == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if "".join(buf).strip():
+        parts.append("".join(buf))
+    return parts
+
+
+def _extract_section(markdown_text: str, heading_re: re.Pattern[str]) -> str | None:
+    match = heading_re.search(markdown_text)
+    if not match:
+        return None
+    after = markdown_text[match.end() :]
+    stop = _NEXT_H3_OR_HIGHER_RE.search(after)
+    return after[: stop.start()] if stop else after
+
+
+def _visible_subcommands_for(commands: Mapping[str, Any] | None, cmd: str) -> set[str]:
+    if not commands or cmd not in commands:
+        return set()
+    spec = commands[cmd]
+    return {
+        sub
+        for sub, sspec in getattr(spec, "subcommands", {}).items()
+        if not getattr(sspec, "hidden", False) and not getattr(sspec, "is_alias", False)
+    }
+
+
+def _parse_supports_json(
+    metadata_text: str,
+    commands: Mapping[str, Any] | None = None,
+) -> tuple[set[tuple[str, str | None]], dict[str, set[str]], set[str]]:
+    """Parse `supports_json` in metadata.rs -> (excluded_pairs, supported_subs_by_cmd, full_true_cmds)."""
+    stripped = _strip_comments(metadata_text)
+    fn_match = re.search(r"\bfn\s+supports_json\b[^{]*\{", stripped)
+    if not fn_match:
+        raise ValueError("could not locate `fn supports_json` in metadata.rs")
+    fn_body = _extract_balanced(stripped, fn_match.end() - 1)
+    match_hdr = re.search(r"\bmatch\s+command\s*\{", fn_body)
+    if not match_hdr:
+        raise ValueError("could not locate `match command {` in supports_json")
+    match_body = _extract_balanced(fn_body, match_hdr.end() - 1)
+
+    excluded: set[tuple[str, str | None]] = set()
+    supported_subs: dict[str, set[str]] = {}
+    full_true_cmds: set[str] = set()
+
+    for raw_arm in _split_top_level(match_body, ","):
+        arm = _CFG_ATTR_RE.sub("", raw_arm).strip()
+        if not arm or "=>" not in arm:
+            continue
+        pat, rhs = arm.split("=>", 1)
+        pat, rhs = pat.strip(), rhs.strip()
+        if pat == "_":
+            continue
+
+        if rhs == "false":
+            for cm in re.finditer(r"\bCommand::([A-Z][A-Za-z0-9_]*)\s*\(", pat):
+                cmd = _to_kebab(cm.group(1))
+                inner = _extract_balanced(pat, cm.end() - 1, "(", ")")
+                sub_variants = re.findall(r"\b[A-Z][A-Za-z0-9_]*Command::([A-Z][A-Za-z0-9_]*)", inner)
+                if sub_variants:
+                    for sv in sub_variants:
+                        excluded.add((cmd, _to_kebab(sv)))
+                else:
+                    excluded.add((cmd, None))
+            continue
+
+        if rhs == "true":
+            for cm in re.finditer(r"\bCommand::([A-Z][A-Za-z0-9_]*)", pat):
+                full_true_cmds.add(_to_kebab(cm.group(1)))
+            continue
+
+        cmd_m = re.search(r"\bCommand::([A-Z][A-Za-z0-9_]*)", pat)
+        if not cmd_m:
+            continue
+        cmd = _to_kebab(cmd_m.group(1))
+
+        if rhs.startswith("matches!("):
+            inner = _extract_balanced(rhs, rhs.index("("), "(", ")")
+            subs = {
+                _to_kebab(sv)
+                for sv in re.findall(r"[A-Z][A-Za-z0-9_]*Command::([A-Z][A-Za-z0-9_]*)", inner)
+            }
+            supported_subs.setdefault(cmd, set()).update(subs)
+            all_subs = _visible_subcommands_for(commands, cmd)
+            for sub in all_subs - subs:
+                excluded.add((cmd, sub))
+        elif rhs.startswith("match "):
+            brace_idx = rhs.find("{")
+            if brace_idx == -1:
+                continue
+            inner_body = _extract_balanced(rhs, brace_idx)
+            for sub_arm_raw in _split_top_level(inner_body, ","):
+                sub_arm = _CFG_ATTR_RE.sub("", sub_arm_raw).strip()
+                if not sub_arm or "=>" not in sub_arm:
+                    continue
+                spat, srhs = sub_arm.split("=>", 1)
+                srhs = srhs.strip()
+                variants = [
+                    _to_kebab(v)
+                    for v in re.findall(r"[A-Z][A-Za-z0-9_]*Command::([A-Z][A-Za-z0-9_]*)", spat)
+                ]
+                if srhs == "true":
+                    supported_subs.setdefault(cmd, set()).update(variants)
+                elif srhs == "false":
+                    for v in variants:
+                        excluded.add((cmd, v))
+
+    return excluded, supported_subs, full_true_cmds
+
+
+def _parse_ord_tokens(text: str) -> tuple[set[tuple[str, str | None]], str | None]:
+    """Extract (cmd, sub_or_none) pairs from backticked `ord ...` tokens."""
+    pairs: set[tuple[str, str | None]] = set()
+    last_cmd: str | None = None
+    for tok in _BACKTICK_TOKEN_RE.findall(text):
+        tok = tok.strip()
+        if not tok.startswith("ord "):
+            continue
+        parts = tok.split()
+        if len(parts) < 2:
+            continue
+        cmd = parts[1]
+        last_cmd = cmd
+        if len(parts) == 2 or parts[2] == "--":
+            pairs.add((cmd, None))
+            continue
+        third = parts[2]
+        if third.startswith("<") and third.endswith(">"):
+            for sub in third[1:-1].split("|"):
+                sub = sub.strip()
+                if sub:
+                    pairs.add((cmd, sub))
+        elif third.startswith("[") and third.endswith("]"):
+            sub = third[1:-1].strip()
+            if sub:
+                pairs.add((cmd, sub))
+        elif re.match(r"^[a-z][a-z0-9-]*$", third):
+            pairs.add((cmd, third))
+        else:
+            pairs.add((cmd, None))
+    return pairs, last_cmd
+
+
+def _parse_doc_json_exclusions(
+    m2_text: str,
+) -> tuple[set[tuple[str, str | None]], dict[str, set[str]], list[str]]:
+    """Parse the `--json` exclusion bullet list in `docs/m2/README.md`."""
+    section = _extract_section(m2_text, _JSON_SECTION_HEADING_RE)
+    if section is None:
+        return set(), {}, ["docs/m2/README.md is missing `### `ordinality.cli.v1` envelope commands`."]
+
+    bullets: list[str] = []
+    in_list = False
+    for line in section.splitlines():
+        stripped = line.strip()
+        if not in_list:
+            if "excluded from `--json`" in stripped:
+                in_list = True
+            continue
+        if stripped.startswith("- "):
+            bullets.append(stripped[2:])
+        elif bullets and not stripped:
+            break
+
+    if not bullets:
+        return set(), {}, ["docs/m2/README.md `--json` section is missing the exclusion bullet list."]
+
+    doc_excluded: set[tuple[str, str | None]] = set()
+    doc_supported: dict[str, set[str]] = {}
+
+    for bullet in bullets:
+        parens = re.findall(r"\(([^()]*)\)", bullet)
+        outside = re.sub(r"\([^()]*\)", "", bullet)
+        excl_pairs, _ = _parse_ord_tokens(outside)
+        doc_excluded.update(excl_pairs)
+
+        for paren in parens:
+            if "support" not in paren or "--json" not in paren:
+                continue
+            sup_pairs, paren_cmd = _parse_ord_tokens(paren)
+            for cmd, sub in sup_pairs:
+                if sub is not None:
+                    doc_supported.setdefault(cmd, set()).add(sub)
+            if paren_cmd is not None:
+                for tok in _BACKTICK_TOKEN_RE.findall(paren):
+                    tok = tok.strip()
+                    if re.match(r"^[a-z][a-z0-9-]*$", tok):
+                        doc_supported.setdefault(paren_cmd, set()).add(tok)
+
+    return doc_excluded, doc_supported, []
+
+
+def check_json_exclusions_parity(
+    metadata_rs: Path,
+    m2_readme: Path,
+    *,
+    commands: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Validate `docs/m2/README.md` `--json` exclusions against `metadata.rs` `supports_json`."""
+    errors: list[str] = []
+    if not metadata_rs.is_file():
+        return [f"CLI metadata source not found: {metadata_rs.as_posix()}"]
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+
+    expected_excluded, expected_supported, full_true_cmds = _parse_supports_json(
+        metadata_rs.read_text(encoding="utf-8"), commands=commands
+    )
+    doc_excluded, doc_supported, parse_errors = _parse_doc_json_exclusions(
+        m2_readme.read_text(encoding="utf-8")
+    )
+    if parse_errors:
+        return parse_errors
+
+    def _fmt(pair: tuple[str, str | None]) -> str:
+        return f"ord {pair[0]} {pair[1]}" if pair[1] else f"ord {pair[0]}"
+
+    for pair in sorted(expected_excluded, key=lambda p: (p[0], p[1] or "")):
+        if pair not in doc_excluded:
+            errors.append(
+                f"docs/m2/README.md `--json` exclusion list is missing `{_fmt(pair)}` "
+                f"(excluded in metadata.rs `supports_json`)."
+            )
+
+    for pair in sorted(doc_excluded, key=lambda p: (p[0], p[1] or "")):
+        if pair not in expected_excluded:
+            errors.append(
+                f"docs/m2/README.md `--json` exclusion list wrongly excludes `{_fmt(pair)}`, "
+                f"which supports `--json` in metadata.rs."
+            )
+        elif pair[0] in full_true_cmds:
+            errors.append(
+                f"docs/m2/README.md `--json` exclusion list wrongly excludes `{_fmt(pair)}` "
+                f"(all `ord {pair[0]}` subcommands support `--json`)."
+            )
+
+    for cmd, doc_subs in sorted(doc_supported.items()):
+        exp_subs = set(expected_supported.get(cmd, set()))
+        if not exp_subs:
+            all_subs = _visible_subcommands_for(commands, cmd)
+            excl_subs = {sub for c, sub in expected_excluded if c == cmd and sub is not None}
+            exp_subs = all_subs - excl_subs
+        for sub in sorted(exp_subs):
+            if sub not in doc_subs:
+                errors.append(
+                    f"docs/m2/README.md `--json` supported list for `ord {cmd}` omits `{sub}`."
+                )
+
+    return errors
+
+
+def _parse_config_storage_keys(config_text: str) -> tuple[list[str], set[str], set[str]]:
+    """Parse ALL_STORAGE_KEYS, immutable keys, and mutable keys from config.rs."""
+    stripped = _strip_comments(config_text)
+    arr_m = re.search(
+        r"const\s+ALL_STORAGE_KEYS\s*:\s*\[ConfigKey;\s*\d+\]\s*=\s*\[(.*?)\];",
+        stripped,
+        re.DOTALL,
+    )
+    if not arr_m:
+        raise ValueError("could not locate `ALL_STORAGE_KEYS` in config.rs")
+    variants = re.findall(r"ConfigKey::([A-Z][A-Za-z0-9_]*)", arr_m.group(1))
+
+    as_str_m = re.search(r"fn\s+as_str\b[^{]*\{", stripped)
+    if not as_str_m:
+        raise ValueError("could not locate `ConfigKey::as_str` in config.rs")
+    as_str_body = _extract_balanced(stripped, as_str_m.end() - 1)
+    variant_to_name = dict(
+        re.findall(r'Self::([A-Z][A-Za-z0-9_]*)\s*=>\s*"([a-z0-9_]+)"', as_str_body)
+    )
+
+    mut_m = re.search(r"fn\s+is_mutable\b[^{]*\{", stripped)
+    if not mut_m:
+        raise ValueError("could not locate `ConfigKey::is_mutable` in config.rs")
+    mut_body = _extract_balanced(stripped, mut_m.end() - 1)
+    mutable_variants = set(re.findall(r"Self::([A-Z][A-Za-z0-9_]*)", mut_body))
+
+    all_keys: list[str] = []
+    mutable_keys: set[str] = set()
+    immutable_keys: set[str] = set()
+    for v in variants:
+        name = variant_to_name.get(v)
+        if not name:
+            continue
+        all_keys.append(name)
+        if v in mutable_variants:
+            mutable_keys.add(name)
+        else:
+            immutable_keys.add(name)
+    return all_keys, immutable_keys, mutable_keys
+
+
+def _parse_pref_keys(prefs_text: str) -> tuple[list[str], list[str]]:
+    """Parse `PrefKey::KNOWN_KEYS` and `AgentProfileField::as_str` values from prefs.rs."""
+    stripped = _strip_comments(prefs_text)
+    known_m = re.search(r"const\s+KNOWN_KEYS\s*:[^=]*=\s*&\[(.*?)\];", stripped, re.DOTALL)
+    if not known_m:
+        raise ValueError("could not locate `PrefKey::KNOWN_KEYS` in prefs.rs")
+    known_keys = re.findall(r'\(\s*"([a-z0-9_.-]+)"\s*,', known_m.group(1))
+
+    apf_m = re.search(r"impl\s+AgentProfileField\s*\{", stripped)
+    profile_fields: list[str] = []
+    if apf_m:
+        apf_body = _extract_balanced(stripped, apf_m.end() - 1)
+        as_str_m = re.search(r"fn\s+as_str\b[^{]*\{", apf_body)
+        if as_str_m:
+            as_str_body = _extract_balanced(apf_body, as_str_m.end() - 1)
+            profile_fields = re.findall(
+                r'Self::[A-Z][A-Za-z0-9_]*\s*=>\s*"([a-z0-9_]+)"', as_str_body
+            )
+    return known_keys, profile_fields
+
+
+def check_config_and_pref_keys_parity(
+    config_rs: Path,
+    prefs_rs: Path,
+    m2_readme: Path,
+) -> list[str]:
+    """Validate `ord config` storage and preference key catalogs in `docs/m2/README.md`."""
+    errors: list[str] = []
+    for label, path in (
+        ("config.rs", config_rs),
+        ("prefs.rs", prefs_rs),
+        ("docs/m2/README.md", m2_readme),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for config parity check ({label}): {path.as_posix()}"]
+
+    all_storage, immutable_keys, mutable_keys = _parse_config_storage_keys(
+        config_rs.read_text(encoding="utf-8")
+    )
+    known_prefs, profile_fields = _parse_pref_keys(prefs_rs.read_text(encoding="utf-8"))
+
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _CONFIG_SECTION_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord config ...`` section."]
+
+    for m in re.finditer(r"\b(\d+)\s+(?:repository\s+storage\s+keys|`\.ord/config`\s+keys)\b", section):
+        stated = int(m.group(1))
+        if stated != len(all_storage):
+            errors.append(
+                f"docs/m2/README.md `ord config` states {stated} `.ord/config` keys, "
+                f"but config.rs defines {len(all_storage)}."
+            )
+    for m in re.finditer(r"\b(\d+)\s+mutable\b", section):
+        stated = int(m.group(1))
+        if stated != len(mutable_keys):
+            errors.append(
+                f"docs/m2/README.md `ord config` states {stated} mutable keys, "
+                f"but config.rs defines {len(mutable_keys)}."
+            )
+    for m in re.finditer(r"\b(\d+)\s+immutable\b", section):
+        stated = int(m.group(1))
+        if stated != len(immutable_keys):
+            errors.append(
+                f"docs/m2/README.md `ord config` states {stated} immutable keys, "
+                f"but config.rs defines {len(immutable_keys)}."
+            )
+
+    tokens = {t.strip() for t in _BACKTICK_TOKEN_RE.findall(section)}
+    for key in all_storage:
+        if key not in tokens:
+            errors.append(
+                f"docs/m2/README.md `ord config` is missing `.ord/config` storage key `{key}`."
+            )
+    for pref in known_prefs:
+        if pref not in tokens:
+            errors.append(
+                f"docs/m2/README.md `ord config` is missing preference key `{pref}`."
+            )
+    for dyn in ("alias.<name>", "revset-alias.<name>"):
+        if dyn not in tokens:
+            errors.append(
+                f"docs/m2/README.md `ord config` is missing dynamic preference key `{dyn}`."
+            )
+    if profile_fields:
+        profile_tok = next((t for t in tokens if t.startswith("agent.profile.<name>.")), None)
+        if profile_tok is None:
+            errors.append(
+                "docs/m2/README.md `ord config` is missing `agent.profile.<name>.<...>` preference pattern."
+            )
+        else:
+            documented_fields = set(re.findall(r"[a-z0-9_]+", profile_tok.split("<name>.", 1)[1]))
+            for field in profile_fields:
+                if field not in documented_fields:
+                    errors.append(
+                        f"docs/m2/README.md `ord config` `agent.profile.<name>` pattern omits field `{field}`."
+                    )
+
+    return errors
+
+
+def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
+    """Verify every repository path cited in `REVSETS_HELP` in `help.rs` exists on disk."""
+    if not help_rs.is_file():
+        return [f"CLI help source not found: {help_rs.as_posix()}"]
+
+    text = help_rs.read_text(encoding="utf-8")
+    start_m = _REVSETS_HELP_START_RE.search(text)
+    if not start_m:
+        return [f"Could not locate `const REVSETS_HELP` in {help_rs.as_posix()}."]
+
+    pos = start_m.end()
+    chars: list[str] = []
+    while pos < len(text):
+        ch = text[pos]
+        if ch == "\\" and pos + 1 < len(text):
+            chars.append(text[pos + 1])
+            pos += 2
+            continue
+        if ch == '"':
+            break
+        chars.append(ch)
+        pos += 1
+    revsets_body = "".join(chars)
+
+    errors: list[str] = []
+    seen: set[str] = set()
+    for m in _REVSETS_PATH_RE.finditer(revsets_body):
+        rel_path = (m.group(1) or m.group(2) or "").strip()
+        if not rel_path or rel_path in seen or rel_path in ("path", "<path>"):
+            continue
+        seen.add(rel_path)
+        if not (root / rel_path).exists():
+            errors.append(
+                f"REVSETS_HELP in crates/pqvcs-cli/src/cli/help.rs cites non-existent path `{rel_path}`."
+            )
+    return errors
+
+
+def check_guide_detail_parity(
+    root: Path,
+    *,
+    commands: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Run detailed guide and built-in help parity checks against CLI Rust sources."""
+    errors: list[str] = []
+    m2_readme = root / "docs" / "m2" / "README.md"
+    metadata_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
+    config_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config.rs"
+    prefs_rs = root / "crates" / "pqvcs-cli-core" / "src" / "prefs.rs"
+    help_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "help.rs"
+
+    errors.extend(check_json_exclusions_parity(metadata_rs, m2_readme, commands=commands))
+    errors.extend(check_config_and_pref_keys_parity(config_rs, prefs_rs, m2_readme))
+    errors.extend(check_revsets_help_paths(help_rs, root))
     return errors

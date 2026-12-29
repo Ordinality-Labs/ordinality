@@ -8,7 +8,6 @@ use pqvcs_kernel::record::{
     compute_use_key, sign_warrant, ActionScope, ActionType, AgentChangeWarrant, DelegationRecord,
     DelegationScope, SignedRecord,
 };
-use std::cell::RefCell;
 use std::fs;
 
 pub(super) fn input<'a>(signer: &'a Signer) -> CaptureInput<'a> {
@@ -281,38 +280,7 @@ fn warrant_for(
     }
 }
 
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: RefCell<HashMap<ObjectId, usize>>,
-}
-
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn get_count(&self, id: &ObjectId) -> usize {
-        self.gets.borrow().get(id).copied().unwrap_or(0)
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        *self.gets.borrow_mut().entry(id.clone()).or_insert(0) += 1;
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 pub(super) fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     pqvcs_kernel::chunk::store_file(
@@ -1288,5 +1256,5 @@ fn sibling_names_with_dash_and_dot_do_not_mask_subtrees() {
     let snap2 = capture_scan_with_store(&f.repo, &f.idx, &scan2, input(&f.device), &counting, None)
         .unwrap();
     assert_eq!(snap2.proposal.paths, vec![b"a-b".to_vec(), b"a.c".to_vec()]);
-    assert_eq!(counting.get_count(&dir_a_old), 0);
+    assert_eq!(counting.get_count_for(&dir_a_old), 0);
 }

@@ -113,6 +113,21 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
+    /// A remote mutation (`ord git push`, `ord pr create`, or `ord pr merge`) was blocked during an `ord agent` session.
+    #[error(
+        "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+        crate::display::escape(.action.as_bytes()),
+        crate::display::escape(.policy.as_bytes()),
+        crate::display::escape(.reason.as_bytes())
+    )]
+    AgentRemoteActionBlocked {
+        /// The gated command or action label (e.g. `ord git push`).
+        action: String,
+        /// The resolved `agent.remote_actions` policy value (`deny` or `prompt`).
+        policy: String,
+        /// Specific reason the action was blocked (denied by policy, non-interactive, or declined).
+        reason: String,
+    },
     /// `ord gc --force` was passed during an `ord agent` session.
     #[error(
         "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
@@ -266,6 +281,18 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// A shell command run via `ord rebase --exec` or an `exec` todo step failed.
+    #[error(
+        "exec command failed (exit status {exit_status}): {}",
+        crate::display::escape(.command.as_bytes()),
+        exit_status = .status.map_or_else(|| "signal".to_owned(), |code| code.to_string())
+    )]
+    RebaseExecFailed {
+        /// The shell command that failed, before display escaping.
+        command: String,
+        /// The exit status, if the command exited normally rather than by signal.
+        status: Option<i32>,
+    },
     /// `ord apply` failed to parse, validate, or apply a patch.
     #[error("{0}")]
     Apply(String),
@@ -587,6 +614,7 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave | Self::ProofNothingToCapture => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentRemoteActionBlocked { .. } => "agent_remote_action_blocked",
             Self::AgentGcForce => "agent_gc_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
@@ -618,6 +646,7 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
+            Self::RebaseExecFailed { .. } => "rebase_exec_failed",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::InteractiveRequired { .. } => "interactive_required",

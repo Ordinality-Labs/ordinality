@@ -6,8 +6,9 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStore;
 
 use crate::commands::file_diff;
 use crate::display::escape;
@@ -101,7 +102,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     ) -> Result<String, CliError> {
         let mut tree_cache = TreeCache::new(self.store);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view.map(View::default_working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

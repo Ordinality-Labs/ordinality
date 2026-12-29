@@ -1074,53 +1074,7 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
-    var proofCmdEl = document.getElementById('resolver-proof-cmd');
-    if (proofCmdEl) {
-      proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
-    }
-    var proofBundle = (state.data.proofBundles || []).find(function (b) {
-      return b.bundleId === file.proof.bundleId;
-    });
-    var proofVerification = proofBundle
-      ? evaluateLiveProofBundle(proofBundle)
-      : state.proofVerifications[file.proof.bundleId];
-    var sigStatus = file.proof.signatureCheck;
-    var hashStatus = file.proof.sha384TreeMatch;
-    if (proofVerification && Array.isArray(proofVerification.checks)) {
-      var sigCheck = proofVerification.checks.find(function (c) { return c.key === 'signature'; });
-      var hashCheck = proofVerification.checks.find(function (c) { return c.key === 'treeHash'; });
-      if (sigCheck) sigStatus = sigCheck.status;
-      if (hashCheck) hashStatus = hashCheck.status;
-    }
-    document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    var sigEl = document.getElementById('resolver-proof-sig');
-    sigEl.textContent = sigStatus;
-    sigEl.className = checkBadgeClass(sigStatus);
-    var hashEl = document.getElementById('resolver-proof-hash');
-    hashEl.textContent = hashStatus;
-    hashEl.className = checkBadgeClass(hashStatus);
-    document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
-    document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
-    document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
-    document.getElementById('resolver-proof-mode').textContent = file.proof.mode;
-
-    var statusEl = document.getElementById('resolver-proof-verify-status');
-    if (statusEl) {
-      var customStatus = state.resolverProofStatus[file.proof.bundleId];
-      if (customStatus) {
-        statusEl.textContent = customStatus.text;
-        statusEl.classList.toggle('is-warn', customStatus.verdict !== 'accepted');
-      } else if (proofVerification) {
-        statusEl.textContent =
-          proofVerification.verdict === 'accepted'
-            ? 'Verified offline: PASS'
-            : 'Verified offline: ' + proofVerification.badgeText;
-        statusEl.classList.toggle('is-warn', proofVerification.verdict !== 'accepted');
-      } else {
-        statusEl.textContent = 'Verified offline: PASS';
-        statusEl.classList.remove('is-warn');
-      }
-    }
+    resolverReceipt.render(file);
   }
 
   /* ── Git Bridge Rendering ─────────────────────────────────────────────── */
@@ -1181,21 +1135,21 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
-            var statusLabel = '';
+            var statusLabel =
+              window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
-              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
-              statusLabel = 'Added line ';
               num = line.newNum;
             }
-            var srLabelHtml = statusLabel
-              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+            var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
               '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
@@ -3278,14 +3232,14 @@
         inspectorBody.innerHTML =
           '<button type="button" class="affected-file-row affected-file-btn mb-2" data-rehearsal-open-file="' +
           escapeHtml(c0.path) +
-          '" aria-label="Open ' +
+          '" aria-label="' +
           escapeHtml(c0.path) +
           ' line ' +
           escapeHtml(c0.line) +
-          ' in Conflict Resolver">' +
+          ', open in Conflict Resolver">' +
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
-          '</span>' +
+          '</span> ' +
           '<span class="mono text-muted" style="font-size: 11px;">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
@@ -3315,12 +3269,12 @@
               return (
                 '<button type="button" class="affected-file-row affected-file-btn" data-rehearsal-open-file="' +
                 escapeHtml(p) +
-                '" aria-label="Inspect ' +
+                '" aria-label="' +
                 escapeHtml(p) +
-                ' in Conflict Resolver">' +
+                ' clean, inspect in Conflict Resolver">' +
                 '<span class="mono" style="font-size: 12px;">' +
                 escapeHtml(p) +
-                '</span><span class="badge badge-ok">clean \u2192</span></button>'
+                '</span> <span class="badge badge-ok">clean \u2192</span></button>'
               );
             })
             .join('');
@@ -3489,6 +3443,20 @@
   });
   var renderAgentGuardrails = agentOpsViews.renderAgentGuardrails;
   var renderOpDiffEvolog = agentOpsViews.renderOpDiffEvolog;
+
+  var resolverReceipt = window.OrdResolverReceipt.create({
+    getState: function () { return state; },
+    getSelectedConflict: getSelectedConflict,
+    evaluateLiveProofBundle: evaluateLiveProofBundle,
+    runOfflineProofVerification: runOfflineProofVerification,
+    checkBadgeClass: checkBadgeClass,
+    copyValueText: copyValueText,
+    announceStatus: announceStatus,
+    appendCliLog: appendCliLog,
+    cliEnvelope: cliEnvelope,
+    renderAgentGuardrails: function () { return renderAgentGuardrails.apply(null, arguments); },
+    switchView: switchView
+  });
 
   var trustHostedViews = window.OrdTrustHostedViews.create({
     getState: function () {
@@ -3760,6 +3728,7 @@
         switchView('offline-proofs');
       });
     }
+    resolverReceipt.bindEvents();
 
     document.getElementById('mark-resolved-save-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
@@ -4742,7 +4711,7 @@
         ? window.OrdAriaState.bindMobileNavDrawer({
             trigger: '#toggle-mobile-nav-btn',
             panel: '#mobile-nav-drawer',
-            initialFocusEl: '#repo-selector',
+            initialFocusEl: '#repo-selector', toolsContainer: '.mobile-nav-drawer-tools', desktopAnchor: '.header-row-1-right',
             setOverlayOpen: setOverlayOpen
           })
         : null;
@@ -4881,7 +4850,7 @@
     renderCliDrawer();
   }
 
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
   wireEvents();
   renderAll();
   if (window.location.hash) {

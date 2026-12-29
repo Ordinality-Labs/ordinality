@@ -2,7 +2,7 @@
 //! and `ord rebase -i [<BASE> | -s REV]` — conflict-preserving revision
 //! rebasing, linear splicing, and atomic interactive plan execution.
 
-mod interactive;
+pub(in crate::commands) mod interactive;
 mod splice;
 mod stack;
 mod todo;
@@ -61,6 +61,7 @@ pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
                 "insert_after",
                 "insert_before",
                 "interactive",
+                "exec",
                 "continue_rebase",
                 "abort",
             ])
@@ -137,30 +138,17 @@ pub(super) struct RebasePlan {
 /// a linear stack, or executes an atomic interactive rebase plan, preserving
 /// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.continue_rebase || args.abort || !args.exec.is_empty() {
-        if !args.continue_rebase && !args.abort && args.destination.is_empty() {
-            return Err(CliError::Integrate(
-                "rebase requires at least one destination revision (-d/--destination)".to_owned(),
-            ));
-        }
-        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+    if args.continue_rebase || args.abort {
+        return super::rebase_interactive::run_continue_or_abort(args, ctx);
     }
-    if args.interactive {
-        if args.base.is_some() || args.destination.is_empty() {
-            return interactive::rebase_interactive(args, ctx);
-        }
-        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+    if args.interactive || !args.exec.is_empty() {
+        return interactive::rebase_interactive(args, ctx);
     }
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    if super::rebase_interactive::has_rebase_in_progress(&repo) {
-        return Err(CliError::Integrate(
-            "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
-                .to_owned(),
-        ));
-    }
+    super::rebase_state::refuse_rebase_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -345,6 +333,7 @@ pub(super) fn record_and_emit_rebase_plan(
 /// working copy.
 fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord rebase", |state| {
+        super::rebase_state::refuse_rebase_in_progress(state.repo)?;
         let view = state.effective_view()?;
         let Some(plan) = compute_rebase(state.repo, state.overlay, state.idx, &view, args)? else {
             if ctx.is_json() {

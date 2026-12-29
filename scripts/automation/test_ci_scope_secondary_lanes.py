@@ -31,6 +31,12 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "binary_replay: ${{ steps.scope.outputs.binary_replay }}",
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
+            "linux_fault: ${{ steps.scope.outputs.linux_fault }}",
+            "linux_no_default: ${{ steps.scope.outputs.linux_no_default }}",
+            "windows_fault: ${{ steps.scope.outputs.windows_fault }}",
+            "windows_no_default: ${{ steps.scope.outputs.windows_no_default }}",
+            "macos_fault: ${{ steps.scope.outputs.macos_fault }}",
+            "macos_no_default: ${{ steps.scope.outputs.macos_no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
             "doctest: ${{ steps.scope.outputs.doctest }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
@@ -41,7 +47,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertNotIn(removed_output, scope_body)
 
         linux_secondary = self._extract_check_workflow_job_body(workflow_text, "linux_secondary")
-        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')", linux_secondary)
+        self.assertIn("if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')", linux_secondary)
         self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
 
         linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
@@ -76,7 +82,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertIn(expected, linux_conformance_static)
 
         self.assertIn(
-            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
             workflow_text,
         )
 
@@ -104,22 +110,22 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for job_name, expected_if, expected_needs in (
             (
                 "windows_secondary_fault_build",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope]",
             ),
             (
                 "windows_secondary_fault_shard",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope, windows_secondary_fault_build]",
             ),
             (
                 "windows_secondary_no_default_build",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope]",
             ),
             (
                 "windows_secondary_no_default_shard",
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
                 "needs: [scope, windows_secondary_no_default_build]",
             ),
         ):
@@ -152,20 +158,35 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("-CiLane E5", windows_static)
         self.assertNotIn("cargo-nextest", windows_static)
+        windows_build = self._extract_check_workflow_job_body(
+            workflow_text, "windows_build"
+        )
+        for expected in (
+            "- name: Upload Windows E5 test adapter",
+            "name: windows-e5-test-adapter",
+            "path: target/debug/pqvcs-e5-test-adapter.exe",
+        ):
+            self.assertIn(expected, windows_build)
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope]",
-            "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
-            "python scripts/ci-scope-graph.py --repo-root . --lane-cache-hash E5",
-            "key: rust-target-E5-${{ runner.os }}-${{ runner.arch }}-",
-            "      - name: Run Windows E5 checks\n"
+            "needs: [scope, windows_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "name: windows-nextest-archive",
+            "name: windows-e5-test-adapter",
+            "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
+            'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
+            "      - name: Run Windows E5 checks (standalone)\n"
+            "        if: needs.windows_build.result != 'success'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
         ):
             self.assertIn(expected, windows_e5)
+        self.assertNotIn("rust-target-E5-", windows_e5)
+        self.assertNotIn("- name: Save target cache", windows_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",
@@ -503,6 +524,66 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_E5_RESULT": "failure",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "decoupled_linux_fault_only_passes_when_secondary_succeeds",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_LINUX_FAULT": "true",
+                    "SCOPE_LINUX_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": '["FaultInjection"]',
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_E5_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "decoupled_linux_fault_only_fails_when_secondary_skipped",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_LINUX_FAULT": "true",
+                    "SCOPE_LINUX_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": '["FaultInjection"]',
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_E5_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },

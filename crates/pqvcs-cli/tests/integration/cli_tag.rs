@@ -651,7 +651,7 @@ fn strip_ansi(s: &str) -> String {
 
 #[test]
 fn tag_presentation_styling_time_quiet_escaping_and_json_parity() {
-    let ord = OrdHarness::new("tag-presentation");
+    let ord = OrdHarness::shared("tag-presentation");
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();

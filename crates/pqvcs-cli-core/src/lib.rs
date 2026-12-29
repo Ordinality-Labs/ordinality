@@ -21,6 +21,8 @@
 pub mod diag;
 pub(crate) mod diagnostic;
 pub mod display;
+#[cfg(test)]
+mod display_tests;
 pub mod env;
 pub mod error;
 pub mod executable;
@@ -29,7 +31,9 @@ pub mod helpers;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
+mod ops_checkpoint_guard;
 mod ops_rebase;
+mod ops_recovery;
 pub mod prefs;
 pub mod protected_compose;
 pub mod repo;
@@ -52,6 +56,9 @@ pub mod test_env {
 }
 #[cfg(any(test, debug_assertions))]
 pub mod test_tmp;
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub use ops_rebase::syncfs_hook as oplog_syncfs_hook;
 
 pub use error::{CliDiagnostic, CliError};
 

@@ -373,9 +373,9 @@ pre,
   max-width: 1440px;
   margin: 0 auto;
   background: var(--canvas);
-  min-height: calc(100vh - 48px);
+  min-height: 0;
 }
-
+@media (min-width: 961px) { .resolver-workbench { height: var(--desktop-view-h); max-height: var(--desktop-view-h); overflow: hidden; } .resolver-left, .resolver-center, .resolver-right { min-height: 0; } .resolver-left > div:first-child, .resolver-proof-body { flex: 1 1 0; min-height: 0; overflow-y: auto; } .resolver-center > .file-header, .resolver-center > .diff-grid, .resolver-center > .hunk-toolbar, .resolved-header, .rail-footer, .resolver-right-footer { flex-shrink: 0; } .resolved-pane { min-height: 0; overflow: hidden; } .resolved-body { min-height: 0; overflow-y: auto; } }
 .resolver-left {
   width: 220px;
   flex-shrink: 0;
@@ -1518,7 +1518,7 @@ textarea.hunk-card-editor:focus-visible {
   gap: 12px;
   align-items: start;
 }
-
+@media (min-width: 961px) { .proofs-grid { height: calc(var(--desktop-view-h) - 24px); max-height: calc(var(--desktop-view-h) - 24px); min-height: 0; align-items: stretch; overflow: hidden; } .proofs-grid > * { min-height: 0; max-height: 100%; overflow-y: auto; } }
 .log-grid {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr) 380px;
@@ -2704,168 +2704,7 @@ textarea.hunk-card-editor:focus-visible {
   max-width: 100%;
 }
 
-.inline-stepper {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--control-border, #64748B);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--panel);
-}
-
-.stepper-btn {
-  min-width: 22px;
-  height: 22px;
-  padding: 0 5px;
-  border: none;
-  border-right: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.stepper-btn:last-child {
-  border-right: none;
-}
-
-.stepper-btn:hover:not(:disabled) {
-  background: var(--surface-low);
-}
-
-.stepper-btn:disabled {
-  color: var(--ink-subtle);
-  cursor: not-allowed;
-}
-
-.inline-link-btn {
-  padding: 2px 6px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: right;
-}
-
-.inline-link-btn:hover {
-  background: var(--accent-tint);
-  border-color: var(--accent-border);
-  text-decoration: underline;
-}
-
-.inline-copy-btn {
-  padding: 2px 6px;
-  border: 1px solid var(--control-border, #64748B);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: right;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-}
-
-.inline-copy-btn:hover {
-  background: var(--surface-low);
-  border-color: var(--control-border-hover, #475569);
-}
-
-.inline-copy-btn.is-revealed {
-  background: var(--accent-tint);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.scope-chip-btn,
-.policy-toggle-chip,
-.inline-chip-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border: 1px solid var(--control-border, #64748B);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.scope-chip-btn:hover,
-.policy-toggle-chip:hover,
-.inline-chip-btn:hover {
-  background: var(--surface-low);
-  border-color: var(--control-border-hover, #475569);
-}
-
-.scope-chip-btn.is-active,
-.policy-toggle-chip.is-active,
-.inline-chip-btn.is-active {
-  background: var(--accent-tint);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.policy-toggle-chip.is-off {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  color: var(--ink-muted);
-  text-decoration: line-through;
-}
-
-.badge-btn {
-  cursor: pointer;
-  border: 1px solid var(--control-border, #64748B);
-}
-
-.badge-btn:hover {
-  border-color: var(--accent);
-}
-
-.deny-rule-btn.is-disabled-rule {
-  background: var(--surface);
-  color: var(--ink-muted);
-  border-style: dashed;
-}
-
-.blame-rev-btn {
-  padding: 1px 5px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.blame-rev-btn:hover {
-  background: var(--accent-tint);
-  border-color: var(--accent-border);
-  text-decoration: underline;
-}
-
-.blame-rev-btn.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
-}
+/* Inline stepper, link/copy, chip, and blame-rev button styles live in workbench-controls.css. */
 
 .blame-table tbody tr.is-blame-highlighted {
   background: var(--accent-tint);
@@ -2911,9 +2750,9 @@ textarea.hunk-card-editor:focus-visible {
 }
 
 .udiff-line {
-  padding: 1px 10px;
-  white-space: pre;
+  padding: 1px 10px; white-space: pre;
 }
+.unified-diff-box .udiff-sign { width: auto; text-align: left; }
 
 .udiff-meta {
   background: var(--surface-low);

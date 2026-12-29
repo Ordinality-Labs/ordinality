@@ -9,10 +9,24 @@
   display: grid;
   grid-template-columns: minmax(0, 240fr) minmax(0, 460fr) minmax(0, 578fr);
   flex: 1;
-  min-height: calc(100vh - 120px);
+  min-height: 0;
   background: var(--panel);
   border-left: 1px solid var(--hairline);
   border-right: 1px solid var(--hairline);
+}
+
+@media (min-width: 961px) {
+  .al-workbench-grid {
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    overflow: hidden;
+  }
+
+  .al-workbench-grid > * {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
 }
 
 #view-action-log .is-hidden {
@@ -888,3 +902,53 @@
   color: var(--cobalt);
   text-decoration: underline;
 }
+
+/* ── Key Lifecycle & Hosted Enrollment / TLS Sync Lower Bars ──────────── */
+#view-key-trust-blame .key-item.is-selected { background: var(--cobalt-tint); }
+#view-key-trust-blame .key-select-btn {
+  border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px;
+  font-weight: 600; color: var(--ink); cursor: pointer; text-align: left;
+}
+#view-key-trust-blame .key-select-btn:hover { color: var(--cobalt); text-decoration: underline; }
+#view-key-trust-blame .key-row-foot { gap: 6px; flex-wrap: wrap; }
+#view-key-trust-blame .key-row-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+#view-key-trust-blame .evolog-item { padding: 7px 10px; }
+#view-key-trust-blame #key-trust-list { max-height: 270px; overflow-y: auto; }
+.badge-danger { background: var(--del-bg); color: var(--del-num); border: 1px solid var(--del-num); }
+.badge-muted { background: var(--surface-low); color: var(--ink-muted); border: 1px solid var(--border-strong); }
+
+.trust-lower-bar, .hosted-lower-bar { margin-top: 10px; }
+.lifecycle-split, .hosted-sync-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 8px 12px;
+}
+.lifecycle-pane, .hosted-sync-pane {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0;
+}
+.lifecycle-pane-head, .hosted-pane-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.lifecycle-selected-key, .lifecycle-manifest-title { font-size: 11px; font-weight: 600; color: var(--ink); }
+.lifecycle-manifest-count, .hosted-pin-summary, .hosted-tls-status { font-size: 11px; }
+.lifecycle-inputs-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.compact-input {
+  height: 26px; min-width: 0; padding: 2px 8px; font-size: 11px; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--control-border); border-radius: var(--radius-sm);
+}
+.lifecycle-actions-row, .hosted-enroll-row, .hosted-tls-actions {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.lifecycle-actions-end { justify-content: flex-end; }
+.hosted-enroll-row .compact-input { flex: 1 1 130px; }
+.manifest-preview-pre {
+  margin: 0; padding: 6px 8px; font-family: var(--font-mono); font-size: 10.5px; line-height: 15px;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); max-height: 62px; overflow: auto; white-space: pre;
+}
+.hosted-client-toggle { margin: 0; font-size: 11px; }
+#view-hosted-policy-gates .kv-row { padding: 6px 10px; }
+#view-hosted-policy-gates .card-section { padding: 8px 10px; }
+#view-hosted-policy-gates .card-header { padding: 7px 10px; }
+#view-hosted-policy-gates .notice-bar { padding: 6px 8px; font-size: 11px; line-height: 15px; }
+#view-hosted-policy-gates .dry-run-box { padding: 6px 8px; }
+#view-hosted-policy-gates .save-feedback { margin-top: 4px; min-height: 14px; }

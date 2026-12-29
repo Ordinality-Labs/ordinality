@@ -180,6 +180,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | --- | --- |
 | `objects/blob.txt`, `objects/chunk.txt` | Blob and Chunk encodings and Object_IDs |
 | `objects/manifest.txt` | File manifest encodings and Object_IDs |
+| `objects/loose-framing.txt` | Self-describing loose-object `\0ORDLO\x01` framing (raw, Zstd, legacy LZ4, and malformed frames) |
 | `chunking/fastcdc-2020-seeded-4mib.txt` | FastCDC chunk boundaries for a fixed 4 MiB input |
 | `keys/key-ids.txt` | Component, composite and strict Key_IDs |
 | `rfc10073/*.txt` | RFC 10073 Appendix E test vectors, in hex |
@@ -201,6 +202,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `history/view.txt`, `history/view-v2.txt`, `history/view-v3.txt` | View v1, tagged View v2, and workspace View v3 encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) |
+| `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, and LEB128 delta frames |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,

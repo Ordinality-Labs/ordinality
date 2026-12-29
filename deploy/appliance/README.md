@@ -5,10 +5,11 @@
 > a production-readiness claim, or a compatibility promise. File formats are
 > drafts and not frozen, neither the default composite profile nor the strict
 > ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build
-> or cryptographic certification is offered. Default release builds of `ord`
-> enable `hosted-client` while preserving zero-network offline defaults when
-> unenrolled or when `ord hosted disable-sync` is active; air-gapped builds can
-> omit networking crates with `--no-default-features --features mldsa-context`.
+> or cryptographic certification is offered. Default Cargo builds of `ord`
+> (`cargo build --release -p pqvcs-cli`) keep `hosted-client` off by default so
+> standalone builds remain strictly zero-network; published CI release binaries
+> opt into `--features pqvcs-cli/hosted-client` while preserving zero-network
+> offline defaults when unenrolled or when `ord hosted disable-sync` is active.
 
 This directory packages the self-hosted single-tenant Ordinality governance
 appliance with PostgreSQL 16, mutual-TLS 1.3 transport, witness operators,
@@ -17,12 +18,14 @@ operations CLI.
 
 ## Security Guarantees
 
-- **Zero-network offline `ord` by default**: Default release builds of `ord`
-  enable `hosted-client` so `ord hosted` commands work out of the box, while
-  preserving strict zero-network behavior for all local commands when unenrolled
-  or when `ord hosted disable-sync` is active. Air-gapped environments can build
-  an offline-only binary with zero networking crates linked via
-  `cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context`.
+- **Zero-network offline `ord` by default**: Standalone Cargo builds of `ord`
+  (`cargo build --release -p pqvcs-cli`) keep `hosted-client` off by default
+  (`crates/pqvcs-cli/Cargo.toml`), producing an offline-only binary with zero
+  hosted networking crates linked. Published CI release workflows explicitly opt
+  into `--features pqvcs-cli/hosted-client` so prebuilt `ord` binaries support
+  `ord hosted` online sync out of the box while preserving strict zero-network
+  behavior for all local commands when unenrolled or when
+  `ord hosted disable-sync` is active.
 - **Production service & daemon subcommands**: The container image builds
   `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
   `daemon witness-operator`, `daemon backup-custody`, and
@@ -64,25 +67,30 @@ operations CLI.
 
 Production `self-hosted-single-tenant` deployments verify `license.txt` against
 the compiled-in Ordinality Labs ML-DSA-87 issuer root key set with zero network
-calls. `pqvcs-appliance bootstrap` requires `--license-file` by default; for
-non-production local evaluation only, pass `--local-evaluation-pilot` to
-self-mint a 30-day local evaluation license:
+calls across `pqvcs-m8-production-service`, enterprise daemons, IAM, and
+`pqvcs-appliance license-status`. `pqvcs-appliance bootstrap` requires
+`--license-file` by default; for non-production local evaluation only, pass
+`--local-evaluation-pilot` to self-mint a 30-day local evaluation license and
+write `deploymentMode: self-hosted-local-evaluation` (clearly flagged in startup
+logs, `license-status`, and SIEM audit metadata):
 
 ```sh
-# Production bootstrap with a vendor-signed offline ML-DSA-87 license:
+# Production bootstrap with a vendor-signed offline ML-DSA-87 license
+# (writes deploymentMode: self-hosted-single-tenant):
 pqvcs-appliance bootstrap \
   --output-dir /var/lib/ordinality \
   --license-file /path/to/license.txt \
   --postgres-url "$PQVCS_POSTGRES_URL"
 
-# Non-production local evaluation only (self-mints a 30-day local pilot license):
+# Non-production local evaluation only
+# (self-mints a 30-day local pilot license and writes deploymentMode: self-hosted-local-evaluation):
 pqvcs-appliance bootstrap \
   --output-dir /var/lib/ordinality \
   --local-evaluation-pilot \
   --postgres-url "$PQVCS_POSTGRES_URL"
 ```
 
-Inspect license status, active seat and repository usage (`activeSeats` /
+Inspect license status, deployment mode, active seat and repository usage (`activeSeats` /
 `maxSeats`, `activeRepos` / `maxRepos`), expiry date, grace window, active
 entitlements, and renewal instructions completely offline at any time:
 
@@ -96,8 +104,13 @@ Add `--json` for machine-readable output. To request an offline Pilot trial or
 Team/Enterprise license, email `enterprise@ordinality-labs.org` with the
 structured checklist in [SUPPORT.md](../../SUPPORT.md) (organization name,
 target tier, air-gap environment details, 32-char hex tenant ID from
-`iam-state.json`, and seat/repository counts). To renew or increase quotas,
-replace `/var/lib/ordinality/license.txt` and restart the appliance services.
+`iam-state.json`, and seat/repository counts). To upgrade a local evaluation
+instance to a commercial license without rebuilding images, replace
+`/var/lib/ordinality/license.txt` with your vendor-signed license, remove
+`issuerPublicKeyFile` (or replace `/var/lib/ordinality/keys/license-issuer.pub`
+with the vendor root key), switch `deploymentMode` / `deployment_mode` from
+`self-hosted-local-evaluation` to `self-hosted-single-tenant` in
+`service-config.json` and `daemons/*.conf`, and restart the appliance services.
 
 ### Expiration and Portable Evidence Retention
 
@@ -113,16 +126,36 @@ replace `/var/lib/ordinality/license.txt` and restart the appliance services.
 
 ## Quick Start
 
-1. Copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`:
+1. Copy `.env.example` to `.env`, set a strong `POSTGRES_PASSWORD`, and
+   configure an explicit license mode:
 
    ```sh
    cp deploy/appliance/.env.example deploy/appliance/.env
    ```
 
-2. Build and start the appliance stack:
+   - **Production (vendor-signed offline license):** set
+     `APPLIANCE_LICENSE_FILE=/path/to/license.txt` (mounted read-only into
+     `appliance-bootstrap` for `--license-file`, writing
+     `deploymentMode: self-hosted-single-tenant`).
+   - **Non-production local evaluation only:** set
+     `APPLIANCE_LOCAL_EVALUATION_PILOT=true` (passes
+     `--local-evaluation-pilot` to self-mint a 30-day pilot license and write
+     `deploymentMode: self-hosted-local-evaluation`).
+   - Leaving both unset fails closed with `ERR_LICENSE_MISSING`; setting both
+     at the same time is rejected.
+
+2. Build and start the appliance stack with an explicit license mode:
 
    ```sh
-   docker compose -f deploy/appliance/docker-compose.yml up -d --build
+   # Local non-production evaluation (self-mints a 30-day pilot license in
+   # self-hosted-local-evaluation mode):
+   APPLIANCE_LOCAL_EVALUATION_PILOT=true \
+     docker compose -f deploy/appliance/docker-compose.yml up -d --build
+
+   # Production deployment with a vendor-signed offline license.txt
+   # (verifies against compiled-in vendor roots in self-hosted-single-tenant mode):
+   APPLIANCE_LICENSE_FILE=/path/to/license.txt \
+     docker compose -f deploy/appliance/docker-compose.yml up -d --build
    ```
 
    On first boot, `appliance-bootstrap` initializes PostgreSQL, mints the
@@ -141,7 +174,9 @@ replace `/var/lib/ordinality/license.txt` and restart the appliance services.
      hosted-service:/var/lib/ordinality/client-credentials.conf ./client-credentials.conf
    ```
 
-4. Enroll a repository using `ord` (release builds include `hosted-client` by default):
+4. Enroll a repository using `ord` (published CI release binaries opt into
+   `--features pqvcs-cli/hosted-client`; if building from source, pass
+   `cargo build --release -p pqvcs-cli --features hosted-client`):
 
    ```sh
    # Inspect the signed bundle locally (no network I/O for local files):
@@ -202,16 +237,22 @@ stack runs `oidc-serve` alongside `hosted-service` on port `8448`
 (`${APPLIANCE_OIDC_PORT:-8448}:8448`).
 
 ```sh
-# 1. Register an additional repository under the same single-tenant appliance
-#    (hot-reloaded by hosted-service without restart)
+# 1. Register an additional repository remotely over TLS 1.3 HTTPS
+#    (hot-reloaded by hosted-service without restart or container shell access)
 pqvcs-appliance repo-add \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --target refs/heads/main
 
-# 2a. Configure OIDC JWT verification with cached TLS 1.3 JWKS discovery
+# 2a. Configure OIDC JWT verification remotely with cached TLS 1.3 JWKS discovery
 #     (automatically refreshes on key rotation with a 30s kid-miss cooldown):
 pqvcs-appliance oidc-configure \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-uri https://idp.example.com/.well-known/jwks.json \
@@ -222,17 +263,24 @@ pqvcs-appliance oidc-configure \
 
 # 2b. Or for air-gapped deployments (zero outbound network calls), pin a static JWKS file:
 pqvcs-appliance oidc-configure \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-file /etc/ordinality/jwks.json \
   --cert-ttl-secs 3600 \
   --group-binding "engineering=enrolled-reader,evidence-writer"
 
-# 3. Serve the TLS 1.3 OIDC token-exchange endpoint (started automatically by docker compose on port 8448)
+# 3. Serve the TLS 1.3 OIDC, Admin API, SCIM 2.0, and SIEM push forwarder endpoint
+#    (started automatically by docker compose on port 8448; set PQVCS_ADMIN_TOKEN,
+#    PQVCS_SCIM_TOKEN, PQVCS_SIEM_WEBHOOK_URL, and PQVCS_SIEM_AUTH_HEADER in env)
 pqvcs-appliance oidc-serve \
   --appliance-dir /var/lib/ordinality \
-  --bind 0.0.0.0:8448
+  --bind 0.0.0.0:8448 \
+  --siem-webhook-url https://siem.example.com/services/collector/event \
+  --siem-auth-header-env PQVCS_SIEM_AUTH_HEADER
 
 # 4. Developer obtains short-lived per-user mTLS credentials via OIDC
 #    (admitted immediately via hot reload without restarting hosted-service)
@@ -243,17 +291,28 @@ ord hosted login \
   --token-endpoint https://idp.example.com/oauth/token \
   --client-id ordinality-cli
 
-# 5. Revoke an individual user's mTLS credentials immediately
-#    (terminates active keep-alive sessions and rejects new handshakes without restart)
+# 5. Revoke an individual user's mTLS credentials remotely (or automatically via SCIM 2.0
+#    PATCH /scim/v2/Users/{id} with active=false or DELETE /scim/v2/Users/{id})
 pqvcs-appliance user-revoke \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --subject alice@example.com
 
-# 6. Export structured, tamper-evident SIEM JSONL audit logs
+# 6. Export structured, tamper-evident SIEM JSONL audit logs remotely
+#    (in addition to real-time push via PQVCS_SIEM_WEBHOOK_URL)
 pqvcs-appliance audit-export \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --output /var/log/ordinality/siem-events.jsonl
 ```
+
+For local offline recovery when the HTTPS endpoint is unreachable, all four
+management subcommands (`repo-add`, `oidc-configure`, `user-revoke`, and
+`audit-export`) continue to accept `--appliance-dir /var/lib/ordinality`.
 
 ## Published Container Image & Kubernetes Helm Chart
 

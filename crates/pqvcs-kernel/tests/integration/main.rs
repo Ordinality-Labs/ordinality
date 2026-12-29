@@ -43,7 +43,6 @@ mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
 mod golden_objects;
-mod golden_pack;
 mod prop_chunking;
 mod prop_git_malformed;
 mod prop_git_reference;

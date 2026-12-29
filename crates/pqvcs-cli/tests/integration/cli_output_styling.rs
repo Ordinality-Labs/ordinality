@@ -68,7 +68,7 @@ fn hosted_preview_args(extra: &[&str]) -> Vec<String> {
 
 #[test]
 fn gc_human_output_formats_units_and_preserves_strip_ansi_parity() {
-    let ord = OrdHarness::new("gc-styling");
+    let ord = OrdHarness::shared("gc-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("payload.txt"), "hello world\n".repeat(200)).unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -113,7 +113,7 @@ fn gc_human_output_formats_units_and_preserves_strip_ansi_parity() {
 
 #[test]
 fn doctor_human_output_styles_orphans_respects_quiet_and_no_pager_and_preserves_json() {
-    let ord = OrdHarness::new("doctor-styling");
+    let ord = OrdHarness::shared("doctor-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"v1\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -154,7 +154,7 @@ fn doctor_human_output_styles_orphans_respects_quiet_and_no_pager_and_preserves_
 
 #[test]
 fn hosted_preview_and_status_style_output_preserve_full_digest_and_json_schema() {
-    let ord = OrdHarness::new("hosted-styling");
+    let ord = OrdHarness::shared("hosted-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
 
     // Unenrolled status parity.

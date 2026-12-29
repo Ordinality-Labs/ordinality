@@ -45,7 +45,7 @@ pub(super) fn sync_head_commit(
         let view: View = load(repo.store(), &op.output_view)?;
         let wc_id = repo
             .workspace_working_copy(&view)
-            .unwrap_or(&view.working_copy);
+            .unwrap_or_else(|_| view.default_working_copy());
         let working: Change = load(repo.store(), wc_id)?;
         return Ok(working
             .parents

@@ -4,16 +4,14 @@
 use crate::reference;
 use crate::spec_records::alg_name;
 use crate::strategies;
-use crate::test_dir;
 
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
-use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
+use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
 use proptest::prelude::*;
 use strategies::{change_for, conflict_for, hash_algorithm, tree_for, view_for};
-use test_dir::TestDir;
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
 /// Requirement 2.11, M3 Requirement 2.9 and M5 R17/R18), from the spec.
@@ -80,13 +78,12 @@ proptest! {
             reference::hash::object_id_text(alg_name(alg), &bytes)
         );
 
-        let dir = TestDir::new("prop5-m2");
         let mem = MemoryStore::new(alg);
-        let fs = FsStore::new(dir.path(), alg);
         let mut unknown = tag.clone();
         unknown.push(0);
         unknown.extend_from_slice(&rest);
-        for store in [&mem as &dyn ObjectStore, &fs] {
+        let store: &dyn ObjectStore = &mem;
+        {
             // Every history kind is accepted, with no target present.
             for encoded in [
                 bytes.clone(),
