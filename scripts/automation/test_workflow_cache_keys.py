@@ -17,6 +17,7 @@ try:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
 except ModuleNotFoundError:
@@ -33,6 +34,7 @@ except ModuleNotFoundError:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
 
@@ -689,16 +691,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         action_path = by_rel["actions/verify-proof/action.yml"]
         text = action_path.read_text(encoding="utf-8")
-        for crate_dir in (
-            "crates/pqvcs-cli", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-bridge-api",
-            "crates/pqvcs-cli-core", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-git",
-            "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
-            "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
-            "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
-            "crates/pqvcs-server-error",
-        ):
-            self.assertIn(crate_dir, text)
+        assert_verify_proof_source_hash_closure_and_pruning(self, text)
         self.assertIn("local-bin-hit=", text)
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
