@@ -16,6 +16,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_treeless_fallback",
     "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
+    "test_ci_scope_workflow_diff",
     "test_ci_scope_workflows",
 )
 
@@ -36,6 +37,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "docs/.ignore": ("test_agent_navigation_hygiene",),
+    "scripts/.ignore": ("test_agent_navigation_hygiene",),
+    ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
+    "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
@@ -90,6 +95,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    ".github/workflows/full-ci.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/repro.yml": (
         "test_aws_lc_prefix",
         "test_repro_paths",
@@ -136,6 +147,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_secondary_lanes",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
+        "test_ci_scope_workflow_diff",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -172,6 +184,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),

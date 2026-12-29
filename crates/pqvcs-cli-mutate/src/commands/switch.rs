@@ -20,19 +20,31 @@ use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::RunContext;
+use crate::bridge_context::{BridgeContext, DesiredHead};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::drift::ref_for_branch;
+use crate::git::sync::{
+    try_stage_save_export, PreparedExportCommit, StagedApplyOutcome, StagedSaveExport,
+    StagedSaveExportOutcome,
+};
 use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
 use crate::json::{self, Json};
+use crate::keys::SignerProvider;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout::{self, CheckoutTx};
+use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_and_context;
+#[cfg(target_os = "linux")]
+use crate::wc::state::WcState;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+use pqvcs_cli_wc::wc::checkout::{
+    execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks, ExtraPendingOp,
+};
 
 /// Arguments of `ord switch`.
 #[derive(Debug, Args)]
@@ -104,7 +116,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     // passed, scan into an ephemeral overlay so a refused dirty switch exits
     // without writing objects, appending a snapshot, or mutating `.ord/`.
     let batch = repo.store().batch();
-    let scan = if !args.carry && !args.discard {
+    let mut scan = if !args.carry && !args.discard {
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
         let scan =
             scan_revision_with_store_and_context(&repo, &idx, &[], &overlay, Some(&mut bridge))?;
@@ -141,7 +153,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             load_view(&batch, &view_id)?
         }
     };
-    let plan = plan_switch(&repo, &batch, &idx, &view, args)?;
+    let plan = plan_switch(&repo, &batch, &idx, &view, args, true)?;
     let before_head = head::read(&repo)?;
 
     let next_wc = Change {
@@ -164,6 +176,11 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
     let _ = batch.put(&next_view.encode()?)?;
 
+    let skip_checkout = plan.current.tree == plan.next_tree;
+    if skip_checkout && (scan.changed.is_some() || scan.save_state()) {
+        scan.persist_state(&repo)?;
+    }
+
     let mut pending_ops = Vec::with_capacity(2);
     if let Some((ref snap_view, ref snap_rev)) = scan.changed {
         pending_ops.push(PendingOp {
@@ -180,7 +197,44 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         second_input: None,
     });
 
-    let tx_res = checkout::execute_transaction(
+    match &plan.next_head {
+        LocalHead::Attached(name) => {
+            bridge.set_desired_head(DesiredHead::Attached(ref_for_branch(name)));
+        }
+        LocalHead::Detached => {
+            bridge.set_desired_head(DesiredHead::Detached);
+        }
+    }
+    let (mut staged_export, git_unavailable) = match try_stage_save_export(
+        &repo,
+        &idx,
+        &signer,
+        &batch,
+        &next_view,
+        &scan.state,
+        &mut bridge,
+    )? {
+        StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
+        StagedSaveExportOutcome::Fallback => (None, false),
+        StagedSaveExportOutcome::Unavailable => (None, true),
+    };
+    let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    if let Some(staged) = &mut staged_export {
+        staged.set_operation_cursor(operation_cursor);
+    }
+
+    let cached_trees = bridge.take_cached_trees();
+    let mut export_hooks = SwitchExportHooks {
+        signer: &signer,
+        bridge: &mut bridge,
+        next_view: &next_view,
+        operation_cursor,
+        staged_export,
+        prepared_export: None,
+        deferred_export_error: None,
+    };
+
+    let tx_res = execute_transaction_with_hooks(
         &repo,
         &mut idx,
         &signer,
@@ -190,14 +244,19 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
-            cached_trees: bridge.take_cached_trees(),
+            cached_trees,
             head_transition: Some(HeadTransition {
                 before: before_head,
                 next: plan.next_head.clone(),
             }),
-            skip_checkout: false,
+            skip_checkout,
         },
+        &mut export_hooks,
     )?;
+    let staged_export = export_hooks.staged_export;
+    let prepared_export = export_hooks.prepared_export;
+    let deferred_export_error = export_hooks.deferred_export_error;
+
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
@@ -207,7 +266,37 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let op = tx_res.op;
     let post = (|| -> Result<(), CliError> {
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        if let Some(err) = deferred_export_error {
+            return Err(err);
+        }
+        if !git_unavailable {
+            match (staged_export, prepared_export) {
+                (Some(staged), Some(prepared)) if skip_checkout => {
+                    staged.finish_after_coalesced_oplog(
+                        &repo,
+                        &mut idx,
+                        &signer,
+                        &mut bridge,
+                        prepared,
+                    )?;
+                }
+                (Some(staged), Some(prepared)) => {
+                    staged.finish_after_deferred_barrier(
+                        &repo,
+                        &mut idx,
+                        &signer,
+                        &mut bridge,
+                        prepared,
+                    )?;
+                }
+                (Some(staged), None) => {
+                    staged.finish(&repo, &mut idx, &signer, &mut bridge)?;
+                }
+                (None, _) => {
+                    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+                }
+            }
+        }
         let output = render_switch_output(&plan, &op, &tx_res.report, ctx.is_json());
         write_stdout(ctx, &output)
     })();
@@ -216,6 +305,115 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         op: id_prefix(&op),
         source: Box::new(source),
     })
+}
+
+struct SwitchExportHooks<'a, S: SignerProvider + ?Sized> {
+    signer: &'a S,
+    bridge: &'a mut BridgeContext,
+    next_view: &'a View,
+    operation_cursor: usize,
+    staged_export: Option<Box<StagedSaveExport>>,
+    prepared_export: Option<PreparedExportCommit>,
+    deferred_export_error: Option<CliError>,
+}
+
+impl<S: SignerProvider + ?Sized> CheckoutTxHooks for SwitchExportHooks<'_, S> {
+    fn has_barrier1_work(&self) -> bool {
+        self.staged_export.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish_barrier1_nosync(&mut self, repo: &Repo) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.publish_barrier1_nosync(repo)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn after_barrier1_linux(&mut self, repo: &Repo, used_syncfs: bool) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.after_barrier1_linux(repo, used_syncfs)?;
+        }
+        Ok(())
+    }
+
+    fn flush_barrier1_fallback(&mut self, repo: &Repo) -> Result<(), CliError> {
+        if let Some(staged) = self.staged_export.as_mut() {
+            staged.flush_barrier1_fallback(repo)?;
+        }
+        Ok(())
+    }
+
+    fn before_oplog_commit_without_checkout(
+        &mut self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+    ) -> Result<Option<ExtraPendingOp>, CliError> {
+        let Some(staged) = self.staged_export.as_mut() else {
+            return Ok(None);
+        };
+        if !staged.can_coalesce_with_save() {
+            return Ok(None);
+        }
+        match staged.apply_before_oplog_commit(repo, idx, self.signer, self.bridge)? {
+            StagedApplyOutcome::ReadyForOplog(prepared) => {
+                let sync_id = prepared.sync_id.clone();
+                self.prepared_export = Some(prepared);
+                Ok(Some(ExtraPendingOp {
+                    op_type: op_type::GIT_EXPORT,
+                    view: self.next_view.clone(),
+                    created: vec![sync_id],
+                    second_input: None,
+                }))
+            }
+            StagedApplyOutcome::FallbackToExport => {
+                self.staged_export = None;
+                Ok(None)
+            }
+            StagedApplyOutcome::DeferAfterSave => Ok(None),
+            StagedApplyOutcome::ExportFailed(err) => {
+                self.deferred_export_error = Some(err);
+                self.staged_export = None;
+                Ok(None)
+            }
+        }
+    }
+
+    fn before_oplog_sync(&mut self, repo: &Repo) -> Result<(), CliError> {
+        if self.prepared_export.is_none()
+            && let Some(staged) = self.staged_export.as_mut()
+        {
+            staged.write_marker_for_oplog(repo, self.operation_cursor)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn before_final_syncfs(
+        &mut self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+        wc_state: &WcState,
+    ) -> Result<(), CliError> {
+        let Some(staged) = self.staged_export.as_mut() else {
+            return Ok(());
+        };
+        match staged.apply_before_final_syncfs(repo, idx, self.signer, self.bridge, wc_state)? {
+            StagedApplyOutcome::ReadyForOplog(prepared) => {
+                self.prepared_export = Some(prepared);
+            }
+            StagedApplyOutcome::FallbackToExport => {
+                self.staged_export = None;
+            }
+            StagedApplyOutcome::DeferAfterSave => {}
+            StagedApplyOutcome::ExportFailed(err) => {
+                self.deferred_export_error = Some(err);
+                self.staged_export = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parent_tree_of(
@@ -267,7 +465,7 @@ fn dirty_switch_error(args: &SwitchArgs) -> CliError {
 fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord switch", |state| {
         let view = state.effective_view()?;
-        let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args)?;
+        let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args, false)?;
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
@@ -344,6 +542,7 @@ fn plan_switch(
     idx: &OpIndex,
     view: &View,
     args: &SwitchArgs,
+    persist_stats: bool,
 ) -> Result<SwitchPlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
@@ -441,6 +640,7 @@ fn plan_switch(
             (current.tree.clone(), true, None, Vec::new())
         } else {
             let mut cache = TreeCache::new(store);
+            cache.load_local_stats(repo);
             let merged = tree_merge::merge_trees_with_cache(
                 &mut cache,
                 repo.config().hash,
@@ -449,6 +649,9 @@ fn plan_switch(
                 &current.tree,
                 ConflictOrigin::Rebase,
             )?;
+            if persist_stats {
+                cache.persist_local_stats(repo);
+            }
             (merged.tree, true, None, merged.conflicts)
         }
     } else {

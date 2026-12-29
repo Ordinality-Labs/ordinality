@@ -30,8 +30,7 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError, TypedId,
 };
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
-    StorageFs, StoragePath,
+    BoundedReadError, PublishMode, PublishReceipt, StorageFs, StoragePath,
 };
 use pqvcs_server_foundation::wire::WireError;
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointPin, CheckpointV2};
@@ -1928,12 +1927,8 @@ fn read_object_with_mode<S: StorageFs>(
     limit: usize,
     stop_at_limit: bool,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    let mut options = BoundedReadOptions::new(8192, Some(limit));
-    options.clamp_to_adapter_max = true;
-    options.stop_at_limit = stop_at_limit;
-    options.stop_on_short_read = false;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    match storage.read_object_bounded(path, 0, limit, stop_at_limit) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => Err(StorageFailure::NotFound),
         Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {

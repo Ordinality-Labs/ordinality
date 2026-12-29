@@ -63,9 +63,11 @@ class CliDocsCoverageTests(unittest.TestCase):
             len(visible_surface),
             len(cli_commands) - len(hidden_commands),
         )
-        self.assertEqual(set(cli_commands), set(visible_surface))
-        self.assertEqual(hidden_commands, set())
-        for cmd in cli_commands:
+        self.assertEqual(hidden_commands, {"hosted", "sparse"})
+        self.assertNotIn("hosted", visible_surface)
+        self.assertNotIn("sparse", visible_surface)
+        self.assertIn("rehearse", visible_surface)
+        for cmd in visible_surface:
             self.assertIn(cmd, documented)
 
         for cmd, subcommands in visible_surface.items():
@@ -83,7 +85,6 @@ class CliDocsCoverageTests(unittest.TestCase):
         for multi_subcommand_cmd in (
             "branch",
             "stash",
-            "sparse",
             "shelve",
             "op",
             "agent",
@@ -96,6 +97,7 @@ class CliDocsCoverageTests(unittest.TestCase):
                 0,
                 f"expected non-empty subcommands for `ord {multi_subcommand_cmd}`",
             )
+        self.assertIn("sparse", visible_surface["git"])
 
     def test_fails_when_documented_heading_removed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
