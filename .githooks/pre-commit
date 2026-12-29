@@ -559,10 +559,10 @@ cleanup_pre_commit_tmp() {
         fi
     fi
     if [ -n "${deps_metadata_json:-}" ]; then
-        if [ -n "${python_bin:-}" ]; then
-            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
-        else
+        if command -v rm >/dev/null 2>&1; then
             rm -f "$deps_metadata_json" 2>/dev/null || true
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || true
         fi
         deps_metadata_json=""
     fi
