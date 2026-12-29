@@ -1,6 +1,12 @@
 use pqvcs_cli_git::git::{colocate, mapping};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
-use super::*;
+use super::{
+    base_query, fixture, init, log, op_type, record, revision_with_tree, store_commit, view,
+    Fixture, GitSyncRecord, GraphStyleArg, HeadState, Listing, LogArgs, LogFormat, LogTemplate,
+    ObjectId, Origin, RevisionQuery, RunContext, FORMAT,
+};
 
 fn setup_large_single_sync_colocated_fixture(commit_count: usize) -> (Fixture, Vec<ObjectId>) {
     let mut f = fixture();
