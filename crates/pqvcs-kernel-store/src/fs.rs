@@ -438,15 +438,10 @@ impl FsStore {
             .filter(|info| info.alg == self.alg)
             .collect();
 
-        // Normalize reachable_ids order by cryptographic digest (matching
-        // `pack_objects`) so callers passing pack-by-pack ID lists do not
-        // separate related revisions beyond `DELTA_WINDOW_SIZE`.
-        let mut sorted_reachable_ids = reachable_ids.to_vec();
-        sorted_reachable_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
-
         // Publish the new consolidated v2 `.pack` and `.idx` durably before
-        // unlinking any superseded packfile.
-        let pack = self.pack_prepared_objects(prepared, &sorted_reachable_ids)?;
+        // unlinking any superseded packfile, preserving caller-provided
+        // `reachable_ids` locality order (matching `pack_prepared_objects`).
+        let pack = self.pack_prepared_objects(prepared, reachable_ids)?;
 
         let mut superseded_idxs: Vec<PathBuf> = Vec::new();
         let mut superseded_packs: Vec<PathBuf> = Vec::new();

@@ -143,17 +143,17 @@ fn write_pack_stream_adjacent_revisions_delta_compress_even_past_window_size() {
 }
 
 #[test]
-fn consolidate_packs_produces_compact_pack_regardless_of_reachable_id_order() {
-    let dir_pack_order = TestDir::new("pack-consolidate-order-pack");
-    let dir_digest_order = TestDir::new("pack-consolidate-order-digest");
-    let dir_unsorted_baseline = TestDir::new("pack-consolidate-order-unsorted");
+fn consolidate_packs_preserves_caller_locality_order_matching_pack_prepared_objects() {
+    let dir_consolidated = TestDir::new("pack-consolidate-locality-order");
+    let dir_prepared = TestDir::new("pack-prepared-locality-order");
+    let dir_pack_order = TestDir::new("pack-consolidate-pack-order");
+    let store_consolidated = FsStore::new(dir_consolidated.path(), HashAlgorithm::Sha384);
+    let store_prepared = FsStore::new(dir_prepared.path(), HashAlgorithm::Sha384);
     let store_pack_order = FsStore::new(dir_pack_order.path(), HashAlgorithm::Sha384);
-    let store_digest_order = FsStore::new(dir_digest_order.path(), HashAlgorithm::Sha384);
-    let store_unsorted = FsStore::new(dir_unsorted_baseline.path(), HashAlgorithm::Sha384);
 
-    // Build 4 groups of 32 revision-like blobs (> DELTA_WINDOW_SIZE=16 apart
-    // when listed pack-by-pack) so cross-pack revisions only delta-compress if
-    // `consolidate_packs` normalizes input order.
+    // Build 4 revisions of 32 distinct files (> DELTA_WINDOW_SIZE=16 apart when
+    // listed pack-by-pack) so cross-pack revisions delta-compress when the
+    // caller passes locality-ordered IDs (revisions of the same slot adjacent).
     let groups = 4usize;
     let slots = 32usize;
     let mut rng_state = 0x5041_434B_u64;
@@ -205,58 +205,68 @@ fn consolidate_packs_produces_compact_pack_regardless_of_reachable_id_order() {
         grouped_payloads.push(group);
     }
 
+    let mut grouped_ids: Vec<Vec<ObjectId>> = Vec::with_capacity(groups);
     let mut pack_by_pack_ids = Vec::new();
     let mut expected = Vec::new();
 
     for group in &grouped_payloads {
         let mut group_ids = Vec::with_capacity(group.len());
         for encoded in group {
-            let id_a = store_pack_order.put(encoded).unwrap();
-            let id_b = store_digest_order.put(encoded).unwrap();
-            let id_c = store_unsorted.put(encoded).unwrap();
+            let id_a = store_consolidated.put(encoded).unwrap();
+            let id_b = store_prepared.put(encoded).unwrap();
+            let id_c = store_pack_order.put(encoded).unwrap();
             assert_eq!(id_a, id_b);
             assert_eq!(id_a, id_c);
             group_ids.push(id_a.clone());
             expected.push((id_a, encoded.clone()));
         }
+        store_consolidated.pack_objects(&group_ids).unwrap();
+        store_consolidated.remove_loose_objects(&group_ids).unwrap();
         store_pack_order.pack_objects(&group_ids).unwrap();
         store_pack_order.remove_loose_objects(&group_ids).unwrap();
-        store_digest_order.pack_objects(&group_ids).unwrap();
-        store_digest_order.remove_loose_objects(&group_ids).unwrap();
-        pack_by_pack_ids.extend(group_ids);
+        pack_by_pack_ids.extend(group_ids.iter().cloned());
+        grouped_ids.push(group_ids);
     }
 
-    let mut digest_order_ids = pack_by_pack_ids.clone();
-    digest_order_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+    // Locality order: revisions of each slot are adjacent.
+    let mut locality_order_ids = Vec::with_capacity(groups * slots);
+    for slot in 0..slots {
+        for group_ids in &grouped_ids {
+            locality_order_ids.push(group_ids[slot].clone());
+        }
+    }
 
-    // Unsorted `pack_prepared_objects` preserves caller pack-by-pack order as a baseline.
-    let unsorted_pack = store_unsorted
-        .pack_prepared_objects(Vec::new(), &pack_by_pack_ids)
+    let prepared_pack = store_prepared
+        .pack_prepared_objects(Vec::new(), &locality_order_ids)
         .unwrap();
-
+    let consolidated_locality = store_consolidated
+        .consolidate_packs(Vec::new(), &locality_order_ids)
+        .unwrap();
     let consolidated_pack_order = store_pack_order
         .consolidate_packs(Vec::new(), &pack_by_pack_ids)
         .unwrap();
-    let consolidated_digest_order = store_digest_order
-        .consolidate_packs(Vec::new(), &digest_order_ids)
-        .unwrap();
 
+    assert_eq!(consolidated_locality.packs_removed, groups as u64);
     assert_eq!(consolidated_pack_order.packs_removed, groups as u64);
-    assert_eq!(consolidated_digest_order.packs_removed, groups as u64);
     assert_eq!(
-        consolidated_pack_order.pack.pack_bytes,
-        consolidated_digest_order.pack.pack_bytes,
-        "consolidate_packs should produce identical compact packs regardless of reachable_ids order"
+        consolidated_locality.pack.pack_path.file_name(),
+        prepared_pack.pack_path.file_name(),
+        "consolidate_packs must preserve caller locality order and match pack_prepared_objects deterministically"
+    );
+    assert_eq!(
+        std::fs::read(&consolidated_locality.pack.pack_path).unwrap(),
+        std::fs::read(&prepared_pack.pack_path).unwrap(),
+        "consolidate_packs must produce byte-identical pack bytes to pack_prepared_objects for the same caller order"
     );
     assert!(
-        consolidated_pack_order.pack.pack_bytes * 10 < unsorted_pack.pack_bytes * 8,
-        "expected normalized consolidate_packs ({}) to be significantly smaller than unsorted pack-by-pack order ({})",
-        consolidated_pack_order.pack.pack_bytes,
-        unsorted_pack.pack_bytes
+        consolidated_locality.pack.pack_bytes * 10 < consolidated_pack_order.pack.pack_bytes * 6,
+        "expected locality-ordered consolidate_packs ({}) to be significantly smaller than pack-by-pack order ({})",
+        consolidated_locality.pack.pack_bytes,
+        consolidated_pack_order.pack.pack_bytes
     );
 
     for (id, bytes) in &expected {
+        assert_eq!(store_consolidated.get(id).unwrap(), *bytes);
         assert_eq!(store_pack_order.get(id).unwrap(), *bytes);
-        assert_eq!(store_digest_order.get(id).unwrap(), *bytes);
     }
 }
