@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::tree_summary_cache::TreeSummaryCache;
 use super::{
     convert, git_hex, git_object_id, load, parse_commit_body, AttributeScratch, AttributesLoader,
@@ -36,6 +37,8 @@ pub fn rehydrate_commits(
         verified_types: HashMap::new(),
     };
     let mut tree_summary_cache = TreeSummaryCache::load(repo);
+    let mut budget_cache = TreeBudgetCache::new();
+    tree_summary_cache.seed_git_budget_cache(&mut budget_cache);
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
     tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
     let mut scratch = AttributeScratch::new(repo, cfg);
@@ -165,6 +168,7 @@ pub fn rehydrate_commits(
             let mut trees = TreeBuilder::new(
                 &mut objects,
                 &mut attrs_loader,
+                &mut budget_cache,
                 &attrs,
                 parent_attrs.as_deref(),
                 &filter_policy,
@@ -203,6 +207,7 @@ pub fn rehydrate_commits(
         }
     }
     objects.writer.flush()?;
+    tree_summary_cache.merge_git_budget_cache(&budget_cache);
     tree_summary_cache.merge_attrs_loader(&attrs_loader);
     tree_summary_cache.save_best_effort(repo);
     Ok(warnings)

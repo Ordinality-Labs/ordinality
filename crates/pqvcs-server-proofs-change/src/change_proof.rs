@@ -12,8 +12,8 @@ use pqvcs_server_identity::verify::{
     WitnessQuorumStatus,
 };
 use pqvcs_server_ops_core::merge::{
-    merge_base_set, MergeConflictSet, MergeError, MergeErrorKind, MergeInput, MergeOutcome,
-    MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+    is_supported_merge_engine_version as ok_ver, merge_base_set, MergeError, MergeErrorKind,
+    MergeInput, MergeOutcome, MergedTree, TreeSnapshot, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
 };
 use pqvcs_server_ops_core::merge_conflict::MergeConflict as MergeConflictObject;
 use pqvcs_server_proofs_core::proof_composition::{
@@ -163,7 +163,7 @@ impl CapturedIntegration {
     pub fn evaluation(&self) -> PccIntegrationEvaluation<'_> {
         PccIntegrationEvaluation {
             engine_id: MERGE_ENGINE_ID.to_vec(),
-            engine_version: u64::from(MERGE_ENGINE_VERSION),
+            engine_version: self.record.uint(2).unwrap_or(MERGE_ENGINE_VERSION.into()),
             maximal_bases: self.maximal_bases.clone(),
             base_tree: self.base_tree.clone(),
             main_tree: self.main_tree.clone(),
@@ -258,7 +258,7 @@ fn conflict_typed_id(bytes: &[u8], field: &'static str) -> Result<TypedId, PccRe
 
 fn encode_integration_conflicts(
     input: &IntegrationCaptureInput<'_>,
-    conflicts: &MergeConflictSet,
+    conflicts: &pqvcs_server_ops_core::merge::MergeConflictSet,
 ) -> Result<Vec<Vec<u8>>, PccRefusal> {
     if input.conflict_context.ctx.domain != input.merge.policy.domain
         || input.conflict_context.ctx.repo != input.merge.policy.repo
@@ -333,7 +333,7 @@ fn encode_integration_conflicts(
 pub fn capture_integration(
     input: IntegrationCaptureInput<'_>,
 ) -> Result<CapturedIntegration, IntegrationCaptureRefusal> {
-    if input.merge.engine_version != MERGE_ENGINE_VERSION {
+    if !ok_ver(input.merge.engine_version) {
         return Err(refusal(
             RefusalCode::PccMergeEngineMismatch,
             "integration.mergeEngineVersion",
@@ -411,7 +411,7 @@ pub fn capture_integration(
     let integrated_result_id = input.integrated_result_id.to_vec();
     let mut fields = IntegrationRecordFields {
         merge_engine_id: MERGE_ENGINE_ID.to_vec(),
-        merge_engine_version: u64::from(MERGE_ENGINE_VERSION),
+        merge_engine_version: u64::from(input.merge.engine_version),
         maximal_bases: maximal_bases.clone(),
         base_tree: base_tree.clone(),
         main_tree: main_tree.clone(),
@@ -944,7 +944,7 @@ pub fn check_integration_facts(
     facts: &PccIntegrationEvaluation<'_>,
 ) -> Result<(), PccRefusal> {
     if facts.engine_id != MERGE_ENGINE_ID
-        || facts.engine_version != u64::from(MERGE_ENGINE_VERSION)
+        || !u32::try_from(facts.engine_version).is_ok_and(ok_ver)
         || facts.engine_id
             != bytes_field(
                 envelope,
