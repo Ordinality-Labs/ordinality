@@ -197,6 +197,36 @@ def assert_release_preview_tag_disjointness(
         )
 
 
+def _assert_appliance_buildx_steps(
+    test_case: unittest.TestCase,
+    job_body: str,
+    build_step_name: str,
+    smoke_step_name: str,
+    secondary_tag: str,
+) -> None:
+    setup_step = extract_step_block(job_body, "Set up Docker Buildx")
+    test_case.assertIn("uses: docker/setup-buildx-action@", setup_step)
+    build_step = extract_step_block(job_body, build_step_name)
+    for expected in (
+        "uses: docker/build-push-action@",
+        "context: .",
+        "file: deploy/appliance/Dockerfile",
+        "load: true",
+        "ghcr.io/ordinality-labs/ordinality-appliance:${{ needs.resolve.outputs.tag }}",
+        f"ghcr.io/ordinality-labs/ordinality-appliance:{secondary_tag}",
+        "org.opencontainers.image.revision=${{ github.sha }}",
+        "org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}",
+        "cache-from: type=gha,scope=appliance-container",
+    ):
+        test_case.assertIn(expected, build_step)
+    test_case.assertNotIn("cache-to:", build_step)
+    test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", build_step)
+    smoke_step = extract_step_block(job_body, smoke_step_name)
+    test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", smoke_step)
+    test_case.assertIn("docker run --rm --entrypoint /usr/local/bin/pqvcs-appliance", smoke_step)
+    test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", smoke_step)
+
+
 def assert_release_workflow_publish_isolation(
     test_case: unittest.TestCase,
     release_text: str,
@@ -288,13 +318,13 @@ def assert_release_workflow_publish_isolation(
     test_case.assertNotIn("docker push", build_appliance_body)
     test_case.assertNotIn("actions/attest-build-provenance@", build_appliance_body)
 
-    appliance_build_step = extract_step_block(
+    _assert_appliance_buildx_steps(
+        test_case,
         build_appliance_body,
-        "Build and smoke-test self-hosted appliance image",
+        "Build self-hosted appliance image",
+        "Smoke-test self-hosted appliance image",
+        "latest",
     )
-    test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_build_step)
-    test_case.assertIn("deploy/appliance/Dockerfile", appliance_build_step)
-    test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", appliance_build_step)
 
     appliance_export_step = extract_step_block(build_appliance_body, "Export appliance image archive")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_export_step)
@@ -721,6 +751,13 @@ def assert_preview_workflow_publish_isolation(
     test_case.assertNotIn(": write", build_appliance_body, "build_appliance_container must not request write permissions")
     test_case.assertNotIn("docker push", build_appliance_body)
     test_case.assertNotIn("actions/attest-build-provenance@", build_appliance_body)
+    _assert_appliance_buildx_steps(
+        test_case,
+        build_appliance_body,
+        "Build appliance container",
+        "Smoke-test appliance container",
+        "preview",
+    )
     export_appliance_step = extract_step_block(build_appliance_body, "Export appliance container archive")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", export_appliance_step)
     test_case.assertIn("docker save", export_appliance_step)
@@ -891,8 +928,8 @@ def assert_release_contract_guards_catch_regressions(
         assert_release_workflow_publish_isolation(
             test_case,
             release_text.replace(
-                "          TAG: ${{ needs.resolve.outputs.tag }}\n          COMMIT_SHA:",
-                "          TAG: ${{ steps.meta.outputs.tag }}\n          COMMIT_SHA:",
+                "            ghcr.io/ordinality-labs/ordinality-appliance:${{ needs.resolve.outputs.tag }}\n",
+                "            ghcr.io/ordinality-labs/ordinality-appliance:${{ steps.meta.outputs.tag }}\n",
                 1,
             ),
         )
