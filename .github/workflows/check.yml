@@ -61,6 +61,7 @@ jobs:
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
       vscode_extension: ${{ steps.scope.outputs.vscode_extension }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
+      site: ${{ steps.scope.outputs.site }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -395,6 +396,25 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+
+  linux_site:
+    name: check (linux site)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Build and smoke-test site worker
+        run: |
+          set -euo pipefail
+          node site/build.mjs
+          node site/smoke.mjs
 
   linux_appliance_container:
     name: check (linux appliance container)
@@ -2671,7 +2691,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2703,6 +2723,7 @@ jobs:
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
           SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
+          SCOPE_SITE: ${{ needs.scope.outputs.site }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -2716,6 +2737,7 @@ jobs:
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
           LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}
           LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}
+          LINUX_SITE_RESULT: ${{ needs.linux_site.result }}
           LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
@@ -2745,16 +2767,19 @@ jobs:
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
+          SCOPE_SITE="${SCOPE_SITE:-false}"
           LINUX_ORD_TUI_RESULT="${LINUX_ORD_TUI_RESULT:-skipped}"
           LINUX_VSCODE_EXTENSION_RESULT="${LINUX_VSCODE_EXTENSION_RESULT:-skipped}"
+          LINUX_SITE_RESULT="${LINUX_SITE_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
           echo "linux_prototype_browser result: $LINUX_PROTOTYPE_BROWSER_RESULT"
           echo "linux_pulumi result: $LINUX_PULUMI_RESULT"
+          echo "linux_site result: $LINUX_SITE_RESULT"
           echo "linux_appliance_container result: $LINUX_APPLIANCE_CONTAINER_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
@@ -2901,6 +2926,20 @@ jobs:
               linux_pulumi_ok=true
             fi
           fi
+          need_linux_site=false
+          if [[ "$SCOPE_SITE" == "true" ]]; then
+            need_linux_site=true
+          fi
+          linux_site_ok=false
+          if [[ "$need_linux_site" == "true" ]]; then
+            if [[ "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          else
+            if [[ "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          fi
           need_linux_appliance_container=false
           if [[ "$SCOPE_APPLIANCE_CONTAINER" == "true" ]]; then
             need_linux_appliance_container=true
@@ -2921,6 +2960,7 @@ jobs:
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ) &&
                   ( "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ) &&
+                  ( "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ) &&
                   ( "$LINUX_APPLIANCE_CONTAINER_RESULT" == "skipped" || "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
@@ -3018,6 +3058,7 @@ jobs:
                   "$linux_docs_static_ok" == "true" &&
                   "$prototype_browser_ok" == "true" &&
                   "$linux_pulumi_ok" == "true" &&
+                  "$linux_site_ok" == "true" &&
                   "$linux_appliance_container_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
@@ -3055,6 +3096,9 @@ jobs:
             fi
             if [[ "$linux_pulumi_ok" != "true" ]]; then
               echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            fi
+            if [[ "$linux_site_ok" != "true" ]]; then
+              echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             fi
             if [[ "$linux_appliance_container_ok" != "true" ]]; then
               echo "linux_appliance_container failed, was cancelled, or did not complete (result=$LINUX_APPLIANCE_CONTAINER_RESULT, required=$need_linux_appliance_container)."
@@ -3124,6 +3168,10 @@ jobs:
           fi
           if [[ "$linux_pulumi_ok" != "true" ]]; then
             echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            failed=1
+          fi
+          if [[ "$linux_site_ok" != "true" ]]; then
+            echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             failed=1
           fi
           if [[ "$linux_appliance_container_ok" != "true" ]]; then
