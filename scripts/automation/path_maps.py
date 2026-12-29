@@ -27,6 +27,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
     "test_githooks_launcher_env",
     "test_githooks_pre_commit",
     "test_githooks_pre_push",
+    "test_githooks_site",
     "test_githooks_worker",
 )
 
@@ -378,11 +379,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/ci_scope_test_support.py": CI_SCOPE_MODULES,
-    "scripts/automation/path_maps.py": ("test_ci_scope_automation_runner", "test_run_tests"),
+    "scripts/automation/path_maps.py": ("test_ci_scope_automation_runner", "test_run_tests", "test_run_tests_selection"),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/pr_status.py": ("test_pr_status",),
     "scripts/automation/release_workflow_test_support.py": ("test_preview_release", "test_release_distribution"),
     "scripts/automation/review_check.py": ("test_preflight",),
+    "scripts/automation/run_tests_batching.py": ("test_ci_scope_automation_runner", "test_run_tests"),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
@@ -396,6 +398,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
     "scripts/automation/ci_scope_gha_events_cancelled_test.py": ("test_ci_scope_gha_events",),
     "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_site_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
     "scripts/stitch_loop_sync.py": (
         "test_stitch_loop_sync",
