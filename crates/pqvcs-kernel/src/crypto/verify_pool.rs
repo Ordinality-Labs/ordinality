@@ -436,17 +436,25 @@ impl fmt::Debug for VerifyWorkerPool {
     }
 }
 
+static GLOBAL: OnceLock<VerifyWorkerPool> = OnceLock::new();
+
 impl VerifyWorkerPool {
     /// Returns the process-global bounded persistent verification worker pool,
     /// sized to the host's available CPU parallelism.
     pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<VerifyWorkerPool> = OnceLock::new();
         GLOBAL.get_or_init(|| {
             let cpus = thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1);
             Self::new(cpus)
         })
+    }
+
+    /// Returns whether the process-global verification worker pool has been
+    /// initialized.
+    #[doc(hidden)]
+    pub fn is_global_initialized() -> bool {
+        GLOBAL.get().is_some()
     }
 
     /// Creates a bounded persistent worker pool with up to `max_workers`
@@ -664,7 +672,20 @@ impl Drop for VerifyWorkerPool {
     }
 }
 
-/// Verifies `tasks` using the process-global bounded persistent worker pool.
+/// Verifies `tasks` using the process-global bounded persistent worker pool,
+/// executing empty and single-task batches inline without initializing the
+/// background worker threads.
 pub fn verify_batch(tasks: &[VerifyTask<'_>]) -> Vec<Result<(), SigError>> {
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    if let [task] = tasks {
+        return vec![VerifyWorkerPool::verify_one(
+            task.key,
+            task.payload,
+            task.alg,
+            task.signature,
+        )];
+    }
     VerifyWorkerPool::global().verify_batch(tasks)
 }

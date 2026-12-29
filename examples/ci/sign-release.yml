@@ -8,10 +8,13 @@
 # checksummed Linux, macOS, and Windows binaries, while file formats remain
 # drafts and not frozen, neither the default composite profile nor the strict
 # ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
-# build or hardware-backed key is offered. The composite action runs on Linux
-# (`ubuntu-latest`) in CI, `scripts/onramp-action-test.sh` smoke-tests
-# `default` and `strict` on Apple Silicon macOS (`macos-15`) when Bash 4+ and
-# `jq` are available, and Windows runners are untested.
+# build or cryptographic certification is offered. Default software CI keys are
+# not hardware-backed (`pqvcs-sign` supports PKCS#11 HSMs via
+# `PQVCS_PKCS11_HELPER` or source builds with `--features pkcs11`). The
+# composite action runs on Linux (`ubuntu-latest`) in CI,
+# `scripts/onramp-action-test.sh` smoke-tests `default` and `strict` on Apple
+# Silicon macOS (`macos-15`) when Bash 4+ and `jq` are available, and Windows
+# runners are untested.
 #
 # Setup:
 # 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):
