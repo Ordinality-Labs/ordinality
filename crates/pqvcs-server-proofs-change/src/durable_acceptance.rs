@@ -460,16 +460,12 @@ fn prepare_acceptance<'a, S: StorageFs + ?Sized>(
 }
 
 struct ReadBuffers {
-    scratch: Vec<u8>,
     out: Vec<u8>,
 }
 
 impl ReadBuffers {
     fn new() -> Self {
-        Self {
-            scratch: Vec::new(),
-            out: Vec::new(),
-        }
+        Self { out: Vec::new() }
     }
 }
 
@@ -484,46 +480,32 @@ fn read_exact_object<S: StorageFs + ?Sized>(
     max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage, max_object_bytes);
-    if width == 0 {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    if read_width(storage, max_object_bytes) == 0 {
         return Err(StorageFailure::Corrupted);
     }
     buffers.out.clear();
-    buffers.out.reserve(len);
-    let mut offset = 0u64;
-    while buffers.out.len() < len {
-        let remaining = len
-            .checked_sub(buffers.out.len())
-            .ok_or(StorageFailure::Corrupted)?;
-        let chunk_len = remaining.min(width);
-        if buffers.scratch.len() < chunk_len {
-            buffers.scratch.resize(chunk_len, 0);
+    let bytes = match storage.read_object_bounded(path, 0, len, false) {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            return Err(StorageFailure::NotFound);
         }
-        let buf = buffers
-            .scratch
-            .get_mut(..chunk_len)
-            .ok_or(StorageFailure::Corrupted)?;
-        let count = match storage.read_at(path, offset, buf) {
-            Ok(count) => count,
-            Err(StorageFailure::OutOfRange) => return Err(StorageFailure::Corrupted),
-            Err(failure) => return Err(failure),
-        };
-        if count == 0 || count > chunk_len {
-            return Err(StorageFailure::Corrupted);
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::ProtocolCountViolation { .. }
+            | BoundedReadError::Storage(StorageFailure::OutOfRange),
+        ) => return Err(StorageFailure::Corrupted),
+        Err(BoundedReadError::OffsetOverflow { .. }) => {
+            return Err(StorageFailure::BoundsExceeded);
         }
-        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        buffers.out.extend_from_slice(slice);
-        let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
-        offset = offset
-            .checked_add(advance)
-            .ok_or(StorageFailure::BoundsExceeded)?;
+        Err(BoundedReadError::Storage(failure)) => return Err(failure),
+    };
+    if bytes.len() != len {
+        return Err(StorageFailure::Corrupted);
     }
-    let mut probe = [0u8; 1];
-    match storage.read_at(path, offset, &mut probe) {
-        Ok(0) | Err(StorageFailure::OutOfRange) => Ok(()),
-        Ok(_) => Err(StorageFailure::Corrupted),
-        Err(failure) => Err(failure),
-    }
+    buffers.out.extend_from_slice(&bytes);
+    Ok(())
 }
 
 fn read_bounded_object<S: StorageFs + ?Sized>(
@@ -534,60 +516,33 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage, max_object_bytes);
-    if width == 0 {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    if read_width(storage, max_object_bytes) == 0 {
         return Err(StorageFailure::Corrupted);
     }
-    let hard_limit = max_bytes
-        .checked_add(1)
-        .ok_or(StorageFailure::BoundsExceeded)?;
+    if max_bytes.checked_add(1).is_none() {
+        return Err(StorageFailure::BoundsExceeded);
+    }
     buffers.out.clear();
     if let Some(expected) = expected_len {
         buffers.out.reserve(expected.min(max_bytes));
     }
-    let mut offset = 0u64;
-    loop {
-        if buffers.out.len() > max_bytes {
-            return Err(StorageFailure::BoundsExceeded);
+    let bytes = match storage.read_object_bounded(path, 0, max_bytes, false) {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::Storage(StorageFailure::OutOfRange)) => return Ok(()),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            return Err(StorageFailure::NotFound);
         }
-        let remaining = hard_limit
-            .checked_sub(buffers.out.len())
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        if remaining == 0 {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let chunk_len = remaining.min(width);
-        if buffers.scratch.len() < chunk_len {
-            buffers.scratch.resize(chunk_len, 0);
-        }
-        let buf = buffers
-            .scratch
-            .get_mut(..chunk_len)
-            .ok_or(StorageFailure::Corrupted)?;
-        let count = match storage.read_at(path, offset, buf) {
-            Ok(0) => return Ok(()),
-            Ok(count) => count,
-            Err(StorageFailure::OutOfRange) => return Ok(()),
-            Err(failure) => return Err(failure),
-        };
-        if count > chunk_len {
+        Err(
+            BoundedReadError::SizeLimitExceeded { .. } | BoundedReadError::OffsetOverflow { .. },
+        ) => return Err(StorageFailure::BoundsExceeded),
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::ProtocolCountViolation { .. }) => {
             return Err(StorageFailure::Corrupted);
         }
-        let next_len = buffers
-            .out
-            .len()
-            .checked_add(count)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        if next_len > max_bytes {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        buffers.out.extend_from_slice(slice);
-        let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
-        offset = offset
-            .checked_add(advance)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-    }
+        Err(BoundedReadError::Storage(failure)) => return Err(failure),
+    };
+    buffers.out.extend_from_slice(&bytes);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

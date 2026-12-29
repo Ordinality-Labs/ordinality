@@ -647,14 +647,9 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     maximum: usize,
 ) -> Result<Vec<u8>, FloorCustodyError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let chunk_len = 8192.min(maximum.saturating_add(1)).max(1);
-    let mut options = BoundedReadOptions::new(chunk_len, Some(maximum));
-    options.halve_on_bounds_exceeded = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, maximum, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound.into())
         }
