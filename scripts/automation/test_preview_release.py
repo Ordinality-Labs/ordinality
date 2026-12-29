@@ -838,6 +838,36 @@ class PreviewReleaseContractTests(unittest.TestCase):
         for hot in expected_hot:
             self.assertEqual(packages[hot], {"opt-level": 3}, hot)
 
+    def test_release_profile_cold_cli_crate_overrides(self) -> None:
+        profiles = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["profile"]
+        release = profiles["release"]
+        self.assertEqual(release.get("strip"), "symbols")
+        self.assertEqual(release.get("lto"), "thin")
+        self.assertEqual(release.get("codegen-units"), 1)
+        self.assertNotIn("opt-level", release)
+        packages = release.get("package", {})
+        expected_cold = {
+            "pqvcs-cli-core",
+            "pqvcs-cli-inspect",
+            "pqvcs-cli-mutate",
+            "pqvcs-cli-git",
+            "pqvcs-cli-rehearse",
+            "pqvcs-cli-agent",
+            "pqvcs-cli-proof",
+            "pqvcs-cli-hosted",
+            "clap_builder",
+            "clap_complete",
+            "clap_mangen",
+        }
+        self.assertEqual(set(packages.keys()), expected_cold)
+        for cold in expected_cold:
+            self.assertEqual(packages[cold], {"opt-level": "s"}, cold)
+        for preserved in ("pqvcs-cli", "pqvcs-sign", "pqvcs-cli-wc", "pqvcs-kernel", "pqvcs-kernel-store"):
+            self.assertNotIn(preserved, packages)
+        release_debug = profiles["release-debug"]
+        self.assertEqual(release_debug.get("inherits"), "release")
+        self.assertEqual(release_debug.get("strip"), "none")
+
     def test_preview_and_release_workflows_bundle_completions_and_man_pages(self) -> None:
         preview_text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
         for token in (

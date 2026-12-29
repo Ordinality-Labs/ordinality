@@ -26,13 +26,12 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
 
 use pqvcs_cli_test_support::fixture::{
-    copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
-    DiskSkip,
+    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
-use pqvcs_cli_test_support::git::{git_executable, init_git};
+use pqvcs_cli_test_support::git::{git_executable, init_git, RepoTemplate};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, ord_command, rebase_config_cache, run_agent_in_process,
-    save_message_in_process, undo_run_in_process,
+    git_ok, init_default_in_process, ord_command, run_agent_in_process, save_message_in_process,
+    undo_run_in_process,
 };
 use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
@@ -402,23 +401,30 @@ fn write_work(ord: &OrdHarness, path: &str, bytes: &[u8]) {
 }
 
 struct Template {
-    ord: OrdHarness,
+    repo: RepoTemplate,
     base_head: String,
 }
 
 fn build_template() -> Template {
-    let ord = OrdHarness::new("prop-git-agent-template");
-    init_git(&ord, "false");
-    git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    init_default_in_process(&ord);
-    for (path, bytes) in base_files() {
-        write_work(&ord, std::str::from_utf8(&path).unwrap(), &bytes);
-    }
-    save_message_in_process(&ord, "property 14 base", false);
-    let head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
-    let base_head = String::from_utf8(head).unwrap().trim().to_owned();
-    assert_eq!(base_head.len(), 40);
-    Template { ord, base_head }
+    let (repo, base_head) = RepoTemplate::cached_with_metadata(
+        "prop-git-agent",
+        |ord| {
+            init_git(ord, "false");
+            git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+            init_default_in_process(ord);
+            for (path, bytes) in base_files() {
+                write_work(ord, std::str::from_utf8(&path).unwrap(), &bytes);
+            }
+            save_message_in_process(ord, "property 14 base", false);
+            let head = git_ok(ord, &["rev-parse", "--verify", "HEAD"]);
+            let base_head = String::from_utf8(head).unwrap().trim().to_owned();
+            assert_eq!(base_head.len(), 40);
+            base_head
+        },
+        |head| head.as_bytes().to_vec(),
+        |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+    );
+    Template { repo, base_head }
 }
 
 fn template() -> &'static Template {
@@ -601,9 +607,7 @@ fn validate_undo(ord: &OrdHarness, start: &IndexedOp, expected: &ResultTree) {
 
 fn run_case(case: u64, template: &Template) {
     let scenario = Scenario::generate(case);
-    let ord = OrdHarness::sharing_keys(&format!("prop-git-agent-{case}"), &template.ord);
-    copy_dir_linking_objects(&template.ord.work(), &ord.work());
-    rebase_config_cache(&template.ord, &ord);
+    let ord = template.repo.instantiate(&format!("prop-git-agent-{case}"));
     let steps = plan_steps(case, &scenario);
     let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
@@ -779,9 +783,7 @@ fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
 #[test]
 fn cli_agent_child_status_and_undo_run_subprocess_smoke() {
     let template_ref = template();
-    let ord = OrdHarness::sharing_keys("prop-git-agent-cli-smoke", &template_ref.ord);
-    copy_dir_linking_objects(&template_ref.ord.work(), &ord.work());
-    rebase_config_cache(&template_ref.ord, &ord);
+    let ord = template_ref.repo.instantiate("prop-git-agent-cli-smoke");
     let before = base_files();
     let mut after = before.clone();
     let updated_shared = b"agent cli smoke edit\n".to_vec();

@@ -35,11 +35,14 @@ pub mod ops;
 mod ops_checkpoint;
 mod ops_checkpoint_codec;
 mod ops_checkpoint_guard;
+mod ops_checkpoint_tail;
 #[cfg(test)]
 mod ops_checkpoint_tests;
+mod ops_lazy;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;
+pub mod private_fs;
 pub mod protected_compose;
 pub mod repo;
 mod repo_workspace;

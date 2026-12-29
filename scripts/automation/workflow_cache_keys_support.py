@@ -225,9 +225,9 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     found_cache_key_prefix_jobs: set[str] = set()
 
     for match in job_re.finditer(jobs_section):
-        job_id = match.group(1)
-        body = match.group(2)
-        if "key: rust-target-" not in body:
+        job_id, body = match.group(1), match.group(2)
+        # Skip non-target-cache jobs and linux_appliance_container (Bookworm glibc 2.36 cannot reuse host AWS-LC prefix).
+        if "key: rust-target-" not in body or job_id == "linux_appliance_container":
             continue
         found_restore_jobs.add(job_id)
 
@@ -500,7 +500,6 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "uses: ./actions/export-gha-cache-env",
         "SCCACHE_GHA_RW_MODE: READ_ONLY",
         "run: scripts/sccache-probe.sh",
-        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         "uses: ./actions/restore-aws-lc-prefix",
         "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
         "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
@@ -517,6 +516,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "taiki-e/install-action",
         "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
         "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+        "- name: Configure mold",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         "cargo test --workspace",
         "--release",
         "target/release/ord",
@@ -762,29 +763,17 @@ def assert_visual_tools_cache_and_ci_tools_contract(
     for job_name in ("linux_ord_tui", "linux_vscode_extension"):
         with test_case.subTest(job=job_name):
             body = _job_body(job_name)
-            test_case.assertIn("uses: ./actions/setup-ci-tools", body)
-            test_case.assertIn("run: scripts/sccache-probe.sh", body)
-            test_case.assertLess(
-                body.index("uses: ./actions/setup-ci-tools"),
-                body.index("run: scripts/sccache-probe.sh"),
-                f"{job_name} must run ./actions/setup-ci-tools before scripts/sccache-probe.sh",
-            )
-            test_case.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
-            test_case.assertIn("- name: Restore target cache", body)
-            test_case.assertIn("- name: Restore source mtimes from target cache", body)
-            test_case.assertNotIn("- name: Save target cache", body)
-            test_case.assertLess(
-                body.index("- name: Restore AWS-LC static prefix"),
-                body.index("- name: Restore target cache"),
-            )
-            test_case.assertLess(
-                body.index("- name: Restore target cache"),
-                body.index("- name: Restore source mtimes from target cache"),
-            )
-            test_case.assertLess(
-                body.index("- name: Restore source mtimes from target cache"),
-                body.index("- name: Build ord CLI binary"),
-            )
+            for token in ("uses: ./actions/setup-ci-tools", "run: scripts/sccache-probe.sh", "- name: Restore target cache", "- name: Restore source mtimes from target cache"):
+                test_case.assertIn(token, body)
+            for before, after in (
+                ("uses: ./actions/setup-ci-tools", "run: scripts/sccache-probe.sh"),
+                ("- name: Restore AWS-LC static prefix", "- name: Restore target cache"),
+                ("- name: Restore target cache", "- name: Restore source mtimes from target cache"),
+                ("- name: Restore source mtimes from target cache", "- name: Build ord CLI binary"),
+            ):
+                test_case.assertLess(body.index(before), body.index(after), f"{job_name}: {before} must precede {after}")
+            for forbidden in ("- name: Configure mold", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", "- name: Save target cache"):
+                test_case.assertNotIn(forbidden, body)
             test_case.assertIn("run: sccache --show-stats", body)
 
     ord_tui_body = _job_body("linux_ord_tui")
@@ -825,7 +814,6 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         "Export GitHub Actions cache env",
         "Configure sccache",
         "Cache Cargo registry and tools",
-        "Configure mold",
         "Restore AWS-LC static prefix",
         "Restore target cache",
         "Restore source mtimes from target cache",

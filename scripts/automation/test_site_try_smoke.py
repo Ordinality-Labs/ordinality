@@ -24,12 +24,20 @@ class SiteTrySmokeTests(unittest.TestCase):
 
         for system in ("macos", "linux", "windows"):
             snippet = snippets[("verify", system)]
-            self.assertIn("PQVCS_KEY_DIR", snippet)
+            self.assertIn("ORD_KEY_DIR", snippet)
             self.assertIn("init --no-git", snippet)
             self.assertIn("proof create", snippet)
             self.assertIn("proof verify change.ocp --trust-anchors signers --json", snippet)
             self.assertNotIn("--evaluation-time", snippet)
             self.assertNotIn("positive-agent-change.ocp", snippet)
+
+        for section in ("quickstart", "verify"):
+            for system in ("macos", "linux"):
+                prepared = site_try_smoke.prepare_linux_snippet(
+                    snippets[(section, system)],
+                    Path("/tmp/test-ord"),
+                )
+                self.assertIn("ORD='/tmp/test-ord'", prepared)
 
     def test_trust_anchor_validation_passes_on_repo_site_html(self) -> None:
         errors = site_try_smoke.validate_trust_anchors(

@@ -1,4 +1,10 @@
-use super::*;
+use super::super::IndexedOp;
+use super::{
+    fixture, init, op_type, plain_commit_body, record, revision, store_commit, view, ChangeId,
+    CountingStore, Fixture, GitSyncRecord, HeadState, Listing, ObjectId, OpsQuery, Origin, FORMAT,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 struct MultiSyncFixture {
     f: Fixture,

@@ -201,7 +201,7 @@ pub fn classify_resolved_file_for_platform(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{classify_resolved_file_for_platform, ConflictSideKinds, EntryKind};
     use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
     fn dummy_id() -> ObjectId {
@@ -211,11 +211,11 @@ mod tests {
     #[test]
     fn regular_file_unix_checks_owner_exec_bit() {
         assert_eq!(
-            classify_regular_file_for_platform(true, false, Some(EntryKind::Executable)),
+            super::classify_regular_file_for_platform(true, false, Some(EntryKind::Executable)),
             EntryKind::File
         );
         assert_eq!(
-            classify_regular_file_for_platform(true, true, Some(EntryKind::File)),
+            super::classify_regular_file_for_platform(true, true, Some(EntryKind::File)),
             EntryKind::Executable
         );
     }
@@ -223,15 +223,15 @@ mod tests {
     #[test]
     fn regular_file_non_unix_preserves_prior_executable() {
         assert_eq!(
-            classify_regular_file_for_platform(false, false, Some(EntryKind::Executable)),
+            super::classify_regular_file_for_platform(false, false, Some(EntryKind::Executable)),
             EntryKind::Executable
         );
         assert_eq!(
-            classify_regular_file_for_platform(false, false, Some(EntryKind::File)),
+            super::classify_regular_file_for_platform(false, false, Some(EntryKind::File)),
             EntryKind::File
         );
         assert_eq!(
-            classify_regular_file_for_platform(false, false, None),
+            super::classify_regular_file_for_platform(false, false, None),
             EntryKind::File
         );
     }
@@ -281,7 +281,6 @@ mod tests {
             ),
             (ConflictSideKinds::default(), EntryKind::File),
         ];
-
         for (sides, expected) in cases {
             let actual =
                 classify_resolved_file_for_platform(false, false, b"run.sh", sides, None).unwrap();
@@ -291,7 +290,7 @@ mod tests {
 
     #[test]
     fn resolved_file_non_unix_preserves_symlink_fallbacks() {
-        let symlink_state = PathState::SymlinkAsFile { target: dummy_id() };
+        let symlink_state = super::PathState::SymlinkAsFile { target: dummy_id() };
         assert_eq!(
             classify_resolved_file_for_platform(
                 false,
@@ -303,7 +302,6 @@ mod tests {
             .unwrap(),
             EntryKind::Symlink
         );
-
         let symlink_only = ConflictSideKinds {
             current: Some(EntryKind::Symlink),
             other: Some(EntryKind::Symlink),
@@ -313,7 +311,6 @@ mod tests {
             classify_resolved_file_for_platform(false, false, b"link", symlink_only, None).unwrap(),
             EntryKind::Symlink
         );
-
         let symlink_vs_delete = ConflictSideKinds {
             current: Some(EntryKind::Symlink),
             other: None,
@@ -346,7 +343,7 @@ mod tests {
             },
         ];
 
-        let symlink_state = PathState::SymlinkAsFile { target: dummy_id() };
+        let symlink_state = super::PathState::SymlinkAsFile { target: dummy_id() };
         for sides in mixed_cases {
             let err = classify_resolved_file_for_platform(
                 false,
@@ -379,16 +376,19 @@ mod tests {
         fs::write(&group_exec, b"echo hi\n").unwrap();
         fs::set_permissions(&group_exec, fs::Permissions::from_mode(0o610)).unwrap();
         let meta_0610 = fs::symlink_metadata(&group_exec).unwrap();
-        assert!(!owner_exec_bit(&meta_0610));
-        assert_eq!(classify_regular_file(&meta_0610, None), EntryKind::File);
+        assert!(!super::owner_exec_bit(&meta_0610));
+        assert_eq!(
+            super::classify_regular_file(&meta_0610, None),
+            EntryKind::File
+        );
 
         let owner_exec = dir.join("owner_exec");
         fs::write(&owner_exec, b"echo hi\n").unwrap();
         fs::set_permissions(&owner_exec, fs::Permissions::from_mode(0o700)).unwrap();
         let meta_0700 = fs::symlink_metadata(&owner_exec).unwrap();
-        assert!(owner_exec_bit(&meta_0700));
+        assert!(super::owner_exec_bit(&meta_0700));
         assert_eq!(
-            classify_regular_file(&meta_0700, None),
+            super::classify_regular_file(&meta_0700, None),
             EntryKind::Executable
         );
 

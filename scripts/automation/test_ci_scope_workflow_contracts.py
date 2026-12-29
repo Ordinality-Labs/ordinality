@@ -571,6 +571,7 @@ class CiScopeWorkflowContractsTest(
         linux_rust_static_script_paths = (
             "scripts/check_fmt.py", "scripts/test_check_fmt.py",
             "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+            "scripts/update-third-party-notice.py", "scripts/update_third_party_notice.py",
         )
 
         # Empty diff must fail open to static_scripts=true, linux_rust_static=true, cli_smoke=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
