@@ -12,76 +12,52 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
-if not __package__:
+_HTTP_MODULE: Any = None
+_HTTP_EXPORTS = frozenset(
+    {
+        "KeepAliveConnectionPool",
+        "_should_use_urllib_fallback",
+        "compute_retry_delay",
+        "get_http_pool",
+        "http_json_request",
+        "is_retryable_http_status",
+        "parse_retry_after",
+    }
+)
+
+
+def _import_http() -> Any:
+    global _HTTP_MODULE
+    if _HTTP_MODULE is not None:
+        return _HTTP_MODULE
+    if not __package__:
+        try:
+            from automation import stitch_loop_sync_http
+        except ModuleNotFoundError:
+            pass
+        else:
+            _HTTP_MODULE = stitch_loop_sync_http
+            return _HTTP_MODULE
     try:
-        from automation.stitch_loop_sync_http import (
-            KeepAliveConnectionPool,
-            _should_use_urllib_fallback,
-            close_http_pool,
-            compute_retry_delay,
-            get_http_pool,
-            http_json_request,
-            is_retryable_http_status,
-            parse_retry_after,
-        )
+        from scripts.automation import stitch_loop_sync_http
     except ModuleNotFoundError:
         try:
-            from scripts.automation.stitch_loop_sync_http import (
-                KeepAliveConnectionPool,
-                _should_use_urllib_fallback,
-                close_http_pool,
-                compute_retry_delay,
-                get_http_pool,
-                http_json_request,
-                is_retryable_http_status,
-                parse_retry_after,
-            )
+            from automation import stitch_loop_sync_http
         except ModuleNotFoundError:
-            from stitch_loop_sync_http import (
-                KeepAliveConnectionPool,
-                _should_use_urllib_fallback,
-                close_http_pool,
-                compute_retry_delay,
-                get_http_pool,
-                http_json_request,
-                is_retryable_http_status,
-                parse_retry_after,
-            )
-else:
-    try:
-        from scripts.automation.stitch_loop_sync_http import (
-            KeepAliveConnectionPool,
-            _should_use_urllib_fallback,
-            close_http_pool,
-            compute_retry_delay,
-            get_http_pool,
-            http_json_request,
-            is_retryable_http_status,
-            parse_retry_after,
-        )
-    except ModuleNotFoundError:
-        try:
-            from automation.stitch_loop_sync_http import (
-                KeepAliveConnectionPool,
-                _should_use_urllib_fallback,
-                close_http_pool,
-                compute_retry_delay,
-                get_http_pool,
-                http_json_request,
-                is_retryable_http_status,
-                parse_retry_after,
-            )
-        except ModuleNotFoundError:
-            from stitch_loop_sync_http import (
-                KeepAliveConnectionPool,
-                _should_use_urllib_fallback,
-                close_http_pool,
-                compute_retry_delay,
-                get_http_pool,
-                http_json_request,
-                is_retryable_http_status,
-                parse_retry_after,
-            )
+            import stitch_loop_sync_http
+    _HTTP_MODULE = stitch_loop_sync_http
+    return _HTTP_MODULE
+
+
+def close_http_pool() -> None:
+    if _HTTP_MODULE is not None:
+        _HTTP_MODULE.close_http_pool()
+
+
+def __getattr__(name: str) -> Any:
+    if name in _HTTP_EXPORTS:
+        return getattr(_import_http(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _is_commit_hex(value: str) -> bool:
