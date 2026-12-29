@@ -613,7 +613,7 @@
     "docs/m7/test_m7_offline.py": 961,
     "docs/m7/test_m7_qualify.py": 989,
     "docs/m8/test_qualification_cases.py": 891,
-    "docs/m9/test_m9_schemas.py": 1000,
+    "docs/m9/test_m9_schemas.py": 856,
     "docs/prototypes/test_focus_manager.py": 944,
     "docs/prototypes/test_home_workbench.py": 976,
     "docs/prototypes/test_more_views_workbench.py": 854,
