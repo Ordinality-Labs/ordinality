@@ -401,7 +401,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliEr
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
-        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+        run_git_interactive(ctx, &git, &git_args, false)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -721,10 +721,8 @@ fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliErro
         } else {
             let _ = git.run(&git_args, b"")?;
         }
-    } else if run_push_hooks {
-        git.run_interactive_with_hooks(&git_args, ctx.stdin_is_interactive())?;
     } else {
-        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+        run_git_interactive(ctx, &git, &git_args, run_push_hooks)?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -758,6 +756,29 @@ fn push(args: &PushArgs, ctx: &RunContext, json_cmd: &str) -> Result<(), CliErro
         &export_summary,
     );
     super::save::write_stdout(ctx, &output)
+}
+
+pub(super) fn run_git_interactive(
+    ctx: &RunContext,
+    git: &Git,
+    args: &[&OsStr],
+    allow_hooks: bool,
+) -> Result<(), CliError> {
+    if ctx.has_output_buffers() {
+        let mut stdout = ctx.stdout_writer();
+        let mut stderr = ctx.stderr_writer();
+        git.run_interactive_to(
+            args,
+            ctx.stdin_is_interactive(),
+            allow_hooks,
+            &mut stdout,
+            &mut stderr,
+        )
+    } else if allow_hooks {
+        git.run_interactive_with_hooks(args, ctx.stdin_is_interactive())
+    } else {
+        git.run_interactive(args, ctx.stdin_is_interactive())
+    }
 }
 
 fn git_lfs(args: &LfsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -810,7 +831,7 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
+    run_git_interactive(ctx, &git, &git_args, false)?;
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;
