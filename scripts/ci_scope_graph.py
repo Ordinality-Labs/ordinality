@@ -316,6 +316,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
+    "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )
@@ -327,6 +328,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
 NON_SECONDARY_CI_CONFIG_PATTERNS = (
     ".config/windows-shard-weights.json",
     ".config/linux-shard-weights.json",
+    ".config/macos-shard-weights.json",
     ".config/nextest.toml",
     ".config/nextest-archive-bins.txt",
     "actions/configure-windows-lld-link/action.yml",
@@ -334,6 +336,9 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
     "scripts/cargo-env.sh",
+    "scripts/cargo-tee-active-units.sh",
+    "scripts/cargo-tee-active-units.cmd",
+    "scripts/cargo_tee_active_units.py",
     "scripts/sccache-probe.ps1",
     "scripts/aws-lc-prefix.py",
     "scripts/aws_lc_prefix.py",

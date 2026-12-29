@@ -219,6 +219,10 @@ filter = 'package(=pqvcs-kernel) & test(/^(prop_store|prop_history_targets)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel-store) & test(/^prop_store::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli-inspect) & test(/^commands::verify::tests::/)'
 priority = 75
 

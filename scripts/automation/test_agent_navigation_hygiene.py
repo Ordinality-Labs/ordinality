@@ -15,35 +15,16 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation.agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from scripts.automation.agent_hook_hygiene_test import AgentHookHygieneMixin
+    from scripts.automation.agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from scripts.automation.agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -58,35 +39,16 @@ try:
         parse_ignore_patterns,
     )
 except ModuleNotFoundError:
-    from agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from agent_hook_hygiene_test import AgentHookHygieneMixin
+    from agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -151,6 +113,7 @@ REQUIRED_IGNORE_ENTRIES = (
     "artifacts/**/*.schema.json",
     "supply-chain/approved-graph.toml",
     ".config/windows-shard-weights.json",
+    ".config/macos-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
@@ -165,7 +128,11 @@ REQUIRED_IGNORE_ENTRIES = (
 )
 
 
-class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
+class AgentNavigationHygieneTest(
+    AgentHookHygieneMixin,
+    AgentIgnoreHygieneMixin,
+    unittest.TestCase,
+):
     def test_tracked_hook_configs_have_no_unscoped_tool_hooks(self) -> None:
         for rel_path, full_path in TRACKED_HOOK_FILES:
             with self.subTest(hook_config=rel_path):
@@ -388,6 +355,7 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "infra/pulumi/package-lock.json",
             "infra/pulumi/policy/package-lock.json",
             ".config/windows-shard-weights.json",
+            ".config/macos-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
@@ -796,42 +764,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                 [],
             )
 
-    def test_large_unignored_docs_dirs_flags_aggregate_subtree_bloat(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            chunk_size = 150 * 1024
-            self.assertLess(chunk_size, MAX_UNIGNORED_DOCS_BYTES)
-            file_paths = (
-                "docs/static-site/part-1.js",
-                "docs/static-site/part-2.js",
-                "docs/static-site/part-3.html",
-                "docs/static-site/part-4.css",
-                "docs/static-site/nested/part-5.js",
-            )
-            for rel in file_paths:
-                target = tmp_root / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"x" * chunk_size)
-
-            small_doc = tmp_root / "docs" / "guides" / "intro.md"
-            small_doc.parent.mkdir(parents=True, exist_ok=True)
-            small_doc.write_bytes(b"a" * (10 * 1024))
-
-            # Per-file check alone allows every file under 200 KiB.
-            self.assertEqual(find_large_unignored_docs(tmp_root, []), [])
-
-            # Directory-level aggregate cap catches the 750 KiB subtree.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, []),
-                [("docs/static-site", len(file_paths) * chunk_size)],
-            )
-
-            # Ignoring the subtree clears the violation.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, ["docs/static-site/**"]),
-                [],
-            )
-
     def test_entire_guides_are_capability_gated_and_allow_session_retirement(self) -> None:
         guide_texts = {
             rel_path: path.read_text(encoding="utf-8")
@@ -840,6 +772,8 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         guide_texts[".entire/agent-guide.md"] = ENTIRE_AGENT_GUIDE_PATH.read_text(encoding="utf-8")
         violations = find_entire_guide_hygiene_violations(guide_texts)
         self.assertEqual(violations, [], "\n".join(violations))
+        self.assertIn(".entire/agent-guide.md", guide_texts["AGENTS.md"])
+        self.assertIn(".entire/stream-guide.md", guide_texts["AGENTS.md"])
 
     def test_entire_guide_hygiene_detector_catches_regressions(self) -> None:
         synthetic_regressions = (
@@ -885,6 +819,40 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     "AGENTS.md": "Run entire stream list when helpful.",
                 },
             ),
+            (
+                "AGENTS.md eager agent-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, read .entire/agent-guide.md; retire on failure.\n"
+                        "@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "AGENTS.md eager stream-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, check live stream; retire on failure.\n"
+                        "@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager agent-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager stream-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
         )
         for label, guide_texts in synthetic_regressions:
             with self.subTest(regression=label):
@@ -894,9 +862,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         self.assertEqual(
             find_entire_guide_hygiene_violations(
                 {
+                    "AGENTS.md": (
+                        "Read .entire/agent-guide.md only when `entire` is on PATH.\n"
+                        "Retire checks on failure. The whole guide: .entire/stream-guide.md\n"
+                    ),
                     "CLAUDE.md": (
                         "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md) for all repository workflow rules."
-                    )
+                    ),
                 }
             ),
             [],

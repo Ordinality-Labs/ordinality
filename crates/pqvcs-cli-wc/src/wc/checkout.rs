@@ -1267,7 +1267,7 @@ impl<'a> Ctx<'a> {
         };
         #[cfg(unix)]
         let dir_cache =
-            dir_cache::DirFdCache::new(repo.root(), dir_cache::configured_dir_fd_cache_cap())?;
+            dir_cache::DirFdCache::new(repo.root(), configured_dir_fd_cache_cap(), folding)?;
         #[cfg(not(unix))]
         let dir_cache = dir_cache::DirCache::new(folding);
         Ok(Self {
@@ -3193,7 +3193,7 @@ mod staging;
 mod sync;
 mod transaction;
 #[cfg(unix)]
-use self::dir_cache::DirLookup;
+use self::dir_cache::{configured_dir_fd_cache_cap, DirLookup};
 #[cfg(test)]
 use self::plan::{name_problem_for_platform, plan_and_diff_trees, Plan};
 use self::plan::{rescue_parent, working_copy_tree};

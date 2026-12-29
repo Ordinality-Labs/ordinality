@@ -226,136 +226,131 @@ fn scan_revision_with_store_and_rules_configured(
             )?;
             scan.flush_small_batch()?;
         }
-        if excludes_read && scan.kept.is_empty() {
-            scan.preserve_unscoped();
-            scan.add_back(&fast_opaque);
-            let Scan {
-                visited_old,
-                mut entry_delta,
-                visited_records,
-                upserts,
-                gains_freshness,
-                mut report,
-                ..
-            } = scan;
-            for (idx, &visited) in visited_old.iter().enumerate() {
-                if !visited && let Some((path, _, _)) = old_tree.get_index_ref(idx) {
-                    entry_delta.insert(path.to_vec(), None);
+        scan.preserve_unscoped();
+        let _ = scan.add_back(&fast_opaque);
+        let Scan {
+            visited_old,
+            mut entry_delta,
+            visited_records,
+            upserts,
+            gains_freshness,
+            mut report,
+            ..
+        } = scan;
+        for (idx, &visited) in visited_old.iter().enumerate() {
+            if !visited && let Some((path, _, _)) = old_tree.get_index_ref(idx) {
+                entry_delta.insert(path.to_vec(), None);
+            }
+        }
+        let changed_parts = if entry_delta.is_empty() {
+            None
+        } else {
+            seed_fast_path_tree_stats(&mut tree_cache, &old_state, &old_rev.tree)?;
+            let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
+            if root != old_rev.tree {
+                Some(store_changed_view(
+                    repo,
+                    scan_store,
+                    &view,
+                    &ws_rev,
+                    &old_rev,
+                    root,
+                    change_time,
+                )?)
+            } else {
+                None
+            }
+        };
+        let added_paths = collect_added_paths(check_portability, &entry_delta, old_tree);
+        let mut attr_summaries = Vec::new();
+        let materialized = if retain_snapshot_tree || !added_paths.is_empty() {
+            let mut flat = FlatEntries::from_wc_records(&old_state.records);
+            if retain_snapshot_tree && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat) {
+                attr_summaries.push((old_rev.tree.clone(), summary));
+            }
+            if !entry_delta.is_empty() {
+                flat.apply_entry_delta(&entry_delta);
+            }
+            if retain_snapshot_tree
+                && let Some((_, _, _, ref change)) = changed_parts
+                && change.tree != old_rev.tree
+                && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
+            {
+                attr_summaries.push((change.tree.clone(), summary));
+            }
+            if check_portability && !added_paths.is_empty() {
+                let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
+                for (path, problem) in
+                    portability_warnings_for_added(repo.root(), &added_slices, &flat)
+                {
+                    report.warnings.push(Warning::Portability {
+                        path: path.to_vec(),
+                        problem,
+                    });
                 }
             }
-            let changed_parts = if entry_delta.is_empty() {
-                None
-            } else {
-                seed_fast_path_tree_stats(&mut tree_cache, &old_state, &old_rev.tree)?;
-                let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
-                if root != old_rev.tree {
-                    Some(store_changed_view(
-                        repo,
-                        scan_store,
-                        &view,
-                        &ws_rev,
-                        &old_rev,
-                        root,
-                        change_time,
-                    )?)
-                } else {
-                    None
-                }
-            };
-            let added_paths = collect_added_paths(check_portability, &entry_delta, old_tree);
-            let mut attr_summaries = Vec::new();
-            let materialized = if retain_snapshot_tree || !added_paths.is_empty() {
-                let mut flat = FlatEntries::from_wc_records(&old_state.records);
-                if retain_snapshot_tree
-                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
-                {
-                    attr_summaries.push((old_rev.tree.clone(), summary));
-                }
-                if !entry_delta.is_empty() {
-                    flat.apply_entry_delta(&entry_delta);
-                }
-                if retain_snapshot_tree
-                    && let Some((_, _, _, ref change)) = changed_parts
-                    && change.tree != old_rev.tree
-                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
-                {
-                    attr_summaries.push((change.tree.clone(), summary));
-                }
-                if check_portability && !added_paths.is_empty() {
-                    let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
-                    for (path, problem) in
-                        portability_warnings_for_added(repo.root(), &added_slices, &flat)
-                    {
-                        report.warnings.push(Warning::Portability {
-                            path: path.to_vec(),
-                            problem,
-                        });
-                    }
-                }
-                Some(flat)
-            } else {
-                None
-            };
-            let effective_tree = changed_parts
-                .as_ref()
-                .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
-            let effective_tree_stats =
-                tree_cache.cached_root_stats(&effective_tree).or_else(|| {
-                    (effective_tree == old_rev.tree)
-                        .then_some(old_state.base_tree_stats)
-                        .flatten()
-                });
-            let pending_tree_stats = tree_cache.take_dirty_stats();
-            let (changed, snapshot_tree) = match changed_parts {
-                Some((new_view_id, new_view, rev, change)) => (
-                    Some((new_view.clone(), rev)),
-                    materialized
-                        .filter(|_| retain_snapshot_tree)
-                        .map(|entries| SnapshotTreeState {
-                            view_id: new_view_id,
-                            view: new_view,
-                            working_copy: change,
-                            entries,
-                            cached_trees: tree_cache.into_cached_trees(),
-                            attr_summaries,
-                        }),
-                ),
-                None => (
-                    None,
-                    materialized
-                        .filter(|_| retain_snapshot_tree)
-                        .map(|entries| SnapshotTreeState {
-                            view_id,
-                            view,
-                            working_copy: old_rev,
-                            entries,
-                            cached_trees: tree_cache.into_cached_trees(),
-                            attr_summaries,
-                        }),
-                ),
-            };
-            let (save_state, state_delta) = helpers::finalize_state_delta(
-                &mut old_state,
-                &visited_records,
-                upserts,
-                gains_freshness,
-                changed.is_some(),
-                state_existed,
-                started,
-                Some(effective_tree),
-                effective_tree_stats,
-                false,
-            );
-            return Ok(RevisionScan {
-                changed,
-                state: old_state,
-                save_state,
-                state_delta,
-                report,
-                snapshot_tree,
-                pending_tree_stats,
-            });
-        }
+            Some(flat)
+        } else {
+            None
+        };
+        let effective_tree = changed_parts
+            .as_ref()
+            .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+        let effective_tree_stats = tree_cache.cached_root_stats(&effective_tree).or_else(|| {
+            (effective_tree == old_rev.tree)
+                .then_some(old_state.base_tree_stats)
+                .flatten()
+        });
+        let pending_tree_stats = tree_cache.take_dirty_stats();
+        let (changed, snapshot_tree) = match changed_parts {
+            Some((new_view_id, new_view, rev, change)) => (
+                Some((new_view.clone(), rev)),
+                materialized
+                    .filter(|_| retain_snapshot_tree)
+                    .map(|entries| SnapshotTreeState {
+                        view_id: new_view_id,
+                        view: new_view,
+                        working_copy: change,
+                        entries,
+                        cached_trees: tree_cache.into_cached_trees(),
+                        attr_summaries,
+                    }),
+            ),
+            None => (
+                None,
+                materialized
+                    .filter(|_| retain_snapshot_tree)
+                    .map(|entries| SnapshotTreeState {
+                        view_id,
+                        view,
+                        working_copy: old_rev,
+                        entries,
+                        cached_trees: tree_cache.into_cached_trees(),
+                        attr_summaries,
+                    }),
+            ),
+        };
+        let (save_state, state_delta) = helpers::finalize_state_delta(
+            &mut old_state,
+            &visited_records,
+            upserts,
+            gains_freshness,
+            changed.is_some(),
+            state_existed,
+            started,
+            Some(effective_tree),
+            effective_tree_stats,
+            false,
+        );
+        return Ok(RevisionScan {
+            changed,
+            state: old_state,
+            save_state,
+            state_delta,
+            report,
+            snapshot_tree,
+            pending_tree_stats,
+        });
     }
 
     let (mut old, opaque) = load_old_entries(&mut tree_cache, &old_state, base_tree_id)?;
@@ -432,10 +427,9 @@ fn scan_revision_with_store_and_rules_configured(
         )?;
         scan.flush_small_batch()?;
     }
-    let had_kept = !excludes_read || !scan.kept.is_empty();
     scan.preserve_unscoped();
     // Step 4.
-    scan.add_back(&opaque);
+    let kept_missing_record = scan.add_back(&opaque);
     // Step 5.
     let Scan {
         visited_old,
@@ -481,7 +475,8 @@ fn scan_revision_with_store_and_rules_configured(
     let effective_tree = changed_parts
         .as_ref()
         .map_or_else(|| base_tree_id.clone(), |(_, _, _, c)| c.tree.clone());
-    let new_base_tree = (!had_kept && (normalized_scope.is_empty() || old_state_was_synced))
+    let new_base_tree = (!kept_missing_record
+        && (normalized_scope.is_empty() || old_state_was_synced))
         .then_some(effective_tree);
     let new_base_tree_stats = new_base_tree
         .as_ref()

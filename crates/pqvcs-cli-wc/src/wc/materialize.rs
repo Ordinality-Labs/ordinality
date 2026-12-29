@@ -26,8 +26,6 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 #[cfg(not(target_os = "linux"))]
 use pqvcs_cli_core::helpers::is_real_dir_metadata;
-#[cfg(not(unix))]
-use pqvcs_cli_core::helpers::is_reparse_point;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -59,8 +57,6 @@ use crate::wc::checkout::dir_cache::DirCache;
 use crate::wc::checkout::dir_cache::{
     abs_path_or_root, configured_dir_fd_cache_cap, DirFdCache, DirLookup,
 };
-#[cfg(not(unix))]
-use crate::wc::checkout::is_dir_link;
 #[cfg(unix)]
 use crate::wc::checkout::os_name;
 use crate::wc::checkout::plan::name_problem_for_platform;
@@ -211,7 +207,7 @@ impl<'a> Materializer<'a> {
     fn new(root: &'a Path, folding: NameFolding) -> Result<Self, CliError> {
         #[cfg(unix)]
         {
-            let dir_cache = DirFdCache::new(root, configured_dir_fd_cache_cap())?;
+            let dir_cache = DirFdCache::new(root, configured_dir_fd_cache_cap(), folding)?;
             Ok(Self {
                 root,
                 dir_cache,
@@ -652,23 +648,10 @@ impl<'a> Materializer<'a> {
                     self.note_removed_listing(rel, true);
                     Ok(())
                 }
-                Ok(m) => {
-                    let res = if is_dir_link(&m) || (m.is_dir() && is_reparse_point(&m)) {
-                        fs::remove_dir(&abs)
-                    } else {
-                        fs::remove_file(&abs)
-                    };
-                    match res {
-                        Ok(()) => {
-                            self.note_removed_listing(rel, false);
-                            Ok(())
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            self.note_removed_listing(rel, false);
-                            Ok(())
-                        }
-                        Err(e) => Err(CliError::io(abs.as_path(), e)),
-                    }
+                Ok(_) => {
+                    pqvcs_cli_core::helpers::remove_non_dir_no_follow(&abs)?;
+                    self.note_removed_listing(rel, false);
+                    Ok(())
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(CliError::io(abs.as_path(), e)),
@@ -746,8 +729,10 @@ impl<'a> Materializer<'a> {
                     }
                 }
                 self.dir_cache.invalidate(&dir, self.folding);
-                if fs::remove_dir(&dir_abs).is_err() {
-                    break;
+                match pqvcs_cli_core::helpers::remove_empty_dir_no_follow(&dir_abs) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => break,
                 }
                 self.note_removed_listing(&dir, true);
             }

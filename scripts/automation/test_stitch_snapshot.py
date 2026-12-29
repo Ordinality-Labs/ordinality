@@ -150,7 +150,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-server-proofs", crates)
         self.assertEqual(
             stitch_snapshot.parse_workspace_sidecars(ROOT),
-            ["license-portal", "ord-tui", "sentry-telemetry"],
+            ["license-portal", "ord-mcp", "ord-tui", "sentry-telemetry"],
         )
         self.assertEqual(stitch_snapshot.check_context_doc_drift(ROOT), [])
         self.assertEqual(stitch_snapshot.run_offline_check(ROOT), [])
@@ -720,7 +720,7 @@ class StitchSnapshotTest(unittest.TestCase):
                 samples_ms.append((time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(proc.returncode, 0)
         median_ms = statistics.median(samples_ms)
-        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
+        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_PARALLEL_RUNNER") else 80.0
         self.assertLess(median_ms, budget_ms, f"compact CLI build median {median_ms:.1f} ms exceeded {budget_ms:.0f} ms target (samples={samples_ms})")
 
     def test_module_import_defers_heavy_stdlib_modules(self) -> None:
