@@ -73,7 +73,7 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
 }
 
 const expectedRedirects = [
-  ['/Home.html', '/'],
+  ['/Home.html', '/workbench/#working-copy'],
   ['/HowItWorks.html', '/how-it-works/'],
   ['/TryIt.html', '/try/'],
   ['/docs', '/docs/'],
