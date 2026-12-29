@@ -752,6 +752,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
+                    "test_stitch_loop_sync_hardening",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
                 ],
