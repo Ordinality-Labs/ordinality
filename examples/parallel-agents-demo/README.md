@@ -9,7 +9,7 @@
 > not OS-level sandboxing.
 
 This self-contained sample runs entirely inside a disposable temporary
-directory with a temporary `PQVCS_KEY_DIR`. It never modifies your repository
+directory with a temporary `ORD_KEY_DIR`. It never modifies your repository
 checkout or your normal Ordinality key store.
 
 ## What it demonstrates
