@@ -34,6 +34,12 @@ BINARY_MEDIA_EXTENSIONS = frozenset(
     }
 )
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"}) | BINARY_MEDIA_EXTENSIONS
+SEARCHABLE_MANIFEST_NAMES = frozenset(
+    {
+        "Cargo.toml",
+        "package.json",
+    }
+)
 LOCKFILE_NAMES = frozenset(
     {
         "Cargo.lock",
@@ -296,8 +302,9 @@ def find_large_unignored_data_files(
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
     Files under scan_dirs with data or binary media extensions
-    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes; all other
-    files are checked against max_bytes. Untracked build/vendor directories in
+    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes unless they are
+    searchable package manifests (SEARCHABLE_MANIFEST_NAMES); all other files
+    are checked against max_bytes. Untracked build/vendor directories in
     pruned_dirs are skipped during traversal.
     """
     offenders: list[tuple[str, int]] = []
@@ -316,11 +323,11 @@ def find_large_unignored_data_files(
                 if is_ignored_by_patterns(rel_path, patterns):
                     continue
                 size = path.stat().st_size
-                limit = (
-                    max_data_bytes
-                    if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS
-                    else max_bytes
+                is_data_payload = (
+                    path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS
+                    and path.name not in SEARCHABLE_MANIFEST_NAMES
                 )
+                limit = max_data_bytes if is_data_payload else max_bytes
                 if size > limit:
                     offenders.append((rel_path, size))
     return sorted(offenders)
