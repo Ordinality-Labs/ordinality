@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    collect_object_files, config, empty_marker, ensure_rescue, fault, filter_updates, fs,
+    git_with_stdin, head_matches_plan, interrupt_export_at, load, marker_exists, marker_path,
+    op_type, parse_marker, real_git, record, rescue_operations, rescued_file, save_branch_tip,
+    store, sync_round_trip, AttributeScratch, Attributes, BTreeMap, CatFile, Change, CliError, Git,
+    GitId, GitSyncRecord, HeadState, ObjectFormat, ObjectId, RefUpdate, RescueTreeImporter,
+    Scratch, Tree, View, MAX_EXPORT_MARKER_BYTES,
+};
+#[cfg(unix)]
+use super::{fake_git, EnvGuard};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
+use std::io::Write;
 
 #[test]
 fn recovery_after_ref_write_before_barrier_flushes_planned_refs_and_deletions() {

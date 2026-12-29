@@ -235,6 +235,17 @@ fn build_json_payload(
     lanes: &[usize],
     card_x: usize,
 ) -> String {
+    let mut children_by_idx: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (idx, node) in nodes.iter().enumerate() {
+        for parent in &node.parents {
+            if let Some(&p_idx) = index_by_id.get(parent)
+                && let Some(children) = children_by_idx.get_mut(p_idx)
+            {
+                children.push(idx);
+            }
+        }
+    }
+
     let mut out = String::from("{\"nodes\":[");
     for (idx, node) in nodes.iter().enumerate() {
         if idx > 0 {
@@ -290,7 +301,44 @@ fn build_json_payload(
                 );
             }
         }
-        out.push_str("]}");
+        out.push_str("],\"children\":[");
+        if let Some(children) = children_by_idx.get(idx) {
+            for (c_pos, &c_idx) in children.iter().enumerate() {
+                if c_pos > 0 {
+                    out.push(',');
+                }
+                let c_rev = nodes.get(c_idx).map_or("", |n| n.rev_prefix.as_str());
+                let c_change = nodes.get(c_idx).map_or("", |n| n.change_prefix.as_str());
+                let _ = write!(
+                    out,
+                    "{{\"idx\":{c_idx},\"change\":\"{}\",\"rev\":\"{}\"}}",
+                    escape_json_string(c_change),
+                    escape_json_string(c_rev)
+                );
+            }
+        }
+        out.push_str("],\"files\":[");
+        for (f_pos, file) in node.files.iter().enumerate() {
+            if f_pos > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"path\":\"{}\",\"status\":\"{}\",\"stat\":",
+                escape_json_string(&file.path),
+                escape_json_string(&file.status),
+            );
+            match &file.stat {
+                Some(stat) => {
+                    out.push('"');
+                    out.push_str(&escape_json_string(stat));
+                    out.push('"');
+                }
+                None => out.push_str("null"),
+            }
+            out.push('}');
+        }
+        let _ = write!(out, "],\"filesOverflow\":{}}}", node.files_overflow);
     }
     out.push_str("],\"runs\":[");
     for (c_idx, cluster) in clusters.iter().enumerate() {
@@ -693,7 +741,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     }
     out.push_str("    </select>\n");
     out.push_str(
-        "    <input id=\"search-input\" type=\"search\" placeholder=\"Search rev, ref, signer, description...\" title=\"Press / to focus search\" aria-label=\"Search revisions\">\n",
+        "    <input id=\"search-input\" type=\"search\" placeholder=\"Search rev, ref, file, signer, description...\" title=\"Press / to focus search\" aria-label=\"Search revisions\">\n",
     );
     let _ = writeln!(
         out,
@@ -707,6 +755,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
+    out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
     out.push_str("</header>\n");
 
@@ -734,10 +783,31 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"conflicted\" aria-pressed=\"false\"><i class=\"dot conflict\"></i>Conflicted (!)</button>\n");
     out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"regular\" aria-pressed=\"false\"><i class=\"dot regular\"></i>Regular</button>\n");
     out.push_str("    </div>\n");
+    out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-label=\"Keyboard shortcuts\" hidden>\n");
+    out.push_str("      <div class=\"shortcut-guide-header\">\n");
+    out.push_str("        <h2 class=\"shortcut-guide-title\">Keyboard Shortcuts</h2>\n");
+    out.push_str("        <button id=\"help-close\" type=\"button\" class=\"copy-btn\" aria-label=\"Close keyboard shortcuts\">Close</button>\n");
+    out.push_str("      </div>\n");
+    out.push_str("      <dl class=\"shortcut-list\">\n");
+    out.push_str("        <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>\n");
+    out.push_str("        <div><dt><kbd>j</kbd> / <kbd>ArrowDown</kbd></dt><dd>Select next revision</dd></div>\n");
+    out.push_str("        <div><dt><kbd>k</kbd> / <kbd>ArrowUp</kbd></dt><dd>Select previous revision</dd></div>\n");
+    out.push_str("        <div><dt><kbd>+</kbd> / <kbd>=</kbd></dt><dd>Zoom in</dd></div>\n");
+    out.push_str("        <div><dt><kbd>-</kbd> / <kbd>_</kbd></dt><dd>Zoom out</dd></div>\n");
+    out.push_str("        <div><dt><kbd>0</kbd></dt><dd>Reset zoom</dd></div>\n");
+    out.push_str(
+        "        <div><dt><kbd>f</kbd> / <kbd>F</kbd></dt><dd>Fit graph to viewport</dd></div>\n",
+    );
+    out.push_str("        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcut guide</dd></div>\n");
+    out.push_str(
+        "        <div><dt><kbd>Escape</kbd></dt><dd>Close guide or clear search</dd></div>\n",
+    );
+    out.push_str("      </dl>\n");
+    out.push_str("    </div>\n");
     out.push_str("  </section>\n");
     out.push_str("  <aside id=\"detail-panel\" class=\"sidebar\">\n");
     out.push_str("    <h2>Revision Details</h2>\n");
-    out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, refs, and parents.</div>\n");
+    out.push_str("    <div id=\"detail-body\" class=\"detail-empty\">Click any revision node in the graph to inspect its metadata, changed files, refs, parents, and children.</div>\n");
     out.push_str("  </aside>\n");
     out.push_str("</main>\n");
 
