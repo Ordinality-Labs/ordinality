@@ -10,8 +10,8 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 use super::frames::{
-    all_zero_from_file, frame_index, frame_size, read_report, save_tail, scan_checked_from,
-    strict_tail_ok, Frame, OpenReport, Opened, OpenedFrames, ReadOnly, Scan, TailRule, PREFIX_LEN,
+    all_zero_from_file, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
+    strict_tail_ok, Frame, Opened, OpenedFrames, ReadOnly, Scan, TailRule, PREFIX_LEN,
     SCAN_READ_BUF_CAPACITY,
 };
 
@@ -43,7 +43,10 @@ enum BatchOutcome<T> {
 
 enum FoldControl {
     Continue,
-    StopTail,
+    StopTail {
+        known_all_zero: bool,
+        tail_limit: u64,
+    },
 }
 
 #[cfg(unix)]
@@ -230,6 +233,7 @@ fn eval_batch_parallel<T: Send + Sync>(
 fn fold_outcome<T>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     buf: &[u8],
     span: RawFrameSpan,
     index: u64,
@@ -252,15 +256,31 @@ fn fold_outcome<T>(
             Ok(FoldControl::Continue)
         }
         BatchOutcome::BadCrc => {
-            if span.frame_end == file_len || all_zero_from_file(file, span.offset)? {
-                Ok(FoldControl::StopTail)
+            if span.frame_end == file_len {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: false,
+                    tail_limit: file_len,
+                })
+            } else if rule.is_preallocated() && all_zero_from_file(file, span.frame_end)? {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: false,
+                    tail_limit: span.frame_end,
+                })
+            } else if all_zero_from_file(file, span.offset)? {
+                Ok(FoldControl::StopTail {
+                    known_all_zero: true,
+                    tail_limit: file_len,
+                })
             } else {
                 Err(KernelError::Corrupt { index })
             }
         }
         BatchOutcome::BadDecode => {
             if all_zero_from_file(file, span.offset)? {
-                Ok(FoldControl::StopTail)
+                Ok(FoldControl::StopTail {
+                    known_all_zero: true,
+                    tail_limit: file_len,
+                })
             } else {
                 Err(KernelError::Corrupt { index })
             }
@@ -316,6 +336,8 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
     let mut buf_len: usize = 0;
     let mut scan_pos: u64 = 0;
     let mut good_end: u64 = 0;
+    let mut tail_known_all_zero = false;
+    let mut tail_limit = file_len;
     let mut raw_batch: Vec<RawFrameSpan> = Vec::with_capacity(max_entries.min(1024));
 
     'outer: loop {
@@ -326,6 +348,9 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
         while raw_batch.len() < max_entries {
             let remaining_file = file_len.saturating_sub(scan_pos);
             if remaining_file < PREFIX_LEN {
+                if remaining_file == 0 && raw_batch.is_empty() {
+                    tail_known_all_zero = true;
+                }
                 break;
             }
             if buf_len.saturating_sub(buf_cursor) < 4 {
@@ -352,6 +377,9 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                 .and_then(|s| <[u8; 4]>::try_from(s).ok())
                 .ok_or(KernelError::Corrupt { index: cur_index })?;
             let len = u32::from_be_bytes(prefix_bytes);
+            if len == 0 && !raw_batch.is_empty() {
+                break;
+            }
             let size = frame_size(len);
             if size > remaining_file {
                 break;
@@ -405,7 +433,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             buf_cursor = crc_end;
             scan_pos = frame_end;
 
-            if batch_bytes >= max_bytes {
+            if len == 0 || batch_bytes >= max_bytes {
                 break;
             }
         }
@@ -424,20 +452,23 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             for (i, &span) in raw_batch.iter().enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = eval_frame(&buf, span, index, &process_body);
-                if matches!(
-                    fold_outcome(
-                        &file,
-                        file_len,
-                        &buf,
-                        span,
-                        index,
-                        outcome,
-                        &mut frames,
-                        &mut good_end,
-                        &mut fold_frame,
-                    )?,
-                    FoldControl::StopTail
-                ) {
+                if let FoldControl::StopTail {
+                    known_all_zero,
+                    tail_limit: limit,
+                } = fold_outcome(
+                    &file,
+                    file_len,
+                    rule,
+                    &buf,
+                    span,
+                    index,
+                    outcome,
+                    &mut frames,
+                    &mut good_end,
+                    &mut fold_frame,
+                )? {
+                    tail_known_all_zero = known_all_zero;
+                    tail_limit = limit;
                     break 'outer;
                 }
             }
@@ -447,20 +478,23 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             for (i, (&span, slot)) in raw_batch.iter().zip(slots).enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = slot.into_inner().ok_or(KernelError::Corrupt { index })?;
-                if matches!(
-                    fold_outcome(
-                        &file,
-                        file_len,
-                        &buf,
-                        span,
-                        index,
-                        outcome,
-                        &mut frames,
-                        &mut good_end,
-                        &mut fold_frame,
-                    )?,
-                    FoldControl::StopTail
-                ) {
+                if let FoldControl::StopTail {
+                    known_all_zero,
+                    tail_limit: limit,
+                } = fold_outcome(
+                    &file,
+                    file_len,
+                    rule,
+                    &buf,
+                    span,
+                    index,
+                    outcome,
+                    &mut frames,
+                    &mut good_end,
+                    &mut fold_frame,
+                )? {
+                    tail_known_all_zero = known_all_zero;
+                    tail_limit = limit;
                     break 'outer;
                 }
             }
@@ -487,25 +521,22 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
         });
     }
 
-    let discarded_tail_bytes = file_len.saturating_sub(good_end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, good_end, discarded_tail_bytes)?;
-        file.set_len(good_end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        good_end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
 
     Ok(OpenedFrames {
         file,
         frames,
         end: good_end,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: good_end,
-            sidecar,
-        },
+        allocated_len,
+        report,
     })
 }
 
@@ -525,29 +556,28 @@ pub(crate) fn open_verified<T>(
         end,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     } = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
     Ok(Opened {
         file,
         frames,
         end,
+        allocated_len,
         bodies,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
+        report,
     })
 }
 
@@ -602,6 +632,8 @@ pub(crate) fn open_from<T>(
         end,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     } = scan_checked_from(
         &file,
         file_len,
@@ -613,25 +645,22 @@ pub(crate) fn open_from<T>(
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
+    let (report, allocated_len) = recover_tail(
+        &file,
+        path,
+        rule,
+        end,
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
     Ok(Some(Opened {
         file,
         frames,
         end,
+        allocated_len,
         bodies,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
+        report,
     }))
 }
 
@@ -645,13 +674,15 @@ pub(crate) fn refresh_from<T>(
     start_offset: u64,
     prefix_frames: Vec<Frame>,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
-) -> Result<(Vec<Frame>, u64, OpenReport), KernelError> {
+) -> Result<(Vec<Frame>, u64, super::frames::OpenReport), KernelError> {
     let file_len = file.metadata()?.len();
     let Scan {
         frames,
         end,
         bodies: _,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     } = scan_checked_from(
         file,
         file_len,
@@ -663,24 +694,16 @@ pub(crate) fn refresh_from<T>(
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
-    Ok((
-        frames,
+    let (report, _allocated_len) = recover_tail(
+        file,
+        path,
+        rule,
         end,
-        OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
-    ))
+        file_len,
+        tail_limit,
+        tail_known_all_zero,
+    )?;
+    Ok((frames, end, report))
 }
 
 /// Opens the existing frame file at `path` for reading only, calls
