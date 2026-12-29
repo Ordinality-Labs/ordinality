@@ -127,18 +127,33 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
     if ctx.is_json() {
-        let count = idx.ops().len().min(limit);
-        let capacity = 128usize.saturating_add(count.saturating_mul(512));
-        let body = json::try_success_stream("op log", capacity, |w| {
-            w.object(|root| -> Result<(), CliError> {
-                root.field_array("operations", |arr| -> Result<(), CliError> {
-                    for op in idx.ops().iter().rev().take(limit) {
-                        arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
-                    }
-                    Ok(())
+        let body = if args.count.is_some() {
+            let recent = idx.recent_ops(limit);
+            let capacity = 128usize.saturating_add(recent.len().saturating_mul(512));
+            json::try_success_stream("op log", capacity, |w| {
+                w.object(|root| -> Result<(), CliError> {
+                    root.field_array("operations", |arr| -> Result<(), CliError> {
+                        for op in &recent {
+                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                        }
+                        Ok(())
+                    })
                 })
-            })
-        })?;
+            })?
+        } else {
+            let count = idx.ops().len().min(limit);
+            let capacity = 128usize.saturating_add(count.saturating_mul(512));
+            json::try_success_stream("op log", capacity, |w| {
+                w.object(|root| -> Result<(), CliError> {
+                    root.field_array("operations", |arr| -> Result<(), CliError> {
+                        for op in idx.ops().iter().rev().take(limit) {
+                            arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
+                        }
+                        Ok(())
+                    })
+                })
+            })?
+        };
         return print(&body, ctx);
     }
 
@@ -556,7 +571,11 @@ pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
         .as_deref()
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
-    let created = listing.idx.created_revisions(op.position);
+    let created: &[ObjectId] = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+        listing.idx.created_revisions(op.position)
+    } else {
+        op.created.as_slice()
+    };
     let git_sync = listing.git_operation_info(op)?;
 
     let op_id = op.op_id.render();

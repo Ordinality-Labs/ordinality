@@ -42,6 +42,10 @@
   #pr-workbench-root .pr-output-pre {
     max-height: 112px;
   }
+
+  #pr-workbench-root .pr-output-strip.is-expanded .pr-output-pre {
+    max-height: 260px;
+  }
 }
 
 .pr-center-col {
@@ -486,8 +490,8 @@
 }
 
 .pr-option-label input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: var(--target-size-min, 24px);
+  height: var(--target-size-min, 24px);
   accent-color: var(--cobalt);
   cursor: pointer;
 }
@@ -515,6 +519,44 @@
   margin-top: 16px;
 }
 
+.pr-output-header {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pr-output-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pr-output-status {
+  font-size: 11px;
+  color: var(--cobalt);
+  font-weight: 500;
+}
+
+.pr-output-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pr-output-filter-input {
+  width: 140px;
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
 .pr-output-pre {
   margin: 0;
   padding: 10px 14px;
@@ -526,6 +568,10 @@
   overflow-x: auto;
   max-height: 200px;
   overflow-y: auto;
+}
+
+.pr-output-strip.is-expanded .pr-output-pre {
+  max-height: 360px;
 }
 
 .pr-output-pre:focus-visible {
@@ -804,8 +850,8 @@
 }
 
 .hunk-select-checkbox {
-  width: 14px;
-  height: 14px;
+  width: var(--target-size-min, 24px);
+  height: var(--target-size-min, 24px);
   accent-color: var(--cobalt);
   cursor: pointer;
 }

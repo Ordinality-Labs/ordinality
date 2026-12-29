@@ -1256,9 +1256,9 @@ if (( ${#worker_tests[@]} )); then
     worker_existing_files=()
     worker_wildcard_files=()
     worker_clippy_pkg_args=()
-
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
-        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+        worker_wf_args=(); [[ "${ORD_WORKER_CHECK_WORKFLOW_SCOPED:-0}" == "1" ]] && worker_wf_args=(--check-workflow-scoped)
+        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan ${worker_wf_args[@]+"${worker_wf_args[@]}"} < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
             scope_fault=""; scope_no_default=""; worker_fail_closed=1
             plan_run_clippy=""; plan_clippy_fault=""; plan_clippy_no_default=""
             while IFS= read -r plan_line; do
