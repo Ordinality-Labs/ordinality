@@ -83,7 +83,7 @@ jobs:
           fi
       - name: Install mold
         if: steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
           tool: mold@3.0.0
       - name: Configure mold
