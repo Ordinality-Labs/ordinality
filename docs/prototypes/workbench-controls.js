@@ -144,6 +144,7 @@
         '<button type="button" class="wb-ctrl-btn" data-ws-cmd="ord workspace root">Root</button>' +
         '<button type="button" class="wb-ctrl-btn" data-ws-cmd="ord workspace prune">Prune</button>' +
         '<button type="button" class="wb-ctrl-btn" data-ws-cmd="ord workspace update-stale">Update Stale</button>' +
+        '<button type="button" class="wb-ctrl-btn" data-ws-cmd="ord init --strict">Init</button>' +
         '</div>';
     }
     var sparseEditor = document.getElementById('sparse-editor-panel');
@@ -621,6 +622,9 @@
       renderSparseStrip();
       renderPatchShelf();
       renderBisectBar();
+      if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.mountWorkingCopyControls === 'function') {
+        global.OrdBranchesHistory.mountWorkingCopyControls(host);
+      }
     }
 
     function executeControlCommand(cleaned) {

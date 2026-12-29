@@ -261,20 +261,23 @@
     return entry ? deepClone(entry) : null;
   }
 
+  function serializePrForges(forgesData) {
+    var copy = deepClone(forgesData || {});
+    var ensure = global.OrdPrWorkbenchComments && global.OrdPrWorkbenchComments.ensureComments;
+    if (typeof ensure === 'function') Object.keys(copy).forEach(function (k) { if (copy[k] && Array.isArray(copy[k].items)) copy[k].items.forEach(ensure); });
+    return JSON.stringify(copy);
+  }
+
   function registerPrBaseline(repoId, workspaceName, forgesData) {
     var key = makeCacheKey(repoId, workspaceName);
-    if (!prBaselines[key]) {
-      prBaselines[key] = JSON.stringify(forgesData || {});
-    }
+    if (!prBaselines[key]) prBaselines[key] = serializePrForges(forgesData);
   }
 
   function updatePrDirty(repoId, workspaceName, forgesData) {
     var key = makeCacheKey(repoId, workspaceName);
-    if (!prBaselines[key]) {
-      prBaselines[key] = JSON.stringify(forgesData || {});
-    }
-    var dirty = JSON.stringify(forgesData || {}) !== prBaselines[key] ? 1 : 0;
-    prDirtyCounts[key] = dirty;
+    var curr = serializePrForges(forgesData);
+    if (!prBaselines[key]) prBaselines[key] = curr;
+    prDirtyCounts[key] = curr !== prBaselines[key] ? 1 : 0;
     refreshDirtyBadgesFromDom(repoId, workspaceName);
   }
 
