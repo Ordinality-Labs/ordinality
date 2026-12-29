@@ -24,11 +24,15 @@ fn validate_admin_request_accepts_clean_endpoints_ipv6_base_paths_and_trimmed_to
         "  https://appliance.example.com:8448/base/path/ \n",
         Some("  clean-token-123\r\n"),
     );
-    let validated = validate_admin_request(&cfg, "GET", "/v1/admin/audit").expect("valid");
+    let validated =
+        validate_admin_request(&cfg, "GET", "/v1/admin/audit?format=jsonl").expect("valid");
     assert_eq!(validated.host, "appliance.example.com");
     assert_eq!(validated.port, 8448);
     assert_eq!(validated.authority, "appliance.example.com:8448");
-    assert_eq!(validated.full_path, "/base/path/v1/admin/audit");
+    assert_eq!(
+        validated.full_path,
+        "/base/path/v1/admin/audit?format=jsonl"
+    );
     assert_eq!(validated.bearer_token, Some("clean-token-123"));
 
     let ipv6_cfg = test_config("https://[::1]:8448/prefix", Some("tok"));
@@ -106,9 +110,9 @@ fn validate_admin_request_rejects_malformed_authority_path_route_method_and_toke
         "",
         "v1/admin/audit",
         "/v1/admin/audit\r\nX-Injected: 1",
+        "/v1/admin/audit?format=jsonl\r\nX-Injected: 1",
         "/v1/admin/audit\0",
         "/v1/admin/audit space",
-        "/v1/admin/audit?foo=bar",
         "/v1/admin/audit#frag",
     ] {
         assert!(
