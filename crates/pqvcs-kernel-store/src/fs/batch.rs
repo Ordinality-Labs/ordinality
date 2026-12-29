@@ -13,12 +13,19 @@ use super::super::pack_cache::PackIndexSnapshot;
 pub(super) use super::batch_linux::sync_staged_file;
 #[cfg(target_os = "linux")]
 pub use super::batch_linux::PublishedLooseBatch;
+#[cfg(target_os = "linux")]
+use super::batch_linux::{
+    cleanup_staged, finish_linux, finish_phase1_with_pack_linux,
+    finish_with_same_mount_publish_linux, finish_without_sync_linux, publish_without_sync_linux,
+};
 #[cfg(not(target_os = "linux"))]
 use super::batch_pack::publish_pack_writer;
 use super::batch_pack::{
     lookup_in_state, read_staged_or_store_lookup, stage_direct_pack_slice,
     try_stage_single_direct_pack, BatchPackConfig, StagedLookup,
 };
+#[cfg(not(target_os = "linux"))]
+use super::publish_immutable_object;
 #[cfg(debug_assertions)]
 use super::stage_write_hook;
 use super::{
@@ -175,6 +182,178 @@ impl<'a> FsStoreBatch<'a> {
         (state.staged.len(), state.staged_paths.len())
     }
 
+    /// Returns `true` when the batch has not promoted to a direct packfile
+    /// and the number of staged loose objects is strictly below
+    /// [`LINUX_SYNCFS_THRESHOLD`], so [`finish`](Self::finish) will use
+    /// targeted per-file `sync_data` and `sync_dir` instead of `syncfs(2)`.
+    #[cfg(target_os = "linux")]
+    pub fn below_syncfs_threshold(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pack_writer.is_none() && state.staged.len() < LINUX_SYNCFS_THRESHOLD
+    }
+
+    /// Publishes staged objects without per-file or per-directory durability
+    /// barriers, for callers (such as `ord init` staging) that flush the
+    /// entire staging directory in one pass before publishing via atomic
+    /// rename.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn finish_without_sync(self) -> Result<(), KernelError> {
+        let (pack_writer, staged, _, _) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() {
+            return Ok(());
+        }
+        finish_without_sync_linux(self.store, pack_writer, staged)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn take_staged_linux(
+        &self,
+    ) -> (
+        Option<StreamingPackWriter>,
+        Vec<StagedWrite>,
+        HashSet<PathBuf>,
+        Vec<PathBuf>,
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let pack_writer = state.pack_writer.take();
+        if pack_writer.is_none() && state.staged.is_empty() {
+            return (None, Vec::new(), HashSet::new(), Vec::new());
+        }
+        state.staged_paths.clear();
+        (
+            pack_writer,
+            std::mem::take(&mut state.staged),
+            std::mem::take(&mut state.touched_dirs),
+            state.created_parents.drain().collect::<Vec<_>>(),
+        )
+    }
+
+    /// Flushes any remaining staged objects and makes all renamed entries and
+    /// lazily created parent directories durable.
+    ///
+    /// Call this before appending the commit-point operation that references
+    /// the stored objects.
+    #[cfg(target_os = "linux")]
+    pub fn finish(self) -> Result<(), KernelError> {
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() {
+            return Ok(());
+        }
+        finish_linux(self.store, pack_writer, staged, touched_dirs, parents)
+    }
+
+    /// Renames all staged loose objects into `.ord/objects` on Linux without
+    /// issuing any `syncfs(2)`, `sync_data`, or `sync_dir` barrier, deferring
+    /// durability to the caller's immediately following same-filesystem
+    /// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
+    ///
+    /// When the batch promoted to a direct packfile, this method runs a single
+    /// Phase 1 `syncfs(2)` barrier after renaming `.pack` (or targeted
+    /// `.pack`-before-`.idx` fallback on `ENOSYS`/`EPERM`) to preserve the
+    /// `.pack`-before-`.idx` crash-safety invariant, renames `.idx` without
+    /// extra syncs, and tracks `.idx` and `packs_dir` in the returned
+    /// [`PublishedLooseBatch`] so the caller's Phase 2 `syncfs(2)` completes
+    /// durability.
+    ///
+    /// Call [`PublishedLooseBatch::mark_synced`] if that `syncfs(2)` succeeds,
+    /// or [`PublishedLooseBatch::sync_targeted`] if it returns `ENOSYS`/`EPERM`.
+    #[cfg(target_os = "linux")]
+    pub fn publish_without_sync(self) -> Result<PublishedLooseBatch, KernelError> {
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        publish_without_sync_linux(self.store, pack_writer, staged, touched_dirs, parents)
+    }
+
+    /// Flushes this batch together with an external same-filesystem staging
+    /// publisher (such as Git loose objects on the same mount) using a single
+    /// `syncfs(2)` barrier on Linux when this batch reaches
+    /// [`LINUX_SYNCFS_THRESHOLD`] (or two coalesced `syncfs(2)` barriers when
+    /// the batch promoted to a packfile).
+    ///
+    /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
+    /// via `syncfs(2)` (or both were empty), or `Ok(false)` if this batch has
+    /// no promoted packfile and is below [`LINUX_SYNCFS_THRESHOLD`] (in which
+    /// case `publish_extra` was not called and only this batch was flushed via
+    /// targeted `sync_data` + `sync_dir`) or `syncfs(2)` is unsupported
+    /// (`ENOSYS`/`EPERM`, in which case `publish_extra` has already run and
+    /// this batch's published objects and directories have been flushed via
+    /// targeted `sync_data` + `sync_dir` and the caller must flush its own
+    /// published items independently).
+    #[cfg(target_os = "linux")]
+    pub fn finish_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+        finish_with_same_mount_publish_linux(
+            self.store,
+            pack_writer,
+            staged,
+            touched_dirs,
+            parents,
+            has_extra,
+            publish_extra,
+        )
+    }
+
+    /// Runs Phase 1 `syncfs(2)` on Linux, publishes all staged objects (and any
+    /// promoted packfile `.idx`) and calls `publish_extra` (such as renaming a
+    /// same-mount marker), and defers the Phase 2 directory-entry barrier to
+    /// the caller's immediately following coalesced `syncfs(2)` (e.g.
+    /// `record_batch_coalesced`).
+    ///
+    /// Returns `Ok(true)` if Phase 1 `syncfs(2)` succeeded and both staged
+    /// objects and `publish_extra` were published, or `Ok(false)` if
+    /// `syncfs(2)` returned `ENOSYS`/`EPERM` (in which case staged objects
+    /// were flushed via targeted `sync_data` + `sync_dir` and `publish_extra`
+    /// was not called).
+    #[cfg(target_os = "linux")]
+    pub fn finish_phase1_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
+        if pack_writer.is_none() && staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        let finalized = match pack_writer {
+            Some(pw) => match pw.finalize_and_rename_pack(false) {
+                Ok(finalized) => finalized,
+                Err(err) => {
+                    cleanup_staged(staged);
+                    return Err(err.into());
+                }
+            },
+            None => None,
+        };
+        if finalized.is_none() && staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
+
+        finish_phase1_with_pack_linux(
+            self.store,
+            finalized,
+            staged,
+            touched_dirs,
+            parents,
+            has_extra,
+            publish_extra,
+        )
+    }
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
     /// each touched 2-hex shard directory once, along with any parent
     /// directories whose entries were lazily created during the batch.
