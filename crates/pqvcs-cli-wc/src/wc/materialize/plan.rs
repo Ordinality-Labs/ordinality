@@ -908,8 +908,14 @@ fn handle_matched_entry(
     }
 }
 
-pub(super) fn fold_path_components(rel: &[u8]) -> Vec<Vec<u8>> {
+fn fold_path_components(rel: &[u8]) -> Vec<Vec<u8>> {
     rel.split(|&b| b == b'/').map(fold_key).collect()
+}
+
+pub(super) fn path_key_components(rel: &[u8], folding: NameFolding) -> Vec<Vec<u8>> {
+    rel.split(|&b| b == b'/')
+        .map(|comp| folding.key(comp))
+        .collect()
 }
 
 /// Refuses a batch of writes if any symlink entry's case-folded path is a
