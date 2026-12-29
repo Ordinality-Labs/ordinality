@@ -7,14 +7,16 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
 use crate::forge::gitlab_reviews::{
-    build_approvals_api_args, build_discussions_api_args, parse_gitlab_reviews,
+    build_approvals_api_args, build_discussions_api_args, build_job_trace_args,
+    build_reply_thread_args, build_resolve_thread_args, parse_gitlab_reviews, parse_mr_checks_json,
 };
 use crate::forge::{
     parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
-    validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
-    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    validate_list_state, validate_numeric_id, validate_pr_number, validate_review_path,
+    validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
+    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -391,6 +393,47 @@ impl ForgeAdapter for GitLabAdapter {
         parse_gitlab_reviews(&approvals_stdout, &discussions_stdout)
     }
 
+    fn reply_thread(
+        &self,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        if request.body.trim().is_empty() {
+            return Err(CliError::Forge(
+                "reply requires a non-empty --body <TEXT>".to_owned(),
+            ));
+        }
+        let _ = self.run(&build_reply_thread_args(target, request))?;
+        Ok(())
+    }
+
+    fn set_thread_resolved(
+        &self,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        let _ = self.run(&build_resolve_thread_args(target, request))?;
+        Ok(())
+    }
+
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        target.validate()?;
+        let job_id = check.job_id.as_deref().ok_or_else(|| {
+            CliError::Forge(format!(
+                "cannot fetch failed logs for check '{}': no GitLab job id found",
+                crate::display::escape(check.name.as_bytes())
+            ))
+        })?;
+        validate_numeric_id("job", job_id)?;
+        self.run(&build_job_trace_args(target, job_id))
+    }
+
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
@@ -409,6 +452,10 @@ impl ForgeAdapter for GitLabAdapter {
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
             PlannedForgeOp::Ready(req) => argv.extend(build_ready_args(target, req)),
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
+            PlannedForgeOp::ReplyThread(req) => argv.extend(build_reply_thread_args(target, req)),
+            PlannedForgeOp::ResolveThread(req) => {
+                argv.extend(build_resolve_thread_args(target, req))
+            }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
         argv
@@ -698,83 +745,6 @@ fn parse_mr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliErro
         });
     }
     Ok(mrs)
-}
-
-fn normalize_gitlab_check_bucket(status: &str) -> String {
-    match status.to_ascii_lowercase().as_str() {
-        "success" | "passed" | "manual" => "pass".to_owned(),
-        "failed" | "error" => "fail".to_owned(),
-        "skipped" => "skipping".to_owned(),
-        "canceled" | "cancelled" => "cancel".to_owned(),
-        _ => "pending".to_owned(),
-    }
-}
-
-fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
-    let pipeline = obj
-        .get("head_pipeline")
-        .or_else(|| obj.get("pipeline"))
-        .and_then(Value::as_object);
-    let Some(pipeline) = pipeline else {
-        return Ok(Vec::new());
-    };
-
-    if let Some(jobs) = pipeline.get("jobs").and_then(Value::as_array)
-        && !jobs.is_empty()
-    {
-        let mut checks = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let Some(job_obj) = job.as_object() else {
-                continue;
-            };
-            let raw_state = job_obj
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            checks.push(CheckStatus {
-                name: job_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("job")
-                    .to_owned(),
-                state: raw_state.to_ascii_uppercase(),
-                bucket: normalize_gitlab_check_bucket(raw_state),
-                url: job_obj
-                    .get("web_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
-        }
-        return Ok(checks);
-    }
-
-    let raw_state = pipeline
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let name = match pipeline.get("id").and_then(Value::as_u64) {
-        Some(id) => format!("pipeline #{id}"),
-        None => "pipeline".to_owned(),
-    };
-    Ok(vec![CheckStatus {
-        name,
-        state: raw_state.to_ascii_uppercase(),
-        bucket: normalize_gitlab_check_bucket(raw_state),
-        url: pipeline
-            .get("web_url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    }])
 }
 
 fn parse_mr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {

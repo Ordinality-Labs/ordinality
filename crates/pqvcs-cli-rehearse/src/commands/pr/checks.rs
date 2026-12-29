@@ -1,0 +1,644 @@
+//! Rich CI check inspection for `ord pr checks`: single-PR snapshot,
+//! `--stack` aggregation, `--watch` polling with bounded timeout, and
+//! `--failed-logs` bounded failure log retrieval.
+
+use std::fmt::Write as _;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use clap::Args;
+use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
+use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
+
+use super::render::{sanitize_multiline, style_check_badge, style_pr_id};
+use super::stack::{collect_ordered_stack, StackEntry};
+use super::stack_status::CheckBucketSummary;
+use super::sync::select_best_pr;
+use super::{resolve_target_releasing_lock, ForgeOverrideArgs};
+use crate::display::escape;
+use crate::error::CliError;
+use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
+use crate::forge::remote::resolve_from_git;
+use crate::forge::{
+    adapter_for, validate_branch_name, validate_pr_number, validate_remote_name, CheckStatus,
+    ForgeAdapter, ForgeTarget,
+};
+use crate::git::binary::Git;
+use crate::json::{self, Json};
+use crate::repo::LockMode;
+
+/// Default polling interval in seconds for `ord pr checks --watch`.
+const DEFAULT_WATCH_INTERVAL_SECS: u64 = 10;
+/// Minimum polling interval in seconds for `ord pr checks --watch`.
+const MIN_WATCH_INTERVAL_SECS: u64 = 1;
+/// Default timeout in seconds for `ord pr checks --watch`.
+const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 1800;
+/// Default maximum bytes of failure log output retained per failing check.
+const DEFAULT_MAX_LOG_BYTES: usize = 16_384;
+/// Upper bound on `--max-log-bytes` (1 MiB) to protect terminal/JSON buffers.
+const MAX_LOG_BYTES_CAP: usize = 1_048_576;
+/// Deterministic non-zero exit status when `ord pr checks --watch` sees failing checks.
+pub(crate) const CHECKS_FAILED_EXIT_CODE: u8 = 1;
+/// Deterministic non-zero exit status when `ord pr checks --watch` exceeds `--timeout`.
+pub(crate) const CHECKS_TIMEOUT_EXIT_CODE: u8 = 124;
+
+/// Arguments of `ord pr checks`.
+#[derive(Debug, Args)]
+pub struct PrChecksArgs {
+    /// Pull request or merge request number (required unless `--stack` is passed).
+    #[arg(
+        value_name = "NUMBER",
+        required_unless_present = "stack",
+        conflicts_with = "stack"
+    )]
+    pub number: Option<u64>,
+    /// Aggregate CI checks for every branch in the local stack in bottom-to-top order.
+    #[arg(long, conflicts_with = "number")]
+    pub stack: bool,
+    /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
+    #[arg(long, value_name = "BRANCH", requires = "stack")]
+    pub base: Option<String>,
+    /// Poll until no checks remain in the `pending` bucket or `--timeout` expires.
+    #[arg(long)]
+    pub watch: bool,
+    /// Polling interval in seconds when `--watch` is enabled (minimum 1s, default 10s).
+    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_INTERVAL_SECS)]
+    pub interval: u64,
+    /// Maximum wait time in seconds when `--watch` is enabled (default 1800s).
+    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_TIMEOUT_SECS)]
+    pub timeout: u64,
+    /// Fetch bounded failure logs for checks in the `fail` bucket.
+    #[arg(long)]
+    pub failed_logs: bool,
+    /// Maximum bytes of failure log output retained per failing check (default 16384).
+    #[arg(long, value_name = "BYTES", default_value_t = DEFAULT_MAX_LOG_BYTES)]
+    pub max_log_bytes: usize,
+    /// Shared forge overrides.
+    #[command(flatten)]
+    pub overrides: ForgeOverrideArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundedLog {
+    pub content: String,
+    pub truncated: bool,
+    pub original_bytes: usize,
+    pub returned_bytes: usize,
+    pub error: Option<String>,
+}
+
+struct CheckWithLog {
+    check: CheckStatus,
+    log: Option<BoundedLog>,
+}
+
+struct StackChecksRow {
+    position: usize,
+    entry: StackEntry,
+    is_current: bool,
+    number: Option<u64>,
+    summary: CheckBucketSummary,
+    checks: Vec<CheckWithLog>,
+}
+
+struct WatchOutcome {
+    watched: bool,
+    timed_out: bool,
+    polls: u64,
+}
+
+pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
+    validate_checks_args(args)?;
+    if args.stack {
+        checks_stack(args, ctx)
+    } else {
+        checks_single(args, ctx)
+    }
+}
+
+pub(crate) fn validate_checks_args(args: &PrChecksArgs) -> Result<(), CliError> {
+    if args.interval < MIN_WATCH_INTERVAL_SECS {
+        return Err(CliError::Forge(format!(
+            "watch --interval must be at least {MIN_WATCH_INTERVAL_SECS} second"
+        )));
+    }
+    if args.timeout == 0 {
+        return Err(CliError::Forge(
+            "watch --timeout must be at least 1 second".to_owned(),
+        ));
+    }
+    if args.max_log_bytes == 0 || args.max_log_bytes > MAX_LOG_BYTES_CAP {
+        return Err(CliError::Forge(format!(
+            "--max-log-bytes must be between 1 and {MAX_LOG_BYTES_CAP}"
+        )));
+    }
+    Ok(())
+}
+
+/// Truncates `raw` to at most `max_bytes` on a UTF-8 character boundary.
+pub(crate) fn truncate_log_output(raw: &str, max_bytes: usize) -> BoundedLog {
+    let original_bytes = raw.len();
+    if original_bytes <= max_bytes {
+        return BoundedLog {
+            content: raw.to_owned(),
+            truncated: false,
+            original_bytes,
+            returned_bytes: original_bytes,
+            error: None,
+        };
+    }
+    let mut end = max_bytes.min(original_bytes);
+    while end > 0 && !raw.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let content = raw.get(..end).unwrap_or_default().to_owned();
+    let returned_bytes = content.len();
+    BoundedLog {
+        content,
+        truncated: true,
+        original_bytes,
+        returned_bytes,
+        error: None,
+    }
+}
+
+fn checks_single(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let number = args.number.ok_or_else(|| {
+        CliError::Forge("pass a pull/merge request <NUMBER> or --stack".to_owned())
+    })?;
+    validate_pr_number(number)?;
+    let overrides = args.overrides.to_overrides();
+    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
+    let adapter = adapter_for(target.kind);
+
+    let (items, watch_outcome) = poll_until_settled(args, || adapter.checks(&target, number))?;
+    let summary = CheckBucketSummary::from_checks(&items);
+    let enriched = attach_failed_logs(
+        adapter.as_ref(),
+        &target,
+        items,
+        args.failed_logs,
+        args.max_log_bytes,
+    );
+
+    if ctx.is_json() {
+        let rows = enriched.iter().map(check_with_log_to_json).collect();
+        let mut fields = vec![
+            ("forge", Json::text(target.kind.as_str())),
+            ("repo", Json::text(target.repo_arg())),
+            ("number", Json::Number(number)),
+            ("summary", summary.to_json()),
+            ("checks", Json::Array(rows)),
+        ];
+        if watch_outcome.watched {
+            fields.push(("watched", Json::Bool(true)));
+            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
+            fields.push(("polls", Json::Number(watch_outcome.polls)));
+        }
+        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+    } else {
+        let style = ctx.presentation().style();
+        let mut out = String::new();
+        if enriched.is_empty() {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!(
+                    "No checks found for {} #{} in {}.",
+                    target.kind.short_label(),
+                    number,
+                    escape(target.repo_arg().as_bytes())
+                ))
+            );
+        } else {
+            for item in &enriched {
+                render_check_line(&mut out, style, item, "");
+            }
+        }
+        if watch_outcome.timed_out {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.warning(&format!(
+                    "Timed out after {}s while checks were still pending ({} poll(s)).",
+                    args.timeout, watch_outcome.polls
+                ))
+            );
+        }
+        ctx.print_human(&out)?;
+    }
+
+    finish_watch_exit(&watch_outcome, &summary)
+}
+
+fn checks_stack(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let overrides = args.overrides.to_overrides();
+
+    // Phase 1: open repo under LockMode::Read, gather target, trunk, current
+    // branch, and ordered local stack, then release the lock before forge calls.
+    let repo = ctx.open_repo(LockMode::Read)?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    let repo_root = repo.root().to_path_buf();
+    let git = Git::find(&repo_root).map_err(|reason| CliError::Git {
+        command: "git".to_owned(),
+        status: None,
+        stderr: reason.0.to_owned(),
+    })?;
+    let (target, remote_opt) = resolve_from_git(&git, &overrides)?;
+    let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
+    validate_remote_name(&remote)?;
+    let trunk = match args.base.as_deref() {
+        Some(base) => {
+            validate_branch_name(base)?;
+            base.to_owned()
+        }
+        None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
+    };
+    validate_branch_name(&trunk)?;
+    let current_branch = current_attached_branch(&git);
+    let idx = open_index_read_only(&repo)?;
+    let stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+    drop(idx);
+    drop(repo);
+
+    // Phase 2: resolve PR/MR numbers for each stack branch with no repo lock held.
+    let adapter = adapter_for(target.kind);
+    let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
+        adapter.find_by_head(&target, &entry.head_ref, "all")
+    })?;
+    let matched_numbers: Vec<Option<u64>> = lookup_results
+        .iter()
+        .map(|matches| select_best_pr(matches).map(|pr| pr.number))
+        .collect();
+
+    // Phase 3: fetch checks (and optionally watch until settled) in bounded parallel.
+    let (per_entry_checks, watch_outcome) = poll_stack_until_settled(args, || {
+        run_bounded_parallel(&matched_numbers, DEFAULT_FORGE_CONCURRENCY, |num_opt| {
+            let Some(number) = *num_opt else {
+                return Ok(Vec::new());
+            };
+            adapter.checks(&target, number)
+        })
+    })?;
+
+    let mut aggregate = CheckBucketSummary::default();
+    let mut rows = Vec::with_capacity(stack.len());
+    for (idx, ((entry, number), check_list)) in stack
+        .into_iter()
+        .zip(matched_numbers)
+        .zip(per_entry_checks)
+        .enumerate()
+    {
+        let is_current = current_branch.as_deref() == Some(entry.head_ref.as_str());
+        let summary = CheckBucketSummary::from_checks(&check_list);
+        aggregate.total = aggregate.total.saturating_add(summary.total);
+        aggregate.pass = aggregate.pass.saturating_add(summary.pass);
+        aggregate.fail = aggregate.fail.saturating_add(summary.fail);
+        aggregate.pending = aggregate.pending.saturating_add(summary.pending);
+        aggregate.skipping = aggregate.skipping.saturating_add(summary.skipping);
+        aggregate.cancel = aggregate.cancel.saturating_add(summary.cancel);
+        let checks = attach_failed_logs(
+            adapter.as_ref(),
+            &target,
+            check_list,
+            args.failed_logs,
+            args.max_log_bytes,
+        );
+        rows.push(StackChecksRow {
+            position: idx.saturating_add(1),
+            entry,
+            is_current,
+            number,
+            summary,
+            checks,
+        });
+    }
+
+    if ctx.is_json() {
+        let entries_json: Vec<Json> = rows
+            .iter()
+            .map(|row| {
+                Json::Object(vec![
+                    ("position", Json::Number(row.position as u64)),
+                    ("head_ref", Json::text(&row.entry.head_ref)),
+                    ("base_ref", Json::text(&row.entry.base_ref)),
+                    ("is_current", Json::Bool(row.is_current)),
+                    ("number", row.number.map_or(Json::Null, Json::Number)),
+                    ("summary", row.summary.to_json()),
+                    (
+                        "checks",
+                        Json::Array(row.checks.iter().map(check_with_log_to_json).collect()),
+                    ),
+                ])
+            })
+            .collect();
+        let mut fields = vec![
+            ("forge", Json::text(target.kind.as_str())),
+            ("repo", Json::text(target.repo_arg())),
+            ("trunk", Json::text(&trunk)),
+            (
+                "branch",
+                current_branch.as_deref().map_or(Json::Null, Json::text),
+            ),
+            ("stack", Json::Bool(true)),
+            ("summary", aggregate.to_json()),
+            ("entries", Json::Array(entries_json)),
+        ];
+        if watch_outcome.watched {
+            fields.push(("watched", Json::Bool(true)));
+            fields.push(("timed_out", Json::Bool(watch_outcome.timed_out)));
+            fields.push(("polls", Json::Number(watch_outcome.polls)));
+        }
+        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))?;
+    } else {
+        let style = ctx.presentation().style();
+        let label = target.kind.short_label();
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "Stack checks for {} ({}, trunk: {trunk}):",
+            escape(target.repo_arg().as_bytes()),
+            target.kind.as_str()
+        );
+        if rows.is_empty() {
+            let _ = writeln!(out, "  No local stack branches ahead of {trunk}.");
+        } else {
+            for row in &rows {
+                let marker = if row.is_current { "*" } else { " " };
+                let pr_part = match row.number {
+                    Some(num) => style_pr_id(style, label, num),
+                    None => "(no PR)".to_owned(),
+                };
+                let checks_part = if row.summary.total == 0 {
+                    "none".to_owned()
+                } else {
+                    format!(
+                        "{} (pass={} fail={} pending={})",
+                        row.summary.overall_status(),
+                        row.summary.pass,
+                        row.summary.fail,
+                        row.summary.pending
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    " {marker}{}. {} -> {} | {pr_part} | checks: {checks_part}",
+                    row.position,
+                    escape(row.entry.head_ref.as_bytes()),
+                    escape(row.entry.base_ref.as_bytes())
+                );
+                for item in &row.checks {
+                    render_check_line(&mut out, style, item, "    ");
+                }
+            }
+        }
+        if watch_outcome.timed_out {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.warning(&format!(
+                    "Timed out after {}s while stack checks were still pending ({} poll(s)).",
+                    args.timeout, watch_outcome.polls
+                ))
+            );
+        }
+        ctx.print_human(&out)?;
+    }
+
+    finish_watch_exit(&watch_outcome, &aggregate)
+}
+
+fn poll_until_settled<F>(
+    args: &PrChecksArgs,
+    mut fetch: F,
+) -> Result<(Vec<CheckStatus>, WatchOutcome), CliError>
+where
+    F: FnMut() -> Result<Vec<CheckStatus>, CliError>,
+{
+    let interval = Duration::from_secs(args.interval);
+    let timeout = Duration::from_secs(args.timeout);
+    let start = Instant::now();
+    let mut polls: u64 = 0;
+
+    loop {
+        polls = polls.saturating_add(1);
+        let items = fetch()?;
+        if !args.watch {
+            return Ok((
+                items,
+                WatchOutcome {
+                    watched: false,
+                    timed_out: false,
+                    polls,
+                },
+            ));
+        }
+        let has_pending = items.iter().any(|c| c.bucket == "pending");
+        if !has_pending {
+            return Ok((
+                items,
+                WatchOutcome {
+                    watched: true,
+                    timed_out: false,
+                    polls,
+                },
+            ));
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return Ok((
+                items,
+                WatchOutcome {
+                    watched: true,
+                    timed_out: true,
+                    polls,
+                },
+            ));
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        thread::sleep(interval.min(remaining));
+    }
+}
+
+fn poll_stack_until_settled<F>(
+    args: &PrChecksArgs,
+    mut fetch: F,
+) -> Result<(Vec<Vec<CheckStatus>>, WatchOutcome), CliError>
+where
+    F: FnMut() -> Result<Vec<Vec<CheckStatus>>, CliError>,
+{
+    let interval = Duration::from_secs(args.interval);
+    let timeout = Duration::from_secs(args.timeout);
+    let start = Instant::now();
+    let mut polls: u64 = 0;
+
+    loop {
+        polls = polls.saturating_add(1);
+        let all_items = fetch()?;
+        if !args.watch {
+            return Ok((
+                all_items,
+                WatchOutcome {
+                    watched: false,
+                    timed_out: false,
+                    polls,
+                },
+            ));
+        }
+        let has_pending = all_items
+            .iter()
+            .any(|list| list.iter().any(|c| c.bucket == "pending"));
+        if !has_pending {
+            return Ok((
+                all_items,
+                WatchOutcome {
+                    watched: true,
+                    timed_out: false,
+                    polls,
+                },
+            ));
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return Ok((
+                all_items,
+                WatchOutcome {
+                    watched: true,
+                    timed_out: true,
+                    polls,
+                },
+            ));
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        thread::sleep(interval.min(remaining));
+    }
+}
+
+fn attach_failed_logs(
+    adapter: &dyn ForgeAdapter,
+    target: &ForgeTarget,
+    checks: Vec<CheckStatus>,
+    include_failed_logs: bool,
+    max_log_bytes: usize,
+) -> Vec<CheckWithLog> {
+    checks
+        .into_iter()
+        .map(|check| {
+            let log = if include_failed_logs && check.bucket == "fail" {
+                match adapter.check_logs(target, &check) {
+                    Ok(raw) => Some(truncate_log_output(&raw, max_log_bytes)),
+                    Err(err) => Some(BoundedLog {
+                        content: String::new(),
+                        truncated: false,
+                        original_bytes: 0,
+                        returned_bytes: 0,
+                        error: Some(err.to_string()),
+                    }),
+                }
+            } else {
+                None
+            };
+            CheckWithLog { check, log }
+        })
+        .collect()
+}
+
+fn finish_watch_exit(
+    watch_outcome: &WatchOutcome,
+    summary: &CheckBucketSummary,
+) -> Result<(), CliError> {
+    if !watch_outcome.watched {
+        return Ok(());
+    }
+    if watch_outcome.timed_out {
+        return Err(CliError::ForgeExit {
+            exit_code: CHECKS_TIMEOUT_EXIT_CODE,
+        });
+    }
+    if summary.fail > 0 || summary.cancel > 0 {
+        return Err(CliError::ForgeExit {
+            exit_code: CHECKS_FAILED_EXIT_CODE,
+        });
+    }
+    Ok(())
+}
+
+fn render_check_line(
+    out: &mut String,
+    style: crate::term::Style,
+    item: &CheckWithLog,
+    indent: &str,
+) {
+    let badge = style_check_badge(style, &item.check.bucket, &item.check.state);
+    let name = escape(item.check.name.as_bytes());
+    let url_part = if item.check.url.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}",
+            style.dim(&format!("({})", escape(item.check.url.as_bytes())))
+        )
+    };
+    let _ = writeln!(out, "{indent}{badge} {name}{url_part}");
+    if let Some(log) = &item.log {
+        if let Some(err) = &log.error {
+            let _ = writeln!(
+                out,
+                "{indent}  {}",
+                style.warning(&format!(
+                    "failed log unavailable: {}",
+                    escape(err.as_bytes())
+                ))
+            );
+        } else {
+            let _ = writeln!(out, "{indent}  --- failed log ({name}) ---");
+            if !log.content.is_empty() {
+                for line in sanitize_multiline(&log.content).lines() {
+                    let _ = writeln!(out, "{indent}  {line}");
+                }
+            }
+            if log.truncated {
+                let _ = writeln!(
+                    out,
+                    "{indent}  {}",
+                    style.dim(&format!(
+                        "... [truncated: showing {} of {} bytes]",
+                        log.returned_bytes, log.original_bytes
+                    ))
+                );
+            }
+        }
+    }
+}
+
+fn check_with_log_to_json(item: &CheckWithLog) -> Json {
+    let mut fields = vec![
+        ("name", Json::text(&item.check.name)),
+        ("state", Json::text(&item.check.state)),
+        ("bucket", Json::text(&item.check.bucket)),
+        ("url", Json::text(&item.check.url)),
+        (
+            "job_id",
+            item.check.job_id.as_deref().map_or(Json::Null, Json::text),
+        ),
+        (
+            "run_id",
+            item.check.run_id.as_deref().map_or(Json::Null, Json::text),
+        ),
+    ];
+    if let Some(log) = &item.log {
+        fields.push((
+            "failed_log",
+            Json::Object(vec![
+                ("content", Json::text(&log.content)),
+                ("truncated", Json::Bool(log.truncated)),
+                ("original_bytes", Json::Number(log.original_bytes as u64)),
+                ("returned_bytes", Json::Number(log.returned_bytes as u64)),
+                ("error", log.error.as_deref().map_or(Json::Null, Json::text)),
+            ]),
+        ));
+    }
+    Json::Object(fields)
+}

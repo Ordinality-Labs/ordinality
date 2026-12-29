@@ -10,15 +10,13 @@ use pqvcs_cli_git::git::remotes::current_attached_branch;
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
-use super::render::{
-    escape_command, style_check_badge, style_pr_id, style_refs_left, style_state_badge,
-};
+use super::render::{escape_command, style_pr_id, style_refs_left, style_state_badge};
 use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_label_name, validate_pr_number, CheckStatus,
-    CloseChangeRequest, EditChangeRequest, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    adapter_for, validate_branch_name, validate_label_name, validate_pr_number, CloseChangeRequest,
+    EditChangeRequest, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
@@ -33,17 +31,6 @@ pub struct PrCheckoutArgs {
     /// Print the planned forge command without contacting the network or mutating local state.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Shared forge overrides.
-    #[command(flatten)]
-    pub overrides: ForgeOverrideArgs,
-}
-
-/// Arguments of `ord pr checks`.
-#[derive(Debug, Args)]
-pub struct PrChecksArgs {
-    /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
-    pub number: u64,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -259,55 +246,6 @@ fn sync_colocated_after_checkout(ctx: &RunContext) -> Result<bool, CliError> {
         GitUnavailablePolicy::Fail,
     )?;
     Ok(true)
-}
-
-pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
-    let overrides = args.overrides.to_overrides();
-    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-    let adapter = adapter_for(target.kind);
-    let items = adapter.checks(&target, args.number)?;
-
-    if ctx.is_json() {
-        let rows = items.iter().map(check_to_json).collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
-            ("checks", Json::Array(rows)),
-        ]);
-        ctx.print_stdout(&json::success("pr checks", data))
-    } else {
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        if items.is_empty() {
-            let _ = writeln!(
-                out,
-                "{}",
-                style.dim(&format!(
-                    "No checks found for {} #{} in {}.",
-                    target.kind.short_label(),
-                    args.number,
-                    escape(target.repo_arg().as_bytes())
-                ))
-            );
-        } else {
-            for check in &items {
-                let badge = style_check_badge(style, &check.bucket, &check.state);
-                let name = escape(check.name.as_bytes());
-                let url_part = if check.url.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " {}",
-                        style.dim(&format!("({})", escape(check.url.as_bytes())))
-                    )
-                };
-                let _ = writeln!(out, "{badge} {name}{url_part}");
-            }
-        }
-        ctx.print_human(&out)
-    }
 }
 
 pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -752,13 +690,4 @@ fn detect_status_branch(ctx: &RunContext) -> (Option<String>, Option<String>) {
     };
     drop(repo);
     result
-}
-
-fn check_to_json(check: &CheckStatus) -> Json {
-    Json::Object(vec![
-        ("name", Json::text(&check.name)),
-        ("state", Json::text(&check.state)),
-        ("bucket", Json::text(&check.bucket)),
-        ("url", Json::text(&check.url)),
-    ])
 }

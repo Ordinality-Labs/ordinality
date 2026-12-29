@@ -160,7 +160,11 @@ pub(super) fn append_reviews_human(
             } else {
                 "unresolved"
             };
-            let _ = writeln!(out, "  {loc} [{status}]");
+            let id_suffix = match thread.id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => format!(" (thread: {})", escape(id.as_bytes())),
+                None => String::new(),
+            };
+            let _ = writeln!(out, "  {loc} [{status}]{id_suffix}");
             for comment in &thread.comments {
                 let author = if comment.author.is_empty() {
                     "unknown".to_owned()
@@ -200,6 +204,7 @@ fn thread_to_json(thread: &InlineThread) -> Json {
         .iter()
         .map(|c| {
             Json::Object(vec![
+                ("id", c.id.as_deref().map_or(Json::Null, Json::text)),
                 ("author", Json::text(&c.author)),
                 ("body", Json::text(&c.body)),
                 ("created_at", Json::text(&c.created_at)),
@@ -207,6 +212,7 @@ fn thread_to_json(thread: &InlineThread) -> Json {
         })
         .collect();
     Json::Object(vec![
+        ("id", thread.id.as_deref().map_or(Json::Null, Json::text)),
         ("path", Json::text(&thread.path)),
         ("line", thread.line.map_or(Json::Null, Json::Number)),
         ("resolved", Json::Bool(thread.is_resolved)),

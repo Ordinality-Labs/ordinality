@@ -124,7 +124,7 @@ Colocation refuses a `.git` file, a bare repository, or a repository with `core.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
-### `ord pr <check | list | view | comments | create | sync | checkout | checks | edit | close | reopen | ready | diff | status | review | merge>`
+### `ord pr <check | list | view | comments | create | sync | checkout | checks | edit | close | reopen | ready | diff | status | review | reply | resolve-thread | merge>`
 
 The `ord pr` subcommands run local read-only readiness checks (`check`) and manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
 
@@ -135,7 +135,7 @@ The `ord pr` subcommands run local read-only readiness checks (`check`) and mana
 - `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--check] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack` (maintaining stack navigation links and refreshing `.ocp` proof receipts on re-run). When `--push` is passed, stale Ordinality commits are exported to Git before pushing. Pass `--check` to run the read-only readiness preflight first and abort before pushing or invoking `gh`/`glab` if readiness is `blocked` or `incomplete`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
 - `ord pr sync [--base <BRANCH>] [--no-push] [--dry-run] [--json]`: fetches remote trunk, queries forge states for local stack branches, prunes merged local branches, rebases surviving stack branches in topological order, exports and pushes updated refs, and retargets open PR/MR base branches while refreshing surviving stack navigation links (removing stale stack blocks when a single PR/MR remains) and existing verified `.ocp` proof receipts in a single edit call per surviving request.
 - `ord pr checkout <NUMBER> [--dry-run] [--json]`: checks out a pull or merge request branch locally.
-- `ord pr checks <NUMBER> [--json]`: displays CI check or pipeline statuses for a pull or merge request.
+- `ord pr checks [<NUMBER> | --stack [--base <BRANCH>]] [--watch [--interval <SECONDS>] [--timeout <SECONDS>]] [--failed-logs [--max-log-bytes <BYTES>]] [--json]`: displays CI check or pipeline statuses for a single pull/merge request or across every branch in the local stack in bottom-to-top order (`--stack`), optionally polling until checks settle or `--timeout` expires (`--watch`, exiting `1` on failure or `124` on timeout) and fetching bounded failure logs (`--failed-logs`).
 - `ord pr edit <NUMBER> [--title <TITLE>] [--body <TEXT>] [--base <BRANCH>] [--add-label <LABEL>] [--remove-label <LABEL>] [--dry-run] [--json]`: edits metadata, base branch, or labels on a pull or merge request.
 - `ord pr close <NUMBER> [--comment <TEXT>] [--delete-branch] [--dry-run] [--json]`: closes an open pull or merge request.
 - `ord pr reopen <NUMBER> [--comment <TEXT>] [--dry-run] [--json]`: reopens a closed pull or merge request.
@@ -143,6 +143,8 @@ The `ord pr` subcommands run local read-only readiness checks (`check`) and mana
 - `ord pr diff <NUMBER> [--json]`: prints the unified diff for a pull or merge request.
 - `ord pr status [--stack [--base <BRANCH>]] [--json]`: shows pull or merge request status for the current branch and authenticated user, or renders the bottom-to-top local stack topology joined with linked PR/MR state, CI check buckets, and review decisions under `--stack`.
 - `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--path <FILE> --line <N>] [--dry-run] [--json]`: submits a review (or inline file/line review comment) on a pull or merge request.
+- `ord pr reply <NUMBER> --thread <ID> --body <TEXT> [--dry-run] [--json]`: posts a reply to an existing inline review thread (identified via `ord pr comments`).
+- `ord pr resolve-thread <NUMBER> --thread <ID> [--undo] [--dry-run] [--json]`: marks an inline review thread resolved (or unresolved with `--undo`).
 - `ord pr merge [<NUMBER> | --stack [--upto <BRANCH|NUMBER>] [--base <BRANCH>] [--skip-checks]] [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a single pull or merge request, or preflight-checks and lands a ready stack bottom-to-top under `--stack` (retargeting each immediate child to trunk, refreshing surviving stack links, and failing closed before any merge if any target is draft, closed, unapproved, or has failing/pending CI checks unless `--skip-checks` is passed).
 
 ```console

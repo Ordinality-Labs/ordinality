@@ -277,7 +277,7 @@ fn parse_summary_object(obj: &BTreeMap<String, Value>) -> Result<ChangeRequestSu
     })
 }
 
-pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
+pub(crate) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -302,6 +302,15 @@ pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| normalize_check_bucket(&state));
+            let url = obj
+                .get("link")
+                .or_else(|| obj.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let (url_run_id, url_job_id) = extract_github_actions_ids(&url);
+            let run_id = extract_optional_id_keys(obj, &["runId", "run_id"]).or(url_run_id);
+            let job_id = extract_optional_id_keys(obj, &["jobId", "job_id", "id"]).or(url_job_id);
             checks.push(CheckStatus {
                 name: obj
                     .get("name")
@@ -310,12 +319,9 @@ pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                     .to_owned(),
                 state,
                 bucket,
-                url: obj
-                    .get("link")
-                    .or_else(|| obj.get("url"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                url,
+                job_id,
+                run_id,
             });
         }
         return Ok(checks);
@@ -346,11 +352,14 @@ pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                 .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
                 .unwrap_or_default()
                 .to_owned();
+            let (run_id, job_id) = extract_github_actions_ids(&url);
             checks.push(CheckStatus {
                 name,
                 state,
                 bucket,
                 url,
+                job_id,
+                run_id,
             });
         }
     }
@@ -534,6 +543,7 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
             let Some(thread_obj) = node.as_object() else {
                 continue;
             };
+            let id = extract_optional_id_keys(thread_obj, &["id", "databaseId"]);
             let path = thread_obj
                 .get("path")
                 .and_then(Value::as_str)
@@ -565,6 +575,7 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
                     continue;
                 };
                 comments.push(InlineComment {
+                    id: extract_optional_id_keys(c_obj, &["id", "databaseId"]),
                     author: extract_github_author(c_obj),
                     body: c_obj
                         .get("body")
@@ -580,6 +591,7 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
                 });
             }
             threads.push(InlineThread {
+                id,
                 path,
                 line,
                 is_resolved,
@@ -591,6 +603,9 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
             let Some(c_obj) = item.as_object() else {
                 continue;
             };
+            let comment_id = extract_optional_id_keys(c_obj, &["id", "databaseId"]);
+            let thread_id = extract_optional_id_keys(c_obj, &["thread_id", "threadId"])
+                .or_else(|| comment_id.clone());
             let path = c_obj
                 .get("path")
                 .and_then(Value::as_str)
@@ -606,10 +621,12 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             threads.push(InlineThread {
+                id: thread_id,
                 path,
                 line,
                 is_resolved,
                 comments: vec![InlineComment {
+                    id: comment_id,
                     author: extract_github_author(c_obj),
                     body: c_obj
                         .get("body")
@@ -643,4 +660,49 @@ fn extract_github_author(obj: &BTreeMap<String, Value>) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+fn extract_optional_id_keys(obj: &BTreeMap<String, Value>, keys: &[&str]) -> Option<String> {
+    for &key in keys {
+        let Some(val) = obj.get(key) else {
+            continue;
+        };
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        } else if let Some(n) = val.as_u64() {
+            return Some(n.to_string());
+        }
+    }
+    None
+}
+
+/// Extracts `(run_id, job_id)` from a GitHub Actions web URL such as
+/// `https://github.com/owner/repo/actions/runs/12345/job/67890` or
+/// `https://github.com/owner/repo/actions/runs/12345`.
+pub(crate) fn extract_github_actions_ids(url: &str) -> (Option<String>, Option<String>) {
+    let trimmed = url.split(['?', '#']).next().unwrap_or(url);
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    let mut run_id = None;
+    let mut job_id = None;
+    for (idx, seg) in segments.iter().enumerate() {
+        if *seg == "runs"
+            && let Some(candidate) = segments.get(idx.saturating_add(1))
+            && is_positive_digits(candidate)
+        {
+            run_id = Some((*candidate).to_owned());
+        } else if (*seg == "job" || *seg == "jobs")
+            && let Some(candidate) = segments.get(idx.saturating_add(1))
+            && is_positive_digits(candidate)
+        {
+            job_id = Some((*candidate).to_owned());
+        }
+    }
+    (run_id, job_id)
+}
+
+fn is_positive_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.bytes().any(|b| b != b'0')
 }

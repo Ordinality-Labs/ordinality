@@ -82,6 +82,8 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr comments": "Inline PR review comment inspection and posting; deferred from PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
+    "pr reply": "Inline PR review thread reply mutation; terminal-first review response primitive.",
+    "pr resolve-thread": "Inline PR review thread resolve/unresolve mutation; terminal-first review response primitive.",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
