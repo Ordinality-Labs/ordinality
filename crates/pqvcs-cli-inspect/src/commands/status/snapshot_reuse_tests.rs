@@ -5,7 +5,11 @@ use std::cell::RefCell;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::*;
+use super::{
+    collect_status, collect_status_with_store, collect_status_with_store_and_view, scan, snapshot,
+    status_json, status_read_only_with_repo, status_render, BridgeContext, Entry, KernelError,
+    ObjectId, OpIndex, Repo, RunContext, ScanOverlayStore, StatusReport, Style, Warning, WcState,
+};
 use crate::ops::test_support::{fixture, init};
 
 #[test]

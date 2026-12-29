@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    approval, chained, corrupt_sig, entries, failure, identity_rec, item, items, key, signed,
+    verifier, world, ApproverRole, IdentityChange, KernelError, KeyPair, KeyState, MerkleTree,
+    PublicKey, RecoveryPolicy, ServerEnvelope, VerifyFailure, ALG, T0,
+};
+use pqvcs_kernel::encoding::Canonical;
 
 #[test]
 fn identity_log_error_precedence_signature_before_policy_keystate_and_later_errors() {
