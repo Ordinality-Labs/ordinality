@@ -1,7 +1,7 @@
 {
   "name": "ordinality-vscode",
   "displayName": "Ordinality",
-  "description": "Reference VS Code extension for Ordinality over the ordinality.cli.v1 JSON contract (status, Change IDs, log, diff, blame, evolution log, conflicts, agent run undo, and offline repository verification and proof bundle inspection).",
+  "description": "Reference VS Code extension for Ordinality over ordinality.cli.v1 (status, Change IDs, log, diff, blame, evolution log, conflicts, agent run undo, and offline proof verification).",
   "version": "0.1.0",
   "publisher": "ordinality-labs",
   "license": "Apache-2.0",
