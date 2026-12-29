@@ -661,7 +661,7 @@ pub(crate) fn open_file_nofollow(
 }
 
 #[cfg(windows)]
-fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
+pub(crate) fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
