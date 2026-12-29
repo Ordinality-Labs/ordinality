@@ -11,12 +11,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use rustls::{ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 
-use super::jwks_cache::{load_root_store, parse_host_port};
+use super::jwks_cache::{load_cached_tls13_client_config, parse_host_port};
 use super::write_file_atomic;
 
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -371,15 +370,10 @@ fn push_https_tls13(
     timeout: Duration,
 ) -> Result<(), String> {
     let stream = connect_tcp_with_timeout(host, port, timeout)?;
-    let roots = load_root_store(ca_cert_file)?;
-    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|err| format!("configure TLS 1.3 for SIEM webhook: {err}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
     let server_name = ServerName::try_from(host.to_owned())
         .map_err(|_| format!("invalid SIEM TLS server name `{host}`"))?;
-    let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)
+    let conn = ClientConnection::new(tls_cfg, server_name)
         .map_err(|err| format!("init TLS 1.3 SIEM client: {err}"))?;
     let mut tls = StreamOwned::new(conn, stream);
 
@@ -445,15 +439,10 @@ fn push_syslog_tls13(
     timeout: Duration,
 ) -> Result<(), String> {
     let stream = connect_tcp_with_timeout(host, port, timeout)?;
-    let roots = load_root_store(ca_cert_file)?;
-    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|err| format!("configure TLS 1.3 for SIEM syslog: {err}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
     let server_name = ServerName::try_from(host.to_owned())
         .map_err(|_| format!("invalid syslog TLS server name `{host}`"))?;
-    let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)
+    let conn = ClientConnection::new(tls_cfg, server_name)
         .map_err(|err| format!("init TLS 1.3 syslog client: {err}"))?;
     let mut tls = StreamOwned::new(conn, stream);
     let msg = format_rfc5424_syslog(json_line);
