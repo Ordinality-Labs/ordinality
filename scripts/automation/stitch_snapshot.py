@@ -45,8 +45,13 @@ SNAPSHOT_INDEX_DIRS: tuple[tuple[str, str], ...] = (
 CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
 RETIRED_SPANNERCG_REPOS = frozenset({"danielrwhitaker/ordinality"})
 PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
+PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
 _RE_PATTERNS: dict[str, str] = {
     "spannercg_repo_id": r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$",
+    "spannercg_api_url": r"^\s*SPANNERCG_API_URL\s*:\s*(.*?)\s*$",
+    "stitch_api_key": r"^\s*STITCH_API_KEY\s*:\s*(.*?)\s*$",
     "arch_crate": r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`",
     "arch_sidecar": r"^\s*-\s+`sidecars/([A-Za-z0-9_-]+)/`",
     "md_link": r"\[[^\]]*\]\(([^)]+)\)",
@@ -669,21 +674,39 @@ def _parse_yaml_scalar(raw: str) -> str:
     return _import_support().parse_yaml_scalar(raw)
 
 
-def check_pulumi_esc_spannercg_repo(repo_root: str | os.PathLike[str]) -> list[str]:
-    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+def check_pulumi_esc_spannercg_repo(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
+    """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
     return _import_support().check_pulumi_esc_spannercg_repo(
-        repo_root, esc_rel_path=PULUMI_ESC_DEV_REL_PATH, spannercg_re=_rx("spannercg_repo_id"),
-        canonical_repo=CANONICAL_SPANNERCG_REPO, retired_repos=RETIRED_SPANNERCG_REPOS,
+        repo_root,
+        esc_rel_path=PULUMI_ESC_DEV_REL_PATH,
+        spannercg_re=_rx("spannercg_repo_id"),
+        canonical_repo=CANONICAL_SPANNERCG_REPO,
+        retired_repos=RETIRED_SPANNERCG_REPOS,
+        spannercg_api_url_re=_rx("spannercg_api_url"),
+        stitch_api_key_re=_rx("stitch_api_key"),
+        placeholder_url_hosts=PLACEHOLDER_URL_HOSTS,
+        placeholder_url_suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+        placeholder_api_keys=PLACEHOLDER_API_KEYS,
+        warnings=warnings,
     )
 
 
-def run_offline_check(repo_root: str | os.PathLike[str]) -> list[str]:
+def run_offline_check(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
     return _import_support().run_offline_check(
         repo_root, check_pulumi_fn=check_pulumi_esc_spannercg_repo, parse_crates_fn=parse_workspace_crates,
         collect_doc_hashes_fn=collect_doc_hashes, validate_snapshot_fn=validate_snapshot,
         snapshot_schema=SNAPSHOT_SCHEMA, default_repo_name=DEFAULT_REPO_NAME,
         cli_schema=CLI_SCHEMA, canonical_spannercg_repo=CANONICAL_SPANNERCG_REPO,
+        warnings=warnings,
     )
 
 
@@ -746,51 +769,16 @@ def _parse_args_argparse(argv: list[str] | None) -> Any:
     return _import_cli().parse_args_argparse(argv, default_repo_root=default_repo_root)
 
 
-def _report_errors(errors: list[str], ok_message: str) -> int:
-    if errors:
-        for err in errors:
-            print(f"error: {err}", file=sys.stderr)
-        return 1
-    print(ok_message)
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    args = _fast_parse_args(raw_argv) or _parse_args_argparse(raw_argv)
-    if args.command == "check":
-        return _report_errors(run_offline_check(os.path.realpath(os.fspath(args.repo_root))), "OK: workspace crates, context docs, and snapshot schema checks passed.")
-    if args.command == "workspace-map":
-        from pathlib import Path
-
-        return _import_workspace_map().run_workspace_map_cli(Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates)
-    if args.command == "build":
-        try:
-            payload = build_snapshot(
-                os.path.realpath(os.fspath(args.repo_root)), spannercg_json=args.spannercg_json, ord_bin=args.ord_bin,
-                require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg, compact=args.compact, recent_commits=args.recent_commits,
-            )
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        import json
-
-        rendered = (json.dumps(payload, separators=(",", ":")) if args.compact else json.dumps(payload, indent=2)) + "\n"
-        if args.output is not None:
-            with open(os.fspath(args.output), "w", encoding="utf-8") as fh:
-                fh.write(rendered)
-        else:
-            sys.stdout.write(rendered)
-        return 0
-    if args.command == "validate":
-        import json
-
-        with open(os.fspath(args.snapshot), encoding="utf-8") as fh:
-            payload = json.load(fh)
-        repo_root = os.path.realpath(os.fspath(args.repo_root)) if args.repo_root is not None else None
-        errors = validate_snapshot(payload, repo_root=repo_root, require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg)
-        return _report_errors(errors, "OK: snapshot payload is valid.")
-    return 2
+    return _import_cli().run_cli(
+        argv,
+        default_repo_root=default_repo_root,
+        run_offline_check=run_offline_check,
+        import_workspace_map=_import_workspace_map,
+        parse_workspace_crates=parse_workspace_crates,
+        build_snapshot=build_snapshot,
+        validate_snapshot=validate_snapshot,
+    )
 
 
 if __name__ == "__main__":

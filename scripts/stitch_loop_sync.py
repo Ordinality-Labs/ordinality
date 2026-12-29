@@ -228,13 +228,21 @@ def validate_required_env(
                 "missing SPANNERCG_API_URL for live SpannerCG status query. "
                 "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
             )
-        if not dry_run and _import_support().is_placeholder_url(
+        if _import_support().is_placeholder_url(
             spannercg_url, hosts=PLACEHOLDER_URL_HOSTS, suffixes=PLACEHOLDER_URL_HOST_SUFFIXES
         ):
             raise SyncError(
                 f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
                 "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
-                "or GitHub Actions secrets/variables before running --update."
+                "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
+            )
+        if not _import_support().has_live_spannercg_auth(env):
+            raise SyncError(
+                "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
+                "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
+                "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
+                "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
+                "or pass --spannercg-json <path> for offline verification."
             )
 
     stitch_url = env.get("STITCH_API_URL", "").strip()
@@ -378,8 +386,12 @@ def fetch_spannercg_status(
             )
             or ""
         )
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    if not token:
+        raise SyncError(
+            "missing live SpannerCG authentication token for SPANNERCG_API_URL: "
+            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC credentials."
+        )
+    headers["Authorization"] = f"Bearer {token}"
 
     payload_dict: dict[str, Any] = {
         "project": env["SPANNERCG_PROJECT"].strip(),

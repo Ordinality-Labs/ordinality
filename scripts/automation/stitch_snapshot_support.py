@@ -22,6 +22,20 @@ def parse_yaml_scalar(raw: str) -> str:
     return value
 
 
+def _is_placeholder_url(
+    url: str,
+    *,
+    hosts: frozenset[str],
+    suffixes: tuple[str, ...],
+) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
+
+
 def check_pulumi_esc_spannercg_repo(
     repo_root: str | os.PathLike[str],
     *,
@@ -29,21 +43,54 @@ def check_pulumi_esc_spannercg_repo(
     spannercg_re: Any,
     canonical_repo: str,
     retired_repos: frozenset[str],
+    spannercg_api_url_re: Any = None,
+    stitch_api_key_re: Any = None,
+    placeholder_url_hosts: frozenset[str] = frozenset(),
+    placeholder_url_suffixes: tuple[str, ...] = (),
+    placeholder_api_keys: frozenset[str] = frozenset(),
+    warnings: list[str] | None = None,
 ) -> list[str]:
-    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+    """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
     rel = os.fspath(esc_rel_path).replace("\\", "/")
     esc_path = os.path.join(os.fspath(repo_root), os.fspath(esc_rel_path))
     if not os.path.isfile(esc_path):
         return []
     repo_id = None
+    api_url = None
+    stitch_key = None
     with open(esc_path, encoding="utf-8") as handle:
         for line in handle.read().splitlines():
             stripped = line.lstrip()
-            if stripped and not stripped.startswith("#"):
+            if not stripped or stripped.startswith("#"):
+                continue
+            if repo_id is None:
                 match = spannercg_re.match(line)
                 if match:
                     repo_id = parse_yaml_scalar(match.group(1))
-                    break
+                    continue
+            if api_url is None and spannercg_api_url_re is not None:
+                match = spannercg_api_url_re.match(line)
+                if match:
+                    api_url = parse_yaml_scalar(match.group(1))
+                    continue
+            if stitch_key is None and stitch_api_key_re is not None:
+                match = stitch_api_key_re.match(line)
+                if match:
+                    stitch_key = parse_yaml_scalar(match.group(1))
+                    continue
+    if warnings is not None:
+        if api_url and _is_placeholder_url(
+            api_url, hosts=placeholder_url_hosts, suffixes=placeholder_url_suffixes
+        ):
+            warnings.append(
+                f"{rel}: SPANNERCG_API_URL uses placeholder host ({api_url}); "
+                "configure a real endpoint in Pulumi ESC or GitHub Actions secrets/variables"
+            )
+        if stitch_key and stitch_key in placeholder_api_keys:
+            warnings.append(
+                f"{rel}: STITCH_API_KEY uses placeholder value; "
+                "configure a real secret in Pulumi ESC or GitHub Actions secrets"
+            )
     if not repo_id:
         return [f"{rel}: missing or empty SPANNERCG_REPO_ID"]
     if repo_id.lower() in retired_repos:
@@ -199,7 +246,7 @@ def validate_ord_cli_envelope(
 def run_offline_check(
     repo_root: str | os.PathLike[str],
     *,
-    check_pulumi_fn: Callable[[Any], list[str]],
+    check_pulumi_fn: Callable[..., list[str]],
     parse_crates_fn: Callable[[Any], list[str]],
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
     validate_snapshot_fn: Callable[..., list[str]],
@@ -207,9 +254,10 @@ def run_offline_check(
     default_repo_name: str,
     cli_schema: str,
     canonical_spannercg_repo: str,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
-    errors = check_pulumi_fn(repo_root)
+    errors = check_pulumi_fn(repo_root, warnings=warnings)
     crates, doc_hashes = parse_crates_fn(repo_root), collect_doc_hashes_fn(repo_root)
     status_data = {
         "working_copy": "ord-change:0000000000000000",

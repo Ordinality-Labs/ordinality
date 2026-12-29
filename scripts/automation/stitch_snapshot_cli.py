@@ -181,3 +181,85 @@ def parse_args_argparse(
     validate_cmd.add_argument("--allow-dirty", action="store_true")
     validate_cmd.add_argument("--allow-missing-spannercg", action="store_true")
     return parser.parse_args(argv)
+
+
+def report_errors(errors: list[str], ok_message: str) -> int:
+    import sys
+
+    if errors:
+        for err in errors:
+            print(f"error: {err}", file=sys.stderr)
+        return 1
+    print(ok_message)
+    return 0
+
+
+def run_cli(
+    argv: list[str] | None,
+    *,
+    default_repo_root: Callable[[], str | os.PathLike[str]],
+    run_offline_check: Callable[..., list[str]],
+    import_workspace_map: Callable[[], Any],
+    parse_workspace_crates: Callable[[Any], list[str]],
+    build_snapshot: Callable[..., dict[str, Any]],
+    validate_snapshot: Callable[..., list[str]],
+) -> int:
+    import os
+    import sys
+
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = fast_parse_args(raw_argv, default_repo_root=default_repo_root) or parse_args_argparse(
+        raw_argv, default_repo_root=default_repo_root
+    )
+    if args.command == "check":
+        warnings: list[str] = []
+        errors = run_offline_check(os.path.realpath(os.fspath(args.repo_root)), warnings=warnings)
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
+        for warn in warnings:
+            print(f"{prefix}{warn}", file=sys.stderr)
+        return report_errors(errors, "OK: workspace crates, context docs, and snapshot schema checks passed.")
+    if args.command == "workspace-map":
+        from pathlib import Path
+
+        return import_workspace_map().run_workspace_map_cli(
+            Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates
+        )
+    if args.command == "build":
+        try:
+            payload = build_snapshot(
+                os.path.realpath(os.fspath(args.repo_root)),
+                spannercg_json=args.spannercg_json,
+                ord_bin=args.ord_bin,
+                require_clean=not args.allow_dirty,
+                require_spannercg=not args.allow_missing_spannercg,
+                compact=args.compact,
+                recent_commits=args.recent_commits,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        import json
+
+        rendered = (
+            json.dumps(payload, separators=(",", ":")) if args.compact else json.dumps(payload, indent=2)
+        ) + "\n"
+        if args.output is not None:
+            with open(os.fspath(args.output), "w", encoding="utf-8") as fh:
+                fh.write(rendered)
+        else:
+            sys.stdout.write(rendered)
+        return 0
+    if args.command == "validate":
+        import json
+
+        with open(os.fspath(args.snapshot), encoding="utf-8") as fh:
+            payload = json.load(fh)
+        repo_root = os.path.realpath(os.fspath(args.repo_root)) if args.repo_root is not None else None
+        errors = validate_snapshot(
+            payload,
+            repo_root=repo_root,
+            require_clean=not args.allow_dirty,
+            require_spannercg=not args.allow_missing_spannercg,
+        )
+        return report_errors(errors, "OK: snapshot payload is valid.")
+    return 2
