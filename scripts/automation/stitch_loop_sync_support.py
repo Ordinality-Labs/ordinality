@@ -447,3 +447,61 @@ def build_parser(
         help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
     )
     return parser
+
+
+def normalize_spannercg_cli_status(
+    data: Mapping[str, Any],
+    *,
+    env: Mapping[str, str],
+    canonical_repo: str,
+) -> dict[str, Any]:
+    """Normalize `spannercg status --json --repo ...` CLI output to the snapshot schema.
+
+    Already-normalized status objects (where `repo` is a string) are returned as-is.
+    """
+    repo_block = data.get("repo")
+    if not isinstance(repo_block, dict):
+        return dict(data)
+
+    identity = repo_block.get("identity") if isinstance(repo_block.get("identity"), dict) else {}
+    scale = repo_block.get("scale") if isinstance(repo_block.get("scale"), dict) else {}
+    quality = repo_block.get("quality") if isinstance(repo_block.get("quality"), dict) else {}
+    freshness = repo_block.get("freshness") if isinstance(repo_block.get("freshness"), dict) else {}
+
+    repo_id = (
+        identity.get("repoId")
+        if isinstance(identity.get("repoId"), str) and identity.get("repoId").strip()
+        else env.get("SPANNERCG_REPO_ID", "").strip() or canonical_repo
+    )
+    project = (
+        env.get("SPANNERCG_PROJECT", "").strip()
+        or env.get("SPANNERCG_SPANNER_PROJECT", "").strip()
+        or "ordinality-spannercg"
+    )
+    instance = (
+        env.get("SPANNERCG_INSTANCE", "").strip()
+        or env.get("SPANNERCG_SPANNER_INSTANCE", "").strip()
+        or "spannercg-free"
+    )
+    status = repo_block.get("status") if isinstance(repo_block.get("status"), str) else ""
+
+    normalized: dict[str, Any] = {
+        "repo": repo_id,
+        "project": project,
+        "instance": instance,
+        "status": status,
+    }
+    for key in ("files", "nodes", "edges"):
+        val = scale.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            normalized[key] = val
+    ref_pct = quality.get("refResolutionPct")
+    if isinstance(ref_pct, (int, float)) and not isinstance(ref_pct, bool):
+        normalized["references_resolved_pct"] = ref_pct
+    head_sha = freshness.get("headShaFull")
+    if isinstance(head_sha, str) and head_sha.strip():
+        normalized["indexed_commit_sha"] = head_sha.strip()
+    graph_db = identity.get("graphDatabase")
+    if isinstance(graph_db, str) and graph_db.strip():
+        normalized["graph_database"] = graph_db.strip()
+    return normalized
