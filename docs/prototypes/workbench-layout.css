@@ -513,8 +513,10 @@ body {
   }
 
   .repo-selector-wrap {
+    flex-direction: column;
+    align-items: stretch;
     width: 100%;
-    gap: 0;
+    gap: 8px;
   }
 
   .repo-selector-wrap .divider-v {
