@@ -224,7 +224,7 @@ fn scan_from_single_pass<T>(
     start_offset: u64,
     base_index: u64,
     mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
     let mut bodies = Vec::new();
@@ -292,6 +292,10 @@ fn scan_from_single_pass<T>(
         let body_start = buf_cursor.saturating_add(4);
         let body_end = body_start.saturating_add(body_len);
         let crc_end = body_end.saturating_add(4);
+        let raw_frame = buf_guard
+            .buf
+            .get(buf_cursor..crc_end)
+            .ok_or(KernelError::Corrupt { index })?;
         let body = buf_guard
             .buf
             .get(body_start..body_end)
@@ -314,7 +318,7 @@ fn scan_from_single_pass<T>(
                 break;
             }
         }
-        match crc_ok.then(|| decode(body)).flatten() {
+        match crc_ok.then(|| decode(raw_frame, body)).flatten() {
             Some(decoded) => {
                 if !reserved {
                     let est = usize::try_from(remaining_file.checked_div(size).unwrap_or(1))
@@ -370,10 +374,21 @@ fn process_batch_sequential<T>(
     corruption: &mut Option<u64>,
     tail_known_all_zero: &mut bool,
     tail_limit: &mut u64,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<BatchStep, KernelError> {
     for (i, &span) in raw_batch.iter().enumerate() {
         let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+        let raw_start = span
+            .body_start
+            .checked_sub(4)
+            .ok_or(KernelError::Corrupt { index })?;
+        let crc_end = span
+            .body_end
+            .checked_add(4)
+            .ok_or(KernelError::Corrupt { index })?;
+        let raw_frame = buf
+            .get(raw_start..crc_end)
+            .ok_or(KernelError::Corrupt { index })?;
         let body = buf
             .get(span.body_start..span.body_end)
             .ok_or(KernelError::Corrupt { index })?;
@@ -387,7 +402,7 @@ fn process_batch_sequential<T>(
                 return Ok(BatchStep::Stop);
             }
         }
-        match crc_ok.then(|| decode(body)).flatten() {
+        match crc_ok.then(|| decode(raw_frame, body)).flatten() {
             Some(decoded) => {
                 bodies.push(decoded);
                 frames.push(Frame {
@@ -492,18 +507,20 @@ fn eval_decode_batch_parallel<T: Send>(
 
 /// Reads every frame from `start_offset`, stopping at an unacknowledged tail.
 /// A frame is good when its CRC is valid and `decode` returns `Some`.
+/// Passes each frame's raw on-disk bytes (`u32 BE len || body || u32 BE CRC32C`)
+/// alongside its body slice to `decode`.
 ///
 /// CRC32C verification fans out across worker threads when a chunk batch
 /// exceeds the parallel threshold while `decode` stays sequential in exact
 /// index order for stateful `FnMut` callers.
-pub(super) fn scan_from<T>(
+pub(super) fn scan_from_raw<T>(
     file: &File,
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
     base_index: u64,
     mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let remaining = file_len.saturating_sub(start_offset);
     if remaining < u64::try_from(PARALLEL_CRC_MIN_BYTES).unwrap_or(u64::MAX)
@@ -596,11 +613,23 @@ pub(super) fn scan_from<T>(
                     }
                 }
                 let decoded = if crc_ok {
+                    let raw_start = span
+                        .body_start
+                        .checked_sub(4)
+                        .ok_or(KernelError::Corrupt { index })?;
+                    let crc_end = span
+                        .body_end
+                        .checked_add(4)
+                        .ok_or(KernelError::Corrupt { index })?;
+                    let raw_frame = buf_guard
+                        .buf
+                        .get(raw_start..crc_end)
+                        .ok_or(KernelError::Corrupt { index })?;
                     let body = buf_guard
                         .buf
                         .get(span.body_start..span.body_end)
                         .ok_or(KernelError::Corrupt { index })?;
-                    decode(body)
+                    decode(raw_frame, body)
                 } else {
                     None
                 };
@@ -638,7 +667,7 @@ pub(super) fn scan_from<T>(
     })
 }
 
-/// Like [`scan_from`], but runs both CRC32C verification and pure `decode`
+/// Like [`scan_from_raw`], but runs both CRC32C verification and pure `decode`
 /// calls in parallel across worker threads when a chunk batch exceeds the
 /// parallel threshold.
 pub(super) fn scan_from_parallel<T: Send>(
@@ -653,7 +682,7 @@ pub(super) fn scan_from_parallel<T: Send>(
     if remaining < u64::try_from(PARALLEL_CRC_MIN_BYTES).unwrap_or(u64::MAX)
         || crate::store::available_parallel_workers() <= 1
     {
-        let mut seq_decode = |body: &[u8]| decode(body);
+        let mut seq_decode = |_raw: &[u8], body: &[u8]| decode(body);
         return scan_from_single_pass(
             file,
             file_len,
@@ -702,7 +731,7 @@ pub(super) fn scan_from_parallel<T: Send>(
 
         let workers = scan_batch_workers(raw_batch.len(), batch_bytes);
         if workers <= 1 {
-            let mut seq_decode = |body: &[u8]| decode(body);
+            let mut seq_decode = |_raw: &[u8], body: &[u8]| decode(body);
             if matches!(
                 process_batch_sequential(
                     file,

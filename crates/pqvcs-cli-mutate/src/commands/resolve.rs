@@ -387,55 +387,9 @@ struct PreparedResolution {
     rewrite: RewritePlan,
 }
 
-use format::{format_conflict_entry, render_partial_tool_summary, render_resolved};
-
-fn render_conflict_list(
-    ctx: &RunContext,
-    rev_expr: Option<&str>,
-    raw_paths: &[PathBuf],
-) -> Result<String, CliError> {
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let idx = super::open_index_read_only(&repo)?;
-    let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let conflicts = conflict_entries(&target.flat);
-    if conflicts.is_empty() {
-        return Ok("no conflicts\n".to_owned());
-    }
-    let target_paths = if raw_paths.is_empty() {
-        conflicts.keys().cloned().collect::<Vec<_>>()
-    } else {
-        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        let folding = repo.config().name_folding();
-        let mut out = Vec::with_capacity(paths.len());
-        let mut seen = BTreeSet::new();
-        for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
-            if seen.insert(resolved.clone()) {
-                out.push(resolved);
-            }
-        }
-        out
-    };
-    let wc_state = if target.is_wc {
-        Some(WcState::load(&repo)?)
-    } else {
-        None
-    };
-    let mut out = String::new();
-    for path in target_paths {
-        let Some(entry) = conflicts.get(&path) else {
-            continue;
-        };
-        let conflict = load_conflict(&repo, &entry.target)?;
-        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
-        let modified = match &wc_state {
-            Some(state) => is_conflict_modified_on_disk(&repo, state, &path, &conflict)?,
-            None => false,
-        };
-        out.push_str(&format_conflict_entry(&path, &summary, modified));
-    }
-    Ok(out)
-}
+use format::{
+    format_conflict_entry, render_conflict_list, render_partial_tool_summary, render_resolved,
+};
 
 fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
     if !as_json {
@@ -832,7 +786,11 @@ fn apply_resolution(
             });
     }
 
-    let text = render_resolved(&resolved_details, checkout_report.as_ref());
+    let text = render_resolved(
+        &resolved_details,
+        checkout_report.as_ref(),
+        ctx.presentation().style(),
+    );
     write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -949,7 +907,7 @@ fn apply_tool_workflow(
     };
     // `repo` and its OS file lock are now dropped before any external merge tool runs.
 
-    let total = resolved_paths.len();
+    let (total, style) = (resolved_paths.len(), ctx.presentation().style());
     let how = format!("merged with {}", escape(tool.as_bytes()));
     let mut committed_paths: Vec<Vec<u8>> = Vec::with_capacity(total);
 
@@ -988,7 +946,11 @@ fn apply_tool_workflow(
                 &merged_bytes,
             )?;
 
-            let text = render_resolved(&[(path.clone(), how.clone())], checkout_report.as_ref());
+            let text = render_resolved(
+                &[(path.clone(), how.clone())],
+                checkout_report.as_ref(),
+                style,
+            );
             write_stdout(ctx, &text)?;
             Ok(new_target_rev)
         })();
@@ -1001,7 +963,7 @@ fn apply_tool_workflow(
             Err(err) => {
                 if !committed_paths.is_empty() {
                     let remaining = resolved_paths.get(index..).unwrap_or(&[]);
-                    let summary = render_partial_tool_summary(&committed_paths, remaining);
+                    let summary = render_partial_tool_summary(&committed_paths, remaining, style);
                     let err = tool_mode::write_partial_summary(ctx, &summary, err);
                     return Err(err);
                 }

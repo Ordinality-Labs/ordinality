@@ -14,9 +14,8 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::ops::{GitSyncApply, IndexData, IndexedOp, OpIndex};
-use crate::ops_checkpoint_codec::{
-    decode_checkpoint_body, decode_checkpoint_tail_ops, CheckpointHeader,
-};
+use crate::ops_checkpoint_codec::{decode_checkpoint_body, CheckpointHeader};
+use crate::ops_checkpoint_tail::decode_checkpoint_tail_ops;
 
 /// Fully hydrated operation log and in-memory index tables.
 #[derive(Debug)]

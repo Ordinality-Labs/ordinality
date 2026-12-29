@@ -151,6 +151,8 @@ impl OpIndex {
                     if let Some(tail_frames) = full.log.frames().get(prev_frame_count..)
                         && !tail_frames.is_empty()
                     {
+                        let settled_prefix_offset = state.settled_prefix_offset;
+                        let settled_prefix_digest = state.settled_prefix_digest;
                         full.log
                             .file
                             .as_ref()
@@ -165,6 +167,8 @@ impl OpIndex {
                             .map(|digest| crate::ops_checkpoint::ChainDigestState {
                                 oplog_offset: new_len,
                                 digest,
+                                settled_prefix_offset,
+                                settled_prefix_digest,
                                 needs_settle: false,
                             })
                     } else if new_len == prev_end {
@@ -192,15 +196,18 @@ impl OpIndex {
         // File shrank or prefix boundary changed: fall back to full byte-0 replay.
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
-        let (log, _report, replay_err) =
-            OpLogFile::open_and_stream(&path, |position, payload, op| {
-                apply_streamed_op(alg, &mut index, position, payload, op)
-            })?;
+        let (log, _report, chain_digest, replay_err) =
+            OpLogFile::open_and_stream_verified_with_chain(
+                &path,
+                alg,
+                |_, _| Ok(()),
+                |position, payload, op| apply_streamed_op(alg, &mut index, position, payload, op),
+            )?;
         if let Some(err) = replay_err {
             return Err(err);
         }
         let new_len = log.end_offset();
-        let new_chain = crate::ops_checkpoint::compute_chain_state(alg, &log);
+        let new_chain = crate::ops_checkpoint::chain_state_from_digest(alg, &log, chain_digest);
         crate::ops_checkpoint::write_checkpoint(repo, &log, &index, new_chain.as_ref());
         let full = self.eager_mut()?;
         full.log = log;

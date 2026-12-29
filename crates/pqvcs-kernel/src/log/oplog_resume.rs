@@ -5,12 +5,26 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::frames::{self, Frame, ReadReport};
+use super::frames::{self, AppendState, Frame, ReadReport};
 use super::oplog::{verify_boundary_frame, OpLogFile, STRICT_TAIL_RULE};
 use crate::error::KernelError;
 use crate::record::{LocalOperationRecord, StoredRecord};
 
 impl OpLogFile {
+    /// Constructs a read-only [`OpLogFile`] from an already-opened file handle
+    /// and verified frame table.
+    #[doc(hidden)]
+    pub fn from_read_only_parts(path: PathBuf, file: File, frames: Vec<Frame>, end: u64) -> Self {
+        Self {
+            path,
+            file: Some(file),
+            writable: false,
+            frames,
+            end,
+            append_state: AppendState::default(),
+        }
+    }
+
     /// Opens `.ord/oplog` read-only, runs `verify_file` on the opened handle,
     /// verifies only the single boundary frame at `last_frame.offset` ending at
     /// `start_offset`, and streams any frames appended after `start_offset` to

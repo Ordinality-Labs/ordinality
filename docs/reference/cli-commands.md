@@ -1,12 +1,14 @@
 # Ordinality (`ord`) CLI command reference
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development with no server, no background daemon, and no multi-user
-> landing service. File formats are drafts and not frozen, Git author and
-> committer identities are unverified claims, and neither the default composite
-> profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
-> compliant, with no FIPS-validated build or cryptographic certification
-> offered.
+> **Early developer preview.** Default `ord` is local-first preview software
+> under active development with zero hosted network calls, no background
+> daemon, and no hosted multi-tenant SaaS or multi-user landing service (an
+> opt-in self-hosted single-tenant governance appliance is packaged separately
+> under [`deploy/appliance/`](../../deploy/appliance/README.md)). File formats
+> are drafts and not frozen, Git author and committer identities are unverified
+> claims, and neither the default composite profile nor the strict ML-DSA-87
+> profile is represented as CNSA 2.0 compliant, with no FIPS-validated build or
+> cryptographic certification offered.
 
 For installation, quickstart examples, and overview, see the
 [repository README](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md) or the [documentation hub](../README.md).
@@ -99,7 +101,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling). |
-| `ord pr` | Check readiness offline, or list, view, inspect review comments/threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status, review (including inline comments), or merge single or stacked pull/merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `comments`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
+| `ord pr` | Check readiness offline, or list, view, inspect/reply/resolve review comments and threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status and CI checks (with watch/stack/failed-log modes), review (including inline comments), or merge single or stacked pull/merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `comments`, `reply`, `resolve-thread`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
 | `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`). |
 
 ### Hidden and compatibility commands (`ord help --all`)

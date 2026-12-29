@@ -12,12 +12,8 @@
 //! [`OpIndex::open_read_only_uncached`]) rather than warm-cache writes.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::git::GitSyncRecord;
@@ -28,17 +24,17 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
 use crate::ops::{IndexData, IndexedOp, OpIndex};
-use crate::ops_checkpoint_codec::{
-    encode_checkpoint, read_checkpoint, read_checkpoint_header, MAX_CHECKPOINT_BYTES,
+pub(crate) use crate::ops_checkpoint_codec::{
+    read_checkpoint, read_checkpoint_header, write_checkpoint,
 };
 pub(crate) use crate::ops_checkpoint_guard::{
-    advance_chain_after_append, advance_chain_from_file, compute_chain_digest_from_file,
-    compute_chain_state, current_time_ns, is_settled, stat_matches_and_settled, ChainDigestState,
+    advance_chain_after_append, advance_chain_from_file, chain_state_from_digest,
+    compute_chain_digest_from_file, compute_chain_state, current_time_ns, is_settled, stat_matches,
+    stat_matches_and_settled, verify_unsettled_tail_from_file, ChainDigestState,
     OplogStatFingerprint,
 };
 use crate::ops_lazy::{build_streamed_tail_op, FullIndex, LazyReadOnlyIndex, OpIndexState};
 use crate::repo::{LockMode, Repo};
-use crate::temp_name::{create_prefixed_temp_file, OPINDEX_CACHE_TEMP_PREFIX};
 
 /// Controls whether [`crate::ops::record_batch_coalesced`] writes
 /// `.ord/opindex.cache` immediately after the operation log sync barrier.
@@ -50,9 +46,6 @@ pub enum CheckpointPolicy {
     /// in the same command will write the final checkpoint.
     Defer,
 }
-
-/// File name of the derived OpIndex checkpoint inside `.ord/`.
-pub(crate) const CHECKPOINT_FILE: &str = "opindex.cache";
 
 impl OpIndex {
     /// Updates `self.log_file_len` and `self.chain_state` after `stored_records`
@@ -110,47 +103,15 @@ impl OpIndex {
             })
             .is_some_and(|stat| is_settled(stat, current_time_ns()));
         if settled {
+            if let Some(state) = self.chain_state.as_mut() {
+                state.settled_prefix_offset = state.oplog_offset;
+                state.settled_prefix_digest = state.digest.clone();
+            }
             write_checkpoint(repo, &full.log, &full.index, self.chain_state.as_ref());
             if let Some(state) = self.chain_state.as_mut() {
                 state.needs_settle = false;
             }
         }
-    }
-}
-
-/// Path to `.ord/opindex.cache` for `repo`.
-pub(crate) fn checkpoint_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(CHECKPOINT_FILE)
-}
-
-/// Best-effort atomic write of `.ord/opindex.cache` via a uniquely named
-/// temporary file and rename. Never returns an error to callers because the
-/// checkpoint is a strictly derived cache.
-pub(crate) fn write_checkpoint(
-    repo: &Repo,
-    log: &OpLogFile,
-    index: &IndexData,
-    chain_state: Option<&ChainDigestState>,
-) {
-    if index.ops.is_empty() || log.frames().len() != index.ops.len() {
-        return;
-    }
-    let Some(encoded) = encode_checkpoint(repo, log, index, chain_state) else {
-        return;
-    };
-    if u64::try_from(encoded.len()).is_ok_and(|len| len > MAX_CHECKPOINT_BYTES) {
-        return;
-    }
-    let Ok((temp_path, mut file)) =
-        create_prefixed_temp_file(repo.dir(), OPINDEX_CACHE_TEMP_PREFIX)
-    else {
-        return;
-    };
-    let written = file.write_all(&encoded);
-    drop(file);
-    let target = checkpoint_path(repo);
-    if written.is_err() || rename_with_retry(&temp_path, &target).is_err() {
-        let _ = fs::remove_file(&temp_path);
     }
 }
 
@@ -250,7 +211,9 @@ pub(crate) fn map_oplog_io(path: &std::path::Path, err: KernelError) -> CliError
 impl OpIndex {
     /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass,
     /// resuming from `.ord/opindex.cache` in O(1) when the open file handle matches the
-    /// settled v3 provenance stamp and boundary frame. Any external modification, replacement,
+    /// settled v4 provenance stamp and boundary frame. When the provenance stamp matches
+    /// inside the racy-stat window, only the unsettled tail frames after
+    /// `settled_prefix_offset` are hashed. Any external modification, replacement,
     /// or unavailable file identity falls back to full byte-0 verification before appending.
     ///
     /// Silent storage bit-rot leaving OS file timestamps and identity unchanged is detected
@@ -277,11 +240,15 @@ impl OpIndex {
             let mut index = ckpt.index;
             let expected_last = ckpt.last_op_id;
             let expected_chain_digest = ckpt.chain_digest;
+            let expected_settled_offset = ckpt.settled_prefix_offset;
+            let expected_settled_digest = ckpt.settled_prefix_digest;
             let ckpt_stat = ckpt.stat;
             let ckpt_written_ns = ckpt.written_ns;
             let verify_frames = ckpt.frames.clone();
             let prefix_matches = std::cell::Cell::new(false);
             let verified_racy_or_stale = std::cell::Cell::new(false);
+            let prefix_now_settled = std::cell::Cell::new(false);
+            let verified_via_tail = std::cell::Cell::new(false);
             let mut streamed_tail = false;
             if let Some((mut log, mut report, replay_err)) =
                 OpLogFile::open_from_offset_and_stream_verified(
@@ -299,12 +266,34 @@ impl OpIndex {
                             metadata,
                         ) {
                             prefix_matches.set(true);
+                            prefix_now_settled.set(true);
+                        } else if stat_matches(ckpt_stat, file, metadata) {
+                            verified_racy_or_stale.set(true);
+                            verified_via_tail.set(true);
+                            let ok = verify_unsettled_tail_from_file(
+                                file,
+                                alg,
+                                ckpt.oplog_offset,
+                                expected_settled_offset,
+                                &expected_settled_digest,
+                                &expected_chain_digest,
+                                &verify_frames,
+                            );
+                            prefix_matches.set(ok);
+                            if ok && is_settled(ckpt_stat, current_time_ns()) {
+                                prefix_now_settled.set(true);
+                            }
                         } else {
                             verified_racy_or_stale.set(true);
-                            prefix_matches.set(
-                                compute_chain_digest_from_file(file, alg, &verify_frames)
-                                    .is_some_and(|digest| digest == expected_chain_digest),
-                            );
+                            let ok = compute_chain_digest_from_file(file, alg, &verify_frames)
+                                .is_some_and(|digest| digest == expected_chain_digest);
+                            prefix_matches.set(ok);
+                            if ok
+                                && OplogStatFingerprint::from_file(file, metadata)
+                                    .is_some_and(|stat| is_settled(stat, current_time_ns()))
+                            {
+                                prefix_now_settled.set(true);
+                            }
                         }
                         Ok(())
                     },
@@ -339,6 +328,13 @@ impl OpIndex {
                 let wrote_checkpoint =
                     streamed_tail || recovered || report.discarded_tail_bytes > 0;
                 let needs_settle = verified_racy_or_stale.get() && !wrote_checkpoint;
+                let (settled_prefix_offset, settled_prefix_digest) = if prefix_now_settled.get() {
+                    (ckpt.oplog_offset, expected_chain_digest.clone())
+                } else if verified_via_tail.get() {
+                    (expected_settled_offset, expected_settled_digest)
+                } else {
+                    (0, alg.zero())
+                };
                 let chain_state = if let Some(tail_frames) = log.frames().get(ckpt_op_count..)
                     && !tail_frames.is_empty()
                 {
@@ -350,12 +346,16 @@ impl OpIndex {
                         .map(|digest| ChainDigestState {
                             oplog_offset: log_file_len,
                             digest,
+                            settled_prefix_offset,
+                            settled_prefix_digest,
                             needs_settle: false,
                         })
                 } else if log_file_len == ckpt.oplog_offset {
                     Some(ChainDigestState {
                         oplog_offset: log_file_len,
                         digest: expected_chain_digest,
+                        settled_prefix_offset,
+                        settled_prefix_digest,
                         needs_settle,
                     })
                 } else {
@@ -379,18 +379,20 @@ impl OpIndex {
         }
 
         let mut index = IndexData::default();
-        let (mut log, mut report, replay_err) = OpLogFile::open_and_stream_verified(
-            &path,
-            |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
-            |position, payload, op| {
-                crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
-            },
-        )
-        .map_err(map_io)?;
+        let (mut log, mut report, chain_digest, replay_err) =
+            OpLogFile::open_and_stream_verified_with_chain(
+                &path,
+                alg,
+                |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+                |position, payload, op| {
+                    crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
+                },
+            )
+            .map_err(map_io)?;
         if let Some(err) = replay_err {
             return Err(err);
         }
-        crate::ops_recovery::recover_incomplete_trailing_snapshots(
+        let recovered = crate::ops_recovery::recover_incomplete_trailing_snapshots(
             repo,
             &mut log,
             &mut index,
@@ -398,7 +400,11 @@ impl OpIndex {
             0,
         )?;
         let log_file_len = log.end_offset();
-        let chain_state = compute_chain_state(alg, &log);
+        let chain_state = if recovered {
+            compute_chain_state(alg, &log)
+        } else {
+            chain_state_from_digest(alg, &log, chain_digest)
+        };
         write_checkpoint(repo, &log, &index, chain_state.as_ref());
         Ok((
             Self {
