@@ -718,13 +718,26 @@ fn oidc_server_metrics_and_deep_readyz_reflect_dependencies() {
         .expect("spawn");
     let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
 
-    // Wait for SIEM forwarder to process both events (1 delivered, 1 dead-lettered).
+    // Wait for SIEM forwarder to process both events (1 delivered, 1 dead-lettered)
+    // and publish zero byte lag after advancing the durable offset.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if !collector.received.lock().expect("lock").is_empty()
             && dir.join("data/audit/siem-dead-letter.jsonl").exists()
         {
-            break;
+            let (st, body) = tls13_http_request(
+                server.addr(),
+                &ca_der,
+                "127.0.0.1",
+                "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+            if st == 200
+                && body.contains("ordinality_siem_delivered_records_total 1")
+                && body.contains("ordinality_siem_dead_letter_records_total 1")
+                && body.contains("ordinality_siem_byte_lag_bytes 0")
+            {
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(20));
     }
