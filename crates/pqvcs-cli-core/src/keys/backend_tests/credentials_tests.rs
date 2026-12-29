@@ -1,4 +1,8 @@
-use super::*;
+use super::super::{signer_with_credentials_and_notice, AgentCredentials};
+use super::{
+    agent_key, delegation, fixture, publish_delegation, CliError, LazySigner, Profile,
+    SignedRecord, NOW, RUN,
+};
 
 #[test]
 fn agent_credentials_debug_redacts_secret_and_supports_explicit_injection() {

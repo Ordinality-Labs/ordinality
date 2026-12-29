@@ -314,7 +314,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
 
-    use super::*;
+    use super::{render_dot, render_html, render_mermaid, ExportNode, NodeKind, ObjectId};
     use crate::display::escape;
 
     fn id(name: &[u8]) -> ObjectId {
