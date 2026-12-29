@@ -85,10 +85,22 @@ audit:
   siemPush:
     # Optional HTTPS webhook or syslog destination (https://..., syslog+tls://..., syslog://...).
     webhookUrl: ""
+    # Optional payload format (`raw`, `splunk_hec`, or `datadog`).
+    # When empty, automatically selects `splunk_hec` for URLs ending with `/services/collector/event` and `raw` otherwise.
+    format: ""
     # Optional Kubernetes Secret containing `auth-header` (e.g. `Splunk <token>` or `Bearer <token>`).
     existingAuthSecret: ""
     # Optional path to a custom CA bundle for verifying the SIEM collector TLS certificate.
     caCertPath: ""
+    # Optional path inside the appliance volume for non-retryable or retry-exhausted SIEM records.
+    deadLetterPath: ""
+    # Optional maximum retry count for transient SIEM delivery errors before dead-lettering (default: 5).
+    maxRetries: ""
+
+metrics:
+  # Adds standard Prometheus scrape annotations targeting the oidc-exchange HTTPS /metrics endpoint.
+  prometheusScrape: true
+  path: "/metrics"
 
 persistence:
   enabled: true
