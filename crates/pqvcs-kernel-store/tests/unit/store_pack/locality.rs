@@ -5,10 +5,12 @@ use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::{
     get_from_packs, write_pack_stream, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, ENTRY_CRC_LEN,
     ENTRY_HEADER_LEN, HEADER_LEN, TRAILER_LEN,
 };
+use pqvcs_kernel_store::FsStore;
 
 #[test]
 fn write_pack_stream_reads_once_in_caller_order_and_emits_sorted_index() {
@@ -138,4 +140,123 @@ fn write_pack_stream_adjacent_revisions_delta_compress_even_past_window_size() {
     );
     assert_eq!(get_from_packs(&packs, &id_new).unwrap(), Some(rev_new));
     assert_eq!(get_from_packs(&packs, &id_old).unwrap(), Some(rev_old));
+}
+
+#[test]
+fn consolidate_packs_produces_compact_pack_regardless_of_reachable_id_order() {
+    let dir_pack_order = TestDir::new("pack-consolidate-order-pack");
+    let dir_digest_order = TestDir::new("pack-consolidate-order-digest");
+    let dir_unsorted_baseline = TestDir::new("pack-consolidate-order-unsorted");
+    let store_pack_order = FsStore::new(dir_pack_order.path(), HashAlgorithm::Sha384);
+    let store_digest_order = FsStore::new(dir_digest_order.path(), HashAlgorithm::Sha384);
+    let store_unsorted = FsStore::new(dir_unsorted_baseline.path(), HashAlgorithm::Sha384);
+
+    // Build 4 groups of 32 revision-like blobs (> DELTA_WINDOW_SIZE=16 apart
+    // when listed pack-by-pack) so cross-pack revisions only delta-compress if
+    // `consolidate_packs` normalizes input order.
+    let groups = 4usize;
+    let slots = 32usize;
+    let mut rng_state = 0x5041_434B_u64;
+    let mut next_u64 = || {
+        rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+
+    let templates: Vec<Vec<String>> = (0..slots)
+        .map(|slot| {
+            (0..96usize)
+                .map(|line| {
+                    format!(
+                        "module_{slot:03} record_{line:03} token_{:016x}\n",
+                        next_u64()
+                    )
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut grouped_payloads: Vec<Vec<Vec<u8>>> = Vec::with_capacity(groups);
+    for rev in 0..groups {
+        let mut group = Vec::with_capacity(slots);
+        for (slot, tmpl) in templates.iter().enumerate() {
+            let mut doc = String::new();
+            let edit_line = usize::try_from(next_u64() % 96).unwrap_or(0);
+            for (line_idx, line) in tmpl.iter().enumerate() {
+                if line_idx == edit_line {
+                    doc.push_str(&format!(
+                        "module_{slot:03} rev_{rev:02} edit_{line_idx:03} {:016x}\n",
+                        next_u64()
+                    ));
+                } else {
+                    doc.push_str(line);
+                }
+            }
+            group.push(
+                Blob {
+                    content: doc.into_bytes(),
+                }
+                .encode()
+                .unwrap(),
+            );
+        }
+        grouped_payloads.push(group);
+    }
+
+    let mut pack_by_pack_ids = Vec::new();
+    let mut expected = Vec::new();
+
+    for group in &grouped_payloads {
+        let mut group_ids = Vec::with_capacity(group.len());
+        for encoded in group {
+            let id_a = store_pack_order.put(encoded).unwrap();
+            let id_b = store_digest_order.put(encoded).unwrap();
+            let id_c = store_unsorted.put(encoded).unwrap();
+            assert_eq!(id_a, id_b);
+            assert_eq!(id_a, id_c);
+            group_ids.push(id_a.clone());
+            expected.push((id_a, encoded.clone()));
+        }
+        store_pack_order.pack_objects(&group_ids).unwrap();
+        store_pack_order.remove_loose_objects(&group_ids).unwrap();
+        store_digest_order.pack_objects(&group_ids).unwrap();
+        store_digest_order.remove_loose_objects(&group_ids).unwrap();
+        pack_by_pack_ids.extend(group_ids);
+    }
+
+    let mut digest_order_ids = pack_by_pack_ids.clone();
+    digest_order_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+
+    // Unsorted `pack_prepared_objects` preserves caller pack-by-pack order as a baseline.
+    let unsorted_pack = store_unsorted
+        .pack_prepared_objects(Vec::new(), &pack_by_pack_ids)
+        .unwrap();
+
+    let consolidated_pack_order = store_pack_order
+        .consolidate_packs(Vec::new(), &pack_by_pack_ids)
+        .unwrap();
+    let consolidated_digest_order = store_digest_order
+        .consolidate_packs(Vec::new(), &digest_order_ids)
+        .unwrap();
+
+    assert_eq!(consolidated_pack_order.packs_removed, groups as u64);
+    assert_eq!(consolidated_digest_order.packs_removed, groups as u64);
+    assert_eq!(
+        consolidated_pack_order.pack.pack_bytes,
+        consolidated_digest_order.pack.pack_bytes,
+        "consolidate_packs should produce identical compact packs regardless of reachable_ids order"
+    );
+    assert!(
+        consolidated_pack_order.pack.pack_bytes * 10 < unsorted_pack.pack_bytes * 8,
+        "expected normalized consolidate_packs ({}) to be significantly smaller than unsorted pack-by-pack order ({})",
+        consolidated_pack_order.pack.pack_bytes,
+        unsorted_pack.pack_bytes
+    );
+
+    for (id, bytes) in &expected {
+        assert_eq!(store_pack_order.get(id).unwrap(), *bytes);
+        assert_eq!(store_digest_order.get(id).unwrap(), *bytes);
+    }
 }
