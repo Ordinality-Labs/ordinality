@@ -26,8 +26,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
@@ -933,9 +933,9 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "ord-ops-test-{}-{n}-{}",
+                "ot-{}-{n}-{}",
                 std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
+                hex::encode(&ChangeId::random().unwrap().0[..4])
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)

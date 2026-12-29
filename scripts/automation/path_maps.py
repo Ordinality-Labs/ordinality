@@ -16,6 +16,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_treeless_fallback",
     "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
+    "test_ci_scope_workflow_diff",
     "test_ci_scope_workflows",
 )
 
@@ -36,6 +37,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "docs/.ignore": ("test_agent_navigation_hygiene",),
+    "scripts/.ignore": ("test_agent_navigation_hygiene",),
+    ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
+    "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
@@ -60,7 +65,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
-    ".github/workflows/pages.yml": ("test_check_book_links", "test_storefront_sync", "test_workflow_permissions"),
+    ".github/workflows/pages.yml": (
+        "test_check_book_links",
+        "test_mdbook_link_rewriter",
+        "test_storefront_sync",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/storefront-drift.yml": (
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -72,8 +82,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
-    "book.toml": ("test_check_book_links",),
+    "book.toml": ("test_check_book_links", "test_mdbook_link_rewriter"),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
+    "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
     "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
@@ -81,6 +92,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_windows_shard_weights",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
+    ".github/workflows/full-ci.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
@@ -130,6 +147,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_secondary_lanes",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
+        "test_ci_scope_workflow_diff",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -166,6 +184,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
@@ -217,6 +236,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "docs/README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "docs/reference/cli-commands.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -230,6 +253,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check_no_path_attrs.py": ("test_check_no_path_attrs", "test_check_rust_static_guards"),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/check_wildcard_reexports.py": ("test_check_rust_static_guards",),
+    "scripts/wildcard-ratchet-baseline.json": ("test_check_rust_static_guards",),
     "scripts/rust_lexer.py": (
         "test_check_cli_mldsa_cfg",
         "test_check_rust_static_guards",
@@ -296,6 +320,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
     ),
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
+    "docs/agent-context/conventions.md": (
+        "test_agent_navigation_hygiene",
+        "test_ci_scope_workflow_contracts",
+        "test_stitch_snapshot",
+    ),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),
@@ -328,6 +357,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
+    "scripts/automation/check_static_async_metadata_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_script_only_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_workers_contract_test.py": ("test_check_static_workers",),
     "scripts/automation/ci_scope_gha_main_push_test.py": ("test_ci_scope_gha_events",),
@@ -339,6 +369,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
+    "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_test_support.py": (
@@ -382,9 +413,15 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
+    ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
+    ("crates/pqvcs-cli/src/commands/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
     ("deploy/appliance/", ("test_ci_runner",)),
     ("deploy/helm/", ("test_appliance_helm_chart",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
+)
+
+GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("crates/pqvcs-cli-*/src/*", ("test_cli_docs_coverage", "test_cli_docs_drift")),
 )

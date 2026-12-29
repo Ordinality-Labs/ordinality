@@ -14,13 +14,13 @@ class CiScopeMacosContractsMixin:
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
             ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
             ("docs/onramp/README.md\n", "false"),
@@ -42,19 +42,27 @@ class CiScopeMacosContractsMixin:
                 for k in (
                     "rust",
                     "linux_rust",
+                    "linux_rust_static",
+                    "cli_smoke",
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
+                    "local_rust",
+                    "local_rust_workspace",
                     "static_scripts",
                     "deps",
                 )
             },
             {
-                "rust": "true",
-                "linux_rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "linux_rust_static": "false",
+                "cli_smoke": "true",
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
+                "local_rust": "false",
+                "local_rust_workspace": "false",
                 "static_scripts": "false",
                 "deps": "false",
             },
@@ -63,7 +71,7 @@ class CiScopeMacosContractsMixin:
             self.classify_graph_in_process(
                 ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
             ),
-            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
         )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
@@ -96,8 +104,8 @@ class CiScopeMacosContractsMixin:
         for path, exp_specific in (
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
@@ -154,19 +162,25 @@ class CiScopeMacosContractsMixin:
                 self.assertIn(f"-p {crate}", job_body)
         for token in (
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
+            "macos-pqvcs-sign-https-archive.tar.zst",
             "compression-level: 0", "rust-target-macosbuild-",
-            "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache",
-            "/opt/homebrew/Cellar/ncurses",
             "target/debug/pqvcs-sign", "target/debug/ord",
-            "scripts/onramp-action-test.sh default", "scripts/onramp-action-test.sh strict",
-            "./actions/verify-proof/run.sh",
-            "pqvcs/proof-verify-result/v1", "pqvcs/proof-refusal/v1",
+            "${{ runner.temp }}/macos-pqvcs-sign-https-archive.tar.zst",
+            "${{ runner.temp }}/pqvcs-sign", "${{ runner.temp }}/ord",
             "--features https-transport",
             'cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"',
             "Extract AWS-LC static prefix", "Save AWS-LC static prefix cache", "Save target cache",
         ):
             self.assertIn(token, macos_build_body)
-        self.assertNotIn("actions/download-artifact", macos_build_body)
+        for forbidden in (
+            "actions/download-artifact",
+            "Restore Homebrew Bash 4+ cache",
+            "Save Homebrew Bash 4+ cache",
+            "Smoke-test pqvcs-sign locally on macOS",
+            "Smoke-test actions/verify-proof locally on macOS",
+            "Test pqvcs-sign (--features https-transport)",
+        ):
+            self.assertNotIn(forbidden, macos_build_body)
         self.assertIn(
             "- name: Package macOS default-feature nextest archive",
             macos_build_body,
@@ -186,25 +200,23 @@ class CiScopeMacosContractsMixin:
         )
         self.assertLess(
             macos_build_body.index("- name: Upload macOS nextest archive"),
-            macos_build_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
-        )
-        self.assertLess(
-            macos_build_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
-            macos_build_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
-        )
-        self.assertLess(
-            macos_build_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
-            macos_build_body.index("- name: Test pqvcs-sign (--features https-transport)"),
-        )
-        self.assertLess(
-            macos_build_body.index("- name: Test pqvcs-sign (--features https-transport)"),
             macos_build_body.index("- name: Prune stale target artifacts"),
+        )
+        between_upload_and_prune = macos_build_body[
+            macos_build_body.index("- name: Upload macOS nextest archive"):
+            macos_build_body.index("- name: Prune stale target artifacts")
+        ]
+        self.assertEqual(
+            between_upload_and_prune.count("- name: "),
+            1,
+            "macos_build must proceed directly to target cache pruning after uploading archives",
         )
         self.assertLess(
             macos_build_body.index("- name: Prune stale target artifacts"),
             macos_build_body.index("- name: Save target cache"),
         )
 
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_build_body)
         self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
@@ -215,6 +227,7 @@ class CiScopeMacosContractsMixin:
 
         for snippet in (
             "needs: [scope]",
+            "ORD_BUILD_COMMIT: ci-build",
             "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
@@ -228,6 +241,24 @@ class CiScopeMacosContractsMixin:
             "needs: [scope, macos_build]",
             "shard: [1, 2, 3, 4]",
             "fail-fast: false",
+            "Restore Homebrew Bash 4+ cache",
+            "Save Homebrew Bash 4+ cache",
+            "if: matrix.shard == 4 && runner.environment == 'github-hosted'",
+            "/opt/homebrew/Cellar/ncurses",
+            "Smoke-test pqvcs-sign locally on macOS",
+            "Smoke-test actions/verify-proof locally on macOS",
+            "Test pqvcs-sign (--features https-transport)",
+            'sign_bin="${RUNNER_TEMP}/pqvcs-sign"',
+            'chmod +x "$sign_bin"',
+            'ord_bin="${RUNNER_TEMP}/ord"',
+            'chmod +x "$ord_bin"',
+            "scripts/onramp-action-test.sh default",
+            "scripts/onramp-action-test.sh strict",
+            "./actions/verify-proof/run.sh",
+            "pqvcs/proof-verify-result/v1",
+            "pqvcs/proof-refusal/v1",
+            'macos-pqvcs-sign-https-archive.tar.zst',
+            "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
             "--weights-file .config/linux-shard-weights.json",
             "cargo-nextest nextest run",
@@ -236,6 +267,18 @@ class CiScopeMacosContractsMixin:
             "--profile ci-weighted-shard",
         ):
             self.assertIn(snippet, macos_shard_body)
+        self.assertLess(
+            macos_shard_body.index("- name: Activate bundled cargo-nextest"),
+            macos_shard_body.index("- name: Restore Homebrew Bash 4+ cache"),
+        )
+        self.assertLess(
+            macos_shard_body.index("- name: Smoke-test pqvcs-sign locally on macOS"),
+            macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
+        )
+        self.assertLess(
+            macos_shard_body.index("- name: Smoke-test actions/verify-proof locally on macOS"),
+            macos_shard_body.index("- name: Test pqvcs-sign (--features https-transport)"),
+        )
         for forbidden in (
             "cargo nextest run",
             "rust-target-",

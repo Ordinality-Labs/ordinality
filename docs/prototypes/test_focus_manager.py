@@ -51,6 +51,13 @@ def get_active_info(page) -> dict[str, object]:
                 dataToggleKeyTrust: el.getAttribute('data-toggle-key-trust'),
                 dataCliEntryId: el.getAttribute('data-cli-entry-id'),
                 dataCliAction: el.getAttribute('data-cli-action'),
+                dataPrNumber: el.getAttribute('data-pr-number'),
+                dataShelfId: el.getAttribute('data-shelf-id'),
+                dataShelfControl: el.getAttribute('data-shelf-control'),
+                dataWorkspaceName: el.getAttribute('data-workspace-name'),
+                dataWorkspaceAction: el.getAttribute('data-workspace-action'),
+                ariaExpanded: el.getAttribute('aria-expanded'),
+                ariaPressed: el.getAttribute('aria-pressed'),
                 hasIndicator: hasOutline || hasBoxShadow,
                 outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`,
                 outlineOffset: style.outlineOffset,
@@ -615,6 +622,172 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.close()
 
 
+def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    # Flow 19: PR Workbench list (.pr-list-item) preserves focus on Enter and Space
+    page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#pr-workbench")
+
+    second_pr = page.locator("#pr-list-container .pr-list-item").nth(1)
+    second_pr_num = second_pr.get_attribute("data-pr-number")
+    assert second_pr_num, "Expected second .pr-list-item to have data-pr-number"
+    info = activate_with_keyboard(page, second_pr, "Enter")
+    assert not info["isBody"], f"PR list Enter dropped focus to BODY: {info}"
+    assert info["dataPrNumber"] == second_pr_num and info["ariaPressed"] == "true", (
+        f"Expected focus on PR {second_pr_num} with aria-pressed=true, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on .pr-list-item: {info}"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "focus-pr-workbench-list.png"), full_page=False)
+
+    first_pr = page.locator("#pr-list-container .pr-list-item").nth(0)
+    first_pr_num = first_pr.get_attribute("data-pr-number")
+    assert first_pr_num, "Expected first .pr-list-item to have data-pr-number"
+    info = activate_with_keyboard(page, first_pr, "Space")
+    assert not info["isBody"], f"PR list Space dropped focus to BODY: {info}"
+    assert info["dataPrNumber"] == first_pr_num and info["ariaPressed"] == "true", (
+        f"Expected focus on PR {first_pr_num} after Space, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on .pr-list-item after Space: {info}"
+
+    # Flow 20: Patch Shelf (.patch-shelf-name-btn) expand/collapse + Pop/Drop fallbacks
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#working-copy (list renderers)")
+
+    first_shelf = page.locator("#patch-shelf-list .patch-shelf-name-btn").nth(0)
+    first_shelf_id = first_shelf.get_attribute("data-shelf-id")
+    assert first_shelf_id, "Expected first .patch-shelf-name-btn to have data-shelf-id"
+    info = activate_with_keyboard(page, first_shelf, "Enter")
+    assert not info["isBody"], f"Patch Shelf expand dropped focus to BODY: {info}"
+    assert (
+        info["dataShelfId"] == first_shelf_id
+        and info["dataShelfControl"] == "toggle"
+        and info["ariaExpanded"] == "true"
+    ), f"Expected focus on expanded toggle {first_shelf_id}, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on .patch-shelf-name-btn: {info}"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "focus-patch-shelf-expanded.png"), full_page=False)
+
+    # Tab moves from toggle through quick actions directly into newly revealed detail actions
+    page.keyboard.press("Tab")
+    assert get_active_info(page)["dataShelfControl"] == "quick-apply"
+    page.keyboard.press("Tab")
+    assert get_active_info(page)["dataShelfControl"] == "quick-pop"
+    page.keyboard.press("Tab")
+    detail_info = get_active_info(page)
+    assert detail_info["dataShelfId"] == first_shelf_id and detail_info["dataShelfControl"] == "detail-apply", (
+        f"Expected Tab to enter detail-apply for {first_shelf_id}, got {detail_info}"
+    )
+
+    # Space collapses the entry while keeping focus on the toggle button
+    first_shelf = page.locator(f'#patch-shelf-list .patch-shelf-name-btn[data-shelf-id="{first_shelf_id}"]')
+    info = activate_with_keyboard(page, first_shelf, "Space")
+    assert not info["isBody"], f"Patch Shelf collapse dropped focus to BODY: {info}"
+    assert (
+        info["dataShelfId"] == first_shelf_id
+        and info["dataShelfControl"] == "toggle"
+        and info["ariaExpanded"] == "false"
+    ), f"Expected focus on collapsed toggle {first_shelf_id}, got {info}"
+
+    # Quick Pop removes first entry and moves focus to the next remaining .patch-shelf-name-btn
+    second_shelf_id = page.locator("#patch-shelf-list .patch-shelf-name-btn").nth(1).get_attribute("data-shelf-id")
+    assert second_shelf_id, "Expected second patch shelf entry"
+    pop_btn = page.locator(f'#patch-shelf-list button[data-shelf-id="{first_shelf_id}"][data-shelf-control="quick-pop"]')
+    info = activate_with_keyboard(page, pop_btn, "Enter")
+    assert not info["isBody"], f"Patch Shelf Pop dropped focus to BODY: {info}"
+    assert info["dataShelfId"] == second_shelf_id and info["dataShelfControl"] == "toggle", (
+        f"Expected Pop to move focus to next entry {second_shelf_id}, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after Patch Shelf Pop: {info}"
+
+    # Expand last entry and Drop it -> focus moves to #patch-shelf-toggle
+    last_shelf = page.locator(f'#patch-shelf-list .patch-shelf-name-btn[data-shelf-id="{second_shelf_id}"]')
+    activate_with_keyboard(page, last_shelf, "Enter")
+    drop_btn = page.locator(
+        f'#patch-shelf-list button[data-shelf-id="{second_shelf_id}"][data-shelf-control="detail-drop"]'
+    )
+    info = activate_with_keyboard(page, drop_btn, "Enter")
+    assert not info["isBody"], f"Patch Shelf Drop (empty) dropped focus to BODY: {info}"
+    assert info["id"] == "patch-shelf-toggle", (
+        f"Expected empty Patch Shelf Drop to move focus to #patch-shelf-toggle, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on #patch-shelf-toggle: {info}"
+
+    # Flow 21: Workspace Popover (.workspace-switch-btn) switch + Rename/Remove/Forget fallbacks
+    activate_with_keyboard(page, page.locator("#workspace-selector"), "Enter")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to open"
+
+    review_switch = page.locator('#workspace-list .workspace-switch-btn[data-workspace-name="review-wt"]')
+    info = activate_with_keyboard(page, review_switch, "Enter")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on switch"
+    assert not info["isBody"], f"Workspace switch Enter dropped focus to BODY: {info}"
+    assert (
+        info["dataWorkspaceName"] == "review-wt"
+        and info["dataWorkspaceAction"] == "switch"
+        and info["ariaPressed"] == "true"
+    ), f"Expected focus on switched workspace review-wt, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on .workspace-switch-btn: {info}"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "focus-workspace-popover-list.png"), full_page=False)
+
+    default_switch = page.locator('#workspace-list .workspace-switch-btn[data-workspace-name="default"]')
+    info = activate_with_keyboard(page, default_switch, "Space")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Space"
+    assert not info["isBody"], f"Workspace switch Space dropped focus to BODY: {info}"
+    assert (
+        info["dataWorkspaceName"] == "default"
+        and info["dataWorkspaceAction"] == "switch"
+        and info["ariaPressed"] == "true"
+    ), f"Expected focus on default workspace after Space, got {info}"
+
+    # Rename moves focus to the matching renamed control
+    rename_btn = page.locator('#workspace-list button[data-workspace-name="review-wt"][data-workspace-action="rename"]')
+    info = activate_with_keyboard(page, rename_btn, "Enter")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Rename"
+    assert not info["isBody"], f"Workspace Rename dropped focus to BODY: {info}"
+    assert info["dataWorkspaceName"] == "review-wt-renamed" and info["dataWorkspaceAction"] == "rename", (
+        f"Expected focus on renamed workspace control review-wt-renamed, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after Workspace Rename: {info}"
+
+    # Remove moves focus to next remaining .workspace-switch-btn (ci-stale)
+    remove_btn = page.locator(
+        '#workspace-list button[data-workspace-name="review-wt-renamed"][data-workspace-action="remove"]'
+    )
+    info = activate_with_keyboard(page, remove_btn, "Enter")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Remove"
+    assert not info["isBody"], f"Workspace Remove dropped focus to BODY: {info}"
+    assert info["dataWorkspaceName"] == "ci-stale" and info["dataWorkspaceAction"] == "switch", (
+        f"Expected Remove to move focus to next workspace ci-stale, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after Workspace Remove: {info}"
+
+    # Forget last non-default workspace moves focus to previous remaining .workspace-switch-btn (default)
+    forget_btn = page.locator('#workspace-list button[data-workspace-name="ci-stale"][data-workspace-action="forget"]')
+    info = activate_with_keyboard(page, forget_btn, "Enter")
+    assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Forget"
+    assert not info["isBody"], f"Workspace Forget dropped focus to BODY: {info}"
+    assert info["dataWorkspaceName"] == "default" and info["dataWorkspaceAction"] == "switch", (
+        f"Expected Forget to move focus to remaining workspace default, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after Workspace Forget: {info}"
+
+    assert not console_errors, f"List renderer focus console errors: {console_errors}"
+    assert not page_errors, f"List renderer focus page errors: {page_errors}"
+    page.close()
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -630,6 +803,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             verify_action_log_workbench(browser, port, screenshots_dir)
             verify_extended_views(browser, port, screenshots_dir)
             verify_more_views_menu_dismissal(browser, port, screenshots_dir)
+            verify_list_renderer_focus(browser, port, screenshots_dir)
             browser.close()
     finally:
         server.shutdown()
@@ -640,7 +814,7 @@ def main() -> int:
     parser.add_argument("--screenshots-dir", type=Path, default=None)
     args = parser.parse_args()
     run_verification(args.screenshots_dir)
-    print("PASS: all 18 keyboard focus-preservation, focus-handoff, menu-dismissal, and matrix focus-ring flows succeeded.")
+    print("PASS: all 21 keyboard focus-preservation, focus-handoff, menu-dismissal, and list-renderer flows succeeded.")
     return 0
 
 

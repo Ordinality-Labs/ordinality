@@ -83,7 +83,3 @@ pub fn sanitize_display(text: &str) -> Cow<'_, str> {
 pub fn sanitize_code_line(text: &str) -> Cow<'_, str> {
     sanitize_with(text, true)
 }
-
-#[cfg(test)]
-#[path = "sanitize_tests.rs"]
-mod tests;

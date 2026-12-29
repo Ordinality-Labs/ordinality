@@ -2,7 +2,8 @@ use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, init_git, save_in_process, status_in_process, RepoTemplate,
+    git_ok, init_default_in_process, init_git, rebase_config_cache, save_in_process,
+    status_in_process, RepoTemplate,
 };
 
 use super::{head_hex, write_worktree, BASE_CONTENT};
@@ -31,6 +32,7 @@ impl ShardTemplates {
         let imported =
             RepoTemplate::sharing_keys("git-import-template-imported", raw.ord(), |ord| {
                 copy_dir_linking_objects(&raw.ord().work(), &ord.work());
+                rebase_config_cache(raw.ord(), ord);
                 status_in_process(ord, &StatusArgs::default());
             });
 
@@ -38,6 +40,7 @@ impl ShardTemplates {
         let exported =
             RepoTemplate::sharing_keys("git-import-template-exported", raw.ord(), |ord| {
                 copy_dir_linking_objects(&raw.ord().work(), &ord.work());
+                rebase_config_cache(raw.ord(), ord);
                 save_in_process(
                     ord,
                     &SaveArgs {
