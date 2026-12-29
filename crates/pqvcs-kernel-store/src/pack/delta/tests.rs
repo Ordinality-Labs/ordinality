@@ -1,6 +1,6 @@
 use super::{
-    apply_delta, emit_inserts, encoded_insert_len, DeltaIndex, BUCKET_SLOTS,
-    PREFILTER_MIN_TARGET_LEN,
+    apply_delta, emit_inserts, encoded_insert_len, DeltaIndex, BUCKET_SLOTS, PREFILTER_ANCHORS,
+    PREFILTER_MIN_ANCHOR_HITS, PREFILTER_MIN_TARGET_LEN,
 };
 use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 
@@ -207,4 +207,74 @@ fn memory_bytes_reports_allocated_bucket_capacity() {
         index.buckets.capacity() * std::mem::size_of::<[u32; BUCKET_SLOTS]>()
     );
     assert!(index.memory_bytes() >= 16_384 * std::mem::size_of::<[u32; BUCKET_SLOTS]>());
+}
+
+#[test]
+fn prefilter_rejects_unrelated_structured_blobs_sharing_single_token_but_accepts_revisions() {
+    let payload_len = 8_192usize;
+    let mut base_payload = pseudo_random_bytes(0x1111_2222, payload_len);
+    let mut unrelated_payload = pseudo_random_bytes(0x3333_4444, payload_len);
+
+    // Plant one identical 8-byte token in `base` (at a stride-aligned byte offset
+    // in the full `base` buffer) and at an exact interior anchor position of
+    // `unrelated` so a single-hit prefilter would have accepted it.
+    let shared_token = *b"TOK_0001";
+    let mut base = domain_tagged_chunk(&base_payload);
+    let stride = (base.len() / 32_768).max(4);
+    let base_token_pos = ((CHUNK_HEADER_LEN + 1_024) / stride) * stride;
+    base[base_token_pos..base_token_pos + 8].copy_from_slice(&shared_token);
+    base_payload.copy_from_slice(&base[CHUNK_HEADER_LEN..]);
+
+    let index = DeltaIndex::new(&base);
+    assert_eq!(index.stride, stride);
+    let max_t = (CHUNK_HEADER_LEN + payload_len).saturating_sub(8);
+    let probe_span = index.stride.clamp(1, 64);
+    let usable_max = max_t.saturating_sub(probe_span.saturating_sub(1));
+    let span = usable_max.saturating_sub(CHUNK_HEADER_LEN);
+    let first_anchor_in_payload = span / (PREFILTER_ANCHORS + 1);
+    unrelated_payload[first_anchor_in_payload..first_anchor_in_payload + 8]
+        .copy_from_slice(&shared_token);
+
+    let unrelated = domain_tagged_chunk(&unrelated_payload);
+    let hits = index.anchor_match_count(&base, &unrelated, CHUNK_HEADER_LEN);
+    assert_eq!(
+        hits, 1,
+        "expected exactly one shared anchor hit for single shared 8-byte token"
+    );
+    assert!(hits < PREFILTER_MIN_ANCHOR_HITS);
+    assert!(!index.has_anchor_match(&base, &unrelated, CHUNK_HEADER_LEN));
+    assert!(index
+        .encode(&base, &unrelated, unrelated.len(), CHUNK_HEADER_LEN)
+        .is_none());
+
+    // Shifted revision must pass multi-anchor scoring, delta-encode, and round-trip.
+    let shift = 3usize;
+    let mut shifted_payload = vec![b'X'; shift];
+    shifted_payload.extend_from_slice(&base_payload[..payload_len - shift]);
+    let shifted = domain_tagged_chunk(&shifted_payload);
+    assert!(
+        index.anchor_match_count(&base, &shifted, CHUNK_HEADER_LEN) >= PREFILTER_MIN_ANCHOR_HITS
+    );
+    let shifted_delta = index
+        .encode(&base, &shifted, shifted.len() / 2, CHUNK_HEADER_LEN)
+        .expect("shifted revision should delta-encode");
+    assert_eq!(
+        apply_delta(&base, &shifted_delta, shifted.len()).unwrap(),
+        shifted
+    );
+
+    // Edited revision must also pass multi-anchor scoring, delta-encode, and round-trip.
+    let mut edited_payload = base_payload.clone();
+    edited_payload.splice(2_048..2_112, vec![b'E'; 128]);
+    let edited = domain_tagged_chunk(&edited_payload);
+    assert!(
+        index.anchor_match_count(&base, &edited, CHUNK_HEADER_LEN) >= PREFILTER_MIN_ANCHOR_HITS
+    );
+    let edited_delta = index
+        .encode(&base, &edited, edited.len() / 2, CHUNK_HEADER_LEN)
+        .expect("edited revision should delta-encode");
+    assert_eq!(
+        apply_delta(&base, &edited_delta, edited.len()).unwrap(),
+        edited
+    );
 }
