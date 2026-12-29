@@ -179,8 +179,8 @@ $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
-$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC
-$originalAwsLcSysCc = $env:AWS_LC_SYS_CC
+$hadCc = Test-Path Env:CC; $originalCc = $env:CC
+$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC; $originalAwsLcSysCc = $env:AWS_LC_SYS_CC
 $originalIncremental = $env:CARGO_INCREMENTAL
 $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
@@ -513,26 +513,24 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
-                if (-not $hadAwsLcSysCc) {
+                if (-not $hadCc -or -not $hadAwsLcSysCc) {
                     $sccacheToken = if ($sccacheExe -match '\s') {
                         if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
-                    } else {
-                        $sccacheExe
-                    }
+                    } else { $sccacheExe }
                     if ($sccacheToken) {
-                        if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
-                            $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
-                            if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
-                                $env:AWS_LC_SYS_CC = $env:CC.Trim()
-                            } else {
-                                $env:AWS_LC_SYS_CC = "$sccacheToken $($env:CC.Trim())"
-                            }
-                        } else {
+                        $defaultCc = $null
+                        if (-not $hadCc -or [string]::IsNullOrWhiteSpace($env:CC)) {
                             foreach ($ccCandidate in @("cl.exe", "clang-cl", "cc", "clang", "gcc")) {
-                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) {
-                                    $env:AWS_LC_SYS_CC = "$sccacheToken $ccCandidate"
-                                    break
-                                }
+                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) { $defaultCc = $ccCandidate; break }
+                            }
+                        }
+                        if (-not $hadCc -and $defaultCc) { $env:CC = "$sccacheToken $defaultCc" }
+                        if (-not $hadAwsLcSysCc) {
+                            if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
+                                $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
+                                $env:AWS_LC_SYS_CC = if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") { $env:CC.Trim() } else { "$sccacheToken $($env:CC.Trim())" }
+                            } elseif ($defaultCc) {
+                                $env:AWS_LC_SYS_CC = "$sccacheToken $defaultCc"
                             }
                         }
                     }
@@ -544,10 +542,12 @@ try {
                     $env:RUSTC_WRAPPER = ""
                     $env:CARGO_BUILD_RUSTC_WRAPPER = ""
                 }
-                if ($hadAwsLcSysCc -and -not [string]::IsNullOrWhiteSpace($originalAwsLcSysCc)) {
-                    $awsLcCcFirst = ($originalAwsLcSysCc.Trim() -split '\s+', 2)[0]
-                    if ([IO.Path]::GetFileNameWithoutExtension($awsLcCcFirst) -ieq "sccache") {
-                        Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue
+                foreach ($ccEntry in @(@($hadCc, $originalCc, "CC"), @($hadAwsLcSysCc, $originalAwsLcSysCc, "AWS_LC_SYS_CC"))) {
+                    if ($ccEntry[0] -and -not [string]::IsNullOrWhiteSpace($ccEntry[1])) {
+                        $ccFirst = ($ccEntry[1].Trim() -split '\s+', 2)[0]
+                        if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
+                            Remove-Item "Env:$($ccEntry[2])" -ErrorAction SilentlyContinue
+                        }
                     }
                 }
                 if ($wrapperSource -eq "config") {
@@ -2951,7 +2951,7 @@ try {
     if ($hadMsvcRustflags) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $originalMsvcRustflags } else { Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue }
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-    if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
+    if ($hadCc) { $env:CC = $originalCc } else { Remove-Item Env:CC -ErrorAction SilentlyContinue }; if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }

@@ -5,7 +5,10 @@ mod admin_api;
 mod admin_client;
 mod bootstrap;
 mod iam;
+mod iam_helpers;
 mod iam_license;
+#[cfg(test)]
+mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
 mod oidc;
@@ -212,7 +215,7 @@ pub struct BootstrapOutput {
     pub witness_roster_digest: [u8; 48],
 }
 
-struct AwsLcKey {
+pub(super) struct AwsLcKey {
     key_pair: EcdsaKeyPair,
     public_key: Vec<u8>,
     pkcs8: Vec<u8>,
@@ -349,17 +352,17 @@ impl ApplianceCa {
         Ok((der, key.pkcs8, digest))
     }
 
-    pub(super) fn mint_short_lived_client_leaf(
+    pub(super) fn mint_short_lived_client_leaf_with_key(
         &self,
         identity: &str,
         serial: u64,
         not_before_secs: u64,
         not_after_secs: u64,
+        key: AwsLcKey,
     ) -> Result<MintedLeaf, String> {
         if not_after_secs <= not_before_secs {
             return Err("short-lived leaf not_after must be after not_before".to_owned());
         }
-        let key = AwsLcKey::generate()?;
         let mut params = CertificateParams::new(vec![identity.to_owned()])
             .map_err(|err| format!("failed to build client cert params for {identity}: {err}"))?;
         params.distinguished_name.push(DnType::CommonName, identity);
