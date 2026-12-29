@@ -11,7 +11,6 @@
     "crates/pqvcs-cli-engine/src/revset.rs": 1858,
     "crates/pqvcs-cli-git/src/git/export.rs": 1202,
     "crates/pqvcs-cli-git/src/git/import.rs": 1586,
-    "crates/pqvcs-cli-git/src/git/refs.rs": 1359,
     "crates/pqvcs-cli-git/src/git/sync.rs": 1838,
     "crates/pqvcs-cli-inspect/src/commands/log.rs": 1354,
     "crates/pqvcs-cli-inspect/src/commands/verify.rs": 1171,
