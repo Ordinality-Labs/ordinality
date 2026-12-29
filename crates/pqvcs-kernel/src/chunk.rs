@@ -498,7 +498,11 @@ fn read_manifest_file(
 fn non_file_object_error(kind: ObjectKind) -> KernelError {
     match kind {
         ObjectKind::Chunk => KernelError::InvalidParams("object is a chunk, not a file"),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => {
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => {
             KernelError::InvalidParams("object is a history object, not a file")
         }
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => {
@@ -620,9 +624,13 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
             read_manifest_file(store, id, &manifest)
         }
         ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => Err(
-            KernelError::InvalidParams("object is a history object, not a file"),
-        ),
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => Err(KernelError::InvalidParams(
+            "object is a history object, not a file",
+        )),
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
             KernelError::InvalidParams("object is a Git bridge object, not a file"),
         ),

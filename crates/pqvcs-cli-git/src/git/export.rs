@@ -58,6 +58,8 @@ pub(crate) mod batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
 pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};
+#[doc(hidden)]
+pub use types::plan_refs;
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
@@ -1069,8 +1071,7 @@ fn planned<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[doc(hidden)]
-pub fn plan_refs(
+pub(crate) fn plan_refs_with_tags(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
@@ -1078,6 +1079,7 @@ pub fn plan_refs(
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
+    tag_git_oids: &BTreeMap<Vec<u8>, GitId>,
     desired_head: Option<&DesiredHead>,
     report: &mut ExportReport,
 ) -> Result<(), CliError> {
@@ -1131,19 +1133,7 @@ pub fn plan_refs(
         }
     }
     let mut updates = Vec::new();
-    for (name, target) in &desired_refs {
-        if let Some(git) = target {
-            let observed_commit = report.observed.refs.get(name);
-            if observed_commit != Some(git) {
-                let old = report.observed.raw_ref_oid(name).cloned();
-                updates.push(RefUpdate {
-                    name: name.clone(),
-                    old,
-                    new: Some(git.clone()),
-                });
-            }
-        }
-    }
+    types::push_desired_ref_updates(&desired_refs, tag_git_oids, report, &mut updates);
     updates.extend(deletions.into_iter().map(|name| RefUpdate {
         old: report.observed.raw_ref_oid(&name).cloned(),
         name,

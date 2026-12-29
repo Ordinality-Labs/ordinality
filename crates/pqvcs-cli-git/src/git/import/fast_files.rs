@@ -135,7 +135,7 @@ pub(super) fn resolve_fast_state(
     fast_state: Option<FastStateEntry>,
     fast_fallback: Option<FastFallbackEntry>,
 ) -> Result<GitState, CliError> {
-    match fast_state {
+    let state = match fast_state {
         Some((git_dir, common_dir, format, fast_ignorecase, state))
             if matches!(cfg.ref_storage, RefStorage::Files)
                 && format == cfg.object_format
@@ -143,7 +143,7 @@ pub(super) fn resolve_fast_state(
                 && same_git_dir(git.git_dir(), &git_dir)
                 && same_git_dir(git.common_dir(), &common_dir) =>
         {
-            Ok(state)
+            state
         }
         _ if matches!(cfg.ref_storage, RefStorage::Files)
             && fast_fallback
@@ -154,10 +154,12 @@ pub(super) fn resolve_fast_state(
                         && same_git_dir(git.common_dir(), common_dir)
                 }) =>
         {
-            refs::read_state_fallback(git.git_dir(), cfg, git)
+            refs::read_state_fallback(git.git_dir(), cfg, git)?
         }
-        _ => refs::read_state_with_known_commits(git.git_dir(), cfg, git, mapping, sync_point),
-    }
+        _ => refs::read_state_with_known_commits(git.git_dir(), cfg, git, mapping, sync_point)?,
+    };
+    super::super::tag::warn_skipped_non_commit_tags(&state.skipped_non_commit_tags);
+    Ok(state)
 }
 
 pub(super) fn state_is_stale(repo: &Repo, state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
@@ -174,6 +176,7 @@ pub(super) fn copy_state(state: &GitState) -> GitState {
         head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
+        skipped_non_commit_tags: state.skipped_non_commit_tags.clone(),
     }
 }
 
@@ -233,7 +236,12 @@ pub(super) fn try_fast_import(
     mapping: Option<&Mapping>,
     effective_sync: Option<&GitSyncRecord>,
 ) -> FastImportAttempt {
+    let has_annotated_tags = idx
+        .current_view()
+        .and_then(|id| super::load::<pqvcs_kernel::history::View>(repo.store(), id).ok())
+        .is_some_and(|view| !view.tag_objects().is_empty());
     if !has_publish
+        && !has_annotated_tags
         && let Some(sync) = effective_sync
         && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
         && super::ref_state_cache::validate(
@@ -257,7 +265,9 @@ pub(super) fn try_fast_import(
         effective_sync,
     ) {
         FastFilesRead::State { state, ignorecase } => {
-            if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
+            if state.raw_tag_oids.is_empty()
+                && effective_sync.is_some_and(|sync| same_state(repo, &state, sync))
+            {
                 if !has_publish {
                     super::ref_state_cache::refresh_after_write(
                         repo,

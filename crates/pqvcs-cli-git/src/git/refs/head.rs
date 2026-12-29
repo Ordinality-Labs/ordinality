@@ -168,10 +168,74 @@ pub(super) enum ForEachRefHead {
     },
 }
 
+pub(super) fn parse_for_each_ref_detailed(
+    data: &[u8],
+    format: ObjectFormat,
+) -> Result<(RefMaps, Vec<Vec<u8>>), CliError> {
+    let mut refs = BTreeMap::new();
+    let mut raw_tag_oids = BTreeMap::new();
+    let mut skipped_non_commit_tags = Vec::new();
+    for line in byte_lines(data) {
+        if line.is_empty() {
+            return Err(CliError::GitData("malformed Git ref output"));
+        }
+        let mut fields = line.split(|&b| b == b' ');
+        let name = fields
+            .next()
+            .ok_or(CliError::GitData("malformed Git ref output"))?;
+        let hex = fields
+            .next()
+            .ok_or(CliError::GitData("malformed Git ref output"))?;
+        let obj_type = fields.next();
+        let peeled_hex = fields.next();
+        let peeled_type = fields.next();
+        if fields.next().is_some() {
+            return Err(CliError::GitData("malformed Git ref output"));
+        }
+        if name.is_empty() || hex.is_empty() || !valid_ref_name(name) {
+            return Err(CliError::GitData("invalid Git ref name"));
+        }
+        let id = parse_git_id(format, hex).ok_or(CliError::GitData("invalid Git object id"))?;
+        if !is_managed_ref_name(name) {
+            continue;
+        }
+        if name.starts_with(b"refs/tags/") {
+            match obj_type {
+                Some(b"tag") => {
+                    let Some(p_hex) = peeled_hex.filter(|s| !s.is_empty()) else {
+                        skipped_non_commit_tags.push(name.to_vec());
+                        continue;
+                    };
+                    if peeled_type != Some(b"commit") {
+                        skipped_non_commit_tags.push(name.to_vec());
+                        continue;
+                    }
+                    let peeled_id = parse_git_id(format, p_hex)
+                        .ok_or(CliError::GitData("invalid Git object id"))?;
+                    if refs.insert(name.to_vec(), peeled_id).is_some() {
+                        return Err(CliError::GitData("repeated Git ref output"));
+                    }
+                    raw_tag_oids.insert(name.to_vec(), id);
+                }
+                Some(b"commit") | None => {
+                    if refs.insert(name.to_vec(), id).is_some() {
+                        return Err(CliError::GitData("repeated Git ref output"));
+                    }
+                }
+                Some(_) => skipped_non_commit_tags.push(name.to_vec()),
+            }
+        } else if refs.insert(name.to_vec(), id).is_some() {
+            return Err(CliError::GitData("repeated Git ref output"));
+        }
+    }
+    Ok(((refs, raw_tag_oids), skipped_non_commit_tags))
+}
+
 pub(super) struct ForEachRefParsed {
     pub(super) refs: RefMaps,
     pub(super) head: Option<ForEachRefHead>,
     pub(super) alias_targets: Vec<Vec<u8>>,
+    pub(super) skipped_non_commit_tags: Vec<Vec<u8>>,
 }
 
 /// Parses `for-each-ref --include-root-refs` output formatted with
@@ -184,6 +248,7 @@ pub(super) fn parse_for_each_ref_with_head(
     let mut raw_tag_oids = BTreeMap::new();
     let mut head: Option<ForEachRefHead> = None;
     let mut alias_targets: Vec<Vec<u8>> = Vec::new();
+    let mut skipped_non_commit_tags: Vec<Vec<u8>> = Vec::new();
     for line in byte_lines(data) {
         if line.is_empty() {
             return Err(CliError::GitData("malformed Git ref output"));
@@ -254,9 +319,11 @@ pub(super) fn parse_for_each_ref_with_head(
             match obj_type {
                 Some(b"tag") => {
                     let Some(p_hex) = peeled_hex.filter(|s| !s.is_empty()) else {
+                        skipped_non_commit_tags.push(name.to_vec());
                         continue;
                     };
                     if peeled_type != Some(b"commit") {
+                        skipped_non_commit_tags.push(name.to_vec());
                         continue;
                     }
                     let peeled_id = parse_git_id(format, p_hex)
@@ -271,7 +338,9 @@ pub(super) fn parse_for_each_ref_with_head(
                         return Err(CliError::GitData("repeated Git ref output"));
                     }
                 }
-                Some(_) => {}
+                Some(_) => {
+                    skipped_non_commit_tags.push(name.to_vec());
+                }
             }
         } else if refs.insert(name.to_vec(), id).is_some() {
             return Err(CliError::GitData("repeated Git ref output"));
@@ -281,6 +350,7 @@ pub(super) fn parse_for_each_ref_with_head(
         refs: (refs, raw_tag_oids),
         head,
         alias_targets,
+        skipped_non_commit_tags,
     })
 }
 
@@ -320,6 +390,7 @@ pub(super) fn read_state_fallback_with_root_refs(
         head_commit,
         refs,
         raw_tag_oids,
+        skipped_non_commit_tags: parsed.skipped_non_commit_tags,
     })
 }
 

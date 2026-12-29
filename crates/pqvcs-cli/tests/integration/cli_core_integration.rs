@@ -48,6 +48,7 @@ mod cli_save_editor;
 mod cli_stash_show;
 mod cli_status;
 mod cli_tag;
+mod cli_tag_objects;
 mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;

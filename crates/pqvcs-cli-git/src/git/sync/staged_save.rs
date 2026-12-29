@@ -405,6 +405,7 @@ impl StagedSaveExport {
             &self.mapping,
             &self.report.observed,
             &self.updates,
+            &self.report.peeled_targets,
             planned_ws_head,
             apply_outcome == ApplyRefsOutcome::Atomic && !pending,
         )?;
@@ -622,6 +623,7 @@ impl StagedSaveExport {
             &self.mapping,
             &self.report.observed,
             &self.updates,
+            &self.report.peeled_targets,
             planned_ws_head,
             apply_outcome == ApplyRefsOutcome::Atomic && !pending,
         )?;
@@ -678,17 +680,19 @@ impl StagedSaveExport {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_actual_state(
     git: &Git,
     cfg: &GitConfig,
     mapping: &Mapping,
     observed: &GitState,
     updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
     planned_ws_head: &HeadState,
     can_derive: bool,
 ) -> Result<(GitState, bool), CliError> {
     if can_derive {
-        let derived = derive_post_export_state(observed, updates, planned_ws_head);
+        let derived = derive_post_export_state(observed, updates, peeled_targets, planned_ws_head);
         let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
         if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit() {
             return Ok((derived, true));
@@ -783,7 +787,7 @@ pub fn try_stage_save_export(
     }
 
     let updates = copy_updates(&report.updates);
-    let planned_ref_map = planned_refs(&report.observed, &updates);
+    let planned_ref_map = planned_refs(&report.observed, &updates, &report.peeled_targets);
     let head = match &report.head {
         Some(target) => {
             let head_ref_ready = match target {

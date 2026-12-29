@@ -1,14 +1,16 @@
 //! Batch-staging and coalesced flush helpers for Git export.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::tag::Tag;
 
 use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
@@ -17,8 +19,11 @@ use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
+use super::super::tag as git_tag;
 use super::super::tree_summary_cache::TreeSummaryCache;
-use super::{load_from, plan_refs, planned, ExportReport, ExportStatHints, Exporter, Objects};
+use super::{
+    load_from, plan_refs_with_tags, planned, ExportReport, ExportStatHints, Exporter, Objects,
+};
 use crate::bridge_context::DesiredHead;
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -59,6 +64,7 @@ pub(crate) fn export_with_config_and_head(
         return Ok(ExportReport {
             observed,
             updates: Vec::new(),
+            peeled_targets: BTreeMap::new(),
             head: None,
             head_commit: None,
             commits: Vec::new(),
@@ -109,6 +115,7 @@ pub(crate) fn stage_export_with_batch(
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
+        peeled_targets: BTreeMap::new(),
         head: None,
         head_commit: None,
         commits: Vec::new(),
@@ -169,7 +176,43 @@ pub(crate) fn stage_export_with_batch(
     {
         exporter.resolve(revision, &working_copies)?;
     }
-    plan_refs(
+    let mut tag_git_oids: BTreeMap<Vec<u8>, GitId> = BTreeMap::new();
+    for (tag_name, tag_obj_id) in view.tag_objects() {
+        let Some(target_rev) = view.tag(tag_name) else {
+            continue;
+        };
+        if working_copies.contains(target_rev) {
+            continue;
+        }
+        let Ok(commit_git_id) = planned(&exporter.resolved, target_rev)? else {
+            continue;
+        };
+        let tag_obj: Tag = load_from(batch, tag_obj_id)?;
+        let raw_body = match tag_obj.git_tag_body.as_deref() {
+            Some(body)
+                if git_tag::parse_git_tag_body(cfg.object_format, body)
+                    .is_ok_and(|parsed| parsed.object == *commit_git_id) =>
+            {
+                body.to_vec()
+            }
+            _ => git_tag::build_unsigned_git_tag_body(
+                commit_git_id,
+                tag_name,
+                &tag_obj.tagger,
+                tag_obj.time,
+                &tag_obj.message,
+            ),
+        };
+        let tag_git_id = exporter
+            .objects
+            .writer
+            .write(GitObjectType::Tag, &raw_body)?;
+        let mut ref_name = Vec::with_capacity(10usize.saturating_add(tag_name.len()));
+        ref_name.extend_from_slice(b"refs/tags/");
+        ref_name.extend_from_slice(tag_name);
+        tag_git_oids.insert(ref_name, tag_git_id);
+    }
+    plan_refs_with_tags(
         repo,
         idx,
         mapping,
@@ -177,6 +220,7 @@ pub(crate) fn stage_export_with_batch(
         view,
         wc.parents.first(),
         &exporter.resolved,
+        &tag_git_oids,
         desired_head,
         &mut report,
     )?;

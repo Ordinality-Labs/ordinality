@@ -401,6 +401,7 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
         head_commit: None,
         refs: std::collections::BTreeMap::new(),
         raw_tag_oids: std::collections::BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     });
     ctx.set_bridge_marked(BTreeSet::from([b"a.txt".to_vec()]));
     ctx.invalidate_after_export();
