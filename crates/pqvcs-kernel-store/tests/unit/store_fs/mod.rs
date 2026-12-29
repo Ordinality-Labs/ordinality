@@ -156,6 +156,7 @@ mod batch_tests;
 mod direct_pack_tests;
 mod loose_compression_tests;
 mod loose_counter;
+mod pack_migration_tests;
 mod part_1;
 mod part_2;
 mod snapshot_tests;
