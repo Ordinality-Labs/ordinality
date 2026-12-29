@@ -19,7 +19,8 @@ use pqvcs_kernel::KernelError;
 use super::diff::{
     diff_planned_entry, plan_tree_diffs, render_patches_with_layout, render_stat_entries_styled,
     render_stat_summary_styled, write_diff_files, write_diff_summary, write_diff_summary_counts,
-    DiffDetail, DiffOptions, PatchLayout, PatchRenderMode, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    DiffDetail, DiffOptions, PatchLayout, PatchRenderMode, SyntaxChoice,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
@@ -28,7 +29,7 @@ use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::resolve_diff_context;
+use crate::prefs::{resolve_diff_context, resolve_diff_syntax};
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -50,6 +51,9 @@ pub struct ShowArgs {
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
     #[arg(long = "word-diff", conflicts_with = "stat")]
     pub word_diff: bool,
+    /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
+    #[arg(long = "syntax", value_name = "MODE")]
+    pub(crate) syntax: Option<SyntaxChoice>,
     /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
     #[arg(
         short = 'y',
@@ -91,6 +95,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let context = resolve_diff_context(args.context, &prefs)?;
+    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
@@ -421,6 +426,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 std::slice::from_ref(&entry),
                 style,
                 patch_layout,
+                syntax_mode.is_enabled(style.is_enabled()),
                 render_mode,
             );
             writer.write_str(&buf)?;
