@@ -19,6 +19,7 @@ use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use crate::control_plane::{
     rej, FencedOperationExecutor, EV_ENROLL, EV_POLICY, EV_REVIEW, SUBJECT,
 };
+use crate::license::DeploymentMode;
 
 /// Operations-audit binding for the transactional control plane.
 ///
@@ -447,12 +448,15 @@ pub struct SiemAuditRecord {
     pub event_digest_hex: String,
     /// 48-byte SHA-384 previous event digest in the audit chain.
     pub prev_digest_hex: String,
+    /// Optional deployment mode tag (`self-hosted-single-tenant`,
+    /// `self-hosted-local-evaluation`, or `m8-local`) for SIEM differentiation.
+    pub deployment_mode: Option<String>,
 }
 
 impl SiemAuditRecord {
     /// Serializes this record as a single compact JSON line (without trailing newline).
     pub fn to_json_line(&self) -> String {
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "schema": SIEM_AUDIT_SCHEMA,
             "timestamp_ms": self.timestamp_ms,
             "revision": self.revision,
@@ -463,8 +467,20 @@ impl SiemAuditRecord {
             "outcome": self.outcome,
             "event_digest": self.event_digest_hex,
             "prev_digest": self.prev_digest_hex,
-        })
-        .to_string()
+        });
+        if let (Some(mode), Some(map)) = (&self.deployment_mode, obj.as_object_mut()) {
+            map.insert(
+                "deployment_mode".to_owned(),
+                serde_json::Value::String(mode.clone()),
+            );
+            map.insert(
+                "non_production_evaluation".to_owned(),
+                serde_json::Value::Bool(
+                    DeploymentMode::parse(mode).is_some_and(DeploymentMode::is_local_evaluation),
+                ),
+            );
+        }
+        obj.to_string()
     }
 }
 
@@ -501,6 +517,7 @@ pub fn audit_event_to_siem_record(
         outcome: outcome.to_owned(),
         event_digest_hex: hex::encode(event.digest()),
         prev_digest_hex: hex::encode(event.prior_event_digest()),
+        deployment_mode: None,
     }
 }
 
@@ -549,6 +566,7 @@ struct CachedTailState {
 #[derive(Debug, Clone)]
 pub struct JsonlAuditExporter {
     path: std::path::PathBuf,
+    deployment_mode: Option<DeploymentMode>,
     tail_cache: std::sync::Arc<std::sync::Mutex<Option<CachedTailState>>>,
 }
 
@@ -557,8 +575,16 @@ impl JsonlAuditExporter {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self {
             path: path.into(),
+            deployment_mode: None,
             tail_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// Tags emitted SIEM JSONL audit records with `deployment_mode` (including
+    /// `non_production_evaluation: true` for `self-hosted-local-evaluation`).
+    pub const fn with_deployment_mode(mut self, mode: DeploymentMode) -> Self {
+        self.deployment_mode = Some(mode);
+        self
     }
 
     /// Returns the target JSONL file path.
@@ -584,7 +610,8 @@ impl JsonlAuditExporter {
         event: &AuditEvent,
         principal_identity: Option<&str>,
     ) -> Result<SiemAuditRecord, String> {
-        let rec = audit_event_to_siem_record(event, principal_identity);
+        let mut rec = audit_event_to_siem_record(event, principal_identity);
+        rec.deployment_mode = self.deployment_mode.map(|m| m.as_str().to_owned());
         self.append_record(&rec)?;
         Ok(rec)
     }
@@ -639,6 +666,7 @@ impl JsonlAuditExporter {
             outcome: outcome.to_owned(),
             event_digest_hex: hex::encode(event_digest),
             prev_digest_hex: hex::encode(prev_digest),
+            deployment_mode: self.deployment_mode.map(|m| m.as_str().to_owned()),
         };
         self.write_record_to_file(&mut file, &record)?;
         let post_meta = file

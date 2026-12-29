@@ -1,23 +1,19 @@
-use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::*;
 
-struct CountingStore {
+struct ReadOnlyMapStore {
     objects: HashMap<ObjectId, Vec<u8>>,
-    reads: Cell<usize>,
-    read_ids: RefCell<HashSet<ObjectId>>,
 }
 
-impl CountingStore {
+impl ReadOnlyMapStore {
     fn new() -> Self {
         Self {
             objects: HashMap::new(),
-            reads: Cell::new(0),
-            read_ids: RefCell::new(HashSet::new()),
         }
     }
 
@@ -32,29 +28,14 @@ impl CountingStore {
         let bytes = change.encode().expect("encode change");
         self.objects.insert(id, bytes);
     }
-
-    fn read_count(&self) -> usize {
-        self.reads.get()
-    }
-
-    fn reset_counts(&self) {
-        self.reads.set(0);
-        self.read_ids.borrow_mut().clear();
-    }
-
-    fn was_read(&self, id: &ObjectId) -> bool {
-        self.read_ids.borrow().contains(id)
-    }
 }
 
-impl ObjectStore for CountingStore {
+impl ObjectStore for ReadOnlyMapStore {
     fn put(&self, _encoded: &[u8]) -> Result<ObjectId, KernelError> {
         Err(KernelError::InvalidParams("read-only test store"))
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.reads.set(self.reads.get() + 1);
-        self.read_ids.borrow_mut().insert(id.clone());
         self.objects
             .get(id)
             .cloned()
@@ -64,6 +45,10 @@ impl ObjectStore for CountingStore {
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         Ok(self.objects.contains_key(id))
     }
+}
+
+fn new_test_store() -> CountingStore<ReadOnlyMapStore> {
+    CountingStore::new(ReadOnlyMapStore::new())
 }
 
 fn dummy_tree() -> ObjectId {
@@ -83,8 +68,8 @@ fn make_change(index: u64, parents: Vec<ObjectId>) -> Change {
     }
 }
 
-fn build_linear_history(len: usize) -> (CountingStore, Vec<ObjectId>) {
-    let mut store = CountingStore::new();
+fn build_linear_history(len: usize) -> (CountingStore<ReadOnlyMapStore>, Vec<ObjectId>) {
+    let mut store = new_test_store();
     let mut ids: Vec<ObjectId> = Vec::with_capacity(len);
     for i in 0..len {
         let parents = if i == 0 {
@@ -92,7 +77,9 @@ fn build_linear_history(len: usize) -> (CountingStore, Vec<ObjectId>) {
         } else {
             vec![ids[i - 1].clone()]
         };
-        let id = store.insert_change(&make_change(i as u64, parents));
+        let id = store
+            .inner_mut()
+            .insert_change(&make_change(i as u64, parents));
         ids.push(id);
     }
     (store, ids)
@@ -117,9 +104,9 @@ fn sparse_linear_history_visits_each_non_selected_ancestor_at_most_once() {
     // (never scaling with K * H).
     assert_eq!(visits, 980 - 49);
     assert!(
-        store.read_count() <= h,
+        store.get_count() <= h,
         "expected <= {h} reads, got {}",
-        store.read_count()
+        store.get_count()
     );
 
     // Verify exact parent chain among selected commits.
@@ -129,7 +116,7 @@ fn sparse_linear_history_visits_each_non_selected_ancestor_at_most_once() {
     }
 
     // Now repeat with K = 200 sparse commits and confirm store reads stay O(H).
-    store.reset_counts();
+    store.reset();
     let selected_200: HashSet<ObjectId> = (0..200).map(|i| ids[i * 5].clone()).collect();
     let mut changes_200 = HashMap::new();
     let (_, visits_200) =
@@ -138,15 +125,15 @@ fn sparse_linear_history_visits_each_non_selected_ancestor_at_most_once() {
 
     assert_eq!(visits_200, 995 - 199);
     assert!(
-        store.read_count() <= h,
+        store.get_count() <= h,
         "reads scaled with K: got {}",
-        store.read_count()
+        store.get_count()
     );
 }
 
 #[test]
 fn boundary_pruning_stops_at_excluded_set_and_skips_older_ancestors() {
-    let mut store = CountingStore::new();
+    let mut store = new_test_store();
     let mut base_ids: Vec<ObjectId> = Vec::with_capacity(500);
     for i in 0..500 {
         let parents = if i == 0 {
@@ -154,7 +141,9 @@ fn boundary_pruning_stops_at_excluded_set_and_skips_older_ancestors() {
         } else {
             vec![base_ids[i - 1].clone()]
         };
-        let id = store.insert_change(&make_change(i as u64, parents));
+        let id = store
+            .inner_mut()
+            .insert_change(&make_change(i as u64, parents));
         base_ids.push(id);
     }
     let base_tip = base_ids.last().unwrap().clone();
@@ -162,7 +151,9 @@ fn boundary_pruning_stops_at_excluded_set_and_skips_older_ancestors() {
 
     // Add an intermediate non-selected commit between base_tip and left_0,
     // plus 5 selected commits on top of it.
-    let mid_id = store.insert_change(&make_change(10_000, vec![base_tip]));
+    let mid_id = store
+        .inner_mut()
+        .insert_change(&make_change(10_000, vec![base_tip]));
     let mut left_ids: Vec<ObjectId> = Vec::with_capacity(5);
     for i in 0..5 {
         let parent = if i == 0 {
@@ -170,7 +161,9 @@ fn boundary_pruning_stops_at_excluded_set_and_skips_older_ancestors() {
         } else {
             left_ids[i - 1].clone()
         };
-        let id = store.insert_change(&make_change(20_000 + i as u64, vec![parent]));
+        let id = store
+            .inner_mut()
+            .insert_change(&make_change(20_000 + i as u64, vec![parent]));
         left_ids.push(id);
     }
 
@@ -182,10 +175,10 @@ fn boundary_pruning_stops_at_excluded_set_and_skips_older_ancestors() {
 
     // Only `mid_id` is a non-selected, non-excluded ancestor.
     assert_eq!(visits, 1);
-    assert_eq!(store.read_count(), left_set.len() + 1);
+    assert_eq!(store.get_count(), left_set.len() + 1);
     for base_id in &base_ids {
         assert!(
-            !store.was_read(base_id),
+            store.get_count_for(base_id) == 0,
             "excluded base ancestor was unexpectedly decoded from ObjectStore"
         );
     }
@@ -217,16 +210,22 @@ fn deep_linear_history_completes_without_stack_overflow() {
 
 #[test]
 fn preserves_change_parents_order_and_deduplicates_merges_and_diamonds() {
-    let mut store = CountingStore::new();
-    let s1 = store.insert_change(&make_change(1, vec![]));
-    let s2 = store.insert_change(&make_change(2, vec![]));
-    let s3 = store.insert_change(&make_change(3, vec![]));
+    let mut store = new_test_store();
+    let s1 = store.inner_mut().insert_change(&make_change(1, vec![]));
+    let s2 = store.inner_mut().insert_change(&make_change(2, vec![]));
+    let s3 = store.inner_mut().insert_change(&make_change(3, vec![]));
 
     // Non-selected merge nodes forming a diamond over s2.
-    let a = store.insert_change(&make_change(4, vec![s1.clone(), s2.clone()]));
-    let b = store.insert_change(&make_change(5, vec![s2.clone(), s3.clone()]));
+    let a = store
+        .inner_mut()
+        .insert_change(&make_change(4, vec![s1.clone(), s2.clone()]));
+    let b = store
+        .inner_mut()
+        .insert_change(&make_change(5, vec![s2.clone(), s3.clone()]));
     // Selected merge with parents [a, b, s1] (duplicate s1 and shared s2).
-    let m = store.insert_change(&make_change(6, vec![a, b, s1.clone()]));
+    let m = store
+        .inner_mut()
+        .insert_change(&make_change(6, vec![a, b, s1.clone()]));
 
     let selected: HashSet<ObjectId> = [s1.clone(), s2.clone(), s3.clone(), m.clone()]
         .into_iter()
@@ -242,14 +241,20 @@ fn preserves_change_parents_order_and_deduplicates_merges_and_diamonds() {
 
 #[test]
 fn handles_parent_cycles_without_infinite_loop() {
-    let mut store = CountingStore::new();
+    let mut store = new_test_store();
     let x_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"cycle-x");
     let y_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"cycle-y");
     let s_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"cycle-s");
 
-    store.insert_raw_change(x_id.clone(), &make_change(1, vec![y_id.clone()]));
-    store.insert_raw_change(y_id.clone(), &make_change(2, vec![x_id.clone()]));
-    store.insert_raw_change(s_id.clone(), &make_change(3, vec![x_id]));
+    store
+        .inner_mut()
+        .insert_raw_change(x_id.clone(), &make_change(1, vec![y_id.clone()]));
+    store
+        .inner_mut()
+        .insert_raw_change(y_id.clone(), &make_change(2, vec![x_id.clone()]));
+    store
+        .inner_mut()
+        .insert_raw_change(s_id.clone(), &make_change(3, vec![x_id]));
 
     let selected: HashSet<ObjectId> = [s_id.clone()].into_iter().collect();
     let mut changes = HashMap::new();
@@ -271,7 +276,9 @@ fn benchmark_memoized_vs_unmemoized_synthetic_deep_history() {
     let trunk_tip = trunk_ids.last().unwrap().clone();
     let mut selected = HashSet::with_capacity(k);
     for i in 0..k {
-        let id = store.insert_change(&make_change((h + i) as u64, vec![trunk_tip.clone()]));
+        let id = store
+            .inner_mut()
+            .insert_change(&make_change((h + i) as u64, vec![trunk_tip.clone()]));
         selected.insert(id);
     }
 
@@ -301,16 +308,16 @@ fn benchmark_memoized_vs_unmemoized_synthetic_deep_history() {
         }
     }
     let old_log_elapsed = t_old_log.elapsed();
-    let old_log_reads = store.read_count();
+    let old_log_reads = store.get_count();
 
     // New shared memoized resolver.
-    store.reset_counts();
+    store.reset();
     let t_new_log = std::time::Instant::now();
     let mut new_log_changes = HashMap::new();
     let (effective, new_log_visits) =
         resolve_effective_parents_counted(&store, &selected, None, &mut new_log_changes).unwrap();
     let new_log_elapsed = t_new_log.elapsed();
-    let new_log_reads = store.read_count();
+    let new_log_reads = store.get_count();
 
     assert_eq!(effective.len(), k);
     assert_eq!(old_log_visits, k * h);
@@ -328,19 +335,27 @@ fn benchmark_memoized_vs_unmemoized_synthetic_deep_history() {
         } else {
             vec![left_ids[i - 1].clone(), trunk_tip.clone()]
         };
-        left_ids.push(store.insert_change(&make_change(10_000 + i as u64, lp)));
+        left_ids.push(
+            store
+                .inner_mut()
+                .insert_change(&make_change(10_000 + i as u64, lp)),
+        );
         let rp = if i == 0 {
             vec![trunk_tip.clone()]
         } else {
             vec![right_ids[i - 1].clone(), trunk_tip.clone()]
         };
-        right_ids.push(store.insert_change(&make_change(20_000 + i as u64, rp)));
+        right_ids.push(
+            store
+                .inner_mut()
+                .insert_change(&make_change(20_000 + i as u64, rp)),
+        );
     }
     let left_set: HashSet<ObjectId> = left_ids.iter().cloned().collect();
     let right_set: HashSet<ObjectId> = right_ids.iter().cloned().collect();
 
     // Previous range-diff: discards cache per range and walks to root.
-    store.reset_counts();
+    store.reset();
     let t_old_rd = std::time::Instant::now();
     let mut old_rd_visits: usize = 0;
     for range_set in [&left_set, &right_set] {
@@ -369,16 +384,16 @@ fn benchmark_memoized_vs_unmemoized_synthetic_deep_history() {
         }
     }
     let old_rd_elapsed = t_old_rd.elapsed();
-    let old_rd_reads = store.read_count();
+    let old_rd_reads = store.get_count();
 
     // New range-diff: reuses cache + prunes at base_anc.
-    store.reset_counts();
+    store.reset();
     let mut rd_changes = HashMap::new();
     // Simulate cache already populated by ancestors_of_cached for range commits.
     for id in left_set.iter().chain(right_set.iter()) {
         ensure_change_cached(&store, id, &mut rd_changes).unwrap();
     }
-    store.reset_counts();
+    store.reset();
     let t_new_rd = std::time::Instant::now();
     let (_, new_rd_visits_l) =
         resolve_effective_parents_counted(&store, &left_set, Some(&base_anc), &mut rd_changes)
@@ -387,7 +402,7 @@ fn benchmark_memoized_vs_unmemoized_synthetic_deep_history() {
         resolve_effective_parents_counted(&store, &right_set, Some(&base_anc), &mut rd_changes)
             .unwrap();
     let new_rd_elapsed = t_new_rd.elapsed();
-    let new_rd_reads = store.read_count();
+    let new_rd_reads = store.get_count();
     let new_rd_visits = new_rd_visits_l + new_rd_visits_r;
 
     assert_eq!(new_rd_visits, 0);

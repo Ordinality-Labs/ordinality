@@ -5,34 +5,13 @@
 //! operation (Requirement 3.6).
 
 mod batch_pool;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod fs;
 #[doc(hidden)]
 pub mod memory;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod pack;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod pack_cache;
 mod pool;
-#[cfg(feature = "storage")]
-mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
-#[cfg(feature = "storage")]
-pub use fs::{
-    decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
-    materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
-    PackConsolidationSummary,
-};
 pub use memory::MemoryStore;
-#[cfg(feature = "storage")]
-pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
-#[cfg(feature = "storage")]
-pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
 
@@ -48,11 +27,13 @@ use crate::object::check_object;
 #[doc(hidden)]
 pub const MAX_OBJECT_LEN: u64 = 256 << 20;
 
-pub(crate) fn object_too_large() -> io::Error {
+#[doc(hidden)]
+pub fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
 }
 
-pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
+#[doc(hidden)]
+pub fn check_object_len(len: u64) -> io::Result<()> {
     if len > MAX_OBJECT_LEN {
         return Err(object_too_large());
     }
@@ -100,9 +81,20 @@ impl PreparedObject {
     }
 
     /// Unwraps the precomputed Object_ID and owned encoded bytes without copying.
-    pub(crate) fn into_parts(self) -> (ObjectId, Vec<u8>) {
+    #[doc(hidden)]
+    pub fn into_parts(self) -> (ObjectId, Vec<u8>) {
         (self.id, self.bytes)
     }
+}
+
+/// A scoped write batch returned by [`ObjectStore::begin_write_batch`].
+///
+/// Objects written through the batch are staged until [`finish`](Self::finish)
+/// commits them durably. Dropping a batch without calling `finish` discards
+/// any uncommitted staged writes.
+pub trait ObjectWriteBatch: ObjectStore {
+    /// Commits all staged writes in this batch durably.
+    fn finish(self: Box<Self>) -> Result<(), KernelError>;
 }
 
 /// An immutable object store.
@@ -122,6 +114,17 @@ pub trait ObjectStore {
 
     /// Whether an object with this Object_ID is stored. Does not verify it.
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError>;
+
+    /// Opens an optional file-scoped write batch for multi-object writes.
+    ///
+    /// Returns `None` by default so `!Sync` wrappers, in-memory stores, and
+    /// callers already holding an `FsStoreBatch` write directly without
+    /// nested commits. Backends that amortize durability barriers across
+    /// multiple objects (such as `FsStore`) return `Some(batch)` so callers
+    /// can stage all objects and commit once via [`ObjectWriteBatch::finish`].
+    fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
+        None
+    }
 
     /// Stores a slice of encoded objects and returns their Object_IDs in input order.
     ///
@@ -180,6 +183,42 @@ pub trait ObjectStore {
             out.push(self.get(id)?);
         }
         Ok(out)
+    }
+}
+
+impl<S: ObjectStore + ?Sized> ObjectStore for &S {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        (**self).put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        (**self).contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_batch(encoded)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_prepared_batch(objects)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        (**self).put_prepared_batch_reclaim(objects)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch(ids)
     }
 }
 

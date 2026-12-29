@@ -73,6 +73,9 @@ TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
 _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg\s*\([^)]*\btest\b")
+# Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
+# Assumes no comment sits between `mod`, `<ident>`, and `{` (e.g., `mod tests /* ... */ {`).
+_INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
 TIGHTEN_HINT = (
     "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
     "to lower caps and prune stale baseline entries."
@@ -173,6 +176,8 @@ def count_inline_test_lines(source: str) -> int:
         return 0
     if _INLINE_TEST_CFG_PREFILTER_RE.search(source) is None:
         return 0
+    if _INLINE_TEST_MOD_PREFILTER_RE.search(source) is None:
+        return 0
 
     tokens = _tokenize_rust(
         source,
@@ -268,24 +273,30 @@ def iter_source_files(
                         if name.endswith(TRACKED_EXTENSIONS):
                             maybe_add(dir_path / name)
     else:
+        sep = os.sep
+        root_str = str(resolved_root)
+        root_prefix = root_str if root_str.endswith(sep) else root_str + sep
+        prefix_len = len(root_prefix)
         for top in SCAN_ROOTS:
             base = resolved_root / top
             if not base.is_dir():
                 continue
             for dirpath, dirnames, filenames in os.walk(base):
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-                dir_path = Path(dirpath)
+                rel_dir = dirpath[prefix_len:]
+                if sep != "/":
+                    rel_dir = rel_dir.replace(sep, "/")
+                dir_prefix = f"{rel_dir}/" if rel_dir else ""
                 for name in sorted(filenames):
                     if not name.endswith(TRACKED_EXTENSIONS):
                         continue
-                    full = dir_path / name
-                    rel = full.relative_to(resolved_root).as_posix()
+                    rel = f"{dir_prefix}{name}"
                     if rel in seen:
                         continue
                     category = classify_source(rel)
                     if category is not None:
                         seen.add(rel)
-                        found.append((rel, full, category))
+                        found.append((rel, Path(dirpath, name), category))
 
     found.sort(key=lambda item: item[0])
     return found

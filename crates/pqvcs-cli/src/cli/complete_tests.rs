@@ -12,7 +12,8 @@ use super::build_cli_command;
 use super::complete::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
     complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
-    complete_runs_in_dir, complete_tags_in_dir, complete_workspaces_in_dir, CompletionScope,
+    complete_runs_in_dir, complete_tags_in_dir, complete_templates_in_dir,
+    complete_workspaces_in_dir, CompletionScope,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
@@ -61,6 +62,7 @@ fn build_cli_command_attaches_all_required_completers() {
     assert_has_completer(&cmd, &["tag", "set"], "revision");
     assert_has_completer(&cmd, &["show"], "revision");
     assert_has_completer(&cmd, &["log"], "revision");
+    assert_has_completer(&cmd, &["log"], "template");
     assert_has_completer(&cmd, &["diff"], "revision");
     assert_has_completer(&cmd, &["diff"], "from");
     assert_has_completer(&cmd, &["diff"], "to");
@@ -263,6 +265,90 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
     fs::remove_file(&lock_path).unwrap();
     assert!(complete_branches_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(!lock_path.exists());
+}
+
+#[test]
+fn template_completer_suggests_presets_and_layered_aliases() {
+    let dir = TempDir::new("complete-log-templates");
+    let keys_dir = dir.path().join("keys");
+    let home_dir = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+    let outside_dir = dir.path().join("outside");
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir);
+    env.set("HOME", &home_dir);
+    env.set("ORD_CONFIG_HOME", &config_dir);
+
+    // Outside a repository, built-in presets are still suggested without mutating.
+    let outside = complete_templates_in_dir(&outside_dir, OsStr::new(""));
+    let outside_vals: Vec<String> = outside
+        .iter()
+        .map(|c| c.get_value().to_string_lossy().into_owned())
+        .collect();
+    assert!(outside_vals.contains(&"oneline".to_owned()));
+    assert!(outside_vals.contains(&"compact".to_owned()));
+    assert!(outside_vals.contains(&"detailed".to_owned()));
+    assert!(outside_vals.contains(&"full".to_owned()));
+    assert_eq!(fs::read_dir(&outside_dir).unwrap().count(), 0);
+
+    // Inside a repository with global and local template aliases.
+    run_ok(&repo_dir, &["init", "--no-git"]);
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--global",
+            "template-alias.team",
+            "{change_id_short} {desc}",
+        ],
+    );
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--global",
+            "template-alias.shared",
+            "oneline",
+        ],
+    );
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--local",
+            "template-alias.shared",
+            "detailed",
+        ],
+    );
+
+    let all = complete_templates_in_dir(&repo_dir, OsStr::new(""));
+    let shared = all
+        .iter()
+        .find(|c| c.get_value() == OsStr::new("shared"))
+        .expect("expected 'shared' template alias candidate");
+    assert!(shared
+        .get_help()
+        .is_some_and(|h| h.to_string().contains("detailed")));
+
+    let filtered = complete_templates_in_dir(&repo_dir, OsStr::new("on"));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].get_value(), OsStr::new("oneline"));
+    assert!(filtered[0]
+        .get_help()
+        .is_some_and(|h| h.to_string().contains("preset:")));
+
+    let alias_filtered = complete_templates_in_dir(&repo_dir, OsStr::new("te"));
+    assert_eq!(alias_filtered.len(), 1);
+    assert_eq!(alias_filtered[0].get_value(), OsStr::new("team"));
 }
 
 fn os_vec(items: &[&str]) -> Vec<OsString> {
@@ -523,12 +609,60 @@ fn classify_completion_scope_handles_shells_cursor_indices_and_fallbacks() {
         ))
     );
 
+    // Unrecognized leading tokens and unknown leading flags -> ShallowRoot
+    for (words, idx) in [
+        (&["ord", "unknown", ""][..], 2usize),
+        (&["ord", "no-such-cmd", ""], 2),
+        (&["ord", "--unknown", ""], 2),
+        (&["ord", "--json", "--unknown", ""], 3),
+    ] {
+        let raw = raw_complete_args(words);
+        let idx_str = OsString::from(idx.to_string());
+        for shell in ["bash", "zsh", "fish", "powershell"] {
+            assert_eq!(
+                classify_completion_scope(&raw, OsStr::new(shell), Some(&idx_str)),
+                CompletionScope::ShallowRoot,
+                "expected ShallowRoot for shell={shell}, words={words:?}, idx={idx}"
+            );
+        }
+    }
+
+    // Visible alias under `ord help` -> ShallowRootHelp; subcommand-named global
+    // flag values -> Scoped when unambiguous.
+    for (words, expected) in [
+        (
+            &["ord", "help", "bookmark", ""][..],
+            CompletionScope::ShallowRootHelp,
+        ),
+        (
+            &["ord", "-C", "status", ""],
+            CompletionScope::Scoped(StageOneMatch::new(
+                TopCommand::Status,
+                None,
+                HelpLevel::None,
+            )),
+        ),
+        (
+            &["ord", "-C", "branch", ""],
+            CompletionScope::Scoped(StageOneMatch::new(
+                TopCommand::Branch,
+                None,
+                HelpLevel::None,
+            )),
+        ),
+    ] {
+        assert_eq!(
+            classify_completion_scope(&raw_complete_args(words), OsStr::new("fish"), None),
+            expected,
+            "unexpected scope for words={words:?}"
+        );
+    }
+
     // Fallbacks
     for words in [
-        &["ord", "no-such-cmd", ""][..],
-        &["ord", "--", "status", ""],
-        &["ord", "-C", "status", ""],
-        &["ord", "help", "bookmark", ""],
+        &["ord", "--", "status", ""][..],
+        &["ord", "--unknown", "status", ""],
+        &["ord", "help", "bookmark", "branch", ""],
     ] {
         let raw = raw_complete_args(words);
         assert_eq!(
@@ -541,9 +675,10 @@ fn classify_completion_scope_handles_shells_cursor_indices_and_fallbacks() {
 
 #[test]
 fn scoped_completion_does_not_construct_unrelated_subcommand_trees() {
-    // Shallow root: 51 lightweight top-level stubs plus 1 `help` stub, zero
-    // nested subcommands, zero subcommand-specific arguments.
-    let shallow = build_shallow_completion_command(false);
+    // Shallow root: lightweight top-level stubs plus 1 `help` stub, zero
+    // nested subcommands, zero subcommand-specific arguments, and zero global
+    // arguments cloned onto leaf stubs after `.build()`.
+    let mut shallow = build_shallow_completion_command(false);
     assert_eq!(shallow.get_subcommands().count(), TopCommand::ALL.len() + 1);
     assert_eq!(count_subcommands(&shallow), TopCommand::ALL.len() + 1);
     for sub in shallow.get_subcommands() {
@@ -560,15 +695,64 @@ fn scoped_completion_does_not_construct_unrelated_subcommand_trees() {
             sub.get_name()
         );
     }
+    shallow.build();
+    let global_arg_ids = [
+        "change_dir",
+        "repository",
+        "color",
+        "no_pager",
+        "time",
+        "json",
+        "non_interactive",
+        "lock_timeout",
+        "quiet",
+        "verbose",
+    ];
+    for sub in shallow.get_subcommands() {
+        assert_eq!(
+            sub.get_arguments().filter(|a| a.is_global_set()).count(),
+            0,
+            "shallow stub `{}` must not receive cloned global args after build()",
+            sub.get_name()
+        );
+        assert!(
+            sub.get_arguments()
+                .all(|a| !global_arg_ids.contains(&a.get_id().as_str())),
+            "shallow stub `{}` must not contain GlobalArgs after build()",
+            sub.get_name()
+        );
+    }
 
-    // Shallow root for `ord help <subcommand>`: 51 lightweight top-level stubs
-    // before `.build()` with zero nested subcommands or subcommand arguments.
-    let shallow_help = build_shallow_completion_command(true);
-    assert_eq!(
-        shallow_help.get_subcommands().count(),
-        TopCommand::ALL.len()
-    );
-    assert_eq!(count_subcommands(&shallow_help), TopCommand::ALL.len());
+    // Shallow root for `ord help <subcommand>`: explicit `help` subcommand with
+    // canonical leaf stubs, no automatic help subtree expansion, and zero
+    // global arguments cloned onto any leaf stub after `.build()`.
+    let mut shallow_help = build_shallow_completion_command(true);
+    assert_eq!(shallow_help.get_subcommands().count(), 1);
+    assert_eq!(count_subcommands(&shallow_help), TopCommand::ALL.len() + 2);
+    shallow_help.build();
+    assert_eq!(count_subcommands(&shallow_help), TopCommand::ALL.len() + 2);
+    let help_sub = shallow_help
+        .find_subcommand("help")
+        .expect("explicit help subcommand must exist");
+    for leaf in help_sub.get_subcommands() {
+        assert_eq!(
+            leaf.get_arguments().filter(|a| a.is_global_set()).count(),
+            0,
+            "help leaf stub `{}` must not receive cloned global args after build()",
+            leaf.get_name()
+        );
+        assert_eq!(
+            leaf.get_arguments().count(),
+            0,
+            "help leaf stub `{}` must not have any args after build()",
+            leaf.get_name()
+        );
+    }
+
+    // FullFallback uses completion builder without categorized help strings.
+    let fallback_cmd = build_completion_command(CompletionScope::FullFallback);
+    assert!(fallback_cmd.get_before_help().is_none());
+    assert!(fallback_cmd.get_before_long_help().is_none());
 
     // Scoped leaf subcommand (`switch`, `show`) constructs only 1 subcommand.
     for top_name in ["switch", "show", "log"] {
@@ -727,8 +911,12 @@ fn differential_scoped_completion_matches_full_cli_across_all_scenarios() {
         (&["ord", "help", "branch", "del"], 3, false),
         (&["ord", "help", "branch", "delete", ""], 4, false),
         (&["ord", "help", "help", ""], 3, false),
-        (&["ord", "help", "bookmark", ""], 3, false),
+        (&["ord", "help", "help", "--"], 3, false),
+        (&["ord", "help", "bookmark", ""], 3, true),
         (&["ord", "help", "--color", ""], 3, false),
+        (&["ord", "help", "--"], 2, false),
+        (&["ord", "help", "-"], 2, false),
+        (&["ord", "help", "--unknown", ""], 3, false),
         (&["ord", "branch", "help", ""], 3, false),
         (&["ord", "branch", "help", "del"], 3, false),
         (&["ord", "branch", "help", "delete", ""], 4, true),
@@ -786,10 +974,15 @@ fn differential_scoped_completion_matches_full_cli_across_all_scenarios() {
         // Mid-line cursor positions (bash/zsh)
         (&["ord", "sw", "main"], 1, false),
         (&["ord", "branch", "del", "main"], 2, false),
-        // Fallbacks
+        // Narrowed fallbacks & edge cases
+        (&["ord", "unknown", ""], 2, false),
         (&["ord", "nonexistent", ""], 2, true),
-        (&["ord", "--", "status", ""], 3, false),
-        (&["ord", "-C", "status", ""], 3, false),
+        (&["ord", "--unknown", ""], 2, true),
+        (&["ord", "--unknown", "status", ""], 3, false),
+        (&["ord", "--", "status", ""], 3, true),
+        (&["ord", "-C", "status", ""], 3, true),
+        (&["ord", "-C", "branch", ""], 3, false),
+        (&["ord", "-C", "help", ""], 3, false),
     ];
 
     for &(words, index, check_shell_formatting) in cases {

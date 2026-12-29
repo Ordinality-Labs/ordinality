@@ -3,10 +3,16 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, BufRead, IsTerminal};
+use std::path::PathBuf;
 
 use clap::Args;
-use pqvcs_cli_core::keys::{existing_device_signer_verified, KeyStoreProvider};
+use pqvcs_cli_core::keys::{
+    device_signer_verified, ensure_key_store_outside_repo, existing_device_signer_verified,
+    KeyStoreProvider,
+};
+use pqvcs_cli_engine::commands::diff_core::{diff_path_entries, render_stat_entries_styled};
+use pqvcs_cli_engine::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use pqvcs_cli_engine::commands::restore_paths::apply_restore_paths;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -380,6 +386,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     crate::commands::log::print(&out, ctx)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_after_child_exit(
     repo: &Repo,
@@ -391,16 +398,42 @@ pub(super) fn finalize_after_child_exit(
     child_exit_code: i32,
     on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
+    finalize_after_child_exit_with_context(
+        repo,
+        run,
+        run_metadata,
+        agent,
+        expiry,
+        now,
+        child_exit_code,
+        on_scope_violation,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_after_child_exit_with_context(
+    repo: &Repo,
+    run: &[u8; 16],
+    run_metadata: &mut RunMetadata,
+    agent: &Signer,
+    expiry: u64,
+    now: u64,
+    child_exit_code: i32,
+    on_scope_violation: ScopeViolationAction,
+    ctx: Option<&RunContext>,
+) -> Result<(), CliError> {
     run_metadata.exit_code = Some(child_exit_code);
     write_run_metadata(repo, run, run_metadata)?;
     let mut idx = crate::commands::open_index_write(repo)?;
     if now < expiry {
-        end_run(
+        end_run_with_context(
             repo,
             &mut idx,
             agent,
             child_exit_code != 0,
             on_scope_violation,
+            ctx,
         )
     } else {
         Err(CliError::AgentWindow)
@@ -469,6 +502,7 @@ fn revert_rejected_scope_paths(
 
     let mut changed_paths = BTreeSet::new();
     let mut tree_cache = TreeCache::new(repo.store());
+    tree_cache.load_local_stats(repo);
     tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
     let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
@@ -499,6 +533,7 @@ fn revert_rejected_scope_paths(
     )?;
     bridge.set_wc_state(wc_state);
     bridge.set_cached_trees(cached_trees);
+    tree_cache.persist_local_stats(repo);
     Ok(report.pending.is_empty() && report.unmaterialized.is_empty() && report.left.is_empty())
 }
 
@@ -513,12 +548,128 @@ fn revert_rejected_scope_paths(
 /// [`ScopeViolationAction::Keep`], `RUN_END` is still recorded at the last
 /// valid view so the run is not left dead, and [`CliError::AgentScopeViolation`]
 /// is returned.
+/// Outcome of prompting the operator on an out-of-scope edit at run close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopePromptDecision {
+    ApproveWithDeviceKey,
+    Revert,
+    Keep,
+}
+
+fn format_scope_violation_diffstat(
+    repo: &Repo,
+    idx: &OpIndex,
+    agent: &Signer,
+    new_view: &View,
+    ctx: &RunContext,
+) -> Result<String, CliError> {
+    let Signer::Agent { delegation, .. } = agent else {
+        return Ok(String::new());
+    };
+    let Some(before_view_id) = idx.current_view() else {
+        return Ok(String::new());
+    };
+    let before_view =
+        View::decode(&repo.store().get(before_view_id)?).map_err(KernelError::from)?;
+    let before_wc = repo.workspace_working_copy(&before_view)?;
+    let after_wc = repo.workspace_working_copy(new_view)?;
+    let before_change = Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
+    let after_change = Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
+
+    let mut changed_paths = BTreeSet::new();
+    let mut tree_cache = TreeCache::new(repo.store());
+    tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
+    let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
+    let rejected = uncovered_paths(
+        &delegation_record,
+        &repo.config().repository,
+        ActionType::Land,
+        &all_changed,
+    );
+    let mut diffs = Vec::new();
+    for path in &rejected {
+        let before = tree_cache.flat_entry_at(&before_change.tree, path)?;
+        let after = tree_cache.flat_entry_at(&after_change.tree, path)?;
+        if before == after {
+            continue;
+        }
+        diffs.push(diff_path_entries(
+            repo.store(),
+            path,
+            before.as_ref(),
+            after.as_ref(),
+            DEFAULT_CONTEXT_LINES,
+            false,
+        )?);
+    }
+    let mut out = String::new();
+    render_stat_entries_styled(&mut out, &diffs, "  ", ctx.presentation().style());
+    Ok(out)
+}
+
+fn prompt_scope_violation_with_io(
+    paths: &[String],
+    diffstat: &str,
+    interactive: bool,
+    input: &mut dyn BufRead,
+    output: &mut dyn io::Write,
+) -> Result<ScopePromptDecision, CliError> {
+    if !interactive {
+        return Ok(ScopePromptDecision::Revert);
+    }
+    let mut prompt = String::from("Agent run modified out-of-scope path(s):\n");
+    if diffstat.is_empty() {
+        for path in paths {
+            let _ = writeln!(prompt, "  {path}");
+        }
+    } else {
+        prompt.push_str(diffstat);
+    }
+    prompt.push_str("Approve under local device key, revert, or keep on disk? [a/R/k] ");
+    output
+        .write_all(prompt.as_bytes())
+        .and_then(|()| output.flush())
+        .map_err(|source| CliError::Io {
+            path: PathBuf::from("<standard error>"),
+            source,
+        })?;
+
+    let mut answer = String::new();
+    let bytes_read = input
+        .read_line(&mut answer)
+        .map_err(|source| CliError::Io {
+            path: PathBuf::from("<standard input>"),
+            source,
+        })?;
+    if bytes_read == 0 {
+        return Ok(ScopePromptDecision::Revert);
+    }
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "a" | "approve" => Ok(ScopePromptDecision::ApproveWithDeviceKey),
+        "k" | "keep" => Ok(ScopePromptDecision::Keep),
+        _ => Ok(ScopePromptDecision::Revert),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn end_run(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
     child_failed: bool,
     on_scope_violation: ScopeViolationAction,
+) -> Result<(), CliError> {
+    end_run_with_context(repo, idx, agent, child_failed, on_scope_violation, None)
+}
+
+pub(super) fn end_run_with_context(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    agent: &Signer,
+    child_failed: bool,
+    on_scope_violation: ScopeViolationAction,
+    ctx: Option<&RunContext>,
 ) -> Result<(), CliError> {
     let mut bridge = BridgeContext::default();
     let reported_scope_paths = take_reported_scope_violation(repo, agent);
@@ -549,38 +700,93 @@ pub(super) fn end_run(
                     Err(error) => return Err(error),
                 },
                 Err(mut scope_err @ CliError::AgentScopeViolation { .. }) => {
-                    if on_scope_violation == ScopeViolationAction::Revert
-                        && let Some((ref new_view, _)) = scan.changed
-                    {
-                        match revert_rejected_scope_paths(
-                            repo,
-                            idx,
-                            agent,
-                            new_view,
-                            scan.state,
-                            &mut bridge,
-                        ) {
-                            Ok(true) => {
-                                if let CliError::AgentScopeViolation {
-                                    ref mut reverted, ..
-                                } = scope_err
-                                {
-                                    *reverted = true;
-                                }
-                            }
-                            Ok(false) => {
-                                crate::helpers::write_warning(
-                                    "could not automatically revert all out-of-scope paths; run 'ord restore' to clean remaining files",
-                                );
-                            }
-                            Err(err) => {
-                                crate::helpers::write_warning(&format!(
-                                    "could not automatically revert out-of-scope paths: {err}"
-                                ));
+                    let decision = match on_scope_violation {
+                        ScopeViolationAction::Revert => ScopePromptDecision::Revert,
+                        ScopeViolationAction::Keep => ScopePromptDecision::Keep,
+                        ScopeViolationAction::Prompt => {
+                            let interactive = ctx.is_some_and(|c| {
+                                !c.is_json() && c.is_interactive(io::stdin().is_terminal())
+                            });
+                            if let (true, Some(run_ctx), Some((new_view, _))) =
+                                (interactive, ctx, &scan.changed)
+                            {
+                                let paths = match &scope_err {
+                                    CliError::AgentScopeViolation { paths, .. } => paths.as_slice(),
+                                    _ => &[],
+                                };
+                                let diffstat = format_scope_violation_diffstat(
+                                    repo, idx, agent, new_view, run_ctx,
+                                )
+                                .unwrap_or_default();
+                                let stdin = io::stdin();
+                                let mut input = stdin.lock();
+                                let mut output = run_ctx.stderr_writer();
+                                prompt_scope_violation_with_io(
+                                    paths,
+                                    &diffstat,
+                                    true,
+                                    &mut input,
+                                    &mut output,
+                                )?
+                            } else {
+                                ScopePromptDecision::Revert
                             }
                         }
+                    };
+                    match decision {
+                        ScopePromptDecision::ApproveWithDeviceKey => {
+                            let run_ctx = ctx.ok_or(CliError::BadAgentArgs(
+                                "missing run context for device approval",
+                            ))?;
+                            let key_store = run_ctx.key_store()?;
+                            let verified_key_store =
+                                ensure_key_store_outside_repo(repo.root(), &key_store)?;
+                            let mut stderr = run_ctx.stderr_writer();
+                            let device =
+                                device_signer_verified(repo, &verified_key_store, &mut stderr)?;
+                            let (report, state) =
+                                wc::scan::record_scan_returning_state(repo, idx, &device, scan)?;
+                            bridge.set_wc_state(state);
+                            for warning in &report.warnings {
+                                crate::helpers::write_warning(&warning.to_string());
+                            }
+                            None
+                        }
+                        ScopePromptDecision::Revert => {
+                            if let Some((ref new_view, _)) = scan.changed {
+                                match revert_rejected_scope_paths(
+                                    repo,
+                                    idx,
+                                    agent,
+                                    new_view,
+                                    scan.state,
+                                    &mut bridge,
+                                ) {
+                                    Ok(true) => {
+                                        if let CliError::AgentScopeViolation {
+                                            ref mut reverted,
+                                            ..
+                                        } = scope_err
+                                        {
+                                            *reverted = true;
+                                        }
+                                    }
+                                    Ok(false) => {
+                                        crate::helpers::write_warning(
+                                            "could not automatically revert all out-of-scope paths; run 'ord restore' to clean remaining files",
+                                        );
+                                    }
+                                    Err(err) => {
+                                        crate::helpers::write_warning(&format!(
+                                            "could not automatically revert out-of-scope paths: {err}"
+                                        ));
+                                    }
+                                }
+                            }
+                            Some(scope_err)
+                        }
+                        ScopePromptDecision::Keep => Some(scope_err),
                     }
-                    Some(scope_err)
                 }
                 Err(error) => return Err(error),
             }
@@ -752,3 +958,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod prompt_tests;

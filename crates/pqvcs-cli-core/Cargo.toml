@@ -18,7 +18,8 @@ mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"] }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel-store.workspace = true
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-path-guard.workspace = true
@@ -32,10 +33,15 @@ unicode-width.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` so single-crate CLI builds reuse cached artifacts.
+libc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
 
 [lints]
 workspace = true

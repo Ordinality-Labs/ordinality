@@ -104,6 +104,37 @@ spec:
             - /var/lib/ordinality
             - --bind
             - "0.0.0.0:{{ .Values.oidc.bindPort }}"
+          env:
+            {{- if .Values.admin.existingTokenSecret }}
+            - name: PQVCS_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingTokenSecret }}
+                  key: admin-token
+                  optional: true
+            - name: PQVCS_SCIM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingTokenSecret }}
+                  key: scim-token
+                  optional: true
+            {{- end }}
+            {{- if .Values.audit.siemPush.webhookUrl }}
+            - name: PQVCS_SIEM_WEBHOOK_URL
+              value: {{ .Values.audit.siemPush.webhookUrl | quote }}
+            {{- end }}
+            {{- if .Values.audit.siemPush.caCertPath }}
+            - name: PQVCS_SIEM_CA_CERT
+              value: {{ .Values.audit.siemPush.caCertPath | quote }}
+            {{- end }}
+            {{- if .Values.audit.siemPush.existingAuthSecret }}
+            - name: PQVCS_SIEM_AUTH_HEADER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.audit.siemPush.existingAuthSecret }}
+                  key: auth-header
+                  optional: true
+            {{- end }}
           ports:
             - name: oidc-https
               containerPort: {{ .Values.oidc.bindPort }}

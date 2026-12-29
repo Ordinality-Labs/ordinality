@@ -52,6 +52,7 @@ serde_json = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [dev-dependencies]
+pqvcs-hosted-store-test-support.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 
 [[bin]]

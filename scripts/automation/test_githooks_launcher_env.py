@@ -15,16 +15,26 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
+        NOOP_STUB_MARKER,
+        NOOP_UNITTEST_STUB,
         ROOT,
+        link_tool,
+        python3_noop_shim_script,
         shell_path,
         write_executable,
+        write_text,
     )
 except ModuleNotFoundError:
     from githooks_test_support import (
         GitHooksTestBase,
+        NOOP_STUB_MARKER,
+        NOOP_UNITTEST_STUB,
         ROOT,
+        link_tool,
+        python3_noop_shim_script,
         shell_path,
         write_executable,
+        write_text,
     )
 
 
@@ -319,6 +329,149 @@ class PrePushLauncherTest(unittest.TestCase):
                         self.assertIn("child-stdout-line", result.stdout)
                         self.assertIn("child-stderr-line", result.stderr)
                         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "python3_noop_shim_script is a POSIX sh wrapper")
+    def test_python3_noop_shim_short_circuits_stub_unittest_discover_and_falls_through(self):
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin, "sh is required to test python3_noop_shim_script")
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            fake_python = tmp_root / "fake_python"
+            write_executable(fake_python, "#!/bin/sh\nprintf 'FELL_THROUGH:%s\\n' \"$*\"\nexit 99\n")
+            shim = tmp_root / "python3"
+            shim_content = python3_noop_shim_script().replace(
+                shell_path(sys.executable),
+                shell_path(fake_python),
+            )
+            write_executable(shim, shim_content)
+
+            def run_shim(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sh_bin, str(shim), *args],
+                    cwd=tmp_root,
+                    capture_output=True,
+                    text=True,
+                )
+
+            # Pure NOOP_STUB_MARKER and NOOP_UNITTEST_STUB files short-circuit without invoking CPython.
+            stub_dir = tmp_root / "stub_suite"
+            write_text(stub_dir / "test_pure.py", f"{NOOP_STUB_MARKER}\n\n")
+            write_text(stub_dir / "test_unit.py", NOOP_UNITTEST_STUB)
+            res_default = run_shim("-m", "unittest", "discover", "-s", str(stub_dir))
+            self.assertEqual(res_default.returncode, 0, res_default.stdout + res_default.stderr)
+            self.assertEqual(res_default.stdout, "")
+
+            res_pattern = run_shim("-m", "unittest", "discover", "-s", str(stub_dir), "-p", "test_*.py")
+            self.assertEqual(res_pattern.returncode, 0, res_pattern.stdout + res_pattern.stderr)
+            self.assertEqual(res_pattern.stdout, "")
+
+            # Real/failing test file falls through to CPython.
+            real_dir = tmp_root / "real_suite"
+            write_text(real_dir / "test_stub.py", NOOP_UNITTEST_STUB)
+            write_text(real_dir / "test_real.py", "import unittest\n")
+            res_real = run_shim("-m", "unittest", "discover", "-s", str(real_dir), "-p", "test_*.py")
+            self.assertEqual(res_real.returncode, 99, res_real.stdout + res_real.stderr)
+            self.assertIn("FELL_THROUGH:-m unittest discover", res_real.stdout)
+
+            # Appended code after NOOP_STUB_MARKER falls through to CPython.
+            appended_dir = tmp_root / "appended_suite"
+            write_text(appended_dir / "test_appended.py", f"{NOOP_UNITTEST_STUB}raise SystemExit(1)\n")
+            res_appended = run_shim("-m", "unittest", "discover", "-s", str(appended_dir), "-p", "test_*.py")
+            self.assertEqual(res_appended.returncode, 99, res_appended.stdout + res_appended.stderr)
+
+            # Non-existent start directory and subpackage with __init__.py fall through to CPython.
+            res_missing = run_shim("-m", "unittest", "discover", "-s", str(tmp_root / "missing_dir"))
+            self.assertEqual(res_missing.returncode, 99, res_missing.stdout + res_missing.stderr)
+
+            subpkg_dir = tmp_root / "subpkg_suite"
+            write_text(subpkg_dir / "test_ok.py", NOOP_UNITTEST_STUB)
+            write_text(subpkg_dir / "nested" / "__init__.py", "")
+            res_subpkg = run_shim("-m", "unittest", "discover", "-s", str(subpkg_dir), "-p", "test_*.py")
+            self.assertEqual(res_subpkg.returncode, 99, res_subpkg.stdout + res_subpkg.stderr)
+
+    @unittest.skipIf(os.name == "nt", "POSIX mktemp/rm PATH isolation test runs on POSIX hosts")
+    def test_hook_tempfile_helpers_prefer_posix_mktemp_rm_and_fall_back_to_python(self):
+        sh_bin = shutil.which("sh")
+        self.assertIsNotNone(sh_bin, "sh is required to test hook tempfile helpers")
+        mk_fn = self.extract_shell_function("make_pre_push_tmp_file", hook_name="pre-push")
+        terminate_fn = self.extract_shell_function("terminate_bg_pids", hook_name="pre-push")
+        clean_push_fn = self.extract_shell_function("cleanup_pre_push_tmp", hook_name="pre-push")
+        clean_commit_fn = self.extract_shell_function("cleanup_pre_commit_tmp", hook_name="pre-commit")
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            # 1. With mktemp and rm on PATH, neither pre-push nor pre-commit invokes python_bin.
+            posix_bin = tmp_root / "posix_bin"
+            posix_bin.mkdir()
+            for tool in ("mktemp", "rm", "tr"):
+                found = shutil.which(tool)
+                self.assertIsNotNone(found, f"missing required tool {tool}")
+                link_tool(found, posix_bin / tool)
+            fail_py = tmp_root / "fail_python"
+            write_executable(fail_py, "#!/bin/sh\necho 'python should not run' >&2\nexit 99\n")
+
+            posix_script = (
+                "set -eu\n"
+                f'python_bin="{shell_path(fail_py)}"\n'
+                'pre_push_bg_pids="" pre_push_tmp="" pre_commit_bg_pids="" pre_commit_tmp=""\n'
+                f"{mk_fn}\n{terminate_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
+                'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"\n'
+                'worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-")"\n'
+                'printf "META=%s\\nCHANGED=%s\\n" "$deps_metadata_json" "$worker_changed_files_file"\n'
+                'test -f "$deps_metadata_json" && test -f "$worker_changed_files_file"\n'
+                'p_meta="$deps_metadata_json" p_chg="$worker_changed_files_file"\n'
+                "cleanup_pre_push_tmp\n"
+                'test ! -e "$p_meta" && test ! -e "$p_chg"\n'
+                'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-commit-metadata-")"\n'
+                'p_pc="$deps_metadata_json"\n'
+                'test -f "$p_pc"\n'
+                "cleanup_pre_commit_tmp\n"
+                'test ! -e "$p_pc"\n'
+            )
+            posix_res = subprocess.run(
+                [sh_bin, "-c", posix_script],
+                env={"PATH": str(posix_bin), "TMPDIR": str(tmp_root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(posix_res.returncode, 0, posix_res.stdout + posix_res.stderr)
+            self.assertIn("ord-pre-push-metadata-", posix_res.stdout)
+            self.assertIn("ord-pre-push-changed-", posix_res.stdout)
+
+            # 2. Without mktemp and rm on PATH, both creation and cleanup fall back to python_bin.
+            fallback_bin = tmp_root / "fallback_bin"
+            fallback_bin.mkdir()
+            tr_bin = shutil.which("tr")
+            self.assertIsNotNone(tr_bin)
+            link_tool(tr_bin, fallback_bin / "tr")
+
+            fallback_script = (
+                "set -eu\n"
+                f'python_bin="{shell_path(sys.executable)}"\n'
+                'pre_push_bg_pids="" pre_push_tmp="" pre_commit_bg_pids="" pre_commit_tmp=""\n'
+                f"{mk_fn}\n{terminate_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
+                'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"\n'
+                'worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-")"\n'
+                'printf "META=%s\\nCHANGED=%s\\n" "$deps_metadata_json" "$worker_changed_files_file"\n'
+                'test -f "$deps_metadata_json" && test -f "$worker_changed_files_file"\n'
+                'p_meta="$deps_metadata_json" p_chg="$worker_changed_files_file"\n'
+                "cleanup_pre_push_tmp\n"
+                'test ! -e "$p_meta" && test ! -e "$p_chg"\n'
+                'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-commit-metadata-")"\n'
+                'p_pc="$deps_metadata_json"\n'
+                'test -f "$p_pc"\n'
+                "cleanup_pre_commit_tmp\n"
+                'test ! -e "$p_pc"\n'
+            )
+            fallback_res = subprocess.run(
+                [sh_bin, "-c", fallback_script],
+                env={"PATH": str(fallback_bin), "TMPDIR": str(tmp_root)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(fallback_res.returncode, 0, fallback_res.stdout + fallback_res.stderr)
+            self.assertIn("ord-pre-push-metadata-", fallback_res.stdout)
+            self.assertIn("ord-pre-push-changed-", fallback_res.stdout)
 
 
 if __name__ == "__main__":

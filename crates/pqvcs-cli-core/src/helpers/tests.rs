@@ -578,6 +578,32 @@ fn os_bytes_and_os_str_from_bytes_roundtrip_valid_utf8() {
     }
 }
 
+#[test]
+fn remove_non_dir_no_follow_unlinks_files_and_refuses_real_directories() {
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+
+    let missing = base.join("missing.txt");
+    assert_eq!(remove_non_dir_no_follow(&missing).unwrap(), 0);
+
+    let regular = base.join("regular.txt");
+    fs::write(&regular, b"hello").unwrap();
+    assert_eq!(remove_non_dir_no_follow(&regular).unwrap(), 5);
+    assert!(!regular.exists());
+
+    let real_dir = base.join("real-dir");
+    fs::create_dir_all(&real_dir).unwrap();
+    let inside = real_dir.join("keep.txt");
+    fs::write(&inside, b"keep").unwrap();
+    let err = remove_non_dir_no_follow(&real_dir).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("refusing to unlink real directory"),
+        "unexpected error: {err}"
+    );
+    assert!(inside.exists(), "real directory contents must stay intact");
+}
+
 #[cfg(unix)]
 #[test]
 fn os_bytes_and_os_str_from_bytes_roundtrip_arbitrary_unix_bytes() {
@@ -590,6 +616,59 @@ fn os_bytes_and_os_str_from_bytes_roundtrip_arbitrary_unix_bytes() {
 #[test]
 fn os_str_from_bytes_rejects_invalid_utf8_on_non_unix() {
     assert_eq!(os_str_from_bytes(b"non-utf8-\xff\xfe-name"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_non_dir_no_follow_unlinks_dir_symlink_without_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external = base.join("external");
+    fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("secret.txt");
+    fs::write(&external_file, b"keep").unwrap();
+
+    let link = base.join("dir-link");
+    symlink(&external, &link).unwrap();
+    assert_eq!(remove_non_dir_no_follow(&link).unwrap(), 0);
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert!(
+        external_file.exists(),
+        "symlink target must not be deleted by remove_non_dir_no_follow"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_non_dir_no_follow_unlinks_windows_junction_without_touching_target() {
+    use std::process::Command;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external = base.join("external-win");
+    fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("secret.txt");
+    fs::write(&external_file, b"keep").unwrap();
+
+    let junction = base.join("dir-junction");
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&external)
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        return;
+    }
+
+    assert_eq!(remove_non_dir_no_follow(&junction).unwrap(), 0);
+    assert!(fs::symlink_metadata(&junction).is_err());
+    assert!(
+        external_file.exists(),
+        "junction target must not be deleted by remove_non_dir_no_follow"
+    );
 }
 
 fn strip_sgr(input: &str) -> String {

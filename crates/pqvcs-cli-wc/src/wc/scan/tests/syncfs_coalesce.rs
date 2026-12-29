@@ -1,0 +1,356 @@
+use std::fs;
+
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+
+use super::*;
+use crate::wc::test_support::{setup, write};
+use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::wc::GitWcRules;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
+    use crate::wc::state::WcState;
+    use pqvcs_cli_core::oplog_syncfs_hook;
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
+
+    let mut f = setup();
+    write(&f, "hello.txt", b"initial");
+    snap(&mut f);
+
+    write(&f, "hello.txt", b"edited-once");
+    oplog_syncfs_hook::reset();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+
+    let (report, _, _) = snapshot_with_rules_and_options(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
+
+    assert!(report.op.is_some());
+    assert_eq!(oplog_syncfs_hook::take_count(), 1);
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 0);
+
+    let (reopened, open_report) = OpIndex::open(&f.repo).unwrap();
+    assert_eq!(open_report.discarded_tail_bytes, 0);
+    assert_eq!(reopened.ops().len(), f.idx.ops().len());
+    assert_eq!(reopened.current_view(), f.idx.current_view());
+
+    let view_id = reopened.current_view().unwrap();
+    let view = View::decode(&f.repo.store().get(view_id).unwrap()).unwrap();
+    assert_eq!(
+        f.repo.read_wc_rev().unwrap(),
+        Some(view.working_copy.clone())
+    );
+    let state = WcState::load(&f.repo).unwrap();
+    assert!(state.records.contains_key(b"hello.txt".as_slice()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
+    use pqvcs_cli_core::oplog_syncfs_hook;
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
+
+    let mut f = setup();
+    write(&f, "base.txt", b"base");
+    snap(&mut f);
+
+    for (idx, errno) in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let content = format!("fallback-content-{idx}");
+        write(&f, "dirty.txt", content.as_bytes());
+
+        oplog_syncfs_hook::fail_with_errno(errno);
+        syncfs_hook::reset();
+        sync_data_hook::reset();
+
+        let (report, _, _) = snapshot_with_rules_and_options(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            &[],
+            &[],
+            GitWcRules::default(),
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+
+        assert!(report.op.is_some(), "errno={errno}");
+        assert_eq!(oplog_syncfs_hook::take_count(), 1, "errno={errno}");
+        assert_eq!(syncfs_hook::take_count(), 0, "errno={errno}");
+        // Blob + Tree + Revision + View are all flushed via targeted sync_data.
+        assert!(
+            sync_data_hook::take_count() >= 4,
+            "expected targeted sync_data fallback for all published loose objects, errno={errno}"
+        );
+
+        let (mut reopened, open_report) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(open_report.discarded_tail_bytes, 0, "errno={errno}");
+        let view_id = reopened.current_view().unwrap();
+        let view = View::decode(&f.repo.store().get(view_id).unwrap()).unwrap();
+        assert_eq!(
+            f.repo.read_wc_rev().unwrap(),
+            Some(view.working_copy.clone()),
+            "errno={errno}"
+        );
+
+        // Follow-up snapshot sees a clean working copy.
+        let (clean, _, _) = snapshot_with_rules_and_options(
+            &f.repo,
+            &mut reopened,
+            &f.device,
+            &[],
+            &[],
+            GitWcRules::default(),
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(clean.op.is_none(), "errno={errno}");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CorruptTarget {
+    View,
+    Revision,
+    Tree,
+    Blob,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DamageKind {
+    Missing,
+    ZeroLength,
+}
+
+#[test]
+fn crash_recovery_discards_incomplete_uncheckpointed_trailing_snapshot() {
+    let targets = [
+        CorruptTarget::View,
+        CorruptTarget::Revision,
+        CorruptTarget::Tree,
+        CorruptTarget::Blob,
+    ];
+    let damages = [DamageKind::Missing, DamageKind::ZeroLength];
+
+    for target in targets {
+        for damage in damages {
+            let mut f = setup();
+            write(&f, "base.txt", b"base-content");
+            snap(&mut f);
+
+            let prev_op_count = f.idx.ops().len();
+            let prev_view_id = f.idx.current_view().unwrap().clone();
+            let prev_view = View::decode(&f.repo.store().get(&prev_view_id).unwrap()).unwrap();
+            let prev_rev = prev_view.working_copy.clone();
+
+            // Capture `.ord/opindex.cache` before the next snapshot to simulate
+            // power loss after the oplog frame reached disk but before the
+            // checkpoint updated.
+            let cache_path = f.repo.dir().join("opindex.cache");
+            let prev_cache = fs::read(&cache_path).unwrap();
+
+            write(&f, "dirty.txt", b"new-dirty-content");
+            let (snap_report, _, _) = snapshot_with_rules_and_options(
+                &f.repo,
+                &mut f.idx,
+                &f.device,
+                &[],
+                &[],
+                GitWcRules::default(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            assert!(snap_report.op.is_some());
+            assert_eq!(f.idx.ops().len(), prev_op_count + 1);
+
+            let bad_view_id = f.idx.current_view().unwrap().clone();
+            let bad_view = View::decode(&f.repo.store().get(&bad_view_id).unwrap()).unwrap();
+            let bad_rev_id = bad_view.working_copy.clone();
+            let bad_change = Change::decode(&f.repo.store().get(&bad_rev_id).unwrap()).unwrap();
+            let bad_tree_id = bad_change.tree.clone();
+            let bad_tree = Tree::decode(&f.repo.store().get(&bad_tree_id).unwrap()).unwrap();
+            let bad_blob_id: ObjectId = bad_tree
+                .entries()
+                .iter()
+                .find(|e| e.name == b"dirty.txt")
+                .unwrap()
+                .target
+                .clone();
+
+            let damaged_id = match target {
+                CorruptTarget::View => bad_view_id,
+                CorruptTarget::Revision => bad_rev_id,
+                CorruptTarget::Tree => bad_tree_id,
+                CorruptTarget::Blob => bad_blob_id,
+            };
+            let obj_path = f.repo.store().object_path(&damaged_id);
+            match damage {
+                DamageKind::Missing => fs::remove_file(&obj_path).unwrap(),
+                DamageKind::ZeroLength => fs::write(&obj_path, b"").unwrap(),
+            }
+            // Restore pre-snapshot checkpoint so the trailing SNAPSHOT is uncheckpointed.
+            fs::write(&cache_path, &prev_cache).unwrap();
+
+            let (mut recovered_idx, open_report) = OpIndex::open(&f.repo).unwrap();
+            assert!(
+                open_report.discarded_tail_bytes > 0,
+                "target={target:?} damage={damage:?}"
+            );
+            let sidecar = open_report
+                .sidecar
+                .as_ref()
+                .expect("sidecar path must be reported");
+            assert!(sidecar.exists(), "sidecar must exist on disk");
+            assert_eq!(
+                recovered_idx.ops().len(),
+                prev_op_count,
+                "target={target:?} damage={damage:?}"
+            );
+            assert_eq!(
+                recovered_idx.current_view(),
+                Some(&prev_view_id),
+                "target={target:?} damage={damage:?}"
+            );
+            assert_eq!(
+                f.repo.read_wc_rev().unwrap(),
+                Some(prev_rev),
+                "wc-rev must be repaired after recovery, target={target:?} damage={damage:?}"
+            );
+
+            // Re-snapshotting the intact working copy succeeds and overwrites
+            // any zero-length loose file safely.
+            let (resnap, _, _) = snapshot_with_rules_and_options(
+                &f.repo,
+                &mut recovered_idx,
+                &f.device,
+                &[],
+                &[],
+                GitWcRules::default(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            assert!(
+                resnap.op.is_some(),
+                "re-snapshot must succeed, target={target:?} damage={damage:?}"
+            );
+            assert_eq!(recovered_idx.ops().len(), prev_op_count + 1);
+            let final_view_id = recovered_idx.current_view().unwrap();
+            let final_view = View::decode(&f.repo.store().get(final_view_id).unwrap()).unwrap();
+            let final_change =
+                Change::decode(&f.repo.store().get(&final_view.working_copy).unwrap()).unwrap();
+            let final_tree =
+                Tree::decode(&f.repo.store().get(&final_change.tree).unwrap()).unwrap();
+            let blob_entry = final_tree
+                .entries()
+                .iter()
+                .find(|e| e.name == b"dirty.txt")
+                .unwrap();
+            let content =
+                pqvcs_kernel::chunk::read_file(f.repo.store(), &blob_entry.target).unwrap();
+            assert_eq!(content, b"new-dirty-content");
+        }
+    }
+}
+
+#[test]
+fn crash_recovery_never_truncates_checkpointed_snapshot_or_non_snapshot_op() {
+    let mut f = setup();
+    write(&f, "a.txt", b"one");
+    snap(&mut f);
+
+    // 1. Checkpointed SNAPSHOT: deleting a blob after checkpointing must NOT
+    // cause OpIndex::open to truncate the checkpointed frame (clean-run fast
+    // path performs zero object checks).
+    let snap_op_count = f.idx.ops().len();
+    let snap_view =
+        View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let snap_change =
+        Change::decode(&f.repo.store().get(&snap_view.working_copy).unwrap()).unwrap();
+    let snap_tree = Tree::decode(&f.repo.store().get(&snap_change.tree).unwrap()).unwrap();
+    let blob_id = snap_tree
+        .entries()
+        .iter()
+        .find(|e| e.name == b"a.txt")
+        .unwrap()
+        .target
+        .clone();
+    let blob_path = f.repo.store().object_path(&blob_id);
+    let saved_blob = fs::read(&blob_path).unwrap();
+    fs::remove_file(&blob_path).unwrap();
+
+    let (idx_after_clean_open, report) = OpIndex::open(&f.repo).unwrap();
+    assert_eq!(report.discarded_tail_bytes, 0);
+    assert_eq!(idx_after_clean_open.ops().len(), snap_op_count);
+    fs::write(&blob_path, &saved_blob).unwrap();
+
+    // 2. Uncheckpointed trailing SAVE: even if its object is missing,
+    // OpIndex::open must not truncate non-SNAPSHOT operations.
+    let cache_path = f.repo.dir().join("opindex.cache");
+    let prev_cache = fs::read(&cache_path).unwrap();
+
+    let saved_rev = pqvcs_cli_core::ops::test_support::revision(
+        &f.repo,
+        ChangeId::random().unwrap(),
+        Some(&snap_view.working_copy),
+        b"saved",
+    );
+    let next_rev = pqvcs_cli_core::ops::test_support::revision(
+        &f.repo,
+        ChangeId::random().unwrap(),
+        Some(&saved_rev),
+        b"",
+    );
+    let save_view = View::new(
+        next_rev.clone(),
+        vec![(b"main".to_vec(), saved_rev.clone())],
+    )
+    .unwrap();
+    let save_created = [saved_rev.clone(), next_rev.clone()];
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &save_view,
+        &save_created,
+        None,
+    )
+    .unwrap();
+    let save_op_count = f.idx.ops().len();
+
+    fs::remove_file(f.repo.store().object_path(&next_rev)).unwrap();
+    fs::write(&cache_path, &prev_cache).unwrap();
+
+    let (idx_after_save_open, save_report) = OpIndex::open(&f.repo).unwrap();
+    assert_eq!(save_report.discarded_tail_bytes, 0);
+    assert_eq!(idx_after_save_open.ops().len(), save_op_count);
+}

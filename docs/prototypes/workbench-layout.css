@@ -102,38 +102,42 @@ body {
 
 .topbar.unified-header,
 .unified-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 0;
   padding: 0;
 }
 
-.unified-header .header-row-1,
-.mobile-nav-drawer {
-  display: contents;
-}
-
-.unified-header .header-row-1-left {
-  grid-column: 1;
-  grid-row: 1;
+.unified-header .header-row-1 {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
   min-height: 44px;
-  padding: 6px 10px 6px 16px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
 }
 
+.mobile-nav-drawer {
+  display: block;
+  width: 100%;
+}
+
+.unified-header .header-row-1-left {
+  padding: 6px 10px 6px 16px;
+}
+
 .mobile-nav-drawer-tools {
-  grid-column: 2;
-  grid-row: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
   min-width: 0;
-  min-height: 44px;
   padding: 6px 8px 6px 0;
-  border-bottom: 1px solid var(--border);
 }
 
 .repo-selector-wrap {
@@ -144,20 +148,225 @@ body {
 }
 
 .unified-header .header-row-1-right {
-  grid-column: 3;
-  grid-row: 1;
-  min-height: 44px;
   padding: 6px 16px 6px 0;
-  border-bottom: 1px solid var(--border);
 }
 
 .mobile-nav-toggle {
   display: none;
 }
 
-.unified-header .header-row-2 {
-  grid-column: 1 / -1;
-  grid-row: 2;
+/* ── Desktop Viewport Height Budget (> 960px) ─────────────────────────── */
+
+@media (min-width: 961px) {
+  :root {
+    --shell-header-h: 85px;
+    --shell-footer-h: 59px;
+    --desktop-view-h: calc(100vh - var(--shell-header-h) - var(--shell-footer-h));
+  }
+
+  html:not(.cli-drawer-open) .app-shell {
+    height: 100vh;
+    max-height: 100vh;
+    overflow: hidden;
+  }
+
+  html:not(.cli-drawer-open) .app-shell > header,
+  html:not(.cli-drawer-open) .app-shell > footer.shell-footer-disclosure {
+    flex-shrink: 0;
+  }
+
+  html:not(.cli-drawer-open) .app-shell > main {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html:not(.cli-drawer-open) .app-shell > main > .view-panel.is-active {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  html:not(.cli-drawer-open) .app-shell .wc-shell,
+  html:not(.cli-drawer-open) .app-shell .resolver-workbench,
+  html:not(.cli-drawer-open) .app-shell .al-workbench-grid,
+  html:not(.cli-drawer-open) .app-shell #pr-workbench-root {
+    flex: 1 1 0;
+    height: auto;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  html:not(.cli-drawer-open) .app-shell #view-offline-proofs > .workbench-container {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html:not(.cli-drawer-open) .app-shell .proofs-grid {
+    flex: 1 1 0;
+    height: auto;
+    max-height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .wc-shell {
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .upper-split-pane {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .file-tree-panel,
+  .diff-command-pane {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .action-graph-timeline {
+    flex-shrink: 0;
+  }
+}
+
+/* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
+
+.resolver-proof-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.receipt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.receipt-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.receipt-row-split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.receipt-row-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.receipt-row-label {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink-muted);
+}
+
+.receipt-row-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.receipt-row-btn {
+  width: 100%;
+  min-height: var(--target-size-min, 24px);
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.receipt-row-btn:hover {
+  background: var(--surface-low);
+}
+
+.receipt-row-btn:focus-visible,
+.receipt-copy-btn:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
+}
+
+.receipt-row-title {
+  font-size: 11.5px;
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.receipt-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.receipt-row-action {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.receipt-row-link {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cobalt);
+  white-space: nowrap;
+}
+
+.receipt-row-chevron {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.receipt-row-detail {
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.receipt-row-detail[hidden] {
+  display: none;
 }
 
 /* ── Tablet & Narrow Desktop Breakpoint (<= 960px) ────────────────────── */
@@ -248,6 +457,10 @@ body {
     min-height: 48px;
     padding: 6px 12px;
     border-bottom: none;
+  }
+
+  .unified-header .header-row-1 > .mobile-nav-drawer-tools {
+    display: none;
   }
 
   .unified-header .header-row-1-left,
@@ -457,6 +670,9 @@ body {
   .opdiff-grid,
   .keytrust-grid,
   .hosted-grid,
+  .lifecycle-split,
+  .lifecycle-inputs-row,
+  .hosted-sync-split,
   .diff-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -11,6 +11,39 @@
   align-items: start;
 }
 
+@media (min-width: 961px) {
+  #pr-workbench-root {
+    display: flex;
+    flex-direction: column;
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .pr-workbench-grid {
+    flex: 1 1 0;
+    min-height: 0;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .pr-workbench-grid > * {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  #pr-workbench-root .pr-output-strip {
+    flex-shrink: 0;
+    margin-top: 12px;
+  }
+
+  #pr-workbench-root .pr-output-pre {
+    max-height: 112px;
+  }
+}
+
 .pr-center-col {
   display: flex;
   flex-direction: column;
@@ -23,7 +56,6 @@
   grid-template-columns: 1fr 1fr;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
-  overflow: hidden;
 }
 
 .pr-forge-btn {
@@ -39,6 +71,14 @@
   text-align: center;
 }
 
+.pr-forge-btn:first-child {
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+}
+
+.pr-forge-btn:last-child {
+  border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
+}
+
 .pr-forge-btn + .pr-forge-btn {
   border-left: 1px solid var(--control-border);
 }
@@ -46,6 +86,11 @@
 .pr-forge-btn:hover {
   background: var(--surface);
   color: var(--ink);
+}
+
+.pr-forge-btn:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .pr-forge-btn[aria-pressed="true"] {
@@ -483,6 +528,11 @@
   overflow-y: auto;
 }
 
+.pr-output-pre:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
+}
+
 /* ── Working Copy Hunk Selection Bar & Checkboxes ─────────────────────── */
 
 .hunk-patch-bar {
@@ -526,6 +576,219 @@
   background: var(--cobalt-tint);
   border-color: var(--cobalt);
   color: var(--cobalt);
+}
+
+.btn-patch-cmd-primary {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: #ffffff;
+}
+
+.btn-patch-cmd-primary:hover {
+  background: var(--cobalt-hover);
+  border-color: var(--cobalt-hover);
+  color: #ffffff;
+}
+
+.hunk-absorb-target {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  background: var(--cobalt-tint);
+  border: 1px solid var(--cobalt-border);
+  color: var(--cobalt);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+/* ── Action Graph Header Inline History Controls ──────────────────────── */
+
+.graph-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.graph-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-graph-cmd {
+  min-height: var(--target-size-min, 24px);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-graph-cmd:hover,
+.btn-graph-cmd.is-active {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+/* ── Top-Right Repo Doctor Button & Docked Right-Side Drawer ─────────── */
+
+.doctor-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cobalt);
+  background: var(--panel);
+  border: 1px solid var(--cobalt);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.doctor-toggle-btn:hover,
+.doctor-toggle-btn[aria-expanded="true"] {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt-hover);
+  color: var(--cobalt-hover);
+}
+
+.doctor-drawer {
+  display: none;
+  position: fixed;
+  top: var(--doctor-drawer-top, 84px);
+  right: 0;
+  bottom: 0;
+  width: 300px;
+  max-width: 100vw;
+  z-index: 35;
+  background: var(--panel);
+  border-left: 1px solid var(--border-strong);
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.doctor-drawer.is-open {
+  display: flex;
+}
+
+@media (min-width: 961px) {
+  html.doctor-drawer-open .app-shell {
+    padding-right: 300px;
+  }
+}
+
+.doctor-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.doctor-drawer-head .section-label {
+  margin: 0;
+}
+
+.doctor-drawer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.doctor-drawer-actions .doctor-cmd-btn {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.doctor-secondary-actions {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+}
+
+.doctor-secondary-actions .doctor-cmd-btn {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.doctor-checks-list {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.doctor-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.doctor-check-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.doctor-drawer-footer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.doctor-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.doctor-preview-head .section-label {
+  margin: 0;
+}
+
+.doctor-preview-box {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .hunk-select-label {

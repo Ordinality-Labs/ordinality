@@ -422,7 +422,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
             )],
         )
         .unwrap();
-    let reads_after_first = counting.read_ids().len();
+    let reads_after_first = counting.get_ids().len();
     assert!(reads_after_first > 0);
 
     // Second splice on the same TreeCache reads zero unchanged sibling subtrees.
@@ -436,7 +436,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
         )
         .unwrap();
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_first,
         "second splice on warm TreeCache should perform zero extra reads"
     );
@@ -455,7 +455,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
         )
         .unwrap();
     assert_eq!(
-        handoff_counting.read_ids().len(),
+        handoff_counting.get_ids().len(),
         0,
         "splice via CachedTrees handoff should perform zero extra reads for cached trees & stats"
     );
@@ -465,4 +465,305 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
     expected_map.insert(b"dir_00/sub/f_01.txt".to_vec(), mk_entry(b"edit-2"));
     expected_map.insert(b"dir_00/sub/f_02.txt".to_vec(), mk_entry(b"edit-3"));
     assert_eq!(spliced3, build_tree(&store, &expected_map).unwrap());
+}
+
+fn oracle_tree_stats(store: &dyn ObjectStore, root: &ObjectId) -> TreeStats {
+    let mut cold = TreeCache::new(store);
+    validate_ord_tree_budget_cached(&mut cold, root, b"").unwrap();
+    cold.cached_root_stats(root).unwrap()
+}
+
+#[test]
+fn warm_splice_and_splice_into_delta_read_zero_unchanged_siblings_and_scale_with_delta_depth() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mk_entry = |tag: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(HashAlgorithm::Sha384, tag),
+    };
+    let mut base_map = BTreeMap::new();
+    for dir in 0..40 {
+        for f in 0..3 {
+            let p = format!("sib_{dir:02}/nested/f_{f:02}.txt").into_bytes();
+            base_map.insert(p.clone(), mk_entry(&p));
+        }
+    }
+    base_map.insert(b"target/deep/doc.txt".to_vec(), mk_entry(b"doc-v1"));
+    let base_root = build_tree(&store, &base_map).unwrap();
+
+    // Record all unchanged sibling directory ObjectIds at depth 1.
+    let root_tree = Tree::decode(&store.get(&base_root).unwrap()).unwrap();
+    let sibling_dir_ids: Vec<ObjectId> = root_tree
+        .entries()
+        .iter()
+        .filter(|e| e.name.starts_with(b"sib_"))
+        .map(|e| e.target.clone())
+        .collect();
+    assert_eq!(sibling_dir_ids.len(), 40);
+
+    let base_stats = oracle_tree_stats(&store, &base_root);
+    let patch = vec![(
+        b"target/deep/doc.txt".to_vec(),
+        TreePatch::Set(mk_entry(b"doc-v2")),
+    )];
+
+    // Cold splice (no cached root stats) must walk all 40 sibling directories.
+    let cold_store = CountingStore::new(&store);
+    let mut cold_cache = TreeCache::new(&cold_store);
+    let cold_root = cold_cache.splice(&base_root, &patch).unwrap();
+    let cold_reads = cold_store.get_ids().len();
+    assert!(
+        cold_reads > 40,
+        "cold splice should walk unchanged siblings (got {cold_reads} reads)"
+    );
+
+    // Warm splice: seed ONLY base_root stats (no sibling stats, no decoded trees).
+    let warm_store = CountingStore::new(&store);
+    let mut warm_cache = TreeCache::new(&warm_store);
+    warm_cache.seed_stats(base_root.clone(), base_stats);
+    let warm_root = warm_cache.splice(&base_root, &patch).unwrap();
+    assert_eq!(warm_root, cold_root);
+    let warm_read_ids = warm_store.get_ids();
+    assert!(
+        warm_read_ids.iter().all(|id| !sibling_dir_ids.contains(id)),
+        "warm delta splice must perform zero reads for unchanged sibling directories"
+    );
+    assert!(
+        warm_read_ids.len() <= 4,
+        "warm delta splice should scale with O(delta * depth), got {} reads (cold was {})",
+        warm_read_ids.len(),
+        cold_reads
+    );
+    let expected_stats = oracle_tree_stats(&store, &warm_root);
+    assert_eq!(
+        warm_cache.cached_root_stats(&warm_root),
+        Some(expected_stats)
+    );
+
+    // Warm splice_into with a separate write_store must also read zero unchanged siblings.
+    let warm_into_read_store = CountingStore::new(&store);
+    let warm_into_write_store = WriteCountingStore::new(&store);
+    let mut warm_into_cache = TreeCache::new(&warm_into_read_store);
+    warm_into_cache.seed_stats(base_root.clone(), base_stats);
+    let warm_into_root = warm_into_cache
+        .splice_into(&warm_into_write_store, &base_root, &patch)
+        .unwrap();
+    assert_eq!(warm_into_root, cold_root);
+    assert!(
+        warm_into_read_store
+            .get_ids()
+            .iter()
+            .all(|id| !sibling_dir_ids.contains(id)),
+        "warm delta splice_into must perform zero reads for unchanged sibling directories"
+    );
+    assert!(
+        warm_into_read_store.get_ids().len() <= 4,
+        "warm delta splice_into should scale with O(delta * depth), got {} reads",
+        warm_into_read_store.get_ids().len()
+    );
+    assert_eq!(
+        warm_into_cache.cached_root_stats(&warm_into_root),
+        Some(expected_stats)
+    );
+}
+
+#[test]
+fn delta_splice_matches_full_walk_stats_and_budget_errors_across_shapes() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mk_entry = |tag: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(HashAlgorithm::Sha384, tag),
+    };
+    let mut base_map = BTreeMap::new();
+    base_map.insert(b"a.txt".to_vec(), mk_entry(b"a1"));
+    base_map.insert(b"d0/f0.txt".to_vec(), mk_entry(b"d0f0"));
+    base_map.insert(b"d1/deep/nested/leaf.txt".to_vec(), mk_entry(b"deep1"));
+    base_map.insert(b"sib/keep.txt".to_vec(), mk_entry(b"keep"));
+    let base_root = build_tree(&store, &base_map).unwrap();
+    let base_stats = oracle_tree_stats(&store, &base_root);
+
+    let replacement_sub = build_tree(
+        &store,
+        &BTreeMap::from([(b"inner/new.txt".to_vec(), mk_entry(b"new"))]),
+    )
+    .unwrap();
+    let override_root_tree = build_tree(
+        &store,
+        &BTreeMap::from([(b"override.txt".to_vec(), mk_entry(b"ov"))]),
+    )
+    .unwrap();
+
+    type PatchScenario<'a> = (&'a str, Vec<(Vec<u8>, TreePatch)>);
+    let scenarios: Vec<PatchScenario<'_>> = vec![
+        (
+            "file update",
+            vec![(b"d0/f0.txt".to_vec(), TreePatch::Set(mk_entry(b"d0f0-v2")))],
+        ),
+        (
+            "file add in new nested dir",
+            vec![(
+                b"newdir/sub/added.txt".to_vec(),
+                TreePatch::Set(mk_entry(b"added")),
+            )],
+        ),
+        (
+            "empty-directory pruning on deepest branch (exact_max_depth == None)",
+            vec![(b"d1/deep/nested/leaf.txt".to_vec(), TreePatch::Remove)],
+        ),
+        (
+            "directory replacement",
+            vec![(
+                b"d0".to_vec(),
+                TreePatch::Set(Entry {
+                    kind: EntryKind::Directory,
+                    target: replacement_sub,
+                }),
+            )],
+        ),
+        (
+            "file replaced by directory via nested set",
+            vec![(
+                b"a.txt/child.txt".to_vec(),
+                TreePatch::Set(mk_entry(b"child")),
+            )],
+        ),
+        (
+            "root override",
+            vec![(
+                Vec::new(),
+                TreePatch::Set(Entry {
+                    kind: EntryKind::Directory,
+                    target: override_root_tree,
+                }),
+            )],
+        ),
+        ("root remove all", vec![(Vec::new(), TreePatch::Remove)]),
+        (
+            "no-op remove missing path",
+            vec![(b"does/not/exist.txt".to_vec(), TreePatch::Remove)],
+        ),
+    ];
+
+    for (label, patches) in scenarios {
+        let mut cold_cache = TreeCache::new(&store);
+        let cold_root = cold_cache.splice(&base_root, &patches).unwrap();
+        let cold_stats = oracle_tree_stats(&store, &cold_root);
+
+        let mut delta_cache = TreeCache::new(&store);
+        delta_cache.seed_stats(base_root.clone(), base_stats);
+        let delta_root = delta_cache.splice(&base_root, &patches).unwrap();
+
+        assert_eq!(delta_root, cold_root, "{label}: root ObjectId mismatch");
+        assert_eq!(
+            delta_cache.cached_root_stats(&delta_root),
+            Some(cold_stats),
+            "{label}: TreeStats mismatch"
+        );
+    }
+
+    // Verify TreeBudget MAX_ENTRIES error parity in delta mode without writing root.
+    let leaf = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"x".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf"),
+        }],
+    );
+    let half = build_shared_dag(&store, leaf, 18, b"");
+    let big_base = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"left".to_vec(),
+            kind: EntryKind::Directory,
+            target: half.clone(),
+        }],
+    );
+    let big_base_stats = oracle_tree_stats(&store, &big_base);
+    let write_counting = WriteCountingStore::new(&store);
+    let mut delta_budget_cache = TreeCache::new(&write_counting);
+    delta_budget_cache.seed_stats(big_base.clone(), big_base_stats);
+    let err = delta_budget_cache.splice(
+        &big_base,
+        &[(
+            b"right".to_vec(),
+            TreePatch::Set(Entry {
+                kind: EntryKind::Directory,
+                target: half,
+            }),
+        )],
+    );
+    assert_budget_err(
+        err,
+        "working-copy tree entry limit",
+        "delta splice MAX_ENTRIES",
+    );
+    assert_eq!(
+        write_counting.put_count(),
+        0,
+        "delta splice must not persist an over-budget root Tree"
+    );
+}
+
+#[test]
+fn splice_sets_stats_dirty_and_cached_trees_preserves_dirty_flag() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mk_entry = |tag: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(HashAlgorithm::Sha384, tag),
+    };
+    let base_map = BTreeMap::from([
+        (b"a/one.txt".to_vec(), mk_entry(b"v1")),
+        (b"b/two.txt".to_vec(), mk_entry(b"v2")),
+    ]);
+    let base_root = build_tree(&store, &base_map).unwrap();
+    let base_stats = oracle_tree_stats(&store, &base_root);
+
+    // Seeded-only cache is not dirty before or after CachedTrees round-trip.
+    let mut clean_cache = TreeCache::new(&store);
+    clean_cache.seed_stats(base_root.clone(), base_stats);
+    assert!(clean_cache.take_dirty_stats().is_empty());
+    let clean_exported = clean_cache.into_cached_trees();
+    let clean_restored = TreeCache::with_cached_trees(&store, clean_exported);
+    assert!(clean_restored.take_dirty_stats().is_empty());
+
+    // Delta splice sets stats_dirty and exposes the newly built root stats.
+    let mut cache = TreeCache::new(&store);
+    cache.seed_stats(base_root.clone(), base_stats);
+    let spliced = cache
+        .splice(
+            &base_root,
+            &[(b"a/one.txt".to_vec(), TreePatch::Set(mk_entry(b"v1-new")))],
+        )
+        .unwrap();
+    let expected_stats = oracle_tree_stats(&store, &spliced);
+    let dirty = cache.take_dirty_stats();
+    assert!(
+        dirty.contains(&(spliced.clone(), expected_stats)),
+        "splice must mark stats_dirty and expose new root stats via take_dirty_stats()"
+    );
+
+    // Exporting to CachedTrees and restoring must preserve stats_dirty.
+    let exported = cache.into_cached_trees();
+    let restored = TreeCache::with_cached_trees(&store, exported);
+    let restored_dirty = restored.take_dirty_stats();
+    assert!(
+        restored_dirty.contains(&(spliced, expected_stats)),
+        "CachedTrees handoff must preserve stats_dirty across phases"
+    );
+
+    // Cold splice (full-walk path) also marks stats_dirty.
+    let mut cold_cache = TreeCache::new(&store);
+    let cold_spliced = cold_cache
+        .splice(
+            &base_root,
+            &[(b"a/one.txt".to_vec(), TreePatch::Set(mk_entry(b"v1-cold")))],
+        )
+        .unwrap();
+    let cold_expected = oracle_tree_stats(&store, &cold_spliced);
+    assert!(
+        cold_cache
+            .take_dirty_stats()
+            .contains(&(cold_spliced, cold_expected)),
+        "cold splice must also mark stats_dirty via record_computed_stats"
+    );
 }

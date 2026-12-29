@@ -258,6 +258,18 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
             "pqvcs-cli-no-build",
             &["-p", "pqvcs-cli", "-e", "no-build"][..],
         ),
+        (
+            "pqvcs-cli-inspect-no-build",
+            &["-p", "pqvcs-cli-inspect", "-e", "no-build"][..],
+        ),
+        (
+            "pqvcs-sign-no-build",
+            &["-p", "pqvcs-sign", "-e", "no-build"][..],
+        ),
+        (
+            "pqvcs-keystore-no-build",
+            &["-p", "pqvcs-keystore", "-e", "no-build"][..],
+        ),
     ] {
         let scope_libc = resolved_features(
             &root,
@@ -269,32 +281,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         assert_eq!(
             workspace_libc, scope_libc,
             "target libc@0.2.191 feature drift in {scope_name}: workspace={workspace_libc:?}, {scope_name}={scope_libc:?}"
-        );
-    }
-    for (scope_name, scope_args) in [
-        (
-            "pqvcs-sign-no-build",
-            &["-p", "pqvcs-sign", "-e", "no-build"][..],
-        ),
-        (
-            "pqvcs-keystore-no-build",
-            &["-p", "pqvcs-keystore", "-e", "no-build"][..],
-        ),
-        (
-            "pqvcs-cli-inspect-no-build",
-            &["-p", "pqvcs-cli-inspect", "-e", "no-build"][..],
-        ),
-    ] {
-        let scope_libc = resolved_features(
-            &root,
-            precomputed.as_ref(),
-            scope_name,
-            scope_args,
-            "libc@0.2.191",
-        );
-        assert!(
-            scope_libc.is_empty(),
-            "unexpected getrandom-only target libc@0.2.191 feature set in {scope_name}: {scope_libc:?}"
         );
     }
 
@@ -331,7 +317,7 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     assert_eq!(
         workspace_kernel,
-        vec!["default,mldsa-context,storage"],
+        vec!["default,mldsa-context"],
         "unexpected workspace pqvcs-kernel feature set: {workspace_kernel:?}"
     );
     for (scope_name, scope_args) in [
@@ -339,20 +325,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
         ("pqvcs-proof-verifier", &["-p", "pqvcs-proof-verifier"][..]),
         ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
-    ] {
-        let scope_features = resolved_features(
-            &root,
-            precomputed.as_ref(),
-            scope_name,
-            scope_args,
-            "pqvcs-kernel",
-        );
-        assert_eq!(
-            workspace_kernel, scope_features,
-            "pqvcs-kernel feature drift in {scope_name}: workspace={workspace_kernel:?}, {scope_name}={scope_features:?}"
-        );
-    }
-    for (scope_name, scope_args) in [
         ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
         ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
         (
@@ -368,9 +340,8 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
             "pqvcs-kernel",
         );
         assert_eq!(
-            scope_features,
-            vec!["mldsa-context"],
-            "pqvcs-kernel must omit `storage` in {scope_name}: got {scope_features:?}"
+            workspace_kernel, scope_features,
+            "pqvcs-kernel feature drift in {scope_name}: workspace={workspace_kernel:?}, {scope_name}={scope_features:?}"
         );
     }
 
@@ -551,8 +522,8 @@ fn pqvcs_sign_default_features_omit_zstd_sys_and_cryptoki() {
             .unwrap_or_else(|e| panic!("precomputed pqvcs-kernel features error: {e}"));
         assert_eq!(
             kernel_features,
-            vec!["mldsa-context"],
-            "pqvcs-sign default features must not enable pqvcs-kernel/storage: {kernel_features:?}"
+            vec!["default,mldsa-context"],
+            "pqvcs-sign default features must resolve standard pqvcs-kernel features: {kernel_features:?}"
         );
         let platform_features = bundle
             .tree_features("pqvcs-sign", "pqvcs-platform-signers")

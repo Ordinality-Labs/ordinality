@@ -22,7 +22,9 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CMD_SUBCOMMAND_RE = re.compile(r"#\[command\([^]]*\bsubcommand\b")
 _CMD_FLATTEN_RE = re.compile(r"#\[command\([^]]*\bflatten\b")
 _CMD_NAME_RE = re.compile(r'#\[command\([^]]*\bname\s*=\s*"([^"]+)"')
-_CMD_HIDE_RE = re.compile(r"#\[command\([^]]*\bhide\s*=\s*true\b")
+_CMD_HIDE_RE = re.compile(
+    r'#\[(?:command|cfg_attr\([^]]*not\s*\(\s*feature\s*=\s*"hosted-client"\s*\)[^]]*,\s*command)\([^]]*\bhide\s*=\s*true\b'
+)
 _CMD_ALIAS_RE = re.compile(r'#\[command\([^]]*\b(?:visible_)?alias\s*=\s*"([^"]+)"')
 _SUBCMD_TYPE_RE = re.compile(r"(?:Option\s*<\s*)?(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
 _BOX_TYPE_RE = re.compile(r"(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
@@ -703,15 +705,23 @@ def _validate_synopsis_flags(
     spec = commands[cmd_name]
 
     allowed = dict(global_flags)
-    allowed.update(spec.flags)
-    if len(parts) >= 3:
-        cand_sub = parts[2].strip("[]()")
-        if cand_sub in spec.subcommands:
-            allowed.update(spec.subcommands[cand_sub].flags)
-        elif spec.subcommands:
+    cur_spec = spec
+    allowed.update(cur_spec.flags)
+    part_idx = 2
+    while part_idx < len(parts) and cur_spec.subcommands:
+        cand_sub = parts[part_idx].strip("[]()")
+        if cand_sub in cur_spec.subcommands:
+            cur_spec = cur_spec.subcommands[cand_sub]
+            allowed.update(cur_spec.flags)
+            part_idx += 1
+        else:
             # Synopsis covering multiple subcommands (e.g. `ord branch <list | set>`): union subcommand flags.
-            for sub_spec in spec.subcommands.values():
+            stack = list(cur_spec.subcommands.values())
+            while stack:
+                sub_spec = stack.pop()
                 allowed.update(sub_spec.flags)
+                stack.extend(sub_spec.subcommands.values())
+            break
 
     before_dd = command.split(" -- ", 1)[0]
     for m in re.finditer(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]*)", before_dd):
@@ -968,13 +978,12 @@ def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
 
 def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
     """Extract documented input and output names from an Action README.md."""
-    inputs_section = extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    outputs_section = extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    return (
-        ACTION_TABLE_ROW_RE.findall(inputs_section),
-        ACTION_TABLE_ROW_RE.findall(outputs_section),
-    )
+    inputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2) or ""
+    outputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2) or ""
+    return ACTION_TABLE_ROW_RE.findall(inputs_section), ACTION_TABLE_ROW_RE.findall(outputs_section)
+
+
+try:
+    from scripts.cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths
+except ModuleNotFoundError:
+    from cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths  # type: ignore[import-not-found,no-redef]

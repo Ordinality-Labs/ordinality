@@ -4,7 +4,7 @@
 //! descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -86,7 +86,13 @@ pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    squash_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    squash_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -420,7 +426,6 @@ fn compute_squash(
                 &source_change.tree,
                 selection,
             )?;
-            cache.persist_local_stats(repo);
             let drop_src = remaining == source_parent_tree;
             (squashed, remaining, drop_src)
         } else if repo_paths.is_empty() {
@@ -751,6 +756,10 @@ fn compute_squash(
         dest_change_prefix: change_prefix(&dest_change.id),
         new_dest_rev_prefix: rev_prefix(&new_dest_id),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

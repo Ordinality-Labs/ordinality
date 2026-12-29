@@ -25,11 +25,15 @@ fault-injection = []
 [dependencies]
 pqvcs-cli-bridge-api = { path = "../pqvcs-cli-bridge-api", default-features = false }
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"] }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel-store.workspace = true
 hex.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
 
 [[test]]
 name = "unit"

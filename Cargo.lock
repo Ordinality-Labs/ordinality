@@ -871,6 +871,7 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
 ]
 
 [[package]]
@@ -904,6 +905,8 @@ dependencies = [
  "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
  "pqvcs-wire",
@@ -928,6 +931,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "windows-sys 0.61.2",
 ]
@@ -947,7 +951,10 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
+ "libc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-path-guard",
  "pqvcs-wire-proofs",
@@ -971,6 +978,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "rustix",
  "thiserror",
@@ -984,6 +992,8 @@ dependencies = [
  "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "rustix",
 ]
 
@@ -1015,6 +1025,8 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
 ]
 
@@ -1030,6 +1042,8 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "rustix",
 ]
@@ -1047,6 +1061,8 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
  "pqvcs-wire",
@@ -1066,6 +1082,8 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "pqvcs-wire-proofs",
 ]
 
@@ -1075,6 +1093,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hex",
+ "libc",
  "pqvcs-cli-core",
  "pqvcs-kernel",
  "pqvcs-keystore",
@@ -1099,6 +1118,8 @@ dependencies = [
  "hex",
  "pqvcs-cli-core",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
+ "pqvcs-kernel-test-support",
  "rustix",
 ]
 
@@ -1163,7 +1184,9 @@ dependencies = [
  "hex",
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
+ "pqvcs-hosted-store-test-support",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
  "pqvcs-proof-verifier",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
@@ -1197,7 +1220,17 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",
+ "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-hosted-store-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-hosted-store",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
 ]
 
 [[package]]
@@ -1210,20 +1243,43 @@ dependencies = [
  "fastcdc",
  "hex",
  "libc",
- "lz4_flex",
+ "pqvcs-kernel-test-support",
  "pqvcs-path-guard",
  "proptest",
  "rustix",
  "syn",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-kernel-store"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "crc32c",
+ "hex",
+ "libc",
+ "lz4_flex",
+ "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
+ "proptest",
+ "rustix",
  "zstd",
+]
+
+[[package]]
+name = "pqvcs-kernel-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-kernel",
 ]
 
 [[package]]
 name = "pqvcs-keystore"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pqvcs-kernel",
  "pqvcs-platform-signers",
  "proptest",
@@ -1241,6 +1297,7 @@ dependencies = [
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-hosted",
@@ -1260,6 +1317,7 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",
+ "pqvcs-hosted-store-test-support",
  "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
@@ -1275,6 +1333,7 @@ dependencies = [
 name = "pqvcs-nextest-adapter-common"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 
@@ -1559,6 +1618,7 @@ dependencies = [
  "pqvcs-wire",
  "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
+ "serde",
  "serde_json",
 ]
 
@@ -1576,8 +1636,10 @@ dependencies = [
  "aws-lc-rs",
  "crc32c",
  "getrandom 0.4.3",
+ "libc",
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
+ "pqvcs-kernel-store",
  "pqvcs-server-admission",
  "pqvcs-server-concealment",
  "pqvcs-server-error",
@@ -1626,6 +1688,7 @@ dependencies = [
  "pqvcs-server-proofs",
  "pqvcs-server-sim",
  "pqvcs-wire",
+ "serde",
  "serde_json",
 ]
 
@@ -1636,6 +1699,7 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "hex",
+ "libc",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-platform-signers",
@@ -1673,6 +1737,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-wire-test-support",
+ "serde",
  "serde_json",
 ]
 
@@ -1684,6 +1749,7 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
+ "serde",
  "serde_json",
 ]
 

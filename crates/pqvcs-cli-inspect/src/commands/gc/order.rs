@@ -152,7 +152,7 @@ pub(super) fn extract_children_with_context(
                 .saturating_add(view.workspaces().len());
             let mut children = Vec::with_capacity(cap);
             let child_ctx = WalkContext::root(ctx.recency);
-            children.push((view.working_copy.clone(), child_ctx.clone()));
+            children.push((view.default_working_copy().clone(), child_ctx.clone()));
             for (_, target) in view.branches() {
                 children.push((target.clone(), child_ctx.clone()));
             }

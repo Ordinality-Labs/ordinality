@@ -162,39 +162,38 @@ class CheckWildcardReexportsPrefilterTest(unittest.TestCase):
         self.assertTrue(WILDCARD.has_wildcard_reexport_candidate(source))
         self.assertTrue(WILDCARD.has_wildcard_candidate(source, in_test=False))
 
-    def test_skips_tokenizer_when_comments_mention_use_and_only_allowlisted_globs_exist(
+    def test_skips_tokenizer_when_no_glob_and_counts_allowlisted_globs(
         self,
     ) -> None:
-        cases = [
-            (
-                "comments_with_use_and_no_glob",
+        with tempfile.TemporaryDirectory() as temp:
+            no_glob = _write_rs(
+                Path(temp),
                 "crates/demo/src/tests.rs",
                 "// We use pointers like *const u8 here.\n"
                 "/* Also use `x * y` in tests; */\n"
                 "fn mul(a: usize, b: usize) -> usize { a * b }\n",
-            ),
-            (
-                "comments_with_use_and_standalone_allowlisted_globs_in_test_file",
-                "crates/demo/src/tests.rs",
+            )
+            with mock.patch.object(
+                WILDCARD,
+                "tokenize_rust",
+                side_effect=AssertionError(
+                    "tokenizer should not run when pre-filter rejects"
+                ),
+            ):
+                self.assertEqual(WILDCARD.check_file(no_glob), [])
+
+            allowlisted = _write_rs(
+                Path(temp),
+                "crates/demo/src/allowlisted_tests.rs",
                 "// We use helper logic with *x here.\n"
                 "pub fn deref(x: &usize) -> usize { *x }\n"
                 "// Note: we use allowlisted wildcard imports in this test module.\n"
                 "use super::*;\n"
                 "use proptest::prelude::*;\n",
-            ),
-        ]
-        with tempfile.TemporaryDirectory() as temp:
-            for name, rel, source in cases:
-                with self.subTest(case=name):
-                    rs = _write_rs(Path(temp), rel, source)
-                    with mock.patch.object(
-                        WILDCARD,
-                        "tokenize_rust",
-                        side_effect=AssertionError(
-                            "tokenizer should not run when pre-filter rejects"
-                        ),
-                    ):
-                        self.assertEqual(WILDCARD.check_file(rs), [])
+            )
+            scan = WILDCARD.scan_file(allowlisted, root=Path(temp))
+            self.assertEqual(scan.errors, [])
+            self.assertEqual(scan.test_wildcard_count, 2)
 
     def test_prefilter_parity_for_test_globs_comments_and_multiline_statements(self) -> None:
         samples = [

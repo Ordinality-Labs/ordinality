@@ -105,6 +105,8 @@ class ApplianceHelmChartTest(unittest.TestCase):
         existing_secret_res = self._helm_template(
             "--set",
             "postgres.existingSecret=external-pg-secret",
+            "--set",
+            "license.existingSecret=external-license-secret",
             "-s",
             "templates/secrets.yaml",
         )
@@ -118,6 +120,8 @@ class ApplianceHelmChartTest(unittest.TestCase):
         disabled_pg_res = self._helm_template(
             "--set",
             "postgres.enabled=false",
+            "--set",
+            "license.existingSecret=external-license-secret",
             "-s",
             "templates/secrets.yaml",
         )
@@ -135,6 +139,8 @@ class ApplianceHelmChartTest(unittest.TestCase):
         res = self._helm_template(
             "--set",
             "postgres.password=test-secret-value",
+            "--set",
+            "license.localEvaluationPilot=true",
             "--set-string",
             f"oidc.groupBindings[0]={payload}",
             "-s",
@@ -158,6 +164,8 @@ class ApplianceHelmChartTest(unittest.TestCase):
         empty_res = self._helm_template(
             "--set",
             "postgres.password=test-secret-value",
+            "--set",
+            "license.localEvaluationPilot=true",
             "--set-json",
             "oidc.groupBindings=[]",
             "-s",
@@ -249,6 +257,8 @@ class ApplianceHelmChartTest(unittest.TestCase):
         res = self._helm_template(
             "--set",
             "postgres.password=test-secret-value",
+            "--set",
+            "license.existingSecret=test-license",
             "-s",
             "templates/postgres.yaml",
         )
@@ -283,12 +293,100 @@ class ApplianceHelmChartTest(unittest.TestCase):
     def test_helm_lint_succeeds_with_explicit_password(self) -> None:
         helm = _require_helm(self)
         res = subprocess.run(
-            [helm, "lint", str(CHART_DIR), "--set", "postgres.password=test-secret-value"],
+            [
+                helm,
+                "lint",
+                str(CHART_DIR),
+                "--set",
+                "postgres.password=test-secret-value",
+                "--set",
+                "license.existingSecret=test-license-secret",
+            ],
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_static_license_defaults_are_fail_closed(self) -> None:
+        values_text = VALUES_FILE.read_text(encoding="utf-8")
+        license_block = _extract_block(values_text, "license:")
+        self.assertRegex(license_block, r'(?m)^\s+existingSecret:\s*""\s*$')
+        self.assertRegex(license_block, r'(?m)^\s+inlineText:\s*""\s*$')
+        self.assertRegex(license_block, r"(?m)^\s+localEvaluationPilot:\s*false\s*$")
+
+        bootstrap_text = BOOTSTRAP_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn('include "ordinality-appliance.validateLicense"', bootstrap_text)
+        self.assertIn("--license-file", bootstrap_text)
+        self.assertIn("--local-evaluation-pilot", bootstrap_text)
+
+    def test_license_configuration_validation_and_bootstrap_wiring(self) -> None:
+        # Missing license fails fast with a clear message.
+        missing_res = self._helm_template("--set", "postgres.password=test-secret-value")
+        self.assertNotEqual(missing_res.returncode, 0)
+        self.assertIn("license configuration required", missing_res.stderr)
+
+        # Combining localEvaluationPilot=true with existingSecret fails fast.
+        conflict_res = self._helm_template(
+            "--set",
+            "postgres.password=test-secret-value",
+            "--set",
+            "license.existingSecret=vendor-license",
+            "--set",
+            "license.localEvaluationPilot=true",
+        )
+        self.assertNotEqual(
+            conflict_res.returncode,
+            0,
+            "conflicting license.existingSecret and license.localEvaluationPilot must fail rendering",
+        )
+        self.assertIn("license configuration conflict", conflict_res.stderr)
+        self.assertIn("license.existingSecret", conflict_res.stderr)
+
+        # existingSecret mounts the Secret read-only and passes --license-file.
+        existing_res = self._helm_template(
+            "--set",
+            "postgres.password=test-secret-value",
+            "--set",
+            "license.existingSecret=vendor-license",
+            "--set",
+            "license.secretKey=custom.lic",
+            "-s",
+            "templates/bootstrap-job.yaml",
+        )
+        self.assertEqual(existing_res.returncode, 0, existing_res.stdout + existing_res.stderr)
+        self.assertIn('--license-file "/etc/ordinality/license/custom.lic"', existing_res.stdout)
+        self.assertIn("secretName: vendor-license", existing_res.stdout)
+        self.assertNotIn("--local-evaluation-pilot", existing_res.stdout)
+        mounts_block = _extract_block(existing_res.stdout, "          volumeMounts:")
+        self.assertIn("mountPath: /etc/ordinality/license", mounts_block)
+        self.assertIn("readOnly: true", mounts_block)
+
+        # inlineText renders a license Secret and passes --license-file.
+        inline_res = self._helm_template(
+            "--set",
+            "postgres.password=test-secret-value",
+            "--set-string",
+            "license.inlineText=schema = pqvcs/appliance-license/v1",
+        )
+        self.assertEqual(inline_res.returncode, 0, inline_res.stdout + inline_res.stderr)
+        self.assertIn("name: ordinality-ordinality-appliance-license", inline_res.stdout)
+        self.assertIn('--license-file "/etc/ordinality/license/license.txt"', inline_res.stdout)
+        self.assertNotIn("--local-evaluation-pilot", inline_res.stdout)
+
+        # localEvaluationPilot=true omits license Secret mount and passes --local-evaluation-pilot.
+        pilot_res = self._helm_template(
+            "--set",
+            "postgres.password=test-secret-value",
+            "--set",
+            "license.localEvaluationPilot=true",
+            "-s",
+            "templates/bootstrap-job.yaml",
+        )
+        self.assertEqual(pilot_res.returncode, 0, pilot_res.stdout + pilot_res.stderr)
+        self.assertIn("--local-evaluation-pilot", pilot_res.stdout)
+        self.assertNotIn("--license-file", pilot_res.stdout)
+        self.assertNotIn("name: appliance-license", pilot_res.stdout)
 
 
 if __name__ == "__main__":

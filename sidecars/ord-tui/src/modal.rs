@@ -81,7 +81,19 @@ pub struct ConfirmModal {
     pub header: String,
     pub lines: Vec<String>,
     pub confirm_prompt: String,
+    pub scroll: u16,
     pub action: ConfirmAction,
+}
+
+impl ConfirmModal {
+    pub fn scroll_down(&mut self, amount: u16) {
+        let max_scroll = u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        self.scroll = self.scroll.saturating_add(amount).min(max_scroll);
+    }
+
+    pub fn scroll_up(&mut self, amount: u16) {
+        self.scroll = self.scroll.saturating_sub(amount);
+    }
 }
 
 /// Concrete mutation executed when a [`ConfirmModal`] is confirmed via `y`/`Y`.
@@ -110,8 +122,15 @@ pub enum ConfirmAction {
         revision: String,
         destination: String,
     },
+    Abandon {
+        revision: String,
+    },
     Undo,
     Redo,
+    ResolveTake {
+        path: String,
+        side: String,
+    },
     ResolveMarkResolved {
         path: String,
     },

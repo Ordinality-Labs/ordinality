@@ -80,19 +80,18 @@ fn lookup_cached_reuses_trees_and_preserves_error_rules() {
     use pqvcs_kernel::history::TreeEntry as KernelTreeEntry;
     use pqvcs_kernel::object::Blob;
     use pqvcs_kernel::store::MemoryStore;
+    use pqvcs_kernel_test_support::CountingStore;
 
-    struct CountingStore {
+    struct RawOverlayStore {
         inner: MemoryStore,
         raw: RefCell<HashMap<ObjectId, Vec<u8>>>,
-        gets: RefCell<HashMap<ObjectId, usize>>,
     }
 
-    impl CountingStore {
+    impl RawOverlayStore {
         fn new() -> Self {
             Self {
                 inner: MemoryStore::new(HashAlgorithm::Sha384),
                 raw: RefCell::new(HashMap::new()),
-                gets: RefCell::new(HashMap::new()),
             }
         }
 
@@ -101,18 +100,13 @@ fn lookup_cached_reuses_trees_and_preserves_error_rules() {
             self.raw.borrow_mut().insert(id.clone(), bytes);
             id
         }
-
-        fn count(&self, id: &ObjectId) -> usize {
-            self.gets.borrow().get(id).copied().unwrap_or(0)
-        }
     }
 
-    impl ObjectStore for CountingStore {
+    impl ObjectStore for RawOverlayStore {
         fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
             self.inner.put(encoded)
         }
         fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            *self.gets.borrow_mut().entry(id.clone()).or_insert(0) += 1;
             if let Some(bytes) = self.raw.borrow().get(id) {
                 return Ok(bytes.clone());
             }
@@ -123,7 +117,7 @@ fn lookup_cached_reuses_trees_and_preserves_error_rules() {
         }
     }
 
-    let store = CountingStore::new();
+    let store = CountingStore::new(RawOverlayStore::new());
     let blob = store
         .put(
             &Blob {
@@ -199,10 +193,10 @@ fn lookup_cached_reuses_trees_and_preserves_error_rules() {
         Some((EntryKind::Directory, root1_id.clone()))
     );
     // Shared intermediate trees and roots are each read at most once.
-    assert_eq!(store.count(&root1_id), 1);
-    assert_eq!(store.count(&root2_id), 1);
-    assert_eq!(store.count(&mid_id), 1);
-    assert_eq!(store.count(&leaf_id), 1);
+    assert_eq!(store.get_count_for(&root1_id), 1);
+    assert_eq!(store.get_count_for(&root2_id), 1);
+    assert_eq!(store.get_count_for(&mid_id), 1);
+    assert_eq!(store.get_count_for(&leaf_id), 1);
 
     // Non-tree root returns decode error (matching lookup_in_store).
     assert!(lookup_in_store(&store, &blob, &names, STRICT).is_err());
@@ -229,7 +223,7 @@ fn lookup_cached_reuses_trees_and_preserves_error_rules() {
     let mut damaged_tree = Tree::TAG.name().as_bytes().to_vec();
     damaged_tree.push(0);
     damaged_tree.extend_from_slice(b"not-a-valid-tree");
-    let damaged_id = store.put_raw(damaged_tree);
+    let damaged_id = store.inner().put_raw(damaged_tree);
     let damaged_root = Tree::new(vec![KernelTreeEntry {
         name: b"dir".to_vec(),
         kind: EntryKind::Directory,

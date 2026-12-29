@@ -19,12 +19,11 @@ mod apply;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
+use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
 
 use self::apply::{apply_repair, ApplyOutcome};
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
@@ -54,7 +53,7 @@ enum PlannedRepair {
     StaleGitLock {
         lock_name: &'static str,
         lock_path: PathBuf,
-        dot_git: PathBuf,
+        parent_dir: PathBuf,
     },
     MissingLinkedWorkspace {
         ws_id: String,
@@ -525,10 +524,9 @@ fn build_repair_plan(
     //    are auto-repairable when `.ord/lock` is idle; foreign Git locks use
     //    `O_CREAT | O_EXCL` without advisory locks and are never auto-removed.
     if colocate::is_colocated(repo)
-        && let Ok(dot_git) = colocate::validate_dot_git(repo.root())
+        && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root())
     {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+        for (lock_name, lock_path, parent_dir) in git_dirs.lock_paths() {
             let Ok(meta) = fs::symlink_metadata(&lock_path) else {
                 continue;
             };
@@ -557,7 +555,7 @@ fn build_repair_plan(
                             plan.repairable.push(PlannedRepair::StaleGitLock {
                                 lock_name,
                                 lock_path,
-                                dot_git: dot_git.clone(),
+                                parent_dir: parent_dir.to_path_buf(),
                             });
                         }
                     }
@@ -763,45 +761,37 @@ fn build_repair_plan(
     plan
 }
 
-fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
-    let is_terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
-    confirm_fix_with_terminal(ctx, yes, is_terminal, planned)
-}
-
-fn confirm_fix_with_terminal(
-    ctx: &RunContext,
-    yes: bool,
-    is_terminal: bool,
-    planned: &[PlannedRepair],
-) -> Result<bool, CliError> {
-    ctx.require_interactive_confirmation(yes, is_terminal)?;
-    if yes {
-        return Ok(true);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
+fn format_fix_prompt(planned: &[PlannedRepair]) -> String {
     let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
     for item in planned {
         let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
     }
     prompt.push_str("Proceed? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    Ok(accepted)
+    prompt
+}
+
+fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt(yes, &prompt)
+}
+
+#[cfg(test)]
+fn confirm_fix_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
 }
 
 fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
@@ -822,4 +812,24 @@ fn short_hex(hex_str: &str) -> &str {
 }
 
 #[cfg(test)]
+fn confirm_fix_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, &mut input, &mut output)
+}
+
+#[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod tests;

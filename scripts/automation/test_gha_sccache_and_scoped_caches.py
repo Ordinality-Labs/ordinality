@@ -70,6 +70,9 @@ esac
             encoding="utf-8",
         )
         sccache.chmod(sccache.stat().st_mode | stat.S_IXUSR)
+        cc_stub = bin_dir / "cc"
+        cc_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cc_stub.chmod(cc_stub.stat().st_mode | stat.S_IXUSR)
 
         gh_env_file = self.tmp_root / "github_env"
         gh_out_file = self.tmp_root / "github_output"
@@ -130,6 +133,7 @@ esac
         self.assertNotIn("SCCACHE_GHA_CACHE_FROM", pr_env)
         self.assertNotIn("SCCACHE_GHA_CACHE_TO", pr_env)
         self.assertNotIn("CC", pr_env)
+        self.assertNotIn("AWS_LC_SYS_CC", pr_env)
 
         main_env, main_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
@@ -144,6 +148,8 @@ esac
         self.assertEqual(main_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(main_env.get("SCCACHE_GHA_ENABLED"), "true")
         self.assertEqual(main_env.get("SCCACHE_GHA_RW_MODE"), "READ_WRITE")
+        self.assertNotIn("CC", main_env)
+        self.assertNotIn("AWS_LC_SYS_CC", main_env)
 
         empty_mode_env, empty_mode_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
@@ -157,6 +163,8 @@ esac
         self.assertEqual(empty_mode_out.get("enabled"), "true")
         self.assertEqual(empty_mode_env.get("SCCACHE_GHA_ENABLED"), "true")
         self.assertNotIn("SCCACHE_GHA_RW_MODE", empty_mode_env)
+        self.assertNotIn("CC", empty_mode_env)
+        self.assertNotIn("AWS_LC_SYS_CC", empty_mode_env)
 
         self_hosted_env, self_hosted_out, _ = self._run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
@@ -168,6 +176,8 @@ esac
         self.assertEqual(self_hosted_out.get("enabled"), "true")
         self.assertNotIn("SCCACHE_GHA_ENABLED", self_hosted_env)
         self.assertNotIn("SCCACHE_GHA_RW_MODE", self_hosted_env)
+        self.assertEqual(self_hosted_env.get("CC"), "sccache cc")
+        self.assertEqual(self_hosted_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
     @unittest.skipUnless(shutil.which("node"), "requires node")
     def test_export_gha_cache_env_action_masks_token_and_exports_urls(self) -> None:
@@ -328,6 +338,81 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
+        self.assertEqual(export_count, 15)
+        target_cached_jobs = {
+            "linux_build": ("Restore target cache", "target_cache"),
+            "linux_secondary": ("Restore target cache", "target_cache"),
+            "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
+            "windows_build": ("Restore target cache", "target_cache"),
+            "windows_e5": ("Restore target cache", "target_cache"),
+            "windows_secondary_fault_build": ("Restore target cache", "target_cache"),
+            "windows_secondary_no_default_build": ("Restore target cache", "target_cache"),
+            "windows_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
+            "windows_pr_core_build": ("Restore target cache", "target_cache"),
+            "macos_build": ("Restore target cache", "target_cache"),
+            "macos_secondary": ("Restore target cache", "target_cache"),
+        }
+        for job_name, (restore_name, cache_id) in target_cached_jobs.items():
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {job_name}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertLess(
+                job_body.index(f"- name: {restore_name}"),
+                job_body.index("- name: Export GitHub Actions cache env"),
+                f"{job_name} must restore target cache before export-gha-cache-env",
+            )
+            self.assertLess(
+                job_body.index("- name: Export GitHub Actions cache env"),
+                job_body.index("- name: Configure sccache"),
+                f"{job_name} must export GHA cache env before Configure sccache",
+            )
+            if job_name == "windows_e5":
+                expected_export_if = (
+                    f"if: needs.windows_build.result != 'success' && "
+                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: needs.windows_build.result != 'success' && "
+                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                )
+            else:
+                expected_export_if = (
+                    f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+            self.assertIn(
+                expected_export_if,
+                job_body,
+                f"{job_name} must gate export-gha-cache-env on target cache miss",
+            )
+            self.assertIn(
+                expected_sccache_if,
+                job_body,
+                f"{job_name} must skip Configure sccache on warm github-hosted target cache hit",
+            )
+        for uncached_job in (
+            "linux_sign_action",
+            "linux_verify_proof_action",
+            "linux_ord_tui",
+            "linux_vscode_extension",
+        ):
+            job_match = re.search(
+                rf"^  {re.escape(uncached_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {uncached_job}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertIn("uses: ./actions/export-gha-cache-env", job_body)
+            self.assertNotIn("outputs.cache-matched-key == ''", job_body)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
         for static_job in ("linux_static", "windows_static"):
             job_match = re.search(
@@ -346,8 +431,8 @@ cat "{caches_file.as_posix()}"
                 "run: sccache --show-stats",
             ):
                 self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 5)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 4)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 4)
 
         tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
@@ -533,7 +618,7 @@ cat "{caches_file.as_posix()}"
         expected_pairs = [
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
-            ("macos_build", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
+            ("macos_shard", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
@@ -606,6 +691,9 @@ cat "{caches_file.as_posix()}"
                 save_body = save_match.group(1)
                 self.assertIn(f"uses: actions/cache/save@{cache_sha}", save_body)
                 self.assertIn(main_guard, save_body)
+                if job_name == "macos_shard":
+                    self.assertIn("matrix.shard == 4", restore_match.group(1))
+                    self.assertIn("matrix.shard == 4", save_body)
                 self.assertIn(f"steps.{step_id}.outputs.cache-hit != 'true'", save_body)
                 self.assertIn("continue-on-error: true", save_body)
                 self.assertIn(f"key: ${{{{ steps.{step_id}.outputs.cache-primary-key }}}}", save_body)
@@ -685,6 +773,7 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
+            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )

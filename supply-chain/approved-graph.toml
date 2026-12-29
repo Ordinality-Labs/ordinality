@@ -937,11 +937,32 @@ license = "Apache-2.0"
 features = ["default", "postgres"]
 
 [[package]]
+name = "pqvcs-hosted-store-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context", "storage"]
+features = ["default", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-kernel-store"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-kernel-test-support"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-keystore"

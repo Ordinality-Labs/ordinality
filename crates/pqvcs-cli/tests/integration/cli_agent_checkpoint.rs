@@ -492,3 +492,123 @@ fn agent_checkpoint_enforces_delegation_scope_and_tolerates_corrupt_index() {
     );
     assert_eq!(ord.run_in_process(["verify"]).status.code(), Some(0));
 }
+
+#[test]
+fn agent_rollback_rejects_invalid_targets_without_snapshotting_dirty_wc() {
+    let ord = OrdHarness::shared("agent-rollback-invalid-no-snap");
+    init_repo(&ord);
+
+    fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
+    let save_out = ord.run_in_process(["save", "-m", "base"]);
+    assert_eq!(save_out.status.code(), Some(0));
+
+    let run1 = [0xD1; 16];
+    let (run1_hex, _key1, _active1) = start_active_agent_run(&ord, run1, vec![b"**".to_vec()]);
+    let run1_prefix = &run1_hex[..8];
+
+    let run2 = [0xD2; 16];
+    let (run2_hex, key2, _active2) = start_active_agent_run(&ord, run2, vec![b"**".to_vec()]);
+
+    // Dirty the working copy so any premature snapshot would append a SNAPSHOT op to `.ord/oplog`.
+    fs::write(ord.work().join("file.txt"), b"dirty uncommitted edit\n").unwrap();
+    let ops_before = read_ops(&ord);
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+
+    // 1. Unknown checkpoint name (supervisor mode with --run).
+    let bad_cp = ord.run_in_process(["agent", "rollback", "nonexistent-cp", "--run", run1_prefix]);
+    assert_ne!(bad_cp.status.code(), Some(0));
+    assert_eq!(
+        read_ops(&ord),
+        ops_before,
+        "unknown checkpoint must not append any op to .ord/oplog"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+
+    // 2. Missing `--run` outside an agent run.
+    let missing_run = ord.run_in_process(["agent", "rollback", "--to-start"]);
+    assert_ne!(missing_run.status.code(), Some(0));
+    assert_eq!(
+        read_ops(&ord),
+        ops_before,
+        "missing --run must not append any op to .ord/oplog"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+
+    // 3. Cross-run target inside an active agent run.
+    let cross_run = run_agent(
+        &ord,
+        ["agent", "rollback", "--to-start", "--run", run1_prefix],
+        &run2_hex,
+        &key2,
+    );
+    assert_ne!(cross_run.status.code(), Some(0));
+    assert_eq!(
+        read_ops(&ord),
+        ops_before,
+        "cross-run target must not append any op to .ord/oplog"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+}
+
+#[test]
+fn agent_rollback_refuses_active_bisect_matching_dry_run() {
+    let ord = OrdHarness::shared("agent-rollback-bisect-guard");
+    init_repo(&ord);
+
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v1"]).status.code(),
+        Some(0)
+    );
+    fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v2"]).status.code(),
+        Some(0)
+    );
+
+    let run = [0xD3; 16];
+    let (run_hex, _key, _active) = start_active_agent_run(&ord, run, vec![b"**".to_vec()]);
+    let prefix = &run_hex[..8];
+
+    // Start an active bisect session.
+    let bisect_start = ord.run_in_process(["bisect", "start", "--bad", "@-", "--good", "@--"]);
+    assert_eq!(
+        bisect_start.status.code(),
+        Some(0),
+        "bisect start failed: {}",
+        String::from_utf8_lossy(&bisect_start.stderr)
+    );
+
+    let ops_before = read_ops(&ord);
+    let dry = ord.run_in_process([
+        "agent",
+        "rollback",
+        "--to-start",
+        "--run",
+        prefix,
+        "--dry-run",
+    ]);
+    let real = ord.run_in_process(["agent", "rollback", "--to-start", "--run", prefix]);
+
+    assert_ne!(dry.status.code(), Some(0));
+    assert_ne!(real.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&real.stderr),
+        String::from_utf8_lossy(&dry.stderr),
+        "agent rollback must fail with the same bisect refusal error as --dry-run"
+    );
+    assert_eq!(
+        read_ops(&ord),
+        ops_before,
+        "bisect refusal must not append any op to .ord/oplog"
+    );
+}

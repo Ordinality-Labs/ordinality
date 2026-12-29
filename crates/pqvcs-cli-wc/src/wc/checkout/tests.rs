@@ -1735,24 +1735,7 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
 
 #[test]
 fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
-    use std::cell::RefCell;
-
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: RefCell<Vec<ObjectId>>,
-    }
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let store = pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
     let mk_file = |content: &[u8]| {
@@ -1778,10 +1761,7 @@ fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
     to_map.insert(b"pkg_00/sub/f_00.txt".to_vec(), mk_file(b"edited"));
     let to_id = build_tree(&store, &to_map).unwrap();
 
-    let counting = CountingStore {
-        inner: &store,
-        gets: RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(&store);
     let mut cache = TreeCache::new(&counting);
     let to_root = cache.load(&to_id).unwrap();
     let from_root = cache.load(&from_id).unwrap();
@@ -1803,7 +1783,7 @@ fn plan_tree_reads_each_changed_directory_once_and_skips_unchanged_subtrees() {
     assert_eq!(plan.wanted.len(), 1);
     assert_eq!(plan.diff.len(), 1);
 
-    let gets = counting.gets.borrow();
+    let gets = counting.get_ids();
     let unique: HashSet<ObjectId> = gets.iter().cloned().collect();
     assert_eq!(
         gets.len(),

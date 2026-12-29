@@ -181,7 +181,7 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         crate::ops::test_support::init(&mut f);
         let old_view_id = f.idx.current_view().unwrap().clone();
         let old_view: View = load_object(&f.repo, &old_view_id).unwrap();
-        let old_change: Change = load_object(&f.repo, &old_view.working_copy).unwrap();
+        let old_change: Change = load_object(&f.repo, old_view.default_working_copy()).unwrap();
         let from_tree = old_change.tree.clone();
 
         let blob_id = f
@@ -207,7 +207,7 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
         let new_change = Change {
             id: old_change.id,
             parents: old_change.parents,
-            predecessors: vec![old_view.working_copy],
+            predecessors: vec![old_view.default_working_copy().clone()],
             tree: to_tree.clone(),
             description: Vec::new(),
             time: 100,
@@ -564,7 +564,10 @@ fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
         None,
     )
     .unwrap();
-    assert_ne!(current_view.working_copy, next_view.working_copy);
+    assert_ne!(
+        current_view.default_working_copy(),
+        next_view.default_working_copy()
+    );
 
     finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
     assert_eq!(
@@ -720,10 +723,10 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
 
     let v1_view_id = f.idx.current_view().unwrap().clone();
     let v1_view: View = load_object(&f.repo, &v1_view_id).unwrap();
-    let v1_change: Change = load_object(&f.repo, &v1_view.working_copy).unwrap();
+    let v1_change: Change = load_object(&f.repo, v1_view.default_working_copy()).unwrap();
     let next_wc = Change {
         id: pqvcs_kernel::history::ChangeId::random().unwrap(),
-        parents: vec![v1_view.working_copy.clone()],
+        parents: vec![v1_view.default_working_copy().clone()],
         predecessors: Vec::new(),
         tree: v1_change.tree.clone(),
         description: Vec::new(),
@@ -739,7 +742,7 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
         &f.device,
         op_type::SAVE,
         &next_view,
-        &[v1_view.working_copy.clone(), next_wc_id],
+        &[v1_view.default_working_copy().clone(), next_wc_id],
         None,
     )
     .unwrap();
@@ -759,11 +762,11 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
 
     let cur_view_id = f.idx.current_view().unwrap().clone();
     let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
-    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let cur_change: Change = load_object(&f.repo, cur_view.default_working_copy()).unwrap();
     let restored_change = Change {
         id: cur_change.id,
         parents: cur_change.parents.clone(),
-        predecessors: vec![cur_view.working_copy.clone()],
+        predecessors: vec![cur_view.default_working_copy().clone()],
         tree: v1_change.tree.clone(),
         description: cur_change.description.clone(),
         time: SystemClock.now(),
@@ -854,10 +857,10 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     let (_rep, mut first_bridge) = prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
     let cur_view_id = f.idx.current_view().unwrap().clone();
     let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
-    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let cur_change: Change = load_object(&f.repo, cur_view.default_working_copy()).unwrap();
     let next_wc = Change {
         id: pqvcs_kernel::history::ChangeId::random().unwrap(),
-        parents: vec![cur_view.working_copy.clone()],
+        parents: vec![cur_view.default_working_copy().clone()],
         predecessors: Vec::new(),
         tree: cur_change.tree.clone(),
         description: Vec::new(),
@@ -866,7 +869,7 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
     let saved_view = View::new_with_workspaces(
         next_wc_id.clone(),
-        vec![(b"main".to_vec(), cur_view.working_copy.clone())],
+        vec![(b"main".to_vec(), cur_view.default_working_copy().clone())],
         Vec::new(),
         Vec::new(),
     )
@@ -877,7 +880,7 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
         &f.device,
         op_type::SAVE,
         &saved_view,
-        &[cur_view.working_copy.clone(), next_wc_id],
+        &[cur_view.default_working_copy().clone(), next_wc_id],
         None,
     )
     .unwrap();
@@ -918,7 +921,7 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     // and export the unexported local branch to Git.
     let cur_view_id = f.idx.current_view().unwrap().clone();
     let cur_view: View = load_object(&f.repo, &cur_view_id).unwrap();
-    let cur_change: Change = load_object(&f.repo, &cur_view.working_copy).unwrap();
+    let cur_change: Change = load_object(&f.repo, cur_view.default_working_copy()).unwrap();
     let local_rev = Change {
         id: pqvcs_kernel::history::ChangeId::random().unwrap(),
         parents: cur_change.parents.clone(),
@@ -931,7 +934,7 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     let mut branches = cur_view.branches().to_vec();
     branches.push((b"local-only".to_vec(), local_rev_id.clone()));
     let branch_view = View::new_with_workspaces(
-        cur_view.working_copy.clone(),
+        cur_view.default_working_copy().clone(),
         branches,
         cur_view.tags().to_vec(),
         Vec::new(),
@@ -943,7 +946,7 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
         &f.device,
         op_type::SAVE,
         &branch_view,
-        &[local_rev_id, cur_view.working_copy.clone()],
+        &[local_rev_id, cur_view.default_working_copy().clone()],
         None,
     )
     .unwrap();

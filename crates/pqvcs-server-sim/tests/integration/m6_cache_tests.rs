@@ -10,7 +10,8 @@ use crate::m6_cache::{
     load_or_produce_real_proof_in, load_or_run_local_baseline_in, local_baseline_cache_key,
     local_baseline_cache_path, ord_binary_sha384_hex_in, pilot_production_cache_key,
     pilot_production_cache_path, produced_proof_cache_path, resolve_staged_trust_anchors,
-    LocalBaselineCacheInputs, PilotProduction, SignerKeyPairs, LOCAL_BASELINE_SUMMARY_FILE,
+    LinuxIsolationMode, LocalBaselineCacheInputs, PilotProduction, SignerKeyPairs,
+    LOCAL_BASELINE_SUMMARY_FILE,
 };
 use crate::m6_export::{cached_linux_unshare_candidate_with, hex_bytes, ProducedProof, TestDir};
 use pqvcs_server_hosted::hosted_archive::ArchiveObjectKind;
@@ -25,23 +26,14 @@ fn linux_unshare_candidate_cache_probes_once_for_some_and_none() {
     let mut some_probes = 0usize;
     let first = cached_linux_unshare_candidate_with(&some_cache, || {
         some_probes += 1;
-        Some((
-            vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
-            "linux-unshare-net",
-        ))
+        Some(LinuxIsolationMode::NetMount)
     });
     let second = cached_linux_unshare_candidate_with(&some_cache, || {
         some_probes += 1;
         panic!("probe closure must not run after cache is populated");
     });
     assert_eq!(some_probes, 1);
-    assert_eq!(
-        first,
-        Some((
-            vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
-            "linux-unshare-net",
-        ))
-    );
+    assert_eq!(first, Some(LinuxIsolationMode::NetMount));
     assert_eq!(second, first);
 
     let none_cache = OnceLock::new();
@@ -66,38 +58,17 @@ fn linux_unshare_candidate_cache_probes_once_for_some_and_none() {
 #[test]
 fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption() {
     let dir = TestDir::new("linux-unshare-disk-cache");
-    let key_some = linux_unshare_cache_key_for(
-        Some(Path::new("/usr/bin/unshare")),
-        Some(Path::new("/usr/bin/mount")),
-        "/bin/sh",
-        "/bin/sh",
-        "bootstrap-hash-a",
-    );
-    let key_none = linux_unshare_cache_key_for(
-        Some(Path::new("/usr/bin/unshare")),
-        Some(Path::new("/usr/bin/mount")),
-        "/bin/sh",
-        "/bin/sh",
-        "bootstrap-hash-b",
-    );
-    let key_other_shell = linux_unshare_cache_key_for(
-        Some(Path::new("/usr/bin/unshare")),
-        Some(Path::new("/usr/bin/mount")),
-        "/bin/sh",
-        "/usr/bin/dash",
-        "bootstrap-hash-a",
-    );
+    let key_some = linux_unshare_cache_key_for(1000, 1000, "6.12.0");
+    let key_none = linux_unshare_cache_key_for(1001, 1001, "6.12.0");
+    let key_other_kernel = linux_unshare_cache_key_for(1000, 1000, "6.18.0");
     assert_ne!(key_some, key_none);
-    assert_ne!(key_some, key_other_shell);
+    assert_ne!(key_some, key_other_kernel);
 
     let mut some_probes = 0usize;
-    let expected = Some((
-        vec!["/usr/bin/unshare".to_owned(), "--net".to_owned()],
-        "linux-unshare-net",
-    ));
+    let expected = Some(LinuxIsolationMode::UserNetMount);
     let first = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
         some_probes += 1;
-        expected.clone()
+        expected
     });
     assert_eq!(first, expected);
     assert_eq!(some_probes, 1);
@@ -114,7 +85,7 @@ fn linux_unshare_disk_cache_persists_some_and_none_and_recovers_from_corruption(
     fs::write(&some_path, b"{not valid json").unwrap();
     let recovered = load_or_probe_linux_unshare_candidate_in(dir.path(), &key_some, || {
         some_probes += 1;
-        expected.clone()
+        expected
     });
     assert_eq!(recovered, expected);
     assert_eq!(some_probes, 2);

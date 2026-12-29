@@ -125,6 +125,16 @@ capture_state_pair_parity() {
         mkdir -p "$dir/repo-a/.ord"
         printf 'ignored\n' > "$dir/repo-a/.ord/state"
 
+        # Nested repository inside repo-a to exercise overlapping-path fallback.
+        local nested="$dir/repo-a/nested-repo"
+        mkdir -p "$nested"
+        git init -q --template= -b main "$nested"
+        git -C "$nested" config user.name 'Selftest'
+        git -C "$nested" config user.email 'selftest@example.invalid'
+        printf 'nested\n' > "$nested/inside.txt"
+        git -C "$nested" add inside.txt
+        git -C "$nested" commit -q -m 'nested'
+
         local mode
         for mode in 1 0; do
             if [ "$mode" = "1" ]; then
@@ -137,13 +147,162 @@ capture_state_pair_parity() {
 
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state "$dir/repo-a" "$dir/single-a-$mode" || exit 1
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state "$dir/repo-b" "$dir/single-b-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state "$nested" "$dir/single-n-$mode" || exit 1
+
+            # Disjoint pair
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/pair-a-$mode" "$dir/repo-b" "$dir/pair-b-$mode" || exit 1
             cmp -s "$dir/single-a-$mode" "$dir/pair-a-$mode" || exit 1
             cmp -s "$dir/single-b-$mode" "$dir/pair-b-$mode" || exit 1
+
+            # Trailing-slash fallback
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a/" "$dir/slash-a-$mode" "$dir/repo-b/" "$dir/slash-b-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/slash-a-$mode" || exit 1
+            cmp -s "$dir/single-b-$mode" "$dir/slash-b-$mode" || exit 1
+
+            # Overlapping-path fallbacks (prefix/nested and identical path)
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/nest-a-$mode" "$nested" "$dir/nest-n-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/nest-a-$mode" || exit 1
+            cmp -s "$dir/single-n-$mode" "$dir/nest-n-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/same-a-$mode" "$dir/repo-a" "$dir/same-b-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/same-a-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/same-b-$mode" || exit 1
         done
     )
 }
 check 'e2e_capture_state_pair and trailing-slash e2e_file_manifest match single-repo output in both find modes' capture_state_pair_parity
+
+capture_config_hooks_modes_and_pair_parity() {
+    local dir="$tmp/hooks-pair-parity"
+    mkdir -p "$dir"
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+
+        # 1. Full repo with default .sample hooks, executable hook, and space in filename
+        local repo_a="$dir/repo-a"
+        command git init -q "$repo_a"
+        printf '#!/bin/sh\nexit 0\n' > "$repo_a/.git/hooks/pre-commit"
+        chmod +x "$repo_a/.git/hooks/pre-commit" 2>/dev/null || true
+        printf '#!/bin/sh\necho spaced\n' > "$repo_a/.git/hooks/custom hook.sh"
+
+        # 2. Second full repo with hidden hook and distinct executable hook
+        local repo_b="$dir/repo-b"
+        command git init -q "$repo_b"
+        printf '#!/bin/sh\nexit 0\n' > "$repo_b/.git/hooks/.hidden-hook"
+        printf '#!/bin/sh\necho post\n' > "$repo_b/.git/hooks/post-commit"
+        chmod +x "$repo_b/.git/hooks/post-commit" 2>/dev/null || true
+
+        # 3. Empty hooks dir, hidden-only hooks dir, and missing hooks dir
+        local repo_empty="$dir/repo-empty"
+        mkdir -p "$repo_empty/.git/hooks"
+        printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_empty/.git/config"
+
+        local repo_hidden="$dir/repo-hidden"
+        mkdir -p "$repo_hidden/.git/hooks"
+        printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_hidden/.git/config"
+        printf '#!/bin/sh\nexit 0\n' > "$repo_hidden/.git/hooks/.hidden-only"
+
+        local repo_missing="$dir/repo-missing"
+        mkdir -p "$repo_missing/.git"
+
+        # 4. Nested repo inside repo_a to exercise overlapping-path fallback
+        local repo_nested="$repo_a/nested-hooks"
+        mkdir -p "$repo_nested/.git/hooks"
+        printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_nested/.git/config"
+        printf '#!/bin/sh\necho nested\n' > "$repo_nested/.git/hooks/pre-push"
+
+        ref_hooks() {
+            local repo="$1" out="$2"
+            (
+                cd "$repo" || exit 1
+                printf '[config]\n'
+                if [ -f .git/config ]; then
+                    cat .git/config || exit 1
+                else
+                    printf '<missing>\n'
+                fi
+                printf '[hooks]\n'
+                if [ -d .git/hooks ]; then
+                    find .git/hooks -type f -print0 2>/dev/null | LC_ALL=C sort -z | while IFS= read -r -d '' hook; do
+                        mode="$(stat -c '%a' -- "$hook" 2>/dev/null || printf '?')" || exit 1
+                        hash="$(sha256sum -- "$hook" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                        printf '%s %s %s\n' "$mode" "$hash" "$hook"
+                    done
+                else
+                    printf '<no hooks directory>\n'
+                fi
+            ) >"$out" 2>"$out.err"
+        }
+
+        ref_hooks "$repo_a" "$dir/ref-a" || exit 1
+        ref_hooks "$repo_b" "$dir/ref-b" || exit 1
+        ref_hooks "$repo_empty" "$dir/ref-empty" || exit 1
+        ref_hooks "$repo_hidden" "$dir/ref-hidden" || exit 1
+        ref_hooks "$repo_missing" "$dir/ref-missing" || exit 1
+        ref_hooks "$repo_nested" "$dir/ref-nested" || exit 1
+
+        local mode
+        for mode in 1 0; do
+            if [ "$mode" = "1" ]; then
+                e2e_probe_find_printf
+                [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ] || continue
+            fi
+
+            # Single-repo parity in both find modes (including trailing slash)
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_a" "$dir/s-a-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_a/" "$dir/s-aslash-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_hidden" "$dir/s-hidden-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_empty" "$dir/s-empty-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_missing" "$dir/s-missing-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/s-a-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/s-aslash-$mode" || exit 1
+            cmp -s "$dir/ref-hidden" "$dir/s-hidden-$mode" || exit 1
+            cmp -s "$dir/ref-empty" "$dir/s-empty-$mode" || exit 1
+            cmp -s "$dir/ref-missing" "$dir/s-missing-$mode" || exit 1
+
+            # Paired disjoint full repos
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/p-a-$mode" "$repo_b" "$dir/p-b-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/p-a-$mode" || exit 1
+            cmp -s "$dir/ref-b" "$dir/p-b-$mode" || exit 1
+
+            # Paired mixed states: hidden vs empty, empty vs missing
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_hidden" "$dir/pm-h-$mode" "$repo_empty" "$dir/pm-e-$mode" || exit 1
+            cmp -s "$dir/ref-hidden" "$dir/pm-h-$mode" || exit 1
+            cmp -s "$dir/ref-empty" "$dir/pm-e-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_empty" "$dir/pm2-e-$mode" "$repo_missing" "$dir/pm2-m-$mode" || exit 1
+            cmp -s "$dir/ref-empty" "$dir/pm2-e-$mode" || exit 1
+            cmp -s "$dir/ref-missing" "$dir/pm2-m-$mode" || exit 1
+
+            # Trailing-slash and overlapping-path fallbacks
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a/" "$dir/ps-a-$mode" "$repo_b/" "$dir/ps-b-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/ps-a-$mode" || exit 1
+            cmp -s "$dir/ref-b" "$dir/ps-b-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/pn-a-$mode" "$repo_nested" "$dir/pn-n-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/pn-a-$mode" || exit 1
+            cmp -s "$dir/ref-nested" "$dir/pn-n-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/psame-a-$mode" "$repo_a" "$dir/psame-b-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/psame-a-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/psame-b-$mode" || exit 1
+        done
+
+        # Verify nullglob/dotglob restoration in both unset and set states for paired capture.
+        shopt -u nullglob dotglob
+        e2e_capture_config_hooks_pair "$repo_hidden" "$dir/opt-unset-a" "$repo_empty" "$dir/opt-unset-b" || exit 1
+        ! shopt -q nullglob || exit 1
+        ! shopt -q dotglob || exit 1
+        shopt -s nullglob dotglob
+        e2e_capture_config_hooks_pair "$repo_hidden" "$dir/opt-set-a" "$repo_empty" "$dir/opt-set-b" || exit 1
+        shopt -q nullglob || exit 1
+        shopt -q dotglob || exit 1
+    )
+}
+check 'e2e_capture_config_hooks and e2e_capture_config_hooks_pair match baseline in both find modes' capture_config_hooks_modes_and_pair_parity
 
 readonly_row_safety() {
     local dir="$tmp/readonly-safety"

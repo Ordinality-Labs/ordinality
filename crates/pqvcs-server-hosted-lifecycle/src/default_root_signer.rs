@@ -196,6 +196,7 @@ fn validate_ecdsa_secret_form(form: &[u8]) -> Result<(), DomainError> {
     Ok(())
 }
 
+#[cfg(debug_assertions)]
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub enum CompositeSignatureCorruption {
@@ -209,6 +210,7 @@ struct SoftwareCompositeKey {
     public_key: Vec<u8>,
     algorithm: Vec<u8>,
     key_id: [u8; 48],
+    #[cfg(debug_assertions)]
     corrupt_signature: Option<CompositeSignatureCorruption>,
 }
 
@@ -248,6 +250,7 @@ impl SoftwareCompositeKey {
             public_key,
             algorithm: provisioned.algorithm().to_vec(),
             key_id,
+            #[cfg(debug_assertions)]
             corrupt_signature: None,
         })
     }
@@ -267,6 +270,7 @@ impl SoftwareCompositeKey {
             .sign(&SystemRandom::new(), &message)
             .map_err(|_| backend_protocol())?;
         signature.extend_from_slice(ecdsa.as_ref());
+        #[cfg(debug_assertions)]
         if let Some(corruption) = self.corrupt_signature {
             match corruption {
                 CompositeSignatureCorruption::MlDsa => {
@@ -528,6 +532,7 @@ impl DefaultRootSigner {
         Ok(retired)
     }
 
+    #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn inject_signature_corruption_for_test(
         &mut self,

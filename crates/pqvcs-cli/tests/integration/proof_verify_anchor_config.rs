@@ -1,4 +1,4 @@
-//! Verifier trust-anchor, config refusal, and I/O exit-74 JSON contract integration tests.
+//! Verifier trust-anchor, config refusal, JSON I/O exit-1, and human-mode exit-74 contract integration tests.
 
 use std::fs;
 
@@ -509,42 +509,54 @@ fn proof_verify_anchor_and_config_failures_emit_structured_refusals_in_both_json
 }
 
 #[test]
-fn proof_verify_missing_or_unreadable_inputs_exit_74_with_empty_stdout_in_json_modes() {
+fn proof_verify_missing_or_unreadable_inputs_exit_1_with_io_envelope_in_json_modes() {
     use std::ffi::OsStr;
 
-    let dir = TestDir::new("proof-verify-io-exit-74");
+    let dir = TestDir::new("proof-verify-io-exit-1-json");
     let bundle = dir.path().join("positive.ocp");
     fs::write(&bundle, POSITIVE_BUNDLE).unwrap();
 
-    let assert_exit_74 = |args: &[&OsStr]| {
+    let assert_json_io_error = |args: &[&OsStr]| {
         let (def, leg) = run_verify_both_modes(dir.path(), args);
         for (label, out) in [("default", def), ("legacy", leg)] {
             assert_eq!(
                 out.status.code(),
-                Some(74),
-                "{label} expected exit 74, stdout={}, stderr={}",
+                Some(1),
+                "{label} expected exit 1, stdout={}, stderr={}",
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
             );
             assert!(
                 out.stdout.is_empty(),
-                "{label} must leave stdout empty on exit 74: {}",
+                "{label} must leave stdout empty on JSON I/O error: {}",
                 String::from_utf8_lossy(&out.stdout)
             );
+            let err_text = String::from_utf8(out.stderr).unwrap();
             assert!(
-                !out.stderr.is_empty(),
-                "{label} must write an I/O diagnostic to stderr on exit 74"
+                err_text.ends_with('\n') && !err_text.trim_end_matches('\n').contains('\n'),
+                "{label} must emit a single-line JSON envelope on stderr: {err_text:?}"
             );
+            for needle in [
+                "\"schema\":\"ordinality.cli.v1\"",
+                "\"command\":\"proof verify\"",
+                "\"ok\":false",
+                "\"kind\":\"io\"",
+            ] {
+                assert!(
+                    err_text.contains(needle),
+                    "{label} missing {needle} in JSON I/O envelope: {err_text}"
+                );
+            }
         }
     };
 
     // Missing bundle file.
     let missing_bundle = dir.path().join("missing.ocp");
-    assert_exit_74(&[missing_bundle.as_os_str()]);
+    assert_json_io_error(&[missing_bundle.as_os_str()]);
 
     // Missing --trust-anchors path.
     let missing_anchor = dir.path().join("missing-anchor.pub");
-    assert_exit_74(&[
+    assert_json_io_error(&[
         bundle.as_os_str(),
         OsStr::new("--trust-anchors"),
         missing_anchor.as_os_str(),
@@ -552,7 +564,7 @@ fn proof_verify_missing_or_unreadable_inputs_exit_74_with_empty_stdout_in_json_m
 
     // Missing --witness-trust-anchors path.
     let missing_witness = dir.path().join("missing-witness.bin");
-    assert_exit_74(&[
+    assert_json_io_error(&[
         bundle.as_os_str(),
         OsStr::new("--witness-trust-anchors"),
         missing_witness.as_os_str(),
@@ -561,7 +573,7 @@ fn proof_verify_missing_or_unreadable_inputs_exit_74_with_empty_stdout_in_json_m
     // Missing .ord directory inside --repo.
     let missing_ord_repo = dir.path().join("repo-without-ord");
     fs::create_dir(&missing_ord_repo).unwrap();
-    assert_exit_74(&[
+    assert_json_io_error(&[
         bundle.as_os_str(),
         OsStr::new("--repo"),
         missing_ord_repo.as_os_str(),
@@ -576,8 +588,43 @@ fn proof_verify_missing_or_unreadable_inputs_exit_74_with_empty_stdout_in_json_m
         fs::write(&unreadable, POSITIVE_BUNDLE).unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&unreadable).is_err() {
-            assert_exit_74(&[unreadable.as_os_str()]);
+            assert_json_io_error(&[unreadable.as_os_str()]);
         }
         let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600));
     }
+}
+
+#[test]
+fn proof_verify_missing_bundle_in_human_mode_exits_74_with_plain_stderr() {
+    let dir = TestDir::new("proof-verify-io-exit-74-human");
+    let missing_bundle = dir.path().join("missing.ocp");
+
+    let out = std::process::Command::new(binary())
+        .args(["proof", "verify"])
+        .arg(&missing_bundle)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(74),
+        "human mode expected exit 74, stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "human mode must leave stdout empty on exit 74: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let err_text = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !err_text.trim().is_empty(),
+        "human mode must write plain-text I/O diagnostic to stderr on exit 74"
+    );
+    assert!(
+        !err_text.contains("\"schema\":\"ordinality.cli.v1\""),
+        "human mode must not emit a JSON envelope on stderr: {err_text}"
+    );
 }

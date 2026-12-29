@@ -1912,7 +1912,7 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
         std::slice::from_ref(&r2),
         None,
     );
-
+    let r2_rev = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
     // `ord log` displays valid UTF-8 descriptions and agent workloads without `\xHH` escapes.
@@ -1923,11 +1923,11 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
     assert!(!log_out.contains("\\xc3\\xa9"), "{log_out}");
 
     // `ord file list` and `ord file search` preserve UTF-8 paths and lines.
-    let list_out = text(&ok(exec(&ord, ["file", "list"])));
+    let list_out = text(&ok(exec(&ord, ["file", "list", "-r", &r2_rev])));
     assert!(list_out.contains("café file.txt"), "{list_out}");
     assert!(!list_out.contains("\\xc3\\xa9"), "{list_out}");
 
-    let search_out = text(&ok(exec(&ord, ["file", "search", "café"])));
+    let search_out = text(&ok(exec(&ord, ["file", "search", "-r", &r2_rev, "café"])));
     assert!(search_out.contains("café file.txt"), "{search_out}");
     assert!(search_out.contains("héllo café 日本語"), "{search_out}");
     assert!(!search_out.contains("\\xc3\\xa9"), "{search_out}");

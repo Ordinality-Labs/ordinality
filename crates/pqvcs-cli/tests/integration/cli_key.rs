@@ -117,6 +117,7 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     let other_id = hex::encode(b.other.key().key_id().as_bytes());
     let you12 = &you_id[..12];
     let other12 = &other_id[..12];
+    let r2_prefix = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
     // Unlabeled fallback matches baseline output.
@@ -160,14 +161,17 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     );
     assert!(!who_path.contains('\x1b'), "{who_path}");
 
-    let annotate = stdout(&ok(ord.run_in_process(["file", "annotate", "a.txt"])));
+    let annotate =
+        stdout(&ok(ord.run_in_process([
+            "file", "annotate", "-r", &r2_prefix, "a.txt",
+        ])));
     assert!(
         annotate.contains(&format!("{escaped_label} {other12}")),
         "{annotate}"
     );
     assert!(!annotate.contains('\x1b'), "{annotate}");
 
-    let blame = stdout(&ok(ord.run_in_process(["blame", "a.txt"])));
+    let blame = stdout(&ok(ord.run_in_process(["blame", "-r", &r2_prefix, "a.txt"])));
     assert_eq!(blame, annotate);
 
     // `ord verify` and `ord key list` also escape control bytes.
