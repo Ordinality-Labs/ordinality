@@ -38,8 +38,14 @@ pub use agent::{
     RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
-use diff::DEFAULT_DIFF_SYNTAX_STR;
-pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
+pub use diff::{
+    parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax, resolve_diff_layout,
+    resolve_diff_side_by_side_overflow, resolve_diff_syntax, DiffLayoutMode,
+    DiffSideBySideOverflowMode, DiffSyntaxMode,
+};
+use diff::{
+    DEFAULT_DIFF_LAYOUT_STR, DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR, DEFAULT_DIFF_SYNTAX_STR,
+};
 use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
@@ -209,6 +215,10 @@ pub enum PrefKey {
     UiTime,
     /// Default unified diff context line count (`diff.context`).
     DiffContext,
+    /// Default interactive diff layout (`diff.layout`: `unified` or `side-by-side`).
+    DiffLayout,
+    /// Default overflow handling in side-by-side panes (`diff.side_by_side_overflow`: `wrap` or `truncate`).
+    DiffSideBySideOverflow,
     /// Default terminal diff syntax highlighting mode (`diff.syntax`: `auto`, `always`, or `never`).
     DiffSyntax,
     /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
@@ -311,6 +321,14 @@ impl PrefKey {
             "preference: default unified diff context lines",
         ),
         (
+            "diff.layout",
+            "preference: default interactive diff layout (unified or side-by-side)",
+        ),
+        (
+            "diff.side_by_side_overflow",
+            "preference: side-by-side line overflow mode (wrap or truncate)",
+        ),
+        (
             "diff.syntax",
             "preference: default diff syntax highlighting mode",
         ),
@@ -387,6 +405,8 @@ impl PrefKey {
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
             "diff.context" => Ok(Self::DiffContext),
+            "diff.layout" => Ok(Self::DiffLayout),
+            "diff.side_by_side_overflow" => Ok(Self::DiffSideBySideOverflow),
             "diff.syntax" => Ok(Self::DiffSyntax),
             "diff.tool" => Ok(Self::DiffTool),
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
@@ -459,6 +479,8 @@ impl PrefKey {
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
             Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffLayout => "diff.layout".to_owned(),
+            Self::DiffSideBySideOverflow => "diff.side_by_side_overflow".to_owned(),
             Self::DiffSyntax => "diff.syntax".to_owned(),
             Self::DiffTool => "diff.tool".to_owned(),
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
@@ -498,6 +520,8 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::DiffLayout => Some(DEFAULT_DIFF_LAYOUT_STR),
+            Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
@@ -926,5 +950,7 @@ pub fn expand_command_alias(
     alias::expand_command_alias_impl(name, aliases)
 }
 
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod tests;
