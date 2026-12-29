@@ -430,25 +430,38 @@ fn current_tree(repo: &Repo, idx: &OpIndex) -> ObjectId {
         .tree
 }
 
-fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
-    let store = f.repo.store();
-    let previous = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap())
-        .unwrap()
-        .working_copy;
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![previous],
-        tree,
-        description: vec![],
-        time: 0,
-    };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
+fn record_change_view(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    t: u64,
+    predecessors: Vec<ObjectId>,
+    tree: Option<ObjectId>,
+) -> ObjectId {
+    let (rev, view) = repo
+        .with_store_batch(|batch| {
+            let tree = match tree {
+                Some(tree) => tree,
+                None => batch.put(&Tree::empty().encode()?)?,
+            };
+            let change = Change {
+                id: ChangeId::random()?,
+                parents: vec![],
+                predecessors,
+                tree,
+                description: vec![],
+                time: 0,
+            };
+            let rev = batch.put(&change.encode()?)?;
+            let view = View::new(rev.clone(), vec![])?;
+            batch.put(&view.encode()?)?;
+            Ok((rev, view))
+        })
+        .unwrap();
     record(
-        &f.repo,
-        &mut f.idx,
-        f.signer,
+        repo,
+        idx,
+        signer,
         t,
         &view,
         std::slice::from_ref(&rev),
@@ -458,28 +471,15 @@ fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
     rev
 }
 
+fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
+    let previous = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
+        .unwrap()
+        .working_copy;
+    record_change_view(&f.repo, &mut f.idx, f.signer, t, vec![previous], Some(tree))
+}
+
 fn init(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
-    let empty = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree: empty,
-        description: vec![],
-        time: 0,
-    };
-    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        repo,
-        idx,
-        signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
+    record_change_view(repo, idx, signer, op_type::INIT, vec![], None);
 }
 
 fn checkout_to(f: &mut Fixture<'_>, to: &ObjectId) {
