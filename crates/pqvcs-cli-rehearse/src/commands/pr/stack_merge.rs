@@ -223,7 +223,7 @@ pub(super) fn merge_stack(
                 let checks = if args.skip_checks {
                     Vec::new()
                 } else {
-                    adapter.checks(&target, number)?
+                    adapter.checks(&target, number, false)?
                 };
                 let reviews = adapter.reviews(&target, number)?;
                 Ok((Some(view), checks, Some(reviews)))
@@ -335,6 +335,7 @@ pub(super) fn merge_stack(
                 method,
                 delete_branch: args.delete_branch,
                 auto: args.auto,
+                queue: args.queue,
             };
             steps.push(PlannedStep {
                 kind: "merge",
@@ -409,6 +410,7 @@ pub(super) fn merge_stack(
             method,
             delete_branch: args.delete_branch,
             auto: args.auto,
+            queue: args.queue,
         };
         if let Err(err) = adapter.merge(&target, &opts, &approval) {
             let label = target.kind.short_label();
