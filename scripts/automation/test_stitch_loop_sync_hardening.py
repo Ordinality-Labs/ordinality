@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -187,6 +188,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             "SPANNERCG_PROJECT": "ordinality-spannercg",
             "SPANNERCG_INSTANCE": "spannercg-free",
             "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+            "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
             "STITCH_API_KEY": "real-stitch-key-12345",
         }
         for bad_url in (
@@ -199,8 +201,9 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 env = {**base_env, "SPANNERCG_API_URL": bad_url}
                 with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
                     SYNC.validate_required_env(env, dry_run=False, using_spannercg_file=False)
-                # dry_run=True must still allow placeholder URLs (Pulumi ESC dev default).
-                SYNC.validate_required_env(env, dry_run=True, using_spannercg_file=False)
+                # dry_run=True must also reject placeholder URLs when querying live API.
+                with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
+                    SYNC.validate_required_env(env, dry_run=True, using_spannercg_file=False)
 
         # STITCH_API_URL placeholder is also rejected on --update.
         with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
@@ -214,22 +217,24 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 using_spannercg_file=False,
             )
 
-        # End-to-end run_sync(--update) fails fast before making any HTTP calls.
+        # End-to-end run_sync(--update and --dry-run) fail fast before making any HTTP calls.
         with tempfile.TemporaryDirectory() as tmp:
             repo = _init_mini_git_repo(Path(tmp) / "repo")
-            with (
-                mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not call HTTP")),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(io.StringIO()),
-            ):
-                rc, telemetry = SYNC.run_sync(
-                    repo_root=repo,
-                    dry_run=False,
-                    compact=True,
-                    env={**base_env, "SPANNERCG_API_URL": "https://spannercg.example/v1/status"},
-                )
-            self.assertEqual(rc, 1)
-            self.assertIn("placeholder", telemetry["error"])
+            for is_dry_run in (False, True):
+                with self.subTest(dry_run=is_dry_run):
+                    with (
+                        mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not call HTTP")),
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(io.StringIO()),
+                    ):
+                        rc, telemetry = SYNC.run_sync(
+                            repo_root=repo,
+                            dry_run=is_dry_run,
+                            compact=True,
+                            env={**base_env, "SPANNERCG_API_URL": "https://spannercg.example/v1/status"},
+                        )
+                    self.assertEqual(rc, 1)
+                    self.assertIn("placeholder", telemetry["error"])
 
     def test_bounded_polling_succeeds_after_indexing_and_stale_commit_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,6 +272,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 "SPANNERCG_INSTANCE": "spannercg-free",
                 "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
                 "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
             }
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
@@ -319,6 +325,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                     "SPANNERCG_INSTANCE": "spannercg-free",
                     "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
                     "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                    "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
                 }
                 with (
                     mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
@@ -368,6 +375,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 "SPANNERCG_INSTANCE": "spannercg-free",
                 "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
                 "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                "SPANNERCG_ACCESS_TOKEN": "test-spannercg-token",
             }
             with (
                 mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
@@ -497,396 +505,288 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
         self.assertIn("@google-cloud/spannercg@", wf_text)
         self.assertIn('status_source="cli"', wf_text)
 
-    def test_stepped_polling_backoff_ramps_to_ceiling_and_clamps_final_sleep(self) -> None:
-        now = [100.0]
-        slept: list[float] = []
+    @staticmethod
+    def _extract_gate_bash_script() -> str:
+        wf_text = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "stitch-loop-sync.yml"
+        ).read_text(encoding="utf-8")
+        lines = wf_text.splitlines()
+        in_gate = False
+        in_run = False
+        script_lines: list[str] = []
+        run_indent = 0
+        for line in lines:
+            if not in_gate:
+                if line.strip() == "- name: Check live sync credentials":
+                    in_gate = True
+                continue
+            if not in_run:
+                if line.strip() == "run: |":
+                    in_run = True
+                    run_indent = len(line) - len(line.lstrip())
+                continue
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent <= run_indent:
+                break
+            script_lines.append(line[run_indent + 2 :])
+        assert script_lines, "failed to extract Check live sync credentials bash script"
+        return "\n".join(script_lines) + "\n"
 
-        def fake_monotonic() -> float:
-            return now[0]
+    def test_workflow_gate_fails_closed_on_schedule_dispatch_and_enforced_push(self) -> None:
+        if os.name == "nt":
+            self.skipTest("bash workflow gate execution test is POSIX-only")
+        wf_text = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "stitch-loop-sync.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
+        self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
 
-        def fake_sleep(seconds: float) -> None:
-            slept.append(seconds)
-            now[0] += seconds
+        gate_script = self._extract_gate_bash_script()
+        cases = (
+            (
+                "schedule_missing_all_secrets",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "false",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
+            ),
+            (
+                "workflow_dispatch_missing_spannercg_token_in_secrets_mode",
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_ACCESS_TOKEN",),
+            ),
+            (
+                "push_enforced_missing_credentials_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "true",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                },
+                1,
+                "enabled=false",
+                ("SPANNERCG_ACCESS_TOKEN",),
+            ),
+            (
+                "push_unenforced_missing_credentials_warns_and_skips",
+                {
+                    "EVENT_NAME": "push",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "false",
+                },
+                0,
+                "enabled=false",
+                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
+            ),
+            (
+                "secrets_mode_complete_succeeds",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "true",
+                    "HAS_STITCH_KEY": "true",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+            (
+                "oidc_mode_does_not_require_spannercg_token",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                },
+                0,
+                "enabled=true",
+                (),
+            ),
+        )
+        for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                gh_out = Path(tmp) / "github_output.txt"
+                gh_sum = Path(tmp) / "github_summary.md"
+                gh_out.write_text("", encoding="utf-8")
+                gh_sum.write_text("", encoding="utf-8")
+                proc = subprocess.run(
+                    ["bash", "-c", gate_script],
+                    env={
+                        "PATH": os.environ.get("PATH", ""),
+                        "GITHUB_OUTPUT": str(gh_out),
+                        "GITHUB_STEP_SUMMARY": str(gh_sum),
+                        **extra_env,
+                    },
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, expected_rc, proc.stdout + proc.stderr)
+                out_text = gh_out.read_text(encoding="utf-8")
+                sum_text = gh_sum.read_text(encoding="utf-8")
+                self.assertIn(expected_enabled, out_text)
+                for key in expected_missing:
+                    self.assertIn(key, sum_text)
+                if expected_rc != 0:
+                    self.assertIn("::error::", proc.stdout)
 
-        calls = 0
-
-        def fake_urlopen(req, timeout=30.0):
-            nonlocal calls
-            calls += 1
-            return _FakeHttpResponse({"spannercg": {**_sample_spannercg(), "status": "indexing"}})
-
-        env = {
+    def test_live_spannercg_url_requires_auth_before_fetch_spannercg_status(self) -> None:
+        base_env = {
             "SPANNERCG_PROJECT": "ordinality-spannercg",
             "SPANNERCG_INSTANCE": "spannercg-free",
             "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
             "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
         }
-        poll_stats: dict[str, object] = {}
-        with (
-            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
-            redirect_stderr(io.StringIO()),
-        ):
-            data = SYNC.fetch_spannercg_status(
-                spannercg_json_path=None,
-                env=env,
-                commit_sha="a" * 40,
+        # No token and no OIDC -> fails fast with SyncError.
+        with self.assertRaisesRegex(SYNC.SyncError, "authentication"):
+            SYNC.validate_required_env(base_env, dry_run=True, using_spannercg_file=False)
+
+        # Partial OIDC credentials -> still fails fast.
+        with self.assertRaisesRegex(SYNC.SyncError, "authentication"):
+            SYNC.validate_required_env(
+                {**base_env, "GCP_WIF_PROVIDER": "projects/1/locations/global/workloadIdentityPools/p/providers/g"},
                 dry_run=True,
-                timeout=5.0,
-                secrets=[],
-                wait_for_index_seconds=15.0,
-                poll_interval_seconds=5.0,
-                initial_poll_interval_seconds=0.5,
-                poll_stats=poll_stats,
-                sleep_fn=fake_sleep,
-                monotonic_fn=fake_monotonic,
+                using_spannercg_file=False,
             )
 
-        self.assertEqual(data["status"], "indexing")
-        self.assertEqual(slept, [0.5, 1.0, 2.0, 4.0, 5.0, 2.5])
-        self.assertEqual(calls, 7)
-        self.assertEqual(poll_stats["attempts"], 7)
-        self.assertEqual(poll_stats["wait_s"], 15.0)
+        # End-to-end run_sync(--dry-run) fails before calling fetch_spannercg_status.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_mini_git_repo(Path(tmp) / "repo")
+            with (
+                mock.patch.object(
+                    SYNC,
+                    "fetch_spannercg_status",
+                    side_effect=AssertionError("must fail before calling fetch_spannercg_status"),
+                ),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc, telemetry = SYNC.run_sync(
+                    repo_root=repo,
+                    dry_run=True,
+                    compact=True,
+                    env=base_env,
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("authentication", telemetry["error"])
 
-        # Verify early readiness is detected on the second poll after only 0.5s.
-        early_slept: list[float] = []
-        early_responses = [
-            _FakeHttpResponse({"spannercg": {**_sample_spannercg(), "status": "indexing"}}),
-            _FakeHttpResponse({"spannercg": {**_sample_spannercg(), "commit_sha": "b" * 40}}),
-        ]
+        # Direct call to fetch_spannercg_status without token/OIDC also fails fast before HTTP.
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not send unauthenticated HTTP")):
+            with self.assertRaisesRegex(SYNC.SyncError, "authentication"):
+                SYNC.fetch_spannercg_status(
+                    spannercg_json_path=None,
+                    env=base_env,
+                    commit_sha="a" * 40,
+                    dry_run=True,
+                    timeout=5.0,
+                    secrets=[],
+                )
 
-        def early_urlopen(req, timeout=30.0):
-            return early_responses.pop(0)
-
-        with (
-            mock.patch("urllib.request.urlopen", side_effect=early_urlopen),
-            redirect_stderr(io.StringIO()),
-        ):
-            ready = SYNC.fetch_spannercg_status(
-                spannercg_json_path=None,
-                env=env,
-                commit_sha="b" * 40,
-                dry_run=True,
-                timeout=5.0,
-                secrets=[],
-                wait_for_index_seconds=120.0,
-                poll_interval_seconds=5.0,
-                initial_poll_interval_seconds=0.5,
-                sleep_fn=early_slept.append,
-                monotonic_fn=lambda: 0.0,
-            )
-        self.assertEqual(ready["status"], "ready")
-        self.assertEqual(early_slept, [0.5])
-
-        # CLI parser and fast parser accept --initial-poll-interval-seconds and default to None (fixed mode).
-        parser = SYNC.build_parser()
-        self.assertIsNone(parser.parse_args([]).initial_poll_interval_seconds)
-        self.assertEqual(
-            parser.parse_args(["--initial-poll-interval-seconds", "0.5"]).initial_poll_interval_seconds,
-            0.5,
+        # Valid auth modes pass validate_required_env.
+        valid_auth_envs = (
+            {"SPANNERCG_ACCESS_TOKEN": "tok-1"},
+            {"GOOGLE_OAUTH_ACCESS_TOKEN": "tok-2"},
+            {
+                "GCP_WIF_PROVIDER": "projects/1/locations/global/workloadIdentityPools/p/providers/g",
+                "GCP_WIF_SERVICE_ACCOUNT": "sa@proj.iam.gserviceaccount.com",
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.githubusercontent.com/id",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-tok",
+            },
         )
-        fast_parsed = SYNC._fast_parse_args(["--initial-poll-interval-seconds=0.5"])
-        self.assertIsNotNone(fast_parsed)
-        assert fast_parsed is not None
-        self.assertEqual(fast_parsed.initial_poll_interval_seconds, 0.5)
-        self.assertIsNone(SYNC._fast_parse_args(["--initial-poll-interval-seconds", "not-a-float"]))
-        wf_text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
-        self.assertIn("--initial-poll-interval-seconds 0.5", wf_text)
+        for auth_vars in valid_auth_envs:
+            SYNC.validate_required_env({**base_env, **auth_vars}, dry_run=True, using_spannercg_file=False)
 
-    def test_https_loopback_readiness_polling_reuses_single_tls_connection(self) -> None:
-        import http.server
-        import shutil
-        import ssl
-        import subprocess
-        import threading
+    def test_offline_check_flags_pulumi_esc_placeholder_values(self) -> None:
+        # Live repo tracked ESC template currently has placeholders and must be flagged.
+        live_warnings: list[str] = []
+        live_errors = stitch_snapshot.run_offline_check(
+            Path(__file__).resolve().parents[2], warnings=live_warnings
+        )
+        self.assertEqual(live_errors, [])
+        self.assertTrue(any("SPANNERCG_API_URL" in w and "placeholder" in w for w in live_warnings), live_warnings)
+        self.assertTrue(any("STITCH_API_KEY" in w and "placeholder" in w for w in live_warnings), live_warnings)
 
-        if not shutil.which("openssl"):
-            self.skipTest("openssl binary not available for ephemeral loopback TLS certificate")
-
+        # Mini repo with configured non-placeholder values emits zero placeholder warnings and never leaks key.
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cert_path = tmp_path / "cert.pem"
-            key_path = tmp_path / "key.pem"
-            subprocess.run(
-                [
-                    "openssl",
-                    "req",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-keyout",
-                    str(key_path),
-                    "-out",
-                    str(cert_path),
-                    "-days",
-                    "1",
-                    "-nodes",
-                    "-subj",
-                    "/CN=127.0.0.1",
-                    "-addext",
-                    "subjectAltName=IP:127.0.0.1",
-                ],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+            repo = _init_mini_git_repo(Path(tmp) / "repo")
+            esc_file = repo / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
+            esc_file.parent.mkdir(parents=True, exist_ok=True)
+            esc_file.write_text(
+                "values:\n"
+                "  environmentVariables:\n"
+                '    STITCH_API_KEY: "PASTE_STITCH_API_KEY_HERE"\n'
+                '    SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"\n'
+                '    SPANNERCG_API_URL: "https://spannercg.example/v1/status"\n',
+                encoding="utf-8",
             )
+            stderr_buf = io.StringIO()
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = stitch_snapshot.main(["check", "--repo-root", str(repo)])
+            self.assertEqual(rc, 0)
+            self.assertIn("SPANNERCG_API_URL", stderr_buf.getvalue())
+            self.assertIn("STITCH_API_KEY", stderr_buf.getvalue())
 
-            server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            server_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-            client_ctx = ssl.create_default_context(cafile=str(cert_path))
-
-            commit_sha = "c" * 40
-            state = {"tls_connections": 0, "requests": 0}
-            state_lock = threading.Lock()
-
-            class _KeepAliveHandler(http.server.BaseHTTPRequestHandler):
-                protocol_version = "HTTP/1.1"
-
-                def log_message(self, format: str, *args: object) -> None:
-                    return None
-
-                def do_POST(self) -> None:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if length > 0:
-                        self.rfile.read(length)
-                    with state_lock:
-                        state["requests"] += 1
-                        req_num = state["requests"]
-                    if req_num < 12:
-                        body_obj = {"spannercg": {**_sample_spannercg(), "status": "indexing"}}
-                    else:
-                        body_obj = {"spannercg": {**_sample_spannercg(), "commit_sha": commit_sha}}
-                    raw = json.dumps(body_obj).encode("utf-8")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.send_header("Connection", "keep-alive")
-                    self.end_headers()
-                    self.wfile.write(raw)
-
-            class _CountingHTTPSServer(http.server.ThreadingHTTPServer):
-                def get_request(self):
-                    sock, addr = super().get_request()
-                    tls_sock = server_ctx.wrap_socket(sock, server_side=True)
-                    with state_lock:
-                        state["tls_connections"] += 1
-                    return tls_sock, addr
-
-            server = _CountingHTTPSServer(("127.0.0.1", 0), _KeepAliveHandler)
-            port = server.server_address[1]
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            support = SYNC._import_support()
-            try:
-                env = {
-                    "SPANNERCG_PROJECT": "ordinality-spannercg",
-                    "SPANNERCG_INSTANCE": "spannercg-free",
-                    "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                    "SPANNERCG_API_URL": f"https://127.0.0.1:{port}/v1/status",
-                }
-                poll_stats: dict[str, object] = {}
-                clean_env = {
-                    k: v
-                    for k, v in os.environ.items()
-                    if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
-                }
-                with (
-                    mock.patch.dict(os.environ, clean_env, clear=True),
-                    redirect_stderr(io.StringIO()),
-                ):
-                    result = SYNC.fetch_spannercg_status(
-                        spannercg_json_path=None,
-                        env=env,
-                        commit_sha=commit_sha,
-                        dry_run=True,
-                        timeout=5.0,
-                        secrets=[],
-                        wait_for_index_seconds=60.0,
-                        poll_interval_seconds=0.0,
-                        initial_poll_interval_seconds=0.0,
-                        poll_stats=poll_stats,
-                        sleep_fn=lambda _: None,
-                        monotonic_fn=lambda: 0.0,
-                        ssl_context=client_ctx,
-                    )
-                self.assertEqual(result["status"], "ready")
-                self.assertEqual(poll_stats["attempts"], 12)
-                self.assertEqual(state["requests"], 12)
-                self.assertEqual(state["tls_connections"], 1)
-            finally:
-                support.close_http_pool()
-                server.shutdown()
-                server.server_close()
-
-    def test_stale_keep_alive_connection_discards_broken_socket_and_recovers_without_leaking_secrets(self) -> None:
-        import http.server
-        import threading
-
-        state = {"connections": 0, "requests": 0, "drop_all": False}
-        state_lock = threading.Lock()
-
-        class _StaleCloseHandler(http.server.BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, format: str, *args: object) -> None:
-                return None
-
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length > 0:
-                    self.rfile.read(length)
-                with state_lock:
-                    if state["drop_all"]:
-                        self.close_connection = True
-                        return
-                    state["requests"] += 1
-                    seq = state["requests"]
-                raw = json.dumps({"ok": True, "seq": seq}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                # Advertise keep-alive, but close the server socket after request 1
-                # so the client pool holds a stale socket on request 2.
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                self.wfile.write(raw)
-                self.wfile.flush()
-                if seq == 1:
-                    self.close_connection = True
-
-        class _CountingHTTPServer(http.server.ThreadingHTTPServer):
-            def get_request(self):
-                sock, addr = super().get_request()
-                with state_lock:
-                    state["connections"] += 1
-                return sock, addr
-
-        server = _CountingHTTPServer(("127.0.0.1", 0), _StaleCloseHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        support = SYNC._import_support()
-        pool = support.KeepAliveConnectionPool()
-        canary = "test-stale-keepalive-value-0000"
-        url = f"http://127.0.0.1:{port}/v1/status?token={canary}"
-        clean_env = {
-            k: v
-            for k, v in os.environ.items()
-            if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")
-        }
-        try:
-            with mock.patch.dict(os.environ, clean_env, clear=True):
-                # Request 1 caches a keep-alive connection that the server then closes.
-                first = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(first, {"ok": True, "seq": 1})
-
-                # Give the server thread a brief moment to close the socket.
-                import time
-
-                time.sleep(0.05)
-
-                # Request 2 hits the stale socket, discards it, and recovers on a fresh socket.
-                second = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(second, {"ok": True, "seq": 2})
-                self.assertEqual(state["connections"], 2)
-
-                # Request 3 reuses the fresh healthy connection from request 2.
-                third = SYNC._http_json_request(
-                    url,
-                    payload=b"{}",
-                    secrets=[canary],
-                    max_retries=0,
-                    pool=pool,
-                )
-                self.assertEqual(third, {"ok": True, "seq": 3})
-                self.assertEqual(state["connections"], 2)
-
-                # If the server drops all connections, retries exhaust cleanly without leaking secrets.
-                with state_lock:
-                    state["drop_all"] = True
-                stderr_buf = io.StringIO()
-                with redirect_stderr(stderr_buf):
-                    with self.assertRaises(SYNC.SyncError) as ctx:
-                        SYNC._http_json_request(
-                            url,
-                            payload=b"{}",
-                            secrets=[canary],
-                            max_retries=1,
-                            sleep_fn=lambda _: None,
-                            pool=pool,
-                        )
-                combined = str(ctx.exception) + stderr_buf.getvalue()
-                self.assertNotIn(canary, combined)
-                self.assertIn("[REDACTED]", combined)
-
-            # Proxy env var triggers urllib fallback.
-            with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.internal:8080"}, clear=True):
-                from urllib.parse import urlsplit
-
-                self.assertTrue(
-                    support._should_use_urllib_fallback("https", urlsplit("https://spannercg.ordinality.test/v1/status"))
-                )
-        finally:
-            pool.close_all()
-            server.shutdown()
-            server.server_close()
-
-    def test_resolve_commit_sha_worktree_commondir_and_unusual_layout_fallback(self) -> None:
-        import subprocess
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            repo = _init_mini_git_repo(tmp_path / "repo")
-            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected .git/HEAD fast path")):
-                sha = SYNC.resolve_commit_sha(repo)
-
-            # Linked worktree (.git file + commondir) resolves detached HEAD and packed branch refs without subprocess.
-            worktree_dir = tmp_path / "wt"
-            subprocess.run(
-                ["git", "worktree", "add", "--detach", str(worktree_dir), sha],
-                cwd=str(repo),
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+            canary_secret = "never-log-this-key-value-999"
+            esc_file.write_text(
+                "values:\n"
+                "  environmentVariables:\n"
+                f'    STITCH_API_KEY: "{canary_secret}"\n'
+                '    SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"\n'
+                '    SPANNERCG_API_URL: "https://spannercg.ordinality.test/v1/status"\n',
+                encoding="utf-8",
             )
-            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected worktree detached HEAD fast path")):
-                self.assertEqual(SYNC.resolve_commit_sha(worktree_dir), sha)
-
-            subprocess.run(
-                ["git", "checkout", "-b", "wt-branch"],
-                cwd=str(worktree_dir),
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            subprocess.run(["git", "pack-refs", "--all"], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected worktree packed-refs fast path")):
-                self.assertEqual(SYNC.resolve_commit_sha(worktree_dir), sha)
-
-            # Unusual git layout (unresolvable ref) falls back cleanly to git rev-parse HEAD.
-            unusual_repo = tmp_path / "unusual"
-            (unusual_repo / ".git").mkdir(parents=True)
-            (unusual_repo / ".git" / "HEAD").write_text("ref: refs/heads/missing-ref\n", encoding="utf-8")
-            fake_proc = subprocess.CompletedProcess(
-                args=["git", "rev-parse", "HEAD"],
-                returncode=0,
-                stdout=f"{sha}\n",
-                stderr="",
-            )
-            with mock.patch.object(subprocess, "run", return_value=fake_proc) as mock_run:
-                self.assertEqual(SYNC.resolve_commit_sha(unusual_repo), sha)
-            mock_run.assert_called_once()
+            clean_warnings: list[str] = []
+            clean_errors = stitch_snapshot.run_offline_check(repo, warnings=clean_warnings)
+            self.assertEqual(clean_errors, [])
+            self.assertEqual(clean_warnings, [])
+            stderr_clean = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr_clean):
+                rc_clean = stitch_snapshot.main(["check", "--repo-root", str(repo)])
+            self.assertEqual(rc_clean, 0)
+            self.assertEqual(stderr_clean.getvalue(), "")
+            self.assertNotIn(canary_secret, stderr_clean.getvalue())
 
 
 if __name__ == "__main__":

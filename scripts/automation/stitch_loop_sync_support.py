@@ -37,6 +37,51 @@ def is_placeholder_url(
     return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
 
 
+def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
+    """Return True when bearer token or full GitHub OIDC credentials are present."""
+    if env.get("SPANNERCG_ACCESS_TOKEN", "").strip() or env.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip():
+        return True
+    return all(
+        env.get(key, "").strip()
+        for key in (
+            "GCP_WIF_PROVIDER",
+            "GCP_WIF_SERVICE_ACCOUNT",
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        )
+    )
+
+
+def validate_live_spannercg_env(
+    env: Mapping[str, str],
+    spannercg_url: str,
+    *,
+    hosts: frozenset[str],
+    suffixes: tuple[str, ...],
+    error_cls: type[Exception],
+) -> None:
+    """Validate live SpannerCG endpoint URL and authentication credentials."""
+    if not spannercg_url:
+        raise error_cls(
+            "missing SPANNERCG_API_URL for live SpannerCG status query. "
+            "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
+        )
+    if is_placeholder_url(spannercg_url, hosts=hosts, suffixes=suffixes):
+        raise error_cls(
+            f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
+            "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
+            "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
+        )
+    if not has_live_spannercg_auth(env):
+        raise error_cls(
+            "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
+            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
+            "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
+            "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
+            "or pass --spannercg-json <path> for offline verification."
+        )
+
+
 def is_retryable_http_status(code: int) -> bool:
     return code in RETRYABLE_HTTP_STATUSES or 500 <= code < 600
 

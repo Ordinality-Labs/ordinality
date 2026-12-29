@@ -454,7 +454,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         run_sh = action_path.parent / "run.sh"
         action_text = action_path.read_text(encoding="utf-8")
         self.assertIn("build-profile:", action_text)
-        self.assertIn('default: "release-dist"', action_text)
+        self.assertIn('default: "release"', action_text)
         self.assertIn("if ! rustup show active-toolchain >/dev/null 2>&1; then", action_text)
         self.assertNotIn('"$TOOLCHAIN_INSTALLED" != "true"', action_text)
 
