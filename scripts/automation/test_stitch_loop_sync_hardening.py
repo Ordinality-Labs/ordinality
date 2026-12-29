@@ -766,8 +766,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
         thread.start()
         support = SYNC._import_support()
         pool = support.KeepAliveConnectionPool()
-        secret = "stale-keepalive-secret-98765"
-        url = f"http://127.0.0.1:{port}/v1/status?token={secret}"
+        canary = "test-stale-keepalive-value-0000"
+        url = f"http://127.0.0.1:{port}/v1/status?token={canary}"
         clean_env = {
             k: v
             for k, v in os.environ.items()
@@ -779,7 +779,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 first = SYNC._http_json_request(
                     url,
                     payload=b"{}",
-                    secrets=[secret],
+                    secrets=[canary],
                     max_retries=0,
                     pool=pool,
                 )
@@ -794,7 +794,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 second = SYNC._http_json_request(
                     url,
                     payload=b"{}",
-                    secrets=[secret],
+                    secrets=[canary],
                     max_retries=0,
                     pool=pool,
                 )
@@ -805,7 +805,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 third = SYNC._http_json_request(
                     url,
                     payload=b"{}",
-                    secrets=[secret],
+                    secrets=[canary],
                     max_retries=0,
                     pool=pool,
                 )
@@ -821,13 +821,13 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                         SYNC._http_json_request(
                             url,
                             payload=b"{}",
-                            secrets=[secret],
+                            secrets=[canary],
                             max_retries=1,
                             sleep_fn=lambda _: None,
                             pool=pool,
                         )
                 combined = str(ctx.exception) + stderr_buf.getvalue()
-                self.assertNotIn(secret, combined)
+                self.assertNotIn(canary, combined)
                 self.assertIn("[REDACTED]", combined)
 
             # Proxy env var triggers urllib fallback.
