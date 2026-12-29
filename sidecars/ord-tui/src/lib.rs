@@ -17,5 +17,6 @@ pub mod sanitize;
 mod sanitize_tests;
 pub mod ui;
 pub mod ui_modals;
+mod ui_oplog;
 mod ui_views;
 pub mod worker;

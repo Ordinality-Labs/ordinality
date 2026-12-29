@@ -80,6 +80,13 @@ impl App {
                 self.latest_rehearse_req = Some(rehearse_id);
                 self.latest_tab_req[Tab::ProofAndWaves.index()] = Some(verify_id);
             }
+            Tab::Oplog => {
+                self.pending_oplog_debounce = None;
+                self.latest_oplog_detail_req = None;
+                self.worker.cancel_slot(CancelSlot::OpShow);
+                let id = self.dispatch(RequestKind::OpLog { limit: 100 });
+                self.latest_tab_req[Tab::Oplog.index()] = Some(id);
+            }
         }
     }
 
@@ -153,6 +160,38 @@ impl App {
             Some((run.run_id.clone(), Instant::now() + self.selection_debounce));
     }
 
+    /// Dispatches a background `ord op show` request for the currently selected operation.
+    pub fn request_selected_oplog_detail(&mut self) {
+        self.pending_oplog_debounce = None;
+        let Some(op) = self.selected_op_entry() else {
+            self.oplog_detail = None;
+            self.latest_oplog_detail_req = None;
+            self.worker.cancel_slot(CancelSlot::OpShow);
+            return;
+        };
+        let op_id = op.op_id.clone();
+        self.request_oplog_detail(op_id);
+    }
+
+    fn request_oplog_detail(&mut self, op_id: String) {
+        let id = self.dispatch(RequestKind::OpShow { op_id });
+        self.latest_oplog_detail_req = Some(id);
+    }
+
+    /// Schedules a debounced `ord op show` fetch for the selected operation, cancelling any
+    /// superseded in-flight op detail subprocess.
+    pub(crate) fn schedule_oplog_detail_debounce(&mut self) {
+        self.latest_oplog_detail_req = None;
+        self.worker.cancel_slot(CancelSlot::OpShow);
+        let Some(op) = self.selected_op_entry() else {
+            self.pending_oplog_debounce = None;
+            self.oplog_detail = None;
+            return;
+        };
+        self.pending_oplog_debounce =
+            Some((op.op_id.clone(), Instant::now() + self.selection_debounce));
+    }
+
     fn flush_due_debounces(&mut self, now: Instant) -> bool {
         let mut dispatched = false;
         if self
@@ -173,6 +212,15 @@ impl App {
             self.request_agent_detail(run_id);
             dispatched = true;
         }
+        if self
+            .pending_oplog_debounce
+            .as_ref()
+            .is_some_and(|(_, due)| now >= *due)
+            && let Some((op_id, _)) = self.pending_oplog_debounce.take()
+        {
+            self.request_oplog_detail(op_id);
+            dispatched = true;
+        }
         dispatched
     }
 
@@ -185,6 +233,10 @@ impl App {
         }
         if let Some((run_id, _)) = self.pending_agent_debounce.take() {
             self.request_agent_detail(run_id);
+            dispatched = true;
+        }
+        if let Some((op_id, _)) = self.pending_oplog_debounce.take() {
+            self.request_oplog_detail(op_id);
             dispatched = true;
         }
         dispatched
@@ -386,6 +438,33 @@ impl App {
                         self.agent_scroll = 0;
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
+                }
+            }
+            WorkerPayload::OpLog(result) => {
+                if self.latest_tab_req[Tab::Oplog.index()] != Some(id) {
+                    return;
+                }
+                self.tab_states[Tab::Oplog.index()] = TabLoadState::Loaded;
+                match result {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::Oplog.index()] = 0;
+                        self.oplog = data;
+                        self.clamp_selection(Tab::Oplog);
+                        self.request_selected_oplog_detail();
+                    }
+                    Err(err) => self.set_error(Tab::Oplog, &err),
+                }
+            }
+            WorkerPayload::OpShow(result) => {
+                if self.latest_oplog_detail_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        self.oplog_detail = Some(detail);
+                        self.oplog_scroll = 0;
+                    }
+                    Err(err) => self.set_error(Tab::Oplog, &err),
                 }
             }
             WorkerPayload::Verify(result) => {

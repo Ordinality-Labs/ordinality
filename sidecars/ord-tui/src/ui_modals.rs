@@ -250,7 +250,7 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
         Line::from(""),
-        Line::from("  1..8 / [ / ]           : Switch tabs (lazy-loaded on first visit)"),
+        Line::from("  1..9 / [ / ]           : Switch tabs (lazy-loaded on first visit)"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),
@@ -258,7 +258,7 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  PgUp / PgDn            : Scroll detail pane by 10 lines"),
         Line::from("  / (non-Log) / f        : Filter active list (Enter: keep, Esc: clear)"),
         Line::from("  / (on Log)             : Filter log by revset (`ord log -r`, empty clears)"),
-        Line::from("  Enter                  : Open diff for selected file or revision"),
+        Line::from("  Enter                  : Open diff (Status/Log) or dry-run restore (Oplog)"),
         Line::from("  b (on Status)          : Open Blame for selected file"),
         Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
         Line::from("  s (on Status / Log)    : Save working copy (`ord save --non-interactive`)"),
@@ -267,6 +267,9 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  x (on Status)          : Dry-run restore selected file (`ord restore`)"),
         Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
+        Line::from(
+            "  R (on Oplog)           : Dry-run restore selected operation (`ord op restore`)",
+        ),
         Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
         Line::from("  u (other tabs) / U     : Dry-run preview of `ord undo` / `ord redo`"),
         Line::from("  r                      : Refresh active tab (marks other tabs dirty)"),

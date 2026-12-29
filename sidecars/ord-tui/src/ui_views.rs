@@ -10,6 +10,7 @@ use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::ui::{format_list_title, pane_block};
+pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()

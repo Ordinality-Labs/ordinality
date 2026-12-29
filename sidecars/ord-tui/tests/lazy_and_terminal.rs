@@ -285,14 +285,58 @@ fn narrow_80x24_and_120x32_tab_bars_render_all_tabs_including_7_and_8() {
     assert!(wide.contains("7:Agents"));
     assert!(wide.contains("8:Proof/Waves"));
 
-    // 80x24 shows compact labels with all 8 tabs visible including 7:Agents and 8:Proof
+    // 80x24 shows compact labels with all 9 tabs visible including 7:Agents, 8:Proof, and 9:Ops
     let narrow = render_at(&app, 80, 24);
     for label in [
-        "1:Status", "2:Log", "3:Diff", "4:Blame", "5:Evo", "6:Conf", "7:Agents", "8:Proof",
+        "1:Status", "2:Log", "3:Diff", "4:Blame", "5:Evo", "6:Conf", "7:Agents", "8:Proof", "9:Ops",
     ] {
         assert!(
             narrow.contains(label),
             "expected tab {label:?} to be visible at 80x24:\n{narrow}"
         );
+    }
+}
+
+#[test]
+fn tab_bar_adapts_cleanly_at_102_92_80_and_76_columns() {
+    let client = OrdClient::new(
+        PathBuf::from("ord-nonexistent-for-width-test"),
+        PathBuf::from("/tmp/repo"),
+        "5s".to_owned(),
+    );
+    let mut app = App::new_offline(client, None);
+    app.banner = None;
+
+    // 102 columns: full tab titles fit without clipping
+    let at_102 = render_at(&app, 102, 24);
+    for label in [
+        "1:Status",
+        "2:Log",
+        "3:Diff",
+        "4:Blame",
+        "5:Evolog",
+        "6:Conflicts",
+        "7:Agents",
+        "8:Proof/Waves",
+        "9:Oplog",
+    ] {
+        assert!(
+            at_102.contains(label),
+            "expected full tab {label:?} at 102 columns:\n{at_102}"
+        );
+    }
+
+    // 92, 80, and 76 columns: compact titles fit all 9 tabs without clipping
+    for width in [92u16, 80, 76] {
+        let screen = render_at(&app, width, 24);
+        for label in [
+            "1:Status", "2:Log", "3:Diff", "4:Blame", "5:Evo", "6:Conf", "7:Agents", "8:Proof",
+            "9:Ops",
+        ] {
+            assert!(
+                screen.contains(label),
+                "expected compact tab {label:?} at {width} columns:\n{screen}"
+            );
+        }
     }
 }

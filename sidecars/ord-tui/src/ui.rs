@@ -45,6 +45,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         Tab::Conflicts => ui_views::render_conflicts(frame, app, chunks[1]),
         Tab::Agents => ui_views::render_agents(frame, app, chunks[1]),
         Tab::ProofAndWaves => ui_views::render_proof_and_waves(frame, app, chunks[1]),
+        Tab::Oplog => ui_views::render_oplog(frame, app, chunks[1]),
     }
     render_footer(frame, app, chunks[2]);
 
@@ -78,8 +79,8 @@ pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: u
 }
 
 fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let use_compact = area.width < 92;
-    let tight_padding = area.width < 77;
+    let use_compact = area.width < 102;
+    let tight_padding = area.width < 86;
     let titles: Vec<Line<'_>> = Tab::ALL
         .iter()
         .map(|t| {
@@ -195,7 +196,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => {
             let mut first_line = prefix_spans;
             first_line.push(Span::raw(
-                "1-8/[/]: Tabs | Tab: Focus | //f: Filter | s/d/c/u/U: VCS | r: Refresh | ?: Help | q/Ctrl+c: Quit",
+                "1-9/[/]: Tabs | Tab: Focus | //f: Filter | s/d/c/u/U: VCS | r: Refresh | ?: Help | q/Ctrl+c: Quit",
             ));
             vec![Line::from(first_line)]
         }

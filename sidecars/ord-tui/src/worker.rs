@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
-    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
-    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
-    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
+    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
+    OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
+    ResolveApplyData, ResolveListData, RestoreData, SaveData, SquashData, StatusData, SwitchData,
+    UndoOpData, UndoPlanData, VerifyData,
 };
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
@@ -38,6 +39,8 @@ pub enum CancelSlot {
     Verify,
     ProofShow,
     RehearsePlan,
+    OpLog,
+    OpShow,
     UndoDryRun,
     UndoConfirm,
     ModalRead,
@@ -82,6 +85,12 @@ pub enum RequestKind {
         path: PathBuf,
     },
     RehearsePlan,
+    OpLog {
+        limit: usize,
+    },
+    OpShow {
+        op_id: String,
+    },
     UndoDryRun {
         run_id: String,
     },
@@ -113,6 +122,9 @@ pub enum RequestKind {
     },
     UndoOpDryRun,
     RedoOpDryRun,
+    OpRestoreDryRun {
+        op_id: String,
+    },
     SwitchDryRun {
         target: String,
         carry: bool,
@@ -173,6 +185,9 @@ pub enum RequestKind {
     },
     UndoOp,
     RedoOp,
+    OpRestore {
+        op_id: String,
+    },
 }
 
 impl RequestKind {
@@ -191,6 +206,8 @@ impl RequestKind {
             Self::Verify => CancelSlot::Verify,
             Self::ProofShow { .. } => CancelSlot::ProofShow,
             Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::OpLog { .. } => CancelSlot::OpLog,
+            Self::OpShow { .. } => CancelSlot::OpShow,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
             Self::DescribePrefill
@@ -202,6 +219,7 @@ impl RequestKind {
             | Self::ResolveTakeDryRun { .. }
             | Self::UndoOpDryRun
             | Self::RedoOpDryRun
+            | Self::OpRestoreDryRun { .. }
             | Self::SwitchDryRun { .. }
             | Self::SquashDryRun { .. }
             | Self::RebaseDryRun { .. }
@@ -218,7 +236,8 @@ impl RequestKind {
             | Self::Rebase { .. }
             | Self::Abandon { .. }
             | Self::UndoOp
-            | Self::RedoOp => CancelSlot::WriteMutation,
+            | Self::RedoOp
+            | Self::OpRestore { .. } => CancelSlot::WriteMutation,
         }
     }
 }
@@ -251,6 +270,8 @@ pub enum WorkerPayload {
     Verify(Result<VerifyData, ClientError>),
     ProofShow(Result<ProofShowData, ClientError>),
     RehearsePlan(Result<RehearsePlanData, ClientError>),
+    OpLog(Result<OpLogData, ClientError>),
+    OpShow(Result<OpShowData, ClientError>),
     UndoDryRun {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
@@ -287,6 +308,10 @@ pub enum WorkerPayload {
     },
     UndoOpDryRun(Result<UndoOpData, ClientError>),
     RedoOpDryRun(Result<RedoOpData, ClientError>),
+    OpRestoreDryRun {
+        op_id: String,
+        result: Result<OpRestoreData, ClientError>,
+    },
     SwitchDryRun {
         target: String,
         carry: bool,
@@ -337,6 +362,7 @@ pub enum WorkerPayload {
     Abandon(Result<AbandonData, ClientError>),
     UndoOp(Result<UndoOpData, ClientError>),
     RedoOp(Result<RedoOpData, ClientError>),
+    OpRestore(Result<OpRestoreData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
 }
@@ -607,6 +633,14 @@ fn execute_request(
             client.rehearse_plan_cancellable(handle),
             WorkerPayload::RehearsePlan,
         ),
+        RequestKind::OpLog { limit } => map_cancelled(
+            client.op_log_cancellable(*limit, handle),
+            WorkerPayload::OpLog,
+        ),
+        RequestKind::OpShow { op_id } => map_cancelled(
+            client.op_show_cancellable(op_id, handle),
+            WorkerPayload::OpShow,
+        ),
         RequestKind::UndoDryRun { run_id } => map_cancelled(
             client.undo_run_dry_run_cancellable(run_id, handle),
             |result| WorkerPayload::UndoDryRun {
@@ -677,6 +711,13 @@ fn execute_request(
         RequestKind::RedoOpDryRun => map_cancelled(
             client.redo_cancellable(true, handle),
             WorkerPayload::RedoOpDryRun,
+        ),
+        RequestKind::OpRestoreDryRun { op_id } => map_cancelled(
+            client.op_restore_cancellable(op_id, true, handle),
+            |result| WorkerPayload::OpRestoreDryRun {
+                op_id: op_id.clone(),
+                result,
+            },
         ),
         RequestKind::SwitchDryRun {
             target,
@@ -813,6 +854,10 @@ fn execute_request(
         RequestKind::RedoOp => map_cancelled(
             client.redo_cancellable(false, handle),
             WorkerPayload::RedoOp,
+        ),
+        RequestKind::OpRestore { op_id } => map_cancelled(
+            client.op_restore_cancellable(op_id, false, handle),
+            WorkerPayload::OpRestore,
         ),
     }
 }
