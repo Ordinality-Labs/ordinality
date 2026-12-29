@@ -525,6 +525,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflow_diff",
