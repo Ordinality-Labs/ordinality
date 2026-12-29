@@ -71,6 +71,7 @@
 
 ## Sidecars
 
+- `sidecars/ord-mcp/` (`ord-mcp`) - standalone MCP (Model Context Protocol) JSON-RPC 2.0 stdio sidecar over the `ordinality.cli.v1` JSON contract.
 - `sidecars/ord-tui/` (`ord-tui`) - opt-in standalone Ratatui terminal UI for Ordinality over the `ordinality.cli.v1` JSON contract.
 - `sidecars/sentry-telemetry/` (`ord-sentry-sidecar`) - standalone isolated Sentry telemetry wrapper for the `ord` CLI.
 
