@@ -563,7 +563,7 @@ impl Repo {
             }
         })();
         if let Err(e) = built {
-            let _ = fs::remove_dir_all(&temp);
+            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
             return Err(e);
         }
         Self::open(&ws_root, LockMode::Write)

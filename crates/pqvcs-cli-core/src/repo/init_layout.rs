@@ -269,7 +269,7 @@ pub(super) fn init_with(
     });
     if let Err(e) = built {
         // Best effort: the temporary directory is ours and useless now.
-        let _ = fs::remove_dir_all(&temp);
+        let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
         return Err(e);
     }
     Repo::open_dir(root, &target, LockMode::Write, None, Some("init"))
@@ -330,7 +330,7 @@ pub(super) fn init_with_setup<T>(
     let value = match built {
         Ok(value) => value,
         Err(e) => {
-            let _ = fs::remove_dir_all(&temp);
+            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
             return Err(e);
         }
     };
