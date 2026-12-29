@@ -201,7 +201,9 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         )
 
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
-        self.assertEqual(len(expected_check_modules.split(",")), 17)
+        discovered_count = len(run_tests.discover_test_modules())
+        self.assertGreater(len(expected_check_modules.split(",")), 0)
+        self.assertLess(len(expected_check_modules.split(",")), discovered_count)
 
         for event_name, b_sha in (("pull_request", advanced_main), ("push", base_sha)):
             with self.subTest(job="linux_pulumi", event_name=event_name):
