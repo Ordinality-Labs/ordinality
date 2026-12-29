@@ -901,9 +901,7 @@ if [[ "$mode" == "check" ]]; then
     static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
-        if [[ "$linux_rust_static" != "true" ]]; then
-            no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false
-        fi
+        [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
@@ -931,12 +929,8 @@ if [[ "$mode" == "check" ]]; then
                     for _gk in sign_action verify_proof_action ord_tui vscode_extension appliance_container; do
                         _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true
                     done
-                    if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) &&
-                          ( "$parsed_no_default_clippy" == "true" || "$parsed_no_default_clippy" == "false" ) &&
-                          ( "$parsed_sign_https_clippy" == "true" || "$parsed_sign_https_clippy" == "false" ) &&
-                          ( "$parsed_firewall_provenance_clippy" == "true" || "$parsed_firewall_provenance_clippy" == "false" ) ]]; then
-                        static_clippy_packages="$parsed_static_clippy_packages"
-                        no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
+                    if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
+                        static_clippy_packages="$parsed_static_clippy_packages"; no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
                     fi
                     graph_scoped=true
                 fi
@@ -962,19 +956,11 @@ if [[ "$mode" == "check" ]]; then
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
-    linux_lanes=()
-    [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
-    [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-
-    macos_lanes=()
-    [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend")
-    [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
+    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
     macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
-
-    windows_lanes=()
-    [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
-    [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
+    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
