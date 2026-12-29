@@ -372,15 +372,11 @@ class CiScopeWorkflowContractsTest(
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
                 {
-                    "fault": "false",
-                    "no_default": "false",
-                    "e5": "false",
-                    "doctest": "false",
-                    "sign_action": "false",
-                    "verify_proof_action": "false",
-                    "ord_tui": "false",
-                    "vscode_extension": "false",
-                    "appliance_container": "false",
+                    "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
+                    "sign_action": "false", "verify_proof_action": "false",
+                    "ord_tui": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
+                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                 },
             )
 
@@ -569,6 +565,7 @@ class CiScopeWorkflowContractsTest(
         linux_rust_static_script_paths = (
             "scripts/check_fmt.py", "scripts/test_check_fmt.py",
             "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+            "scripts/update-third-party-notice.py", "scripts/update_third_party_notice.py",
         )
 
         # Empty diff must fail open to static_scripts=true, linux_rust_static=true, cli_smoke=true, conformance_static=true, docs_static=true, and binary_replay=true as well.

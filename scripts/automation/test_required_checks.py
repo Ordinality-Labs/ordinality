@@ -296,8 +296,6 @@ class RequiredChecksContractTest(unittest.TestCase):
             )
             if job_id.startswith("windows_"):
                 expected_linker_hash = "steps.windows_linker.outputs.rustflags_hash"
-            elif job_id.startswith("linux_"):
-                expected_linker_hash = "steps.linux_linker.outputs.rustflags_hash"
             else:
                 expected_linker_hash = None
             if expected_linker_hash is not None:
@@ -388,7 +386,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertEqual(len(bench_keys), 1)
         self.assertIn(pruner_hash, bench_keys[0])
-        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
         bench_restores = [
             match.group("value")
             for line in bench_block
@@ -396,7 +394,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertTrue(bench_restores)
         self.assertIn(pruner_hash, bench_restores[0])
-        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (

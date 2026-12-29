@@ -49,7 +49,7 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
-            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
             self.assertIn(token, ci_static_block)
@@ -148,9 +148,17 @@ class CheckStaticWorkersContractMixin:
 
         self.assertIn('$ciStaticClippyFault = ($ScopeFault -ne "false")', ci_static_block)
         self.assertIn('$ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")', ci_static_block)
+        self.assertIn('$ciStaticClippyPkgArgs = @("--workspace")', ci_static_block)
+        self.assertIn("@ciStaticClippyPkgArgs", ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (fault-injection)"', ci_static_block)
         self.assertIn('Record-CargoJsonUnits "cargo clippy (no default features)"', ci_static_block)
+        self.assertIn('Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)"', ci_static_block)
+        self.assertIn("(skipped; outside sign_https closure)", ci_static_block)
+        self.assertIn('[string]$ScopeSignHttps = "true"', text)
+        self.assertIn('[string]$ScopeClippyPackages = "workspace"', text)
+        self.assertIn('-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic.', text)
 
     def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
         sh_text = CHECK_SH.read_text(encoding="utf-8")
@@ -267,7 +275,7 @@ class CheckStaticWorkersContractMixin:
 
         for token in (
             'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
-            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"',
         ):
             self.assertIn(token, sh_pre_clippy)
 
@@ -297,7 +305,7 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-BinaryConformanceSuites {",
         )
         for token in (
-            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
             '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):

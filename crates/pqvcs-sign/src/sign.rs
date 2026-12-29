@@ -48,6 +48,7 @@ use crate::sign_plan::{
 };
 use crate::tlog::TlogSubmissionContext;
 
+mod bundle;
 mod staging;
 mod sync;
 mod tlog_batch;
@@ -124,6 +125,18 @@ pub struct SignArgs {
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
+    /// Write one self-contained `.pqbundle` (`ordinality.bundle.v1`) per file instead of separate `.pqsig` / `.tlog.json` sidecars.
+    #[arg(long)]
+    pub bundle: bool,
+    /// Optional OIDC attestation JSON file to embed when `--bundle` is set.
+    #[arg(long = "oidc-attestation", value_name = "PATH", requires = "bundle")]
+    pub oidc_attestation: Option<PathBuf>,
+    /// Optional signed revocation manifest JSON file to embed when `--bundle` is set.
+    #[arg(long = "revocation-file", value_name = "PATH", requires = "bundle")]
+    pub revocation_file: Option<PathBuf>,
+    /// Optional RFC 3161 DER timestamp token file to embed when `--bundle` is set.
+    #[arg(long = "timestamp-token", value_name = "PATH", requires = "bundle")]
+    pub timestamp_token: Option<PathBuf>,
     /// The profile the key must have.
     #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
@@ -234,6 +247,9 @@ fn sign_with_backend(
         input_sizes.push(meta.len());
     }
     let plans = plan(args, &input_sizes)?;
+    if args.bundle {
+        return self::bundle::sign_bundles(&plans, key, args, tlog_url, mode);
+    }
 
     let mut signed: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();

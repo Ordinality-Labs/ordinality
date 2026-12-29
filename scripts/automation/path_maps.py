@@ -14,6 +14,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_automation_runner",
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",
+    "test_ci_scope_static_clippy",
     "test_ci_scope_treeless_fallback",
     "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
@@ -43,6 +44,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
     "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
+    "spannercg.json": ("test_agent_navigation_hygiene",),
+    ".gitignore": ("test_stitch_loop_sync_hardening",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
         "test_stitch_loop_sync",
@@ -64,7 +67,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
         "test_workflow_concurrency",
+    ),
+    ".github/workflows/spannercg-scip-index.yml": (
+        "test_check_action_pins",
+        "test_stitch_loop_sync_hardening",
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": (
@@ -83,6 +94,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_sync",
         "test_workflow_concurrency",
         "test_workflow_permissions",
+    ),
+    "scripts/build-appliance-binaries.sh": (
+        "test_ci_scope",
+        "test_ci_scope_appliance_container",
+        "test_ci_scope_workflows",
     ),
     "book.toml": ("test_check_book_links", "test_mdbook_link_rewriter"),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
@@ -110,6 +126,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/bencher.yml": (
         "test_aws_lc_prefix",
@@ -133,6 +150,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_release_distribution",
         "test_workflow_cache_keys",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/release.yml": (
         "test_check_pe_imports",
@@ -156,6 +174,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
+        "test_ci_scope_static_clippy",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_ci_scope_workflow_diff",
@@ -170,6 +189,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".githooks/pre-commit": (
         "test_githooks_guards",
@@ -206,7 +226,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
     "scripts/aws_lc_prefix.py": ("test_aws_lc_prefix",),
     "Dockerfile": ("test_ci_runner", "test_preview_release"),
-    "rust-toolchain.toml": ("test_ci_runner",),
+    "rust-toolchain.toml": ("test_ci_runner", "test_stitch_loop_sync_hardening"),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
     "scripts/cargo-tee-active-units.sh": ("test_cargo_tee_active_units", "test_check_ps1", "test_check_static_workers"),
     "scripts/cargo-tee-active-units.cmd": ("test_cargo_tee_active_units", "test_check_ps1"),
@@ -214,8 +234,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check.sh": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
+        "test_check_scope_e5",
         "test_check_static_workers",
         "test_ci_scope_push_doctest",
+        "test_ci_scope_static_clippy",
         "test_generate_firewall_graph",
         "test_gha_sccache_and_scoped_caches",
         "test_githooks_worker",
@@ -227,6 +249,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
         "test_check_ps1",
+        "test_check_scope_e5",
         "test_check_static_workers",
         "test_generate_firewall_graph",
         "test_no_default_package_parity",
@@ -298,6 +321,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/repro-record.ps1": ("test_preview_release",),
     "scripts/render-homebrew-formula.py": ("test_release_distribution",),
     "scripts/render_homebrew_formula.py": ("test_release_distribution",),
+    "scripts/update-third-party-notice.py": ("test_update_third_party_notice",),
+    "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
@@ -329,6 +354,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
+    ".cargo/linux-x86_64-linker.sh": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_bencher_paths",
         "test_ci_scope_visual_tools",
@@ -337,6 +363,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_release_distribution",
         "test_repro_paths",
+        "test_stitch_loop_sync_hardening",
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
     ),
@@ -374,6 +401,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
     ),
     "scripts/automation/stitch_loop_sync_http.py": (
         "test_stitch_loop_sync",
@@ -385,6 +413,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_site_try_smoke", "test_site_audit"),
@@ -414,6 +443,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_signal_test_support.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
@@ -459,7 +489,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
+    (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
+    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),

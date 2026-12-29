@@ -90,16 +90,21 @@ impl OpIndex {
     /// Refreshes this index from `.ord/oplog` if another workspace appended
     /// operations since it was opened. Caller must hold `repo.lock_oplog(LockMode::Write)`.
     pub(crate) fn refresh_under_lock(&mut self, repo: &Repo) -> Result<bool, CliError> {
-        let current_len = self.log.file_len()?;
+        let current_len = self.eager_mut()?.log.file_len()?;
         if current_len == self.log_file_len {
             return Ok(false);
         }
         let alg = repo.config().hash;
-        let prev_frame_count = self.log.frames().len();
-        let prev_end = self.log.end_offset();
-        let expected_last = self.index.ops.last().map(|op| op.op_id.clone());
+        let (prev_frame_count, prev_end, expected_last) = {
+            let full = self.eager_mut()?;
+            (
+                full.log.frames().len(),
+                full.log.end_offset(),
+                full.index.ops.last().map(|op| op.op_id.clone()),
+            )
+        };
         let mut staged: Vec<(ObjectId, LocalOperationRecord, GitSyncApply)> = Vec::new();
-        if let Some((_report, replay_err)) = self.log.refresh_tail_and_stream(
+        let refresh_res = self.eager_mut()?.log.refresh_tail_and_stream(
             |payload| {
                 expected_last
                     .as_ref()
@@ -126,23 +131,29 @@ impl OpIndex {
                 staged.push((id, op, sync_apply));
                 Ok(())
             },
-        )? {
+        )?;
+        if let Some((_report, replay_err)) = refresh_res {
             if let Some(err) = replay_err {
                 return Err(err);
             }
-            for (id, op, sync_apply) in staged {
-                self.index.apply(id, op, sync_apply);
+            {
+                let full = self.eager_mut()?;
+                for (id, op, sync_apply) in staged {
+                    full.index.apply(id, op, sync_apply);
+                }
             }
             self.hydrated.take();
-            self.log_file_len = self.log.end_offset();
-            self.chain_state = match self.chain_state.take() {
+            let prev_chain = self.chain_state.take();
+            let full = self.eager_mut()?;
+            let new_len = full.log.end_offset();
+            let new_chain = match prev_chain {
                 Some(state) if state.oplog_offset == prev_end => {
-                    if let Some(tail_frames) = self.log.frames().get(prev_frame_count..)
+                    if let Some(tail_frames) = full.log.frames().get(prev_frame_count..)
                         && !tail_frames.is_empty()
                     {
                         let settled_prefix_offset = state.settled_prefix_offset;
                         let settled_prefix_digest = state.settled_prefix_digest;
-                        self.log
+                        full.log
                             .file
                             .as_ref()
                             .and_then(|file| {
@@ -154,29 +165,31 @@ impl OpIndex {
                                 )
                             })
                             .map(|digest| crate::ops_checkpoint::ChainDigestState {
-                                oplog_offset: self.log_file_len,
+                                oplog_offset: new_len,
                                 digest,
                                 settled_prefix_offset,
                                 settled_prefix_digest,
                                 needs_settle: false,
                             })
-                    } else if self.log_file_len == prev_end {
+                    } else if new_len == prev_end {
                         Some(crate::ops_checkpoint::ChainDigestState {
                             needs_settle: false,
                             ..state
                         })
                     } else {
-                        crate::ops_checkpoint::compute_chain_state(alg, &self.log)
+                        crate::ops_checkpoint::compute_chain_state(alg, &full.log)
                     }
                 }
-                _ => crate::ops_checkpoint::compute_chain_state(alg, &self.log),
+                _ => crate::ops_checkpoint::compute_chain_state(alg, &full.log),
             };
             crate::ops_checkpoint::write_checkpoint(
                 repo,
-                &self.log,
-                &self.index,
-                self.chain_state.as_ref(),
+                &full.log,
+                &full.index,
+                new_chain.as_ref(),
             );
+            self.log_file_len = new_len;
+            self.chain_state = new_chain;
             return Ok(true);
         }
 
@@ -193,18 +206,15 @@ impl OpIndex {
         if let Some(err) = replay_err {
             return Err(err);
         }
-        self.log = log;
-        self.index = index;
+        let new_len = log.end_offset();
+        let new_chain = crate::ops_checkpoint::chain_state_from_digest(alg, &log, chain_digest);
+        crate::ops_checkpoint::write_checkpoint(repo, &log, &index, new_chain.as_ref());
+        let full = self.eager_mut()?;
+        full.log = log;
+        full.index = index;
         self.hydrated.take();
-        self.log_file_len = self.log.end_offset();
-        self.chain_state =
-            crate::ops_checkpoint::chain_state_from_digest(alg, &self.log, chain_digest);
-        crate::ops_checkpoint::write_checkpoint(
-            repo,
-            &self.log,
-            &self.index,
-            self.chain_state.as_ref(),
-        );
+        self.log_file_len = new_len;
+        self.chain_state = new_chain;
         Ok(true)
     }
 }
@@ -258,17 +268,32 @@ pub(crate) fn rebase_view_delta(
 
     let branches = merge_named_entries(latest.branches(), old_base.branches(), proposed.branches());
     let tags = merge_named_entries(latest.tags(), old_base.tags(), proposed.tags());
+    let mut tag_objects = merge_named_entries(
+        latest.tag_objects(),
+        old_base.tag_objects(),
+        proposed.tag_objects(),
+    );
+    tag_objects.retain(|(name, _)| {
+        let in_tags = tags.iter().any(|(tag_name, _)| tag_name == name);
+        if !in_tags {
+            return false;
+        }
+        let proposed_changed_target = proposed.tag(name) != old_base.tag(name);
+        let proposed_changed_object = proposed.tag_object(name) != old_base.tag_object(name);
+        !(proposed_changed_target && !proposed_changed_object)
+    });
     let workspaces = merge_named_entries(
         latest.workspaces(),
         old_base.workspaces(),
         proposed.workspaces(),
     );
 
-    Ok(View::new_with_workspaces(
+    Ok(View::new_with_tag_objects(
         working_copy,
         branches,
         tags,
         workspaces,
+        tag_objects,
     )?)
 }
 

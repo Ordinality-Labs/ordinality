@@ -929,6 +929,10 @@ pub struct AbandonData {
     pub conflicts: Vec<String>,
 }
 
+pub use crate::model_oplog::{
+    BranchDelta, OpCreatedRevision, OpEntry, OpGitSync, OpLogData, OpRestoreData, OpShowData,
+    OpWorkingCopyDelta,
+};
 pub use crate::model_workspaces::{
     WatchEvent, WatchEventFile, WorkspaceListData, WorkspaceStatusEntry,
 };

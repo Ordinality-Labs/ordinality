@@ -556,7 +556,7 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
             set(docs_log.read_text(encoding="utf-8").splitlines()),
             {
                 "doc_honesty_changed:README.md",
-                "cli_docs",
+                "cli_docs:--changed-files README.md",
                 "prototype_audit:--readme-anchors-only",
             },
         )
@@ -619,7 +619,7 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
         self.assertFalse(automation_log.exists(), "docs/README.md push must not invoke scripts/automation/run_tests.py")
         self.assertEqual(
             set(docs_log.read_text(encoding="utf-8").splitlines()),
-            {"doc_honesty_changed:docs/README.md", "cli_docs"},
+            {"doc_honesty_changed:docs/README.md", "cli_docs:--changed-files docs/README.md"},
         )
 
         fail_env = run_env.copy()

@@ -9,7 +9,6 @@ use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
-use super::super::atomic_write::WriteDurability;
 use super::super::colocate;
 use super::super::export::ExportReport;
 use super::super::import::ref_state_cache::{self, ExportRefreshMode};
@@ -19,6 +18,8 @@ use super::super::mapping::Mapping;
 use super::super::refs::{self, GitState, HeadUpdate, RefError};
 use super::super::GitUnavailablePolicy;
 use super::fault;
+#[cfg(target_os = "linux")]
+use super::marker::StagedExportMarker;
 use super::staged_save::{can_defer_linux_barrier, resolve_actual_state};
 use super::{
     apply_carried_deletions, apply_refs_and_head_with_barrier, build_sync_record, copy_state,
@@ -27,8 +28,8 @@ use super::{
     parse_marker, perform_index_update_with_barrier, planned_interference, planned_refs,
     print_warning, record_export_operation_with_barrier, remove_marker, remove_marker_coalesced,
     resolve_git_and_config, same_git_state, store_in, summarize_ref_updates, sync_ref_map,
-    write_marker, write_marker_with_durability, ApplyRefsError, ApplyRefsOutcome, AttemptError,
-    AttemptOutcome, BridgeContext, ExportSummary, IndexUpdateOutcome, Marker, PendingStage,
+    write_marker, ApplyRefsError, ApplyRefsOutcome, AttemptError, AttemptOutcome, BridgeContext,
+    ExportSummary, IndexUpdateOutcome, Marker, PendingStage,
 };
 use crate::bridge_context::{BridgeContextGitExt, DesiredHead};
 
@@ -97,6 +98,7 @@ pub(super) fn export_once(
             ExportReport {
                 observed,
                 updates: Vec::new(),
+                peeled_targets: std::collections::BTreeMap::new(),
                 head: None,
                 head_commit: None,
                 commits: Vec::new(),
@@ -132,7 +134,7 @@ pub(super) fn export_once(
             deletions: deletion_names(&updates),
         });
     }
-    let planned_ref_map = planned_refs(&report.observed, &updates);
+    let planned_ref_map = planned_refs(&report.observed, &updates, &report.peeled_targets);
     let head = match &report.head {
         Some(target) if operation.is_some() => {
             deferred_for_operation = true;
@@ -307,15 +309,29 @@ pub(super) fn export_once(
         operation_cursor: Some(idx.ops().len()),
     };
     let mut defer_barrier = can_defer_linux_barrier(repo, &git);
+    #[cfg(target_os = "linux")]
+    let mut staged_marker = if defer_barrier {
+        Some(StagedExportMarker::stage(repo, &marker)?)
+    } else {
+        None
+    };
     let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
         repo,
         &git,
         export_batch,
         writer,
         defer_barrier,
-        || write_marker_with_durability(repo, &marker, WriteDurability::NONE),
+        || {
+            #[cfg(target_os = "linux")]
+            if let Some(staged) = staged_marker.take() {
+                staged.publish_and_flush_dir()?;
+            }
+            Ok(())
+        },
     )?;
     if !(defer_barrier && used_syncfs) {
+        #[cfg(target_os = "linux")]
+        drop(staged_marker);
         write_marker(repo, &marker)?;
         defer_barrier = false;
     }
@@ -378,6 +394,7 @@ pub(super) fn export_once(
         mapping,
         &report.observed,
         &updates,
+        &report.peeled_targets,
         planned_ws_head,
         apply_outcome == ApplyRefsOutcome::Atomic && !pending && !interrupted_export,
     )?;
