@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
@@ -59,6 +60,11 @@ fn test_request(
 
 #[derive(Default)]
 struct MemoryStore {
+    inner: Mutex<MemoryStoreInner>,
+}
+
+#[derive(Default)]
+struct MemoryStoreInner {
     next_fence: u64,
     objects: BTreeMap<Vec<u8>, (Vec<u8>, u64, u64)>,
     intents: BTreeMap<Vec<u8>, MemoryIntent>,
@@ -77,22 +83,17 @@ struct MemoryIntent {
     receipt: Option<FencedCommitReceipt>,
 }
 
-impl MemoryStore {
+impl MemoryStoreInner {
     fn allocate_fence(&mut self) -> u64 {
         self.next_fence += 1;
         self.next_fence
     }
 
-    fn intent_key(operation: &[u8], request_id: &[u8]) -> Vec<u8> {
-        key_parts(&[operation, request_id])
-    }
-
-    fn subject_key(operation: &[u8], subject: &[u8]) -> Vec<u8> {
-        key_parts(&[operation, subject])
-    }
-
-    fn quota_key(subject: &[u8], resource: &[u8]) -> Vec<u8> {
-        key_parts(&[subject, resource])
+    fn quota_used(&self, subject: &[u8], resource: &[u8]) -> u64 {
+        self.quota
+            .get(&MemoryStore::quota_key(subject, resource))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn check_preconditions(
@@ -136,26 +137,42 @@ impl MemoryStore {
         }
         Ok(applications)
     }
+}
+
+impl MemoryStore {
+    fn intent_key(operation: &[u8], request_id: &[u8]) -> Vec<u8> {
+        key_parts(&[operation, request_id])
+    }
+
+    fn subject_key(operation: &[u8], subject: &[u8]) -> Vec<u8> {
+        key_parts(&[operation, subject])
+    }
+
+    fn quota_key(subject: &[u8], resource: &[u8]) -> Vec<u8> {
+        key_parts(&[subject, resource])
+    }
 
     fn audit_len(&self) -> usize {
-        self.audit.len()
+        self.inner.lock().unwrap().audit.len()
     }
 
     fn quota_used(&self, subject: &[u8], resource: &[u8]) -> u64 {
-        self.quota
-            .get(&Self::quota_key(subject, resource))
-            .copied()
-            .unwrap_or(0)
+        self.inner.lock().unwrap().quota_used(subject, resource)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoryStoreInner> {
+        self.inner.lock().unwrap()
     }
 }
 
 impl FencedTransactionStore for MemoryStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
-        let Some(row) = self.intents.get(&Self::intent_key(operation, request_id)) else {
+        let inner = self.lock();
+        let Some(row) = inner.intents.get(&Self::intent_key(operation, request_id)) else {
             return Ok(FencedResolution::Absent);
         };
         Ok(if let Some(receipt) = &row.receipt {
@@ -172,32 +189,34 @@ impl FencedTransactionStore for MemoryStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
         validate_intent_store(intent)?;
         validate_commit_store(commit)?;
+        let mut inner = self.lock();
         let key = Self::intent_key(&intent.operation, &intent.request_id);
-        if let Some(existing) = self.intents.get(&key) {
+        if let Some(existing) = inner.intents.get(&key) {
             if existing.intent != *intent {
                 return Err(StorageFailure::AlreadyExists);
             }
             return if existing.receipt.is_some() {
                 Ok(())
             } else {
-                self.check_preconditions(&intent.subject, commit)
+                inner
+                    .check_preconditions(&intent.subject, commit)
                     .map(|_| ())
             };
         }
         let subject_key = Self::subject_key(&intent.operation, &intent.subject);
-        if self.subjects.contains_key(&subject_key) {
+        if inner.subjects.contains_key(&subject_key) {
             return Err(StorageFailure::AlreadyExists);
         }
-        self.check_preconditions(&intent.subject, commit)?;
-        let reservation_fence = self.allocate_fence();
-        self.subjects.insert(subject_key, key.clone());
-        self.intents.insert(
+        inner.check_preconditions(&intent.subject, commit)?;
+        let reservation_fence = inner.allocate_fence();
+        inner.subjects.insert(subject_key, key.clone());
+        inner.intents.insert(
             key,
             MemoryIntent {
                 intent: intent.clone(),
@@ -209,12 +228,13 @@ impl FencedTransactionStore for MemoryStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
+        let mut inner = self.lock();
         let key = path.as_bytes().to_vec();
-        if let Some((stored, generation, fence)) = self.objects.get(&key) {
+        if let Some((stored, generation, fence)) = inner.objects.get(&key) {
             if stored != bytes {
                 return Err(StorageFailure::AlreadyExists);
             }
@@ -225,8 +245,8 @@ impl FencedTransactionStore for MemoryStore {
                 existed: true,
             });
         }
-        let fence = self.allocate_fence();
-        self.objects.insert(key, (bytes.to_vec(), 0, fence));
+        let fence = inner.allocate_fence();
+        inner.objects.insert(key, (bytes.to_vec(), 0, fence));
         Ok(ImmutableWriteReceipt {
             digest: sha384(bytes),
             generation: 0,
@@ -236,13 +256,14 @@ impl FencedTransactionStore for MemoryStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
     ) -> Result<(), StorageFailure> {
+        let mut inner = self.lock();
         let key = path.as_bytes().to_vec();
-        let Some((_, actual_generation, actual_fence)) = self.objects.get(&key) else {
+        let Some((_, actual_generation, actual_fence)) = inner.objects.get(&key) else {
             return Err(StorageFailure::NotFound);
         };
         if *actual_generation != generation {
@@ -257,12 +278,12 @@ impl FencedTransactionStore for MemoryStore {
                 actual: *actual_fence,
             });
         }
-        self.objects.remove(&key);
+        inner.objects.remove(&key);
         Ok(())
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         objects: &[ImmutableObject],
         commit: &CommitInput,
@@ -270,24 +291,25 @@ impl FencedTransactionStore for MemoryStore {
         validate_intent_store(intent)?;
         validate_commit_store(commit)?;
         validate_objects_store(objects, MAX_RECORD_BYTES)?;
+        let mut inner = self.lock();
         let key = Self::intent_key(&intent.operation, &intent.request_id);
-        let Some(row) = self.intents.get(&key) else {
+        let Some(row) = inner.intents.get(&key) else {
             return Err(StorageFailure::NotFound);
         };
         if row.intent != *intent || row.receipt.is_some() {
             return Err(StorageFailure::AlreadyExists);
         }
         for object in objects {
-            let Some((stored, _, _)) = self.objects.get(&object.path.as_bytes()) else {
+            let Some((stored, _, _)) = inner.objects.get(&object.path.as_bytes()) else {
                 return Err(StorageFailure::NotFound);
             };
             if stored != &object.bytes {
                 return Err(CORRUPT);
             }
         }
-        let applications = self.check_preconditions(&intent.subject, commit)?;
+        let applications = inner.check_preconditions(&intent.subject, commit)?;
 
-        let fence = self.allocate_fence();
+        let fence = inner.allocate_fence();
         let revision = commit
             .expected_revision
             .checked_add(1)
@@ -301,50 +323,53 @@ impl FencedTransactionStore for MemoryStore {
             &applications,
         );
         for application in &applications {
-            self.quota.insert(
+            inner.quota.insert(
                 Self::quota_key(&intent.subject, &application.resource),
                 application.after,
             );
         }
-        self.states.insert(
+        inner.states.insert(
             intent.subject.clone(),
             (revision, fence, commit.state.clone()),
         );
         for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
-            self.journal.insert(
+            inner.journal.insert(
                 (intent.subject.clone(), (idx as u64) + 1),
                 legacy_entry.clone(),
             );
         }
         if let Some(entry) = &commit.journal_entry {
-            self.journal
+            inner
+                .journal
                 .insert((intent.subject.clone(), revision), entry.clone());
         }
-        self.audit.push(commit.audit.clone());
-        self.outbox.extend(commit.outbox.clone());
-        self.subjects
+        inner.audit.push(commit.audit.clone());
+        inner.outbox.extend(commit.outbox.clone());
+        inner
+            .subjects
             .remove(&Self::subject_key(&intent.operation, &intent.subject));
-        self.intents.get_mut(&key).expect("intent checked").receipt = Some(receipt.clone());
-        if self.fail_after_commit {
-            self.fail_after_commit = false;
+        inner.intents.get_mut(&key).expect("intent checked").receipt = Some(receipt.clone());
+        if inner.fail_after_commit {
+            inner.fail_after_commit = false;
             return Err(unavailable());
         }
         Ok(receipt)
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
     ) -> Result<(), StorageFailure> {
+        let mut inner = self.lock();
         let key = Self::intent_key(operation, request_id);
-        let should_remove = self
+        let should_remove = inner
             .intents
             .get(&key)
             .is_some_and(|row| row.receipt.is_none() && row.reservation_fence == reservation_fence);
-        if should_remove && let Some(removed) = self.intents.remove(&key) {
-            self.subjects.remove(&Self::subject_key(
+        if should_remove && let Some(removed) = inner.intents.remove(&key) {
+            inner.subjects.remove(&Self::subject_key(
                 &removed.intent.operation,
                 &removed.intent.subject,
             ));
@@ -360,7 +385,7 @@ struct MemoryCoverage {
 }
 
 impl TransactionCoverage for MemoryCoverage {
-    fn covers_commit(&mut self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         Ok(self.cover_all || self.covered.contains(&commit.effect_digest))
     }
 }
@@ -377,7 +402,7 @@ fn coordinator() -> TransactionCoordinator<MemoryStore, MemoryCoverage> {
 
 #[test]
 fn m8_transaction_commits_rereads_coverage_and_exact_retry_is_inert() {
-    let mut coordinator = coordinator();
+    let coordinator = coordinator();
     let mut request = test_request("publish", "request-1", "subject", 1, 0, 0, b"state-1");
     request.objects.push(ImmutableObject {
         path: object_path("immutable"),
@@ -400,7 +425,7 @@ fn m8_transaction_commits_rereads_coverage_and_exact_retry_is_inert() {
     assert_eq!(retry.receipt, first.receipt);
     let (store, _) = coordinator.into_parts();
     assert_eq!(store.audit_len(), 1, "retry does not repeat audit");
-    assert_eq!(store.outbox.len(), 1, "retry does not repeat outbox");
+    assert_eq!(store.lock().outbox.len(), 1, "retry does not repeat outbox");
     assert_eq!(store.quota_used(b"subject", b"objects"), 1);
 }
 
@@ -439,7 +464,7 @@ fn m8_transaction_collision_changed_intent_and_pending_subject_are_refused() {
 
 #[test]
 fn m8_transaction_contention_cas_loser_does_not_overwrite_winner() {
-    let mut coordinator = coordinator();
+    let coordinator = coordinator();
     let establish = test_request("publish", "establish", "subject", 5, 0, 0, b"base");
     let established = coordinator.execute(establish).expect("base commit");
     assert_eq!(established.receipt.revision, 1);
@@ -454,7 +479,10 @@ fn m8_transaction_contention_cas_loser_does_not_overwrite_winner() {
         Err(TransactionFailure::Conflict("durable coordinates changed"))
     );
     let (store, _) = coordinator.into_parts();
-    assert_eq!(store.states[b"subject".as_slice()].2, b"winner".to_vec());
+    assert_eq!(
+        store.lock().states[b"subject".as_slice()].2,
+        b"winner".to_vec()
+    );
     assert_eq!(store.audit_len(), 2, "losing CAS wrote no audit row");
 }
 
@@ -480,7 +508,7 @@ fn m8_transaction_stale_delete_cannot_remove_winner_object() {
                 actual: winner.fence.get(),
             })
         );
-        assert!(store.objects.contains_key(&path.as_bytes().to_vec()));
+        assert!(store.lock().objects.contains_key(&path.as_bytes().to_vec()));
     }
 }
 
@@ -490,7 +518,7 @@ fn m8_transaction_crash_after_commit_is_indeterminate_and_recovers_once() {
     let request = test_request("publish", "crash", "subject", 8, 0, 0, b"crash-state");
     {
         let (store, _) = coordinator_mut_parts(&mut coordinator);
-        store.fail_after_commit = true;
+        store.lock().fail_after_commit = true;
     }
     assert_eq!(
         coordinator.execute(request.clone()),
@@ -504,7 +532,7 @@ fn m8_transaction_crash_after_commit_is_indeterminate_and_recovers_once() {
         1,
         "uncertain response did not duplicate effect"
     );
-    assert_eq!(store.outbox.len(), 1);
+    assert_eq!(store.lock().outbox.len(), 1);
 }
 
 #[test]
@@ -524,6 +552,7 @@ fn m8_transaction_missing_coverage_withholds_ack_then_reconciles() {
     let effect = {
         let (store, _) = coordinator_mut_parts(&mut coordinator);
         store
+            .lock()
             .intents
             .values()
             .next()
@@ -543,7 +572,7 @@ fn m8_transaction_missing_coverage_withholds_ack_then_reconciles() {
 
 #[test]
 fn m8_transaction_quota_edge_exact_retry_is_free_and_one_over_rolls_back() {
-    let mut coordinator = coordinator();
+    let coordinator = coordinator();
     let mut first_request = test_request("publish", "quota-first", "subject", 10, 0, 0, b"q1");
     first_request.commit.quota = vec![QuotaCharge {
         resource: b"bytes".to_vec(),
@@ -600,14 +629,18 @@ fn m8_transaction_quota_edge_exact_retry_is_free_and_one_over_rolls_back() {
     assert_eq!(store.quota_used(b"subject", b"bytes"), 10);
     assert_eq!(store.audit_len(), 2, "over-limit operation wrote no audit");
     assert!(!store
+        .lock()
         .objects
         .contains_key(&object_path("over-limit").as_bytes()));
-    assert_eq!(store.states[b"subject".as_slice()].2, b"edge".to_vec());
+    assert_eq!(
+        store.lock().states[b"subject".as_slice()].2,
+        b"edge".to_vec()
+    );
 }
 
 #[test]
 fn m8_transaction_no_replace_collision_compares_exact_bytes() {
-    let mut store = MemoryStore::default();
+    let store = MemoryStore::default();
     let path = object_path("bytes");
     let first = store
         .write_no_replace(&path, b"same")
@@ -621,7 +654,7 @@ fn m8_transaction_no_replace_collision_compares_exact_bytes() {
         store.write_no_replace(&path, b"different"),
         Err(StorageFailure::AlreadyExists)
     );
-    assert_eq!(store.objects[&path.as_bytes()].0, b"same".to_vec());
+    assert_eq!(store.lock().objects[&path.as_bytes()].0, b"same".to_vec());
 }
 
 #[test]
@@ -704,10 +737,13 @@ fn m8_transaction_journal_entry_persists_atomically_and_binds_effect_digest() {
 
     let (store, _) = coordinator_mut_parts(&mut coordinator);
     assert_eq!(
-        store.journal.get(&(b"subject-b".to_vec(), 1)),
+        store.lock().journal.get(&(b"subject-b".to_vec(), 1)),
         Some(&b"event-1".to_vec())
     );
-    assert!(!store.journal.contains_key(&(b"subject-a".to_vec(), 1)));
+    assert!(!store
+        .lock()
+        .journal
+        .contains_key(&(b"subject-a".to_vec(), 1)));
 
     // Empty journal entry is rejected before touching the store.
     req_without.intent.request_id = b"req-empty-journal".to_vec();
