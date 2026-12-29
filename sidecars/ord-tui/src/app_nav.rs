@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
-    AgentRunSummary, DiffFile, EvologEntry, LogRevision, OpEntry, ResolveConflict, StatusChange,
+    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange,
 };
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
@@ -161,11 +161,6 @@ impl App {
             .filtered_blame_file_indices()
             .get(self.blame_file_selected)?;
         self.files.files.get(idx).map(String::as_str)
-    }
-
-    pub fn selected_evolog_entry(&self) -> Option<&EvologEntry> {
-        let idx = *self.filtered_evolog_indices().get(self.evolog_selected)?;
-        self.evolog.entries.get(idx)
     }
 
     pub fn selected_conflict(&self) -> Option<&ResolveConflict> {
