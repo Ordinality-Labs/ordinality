@@ -15,6 +15,7 @@ compile_error!(
 
 pub mod fixture;
 mod fixture_built;
+mod fixture_snapshot;
 pub mod git;
 pub mod git_in_process;
 pub mod lib_fixture;
