@@ -104,6 +104,20 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// File durability barrier used by [`atomic_publish_file`] before renaming
+/// the temporary staging file onto the target path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AtomicPublishSyncMode {
+    /// Flush file data and metadata with [`File::sync_all`] (default).
+    #[default]
+    SyncAll,
+    /// Flush file data with [`File::sync_data`].
+    SyncData,
+    /// Skip per-file sync when the caller provides durability separately
+    /// (for example, via Linux `syncfs(2)`).
+    None,
+}
+
 /// Options controlling [`atomic_publish_file`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AtomicPublishOptions<'a> {
@@ -119,6 +133,10 @@ pub struct AtomicPublishOptions<'a> {
     /// When `true`, creates the temporary file with `0o600` permissions on
     /// Unix.
     pub private_mode: bool,
+    /// File sync barrier executed after writing the temporary staging file and
+    /// before renaming it into place. Defaults to
+    /// [`AtomicPublishSyncMode::SyncAll`].
+    pub file_sync: AtomicPublishSyncMode,
     /// When `true`, flushes the target's parent directory after rename on
     /// Unix.
     pub sync_parent_dir: bool,
@@ -130,6 +148,7 @@ impl Default for AtomicPublishOptions<'_> {
             temp_prefix: None,
             temp_dir: None,
             private_mode: false,
+            file_sync: AtomicPublishSyncMode::SyncAll,
             sync_parent_dir: true,
         }
     }
@@ -152,6 +171,13 @@ impl<'a> AtomicPublishOptions<'a> {
     /// file.
     pub const fn with_private_mode(mut self, private_mode: bool) -> Self {
         self.private_mode = private_mode;
+        self
+    }
+
+    /// Sets the file sync barrier used before renaming the temporary file into
+    /// place.
+    pub const fn with_file_sync(mut self, file_sync: AtomicPublishSyncMode) -> Self {
+        self.file_sync = file_sync;
         self
     }
 
@@ -215,22 +241,29 @@ impl From<AtomicPublishError> for io::Error {
 /// Atomically publishes `bytes` to `target`.
 ///
 /// Creates a unique temporary sibling file (or in [`AtomicPublishOptions::temp_dir`]),
-/// writes all `bytes`, calls `sync_all`, drops the file handle, renames the
-/// temporary file onto `target` via [`rename_with_retry`], cleans up the
-/// temporary file on any write/sync/rename error, and flushes the target's
-/// parent directory when [`AtomicPublishOptions::sync_parent_dir`] is `true`.
+/// writes all `bytes`, executes the file sync barrier configured by
+/// [`AtomicPublishOptions::file_sync`] (defaulting to [`File::sync_all`]), drops
+/// the file handle, renames the temporary file onto `target` via
+/// [`rename_with_retry`], cleans up the temporary file on any write/sync/rename
+/// error, and flushes the target's parent directory when
+/// [`AtomicPublishOptions::sync_parent_dir`] is `true`.
 pub fn atomic_publish_file(
     target: &Path,
     bytes: &[u8],
     options: AtomicPublishOptions<'_>,
 ) -> Result<(), AtomicPublishError> {
+    let file_sync = options.file_sync;
     atomic_publish_file_with(
         target,
         bytes,
         options,
-        |file, data| {
+        move |file, data| {
             file.write_all(data)?;
-            file.sync_all()
+            match file_sync {
+                AtomicPublishSyncMode::SyncAll => file.sync_all(),
+                AtomicPublishSyncMode::SyncData => file.sync_data(),
+                AtomicPublishSyncMode::None => Ok(()),
+            }
         },
         rename_with_retry,
         sync_dir,

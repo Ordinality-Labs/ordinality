@@ -1,7 +1,7 @@
 //! Application state machine and keyboard interaction logic for `ord-tui`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,8 @@ use crate::client::{ClientError, OrdClient};
 use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
+    ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry, StatusData, VerifyData,
+    WatchEvent, WorkspaceListData,
 };
 use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
@@ -19,8 +20,12 @@ use crate::model_remote::{
 };
 use crate::worker::{RequestId, RequestKind, WorkerHandle};
 
-/// Debounce window for selection-triggered fetches in `Tab::Blame` and `Tab::Agents`.
+/// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, and `Tab::Agents`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Maximum number of live watch events retained in memory for `Tab::Workspaces`.
+pub const MAX_WATCH_EVENTS: usize = 500;
+/// Default polling interval passed to `ord agent watch --all --json`.
+pub const DEFAULT_WATCH_INTERVAL: &str = "500ms";
 
 /// Top-level navigation tabs in `ord-tui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +39,11 @@ pub enum Tab {
     Agents,
     ProofAndWaves,
     PullRequests,
+    Workspaces,
 }
 
 impl Tab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Status,
         Self::Log,
         Self::Diff,
@@ -47,6 +53,7 @@ impl Tab {
         Self::Agents,
         Self::ProofAndWaves,
         Self::PullRequests,
+        Self::Workspaces,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -60,6 +67,7 @@ impl Tab {
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof/Waves",
             Self::PullRequests => "9:PRs",
+            Self::Workspaces => "0:Workspaces",
         }
     }
 
@@ -75,6 +83,7 @@ impl Tab {
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof",
             Self::PullRequests => "9:PRs",
+            Self::Workspaces => "0:Ws",
         }
     }
 
@@ -89,6 +98,7 @@ impl Tab {
             Self::Agents => 6,
             Self::ProofAndWaves => 7,
             Self::PullRequests => 8,
+            Self::Workspaces => 9,
         }
     }
 
@@ -109,7 +119,7 @@ impl Tab {
 
     /// Returns `true` if this tab renders a left/right split view.
     pub const fn is_split(self) -> bool {
-        !matches!(self, Self::Evolog | Self::Conflicts)
+        !matches!(self, Self::Evolog)
     }
 
     /// Returns `true` if this tab has a filterable list pane.
@@ -162,11 +172,11 @@ pub struct App {
     pub show_help: bool,
     pub banner: Option<Banner>,
     pub fatal_error_locked: bool,
-    pub loaded_tabs: [bool; 9],
-    pub pane_error_counts: [usize; 9],
+    pub loaded_tabs: [bool; 10],
+    pub pane_error_counts: [usize; 10],
 
-    pub tab_states: [TabLoadState; 9],
-    pub tab_filters: [String; 9],
+    pub tab_states: [TabLoadState; 10],
+    pub tab_filters: [String; 10],
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
 
@@ -199,6 +209,8 @@ pub struct App {
 
     pub conflicts: ResolveListData,
     pub conflict_selected: usize,
+    pub conflict_preview: Option<ResolveShowEntry>,
+    pub conflict_scroll: u16,
 
     pub agents: AgentListData,
     pub agent_selected: usize,
@@ -212,6 +224,15 @@ pub struct App {
     pub rehearse_error: Option<String>,
     pub proof_scroll: u16,
     pub waves_scroll: u16,
+
+    pub workspaces: WorkspaceListData,
+    pub workspace_selected: usize,
+    pub watch_events: VecDeque<WatchEvent>,
+    pub watch_active: bool,
+    pub watch_filter_selected: bool,
+    pub watch_scroll: u16,
+    pub watch_error: Option<String>,
+    pub watch_interval: String,
 
     pub pr_loaded_from_forge: bool,
     pub pr_status: Option<PrStatusData>,
@@ -227,8 +248,9 @@ pub struct App {
     pub(crate) worker: WorkerHandle,
     pub(crate) next_request_id: RequestId,
     pub(crate) in_flight: HashSet<RequestId>,
-    pub(crate) latest_tab_req: [Option<RequestId>; 9],
+    pub(crate) latest_tab_req: [Option<RequestId>; 10],
     pub(crate) latest_blame_req: Option<RequestId>,
+    pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
@@ -249,6 +271,7 @@ pub struct App {
     pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
+    pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
 }
 
@@ -281,9 +304,9 @@ impl App {
             show_help: false,
             banner: None,
             fatal_error_locked: false,
-            loaded_tabs: [false; 9],
-            pane_error_counts: [0; 9],
-            tab_states: [TabLoadState::Unloaded; 9],
+            loaded_tabs: [false; 10],
+            pane_error_counts: [0; 10],
+            tab_states: [TabLoadState::Unloaded; 10],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
             viewport_height: Cell::new(20),
@@ -311,6 +334,8 @@ impl App {
             evolog_selected: 0,
             conflicts: ResolveListData::default(),
             conflict_selected: 0,
+            conflict_preview: None,
+            conflict_scroll: 0,
             agents: AgentListData::default(),
             agent_selected: 0,
             agent_detail: None,
@@ -322,6 +347,14 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
             waves_scroll: 0,
+            workspaces: WorkspaceListData::default(),
+            workspace_selected: 0,
+            watch_events: VecDeque::new(),
+            watch_active: false,
+            watch_filter_selected: false,
+            watch_scroll: 0,
+            watch_error: None,
+            watch_interval: DEFAULT_WATCH_INTERVAL.to_owned(),
             pr_loaded_from_forge: false,
             pr_status: None,
             pr_stack: None,
@@ -335,8 +368,9 @@ impl App {
             worker,
             next_request_id: 1,
             in_flight: HashSet::new(),
-            latest_tab_req: [None; 9],
+            latest_tab_req: [None; 10],
             latest_blame_req: None,
+            latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
@@ -357,6 +391,7 @@ impl App {
             spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_blame_debounce: None,
+            pending_conflict_debounce: None,
             pending_agent_debounce: None,
         }
     }
@@ -365,6 +400,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
             || self.pending_blame_debounce.is_some()
+            || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
     }
 
@@ -373,6 +409,14 @@ impl App {
         self.pending_blame_debounce.is_some()
             || self
                 .latest_blame_req
+                .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a `Tab::Conflicts` preview fetch is pending or in flight.
+    pub fn is_conflict_preview_loading(&self) -> bool {
+        self.pending_conflict_debounce.is_some()
+            || self
+                .latest_conflict_preview_req
                 .is_some_and(|id| self.in_flight.contains(&id))
     }
 
@@ -410,8 +454,22 @@ impl App {
     /// Terminates and reaps all active background child processes cleanly.
     pub fn shutdown(&mut self) {
         self.pending_blame_debounce = None;
+        self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
+        self.watch_active = false;
         self.worker.shutdown();
+    }
+
+    /// Starts (or restarts) the background `ord agent watch --all --json` stream.
+    pub fn start_watch(&mut self) {
+        self.watch_error = None;
+        self.watch_active = self.worker.start_watch_stream(&self.watch_interval);
+    }
+
+    /// Stops and reaps any active `ord agent watch --all --json` child process.
+    pub fn stop_watch(&mut self) {
+        self.watch_active = false;
+        self.worker.stop_watch_stream();
     }
 
     /// Returns the active filter string for `tab`.
@@ -502,7 +560,7 @@ impl App {
     /// Marks all tabs as `Dirty`.
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
-        self.loaded_tabs = [false; 9];
+        self.loaded_tabs = [false; 10];
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.
@@ -510,7 +568,7 @@ impl App {
     pub fn invalidate_and_refresh_active(&mut self) {
         self.banner = None;
         self.fatal_error_locked = false;
-        self.pane_error_counts = [0; 9];
+        self.pane_error_counts = [0; 10];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
     }
@@ -637,6 +695,7 @@ impl App {
             KeyCode::Char('7') => self.select_tab(Tab::Agents),
             KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
             KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
+            KeyCode::Char('0') => self.select_tab(Tab::Workspaces),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::Char('g') => self.jump_top(),
@@ -683,6 +742,23 @@ impl App {
             }
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
+            }
+            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
+                if self.watch_active {
+                    self.stop_watch();
+                    self.set_info("stopped live agent watch stream");
+                } else {
+                    self.start_watch();
+                    self.set_info("started live agent watch stream (`ord agent watch --all`)");
+                }
+            }
+            KeyCode::Char('a') if self.active_tab == Tab::Workspaces => {
+                self.watch_filter_selected = !self.watch_filter_selected;
+                self.watch_scroll = 0;
+            }
+            KeyCode::Char('c') if self.active_tab == Tab::Workspaces => {
+                self.watch_events.clear();
+                self.watch_scroll = 0;
             }
             KeyCode::Char('F') => self.request_remote_fetch(),
             KeyCode::Char('p') => self.open_pull_picker(),

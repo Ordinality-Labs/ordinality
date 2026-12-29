@@ -3,26 +3,28 @@
 //! webhook (TLS 1.3) or syslog endpoints with exponential backoff.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::ServerName;
-use rustls::{ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 
-use super::jwks_cache::{load_cached_tls13_client_config, parse_host_port};
+use super::jwks_cache::parse_host_port;
+use super::siem_transport::SinkTransport;
 use super::write_file_atomic;
 
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
 const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_COLLECTOR_RESPONSE_BYTES: usize = 64 * 1024;
+const AUDIT_READER_BUF_BYTES: usize = 8 * 1024;
+const CHECKPOINT_BATCH_RECORDS: u64 = 64;
+const CHECKPOINT_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 const SIEM_STATE_SCHEMA: &str = "pqvcs/siem-forwarder-state/v1";
 
 /// Configuration for the background SIEM audit push forwarder.
@@ -78,7 +80,7 @@ impl SiemPushConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SinkTarget {
+pub(super) enum SinkTarget {
     Https {
         host: String,
         port: u16,
@@ -239,18 +241,54 @@ impl SiemPushForwarder {
 
 fn forwarder_loop(config: &SiemPushConfig, target: &SinkTarget, stop: &AtomicBool) {
     let mut state = ForwarderOffsetState::load(&config.state_file);
+    let mut reader = AuditLogReader::new(config.audit_jsonl_path.clone());
+    let mut transport = SinkTransport::new(target.clone(), config);
     let mut backoff = config.initial_backoff.max(Duration::from_millis(10));
+    let mut pending_record: Option<(String, u64)> = None;
+    let mut state_dirty = false;
+    let mut unsaved_records: u64 = 0;
+    let mut last_checkpoint_flush = Instant::now();
+
+    let flush_checkpoint = |state: &ForwarderOffsetState,
+                            dirty: &mut bool,
+                            unsaved: &mut u64,
+                            last_flush: &mut Instant| {
+        if *dirty && state.save(&config.state_file).is_ok() {
+            *dirty = false;
+            *unsaved = 0;
+            *last_flush = Instant::now();
+        }
+    };
 
     while !stop.load(Ordering::SeqCst) {
-        match read_next_complete_line(&config.audit_jsonl_path, &mut state) {
+        let next_record = if let Some(record) = pending_record.take() {
+            Ok(Some(record))
+        } else {
+            let prev_offset = state.byte_offset;
+            let read_res = reader.read_next_complete_line(&mut state);
+            if state.byte_offset != prev_offset {
+                state_dirty = true;
+            }
+            read_res
+        };
+
+        match next_record {
             Ok(Some((line, next_offset))) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     state.byte_offset = next_offset;
-                    let _ = state.save(&config.state_file);
+                    state_dirty = true;
+                    if last_checkpoint_flush.elapsed() >= CHECKPOINT_FLUSH_INTERVAL {
+                        flush_checkpoint(
+                            &state,
+                            &mut state_dirty,
+                            &mut unsaved_records,
+                            &mut last_checkpoint_flush,
+                        );
+                    }
                     continue;
                 }
-                match deliver_record(config, target, trimmed) {
+                match transport.deliver(trimmed) {
                     Ok(()) => {
                         state.byte_offset = next_offset;
                         state.delivered_count = state.delivered_count.saturating_add(1);
@@ -259,10 +297,28 @@ fn forwarder_loop(config: &SiemPushConfig, target: &SinkTarget, stop: &AtomicBoo
                         {
                             state.last_revision = rev;
                         }
-                        let _ = state.save(&config.state_file);
+                        state_dirty = true;
+                        unsaved_records = unsaved_records.saturating_add(1);
+                        if unsaved_records >= CHECKPOINT_BATCH_RECORDS
+                            || last_checkpoint_flush.elapsed() >= CHECKPOINT_FLUSH_INTERVAL
+                        {
+                            flush_checkpoint(
+                                &state,
+                                &mut state_dirty,
+                                &mut unsaved_records,
+                                &mut last_checkpoint_flush,
+                            );
+                        }
                         backoff = config.initial_backoff.max(Duration::from_millis(10));
                     }
                     Err(_) => {
+                        pending_record = Some((line, next_offset));
+                        flush_checkpoint(
+                            &state,
+                            &mut state_dirty,
+                            &mut unsaved_records,
+                            &mut last_checkpoint_flush,
+                        );
                         sleep_interruptible(backoff, stop);
                         backoff = backoff
                             .saturating_mul(2)
@@ -271,231 +327,181 @@ fn forwarder_loop(config: &SiemPushConfig, target: &SinkTarget, stop: &AtomicBoo
                 }
             }
             Ok(None) => {
+                flush_checkpoint(
+                    &state,
+                    &mut state_dirty,
+                    &mut unsaved_records,
+                    &mut last_checkpoint_flush,
+                );
                 sleep_interruptible(config.poll_interval, stop);
             }
             Err(_) => {
+                flush_checkpoint(
+                    &state,
+                    &mut state_dirty,
+                    &mut unsaved_records,
+                    &mut last_checkpoint_flush,
+                );
                 sleep_interruptible(config.poll_interval, stop);
             }
         }
     }
-}
 
-fn read_next_complete_line(
-    audit_path: &Path,
-    state: &mut ForwarderOffsetState,
-) -> Result<Option<(String, u64)>, String> {
-    if !audit_path.exists() {
-        return Ok(None);
-    }
-    let mut file = File::open(audit_path)
-        .map_err(|err| format!("open audit log {}: {err}", audit_path.display()))?;
-    let file_len = file
-        .metadata()
-        .map_err(|err| format!("stat audit log {}: {err}", audit_path.display()))?
-        .len();
-    if file_len < state.byte_offset {
-        // Audit log was truncated or rotated; reset durable offset to 0.
-        state.byte_offset = 0;
-    }
-    if file_len == state.byte_offset {
-        return Ok(None);
-    }
-    file.seek(SeekFrom::Start(state.byte_offset))
-        .map_err(|err| format!("seek audit log: {err}"))?;
-
-    let mut buf = Vec::new();
-    let mut byte = [0u8; 1];
-    let mut consumed = 0u64;
-    loop {
-        match file.read(&mut byte) {
-            Ok(0) => return Ok(None), // Incomplete trailing line; wait for newline.
-            Ok(1) => {
-                consumed = consumed.saturating_add(1);
-                if byte[0] == b'\n' {
-                    let line = String::from_utf8(buf)
-                        .map_err(|_| "non-UTF-8 line in audit JSONL".to_owned())?;
-                    return Ok(Some((line, state.byte_offset.saturating_add(consumed))));
-                }
-                buf.push(byte[0]);
-            }
-            Ok(_) => unreachable!(),
-            Err(err) => return Err(format!("read audit log: {err}")),
-        }
-    }
-}
-
-fn deliver_record(
-    config: &SiemPushConfig,
-    target: &SinkTarget,
-    json_line: &str,
-) -> Result<(), String> {
-    match target {
-        SinkTarget::Https {
-            host,
-            port,
-            authority,
-            path,
-        } => push_https_tls13(
-            host,
-            *port,
-            authority,
-            path,
-            json_line,
-            config.auth_header.as_deref(),
-            config.ca_cert_file.as_deref(),
-            config.request_timeout,
-        ),
-        SinkTarget::SyslogTls { host, port } => push_syslog_tls13(
-            host,
-            *port,
-            json_line,
-            config.ca_cert_file.as_deref(),
-            config.request_timeout,
-        ),
-        SinkTarget::SyslogTcp { host, port } => {
-            push_syslog_tcp(host, *port, json_line, config.request_timeout)
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_https_tls13(
-    host: &str,
-    port: u16,
-    authority: &str,
-    path: &str,
-    json_line: &str,
-    auth_header: Option<&str>,
-    ca_cert_file: Option<&str>,
-    timeout: Duration,
-) -> Result<(), String> {
-    let stream = connect_tcp_with_timeout(host, port, timeout)?;
-    let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
-    let server_name = ServerName::try_from(host.to_owned())
-        .map_err(|_| format!("invalid SIEM TLS server name `{host}`"))?;
-    let conn = ClientConnection::new(tls_cfg, server_name)
-        .map_err(|err| format!("init TLS 1.3 SIEM client: {err}"))?;
-    let mut tls = StreamOwned::new(conn, stream);
-
-    let payload = json_line.as_bytes();
-    let mut req = format!(
-        "POST {path} HTTP/1.1\r\n\
-         Host: {authority}\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\
-         User-Agent: ordinality-appliance-siem/1\r\n",
-        payload.len()
+    flush_checkpoint(
+        &state,
+        &mut state_dirty,
+        &mut unsaved_records,
+        &mut last_checkpoint_flush,
     );
-    if let Some(auth) = auth_header {
-        req.push_str(&format!("Authorization: {auth}\r\n"));
-    }
-    req.push_str("\r\n");
+}
 
-    tls.write_all(req.as_bytes())
-        .and_then(|()| tls.write_all(payload))
-        .and_then(|()| tls.flush())
-        .map_err(|err| format!("write SIEM webhook request: {err}"))?;
+struct AuditLogReader {
+    path: PathBuf,
+    reader: Option<BufReader<File>>,
+    #[cfg(unix)]
+    file_id: Option<(u64, u64)>,
+    pending: Vec<u8>,
+}
 
-    let mut resp = Vec::new();
-    let mut chunk = [0u8; 2048];
-    let start = Instant::now();
-    loop {
-        if start.elapsed() >= timeout {
-            return Err("SIEM webhook response timed out".to_owned());
+impl AuditLogReader {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            reader: None,
+            #[cfg(unix)]
+            file_id: None,
+            pending: Vec::new(),
         }
-        match tls.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if resp.len().saturating_add(n) > MAX_COLLECTOR_RESPONSE_BYTES {
-                    break;
+    }
+
+    fn reset(&mut self) {
+        self.reader = None;
+        #[cfg(unix)]
+        {
+            self.file_id = None;
+        }
+        self.pending.clear();
+    }
+
+    fn ensure_open(&mut self, state: &mut ForwarderOffsetState) -> Result<bool, String> {
+        if self.reader.is_some() {
+            return Ok(true);
+        }
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let mut file = File::open(&self.path)
+            .map_err(|err| format!("open audit log {}: {err}", self.path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|err| format!("stat audit log {}: {err}", self.path.display()))?;
+        let file_len = meta.len();
+        if file_len < state.byte_offset {
+            state.byte_offset = 0;
+        }
+        file.seek(SeekFrom::Start(state.byte_offset))
+            .map_err(|err| format!("seek audit log: {err}"))?;
+        #[cfg(unix)]
+        {
+            self.file_id = Some((meta.dev(), meta.ino()));
+        }
+        self.reader = Some(BufReader::with_capacity(AUDIT_READER_BUF_BYTES, file));
+        self.pending.clear();
+        Ok(true)
+    }
+
+    fn read_next_complete_line(
+        &mut self,
+        state: &mut ForwarderOffsetState,
+    ) -> Result<Option<(String, u64)>, String> {
+        for _ in 0..2 {
+            if !self.ensure_open(state)? {
+                return Ok(None);
+            }
+            let Some(reader) = self.reader.as_mut() else {
+                return Ok(None);
+            };
+            match reader.read_until(b'\n', &mut self.pending) {
+                Ok(0) => {
+                    if self.check_truncation_or_rotation(state)? {
+                        continue;
+                    }
+                    return Ok(None);
                 }
-                resp.extend_from_slice(&chunk[..n]);
+                Ok(_) => {
+                    if self.pending.last() == Some(&b'\n') {
+                        let consumed = self.pending.len() as u64;
+                        self.pending.pop();
+                        let bytes = std::mem::take(&mut self.pending);
+                        let line = match String::from_utf8(bytes) {
+                            Ok(s) => s,
+                            Err(_) => {
+                                self.reset();
+                                return Err("non-UTF-8 line in audit JSONL".to_owned());
+                            }
+                        };
+                        return Ok(Some((line, state.byte_offset.saturating_add(consumed))));
+                    }
+                    // Incomplete trailing line without '\n': keep buffered bytes
+                    // in `self.pending` and wait without advancing `byte_offset`.
+                    return Ok(None);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    self.reset();
+                    return Err(format!("read audit log: {err}"));
+                }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(format!("read SIEM webhook response: {err}")),
         }
+        Ok(None)
     }
 
-    let head = std::str::from_utf8(&resp).unwrap_or("");
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "invalid HTTP status line from SIEM collector".to_owned())?;
-    if (200..300).contains(&status) {
-        Ok(())
-    } else {
-        Err(format!("SIEM collector returned HTTP {status}"))
-    }
-}
+    fn check_truncation_or_rotation(
+        &mut self,
+        state: &mut ForwarderOffsetState,
+    ) -> Result<bool, String> {
+        let current_pos = state.byte_offset.saturating_add(self.pending.len() as u64);
 
-fn push_syslog_tls13(
-    host: &str,
-    port: u16,
-    json_line: &str,
-    ca_cert_file: Option<&str>,
-    timeout: Duration,
-) -> Result<(), String> {
-    let stream = connect_tcp_with_timeout(host, port, timeout)?;
-    let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
-    let server_name = ServerName::try_from(host.to_owned())
-        .map_err(|_| format!("invalid syslog TLS server name `{host}`"))?;
-    let conn = ClientConnection::new(tls_cfg, server_name)
-        .map_err(|err| format!("init TLS 1.3 syslog client: {err}"))?;
-    let mut tls = StreamOwned::new(conn, stream);
-    let msg = format_rfc5424_syslog(json_line);
-    tls.write_all(msg.as_bytes())
-        .and_then(|()| tls.flush())
-        .map_err(|err| format!("write syslog+tls record: {err}"))
-}
-
-fn push_syslog_tcp(
-    host: &str,
-    port: u16,
-    json_line: &str,
-    timeout: Duration,
-) -> Result<(), String> {
-    let mut stream = connect_tcp_with_timeout(host, port, timeout)?;
-    let msg = format_rfc5424_syslog(json_line);
-    stream
-        .write_all(msg.as_bytes())
-        .and_then(|()| stream.flush())
-        .map_err(|err| format!("write syslog record: {err}"))
-}
-
-fn format_rfc5424_syslog(json_line: &str) -> String {
-    // PRI <134> = local0.info, version 1, structured audit payload.
-    let body = format!("<134>1 - ordinality-appliance pqvcs-audit - - - {json_line}");
-    format!("{} {body}", body.len())
-}
-
-fn connect_tcp_with_timeout(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
-    let addrs: Vec<_> = format!("{host}:{port}")
-        .to_socket_addrs()
-        .map_err(|err| format!("resolve SIEM sink {host}:{port}: {err}"))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("no address resolved for SIEM sink {host}:{port}"));
-    }
-    let start = Instant::now();
-    let mut last_err = None;
-    for addr in &addrs {
-        let remaining = timeout.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err("SIEM sink connect timed out".to_owned());
-        }
-        match TcpStream::connect_timeout(addr, remaining) {
-            Ok(stream) => {
-                let _ = stream.set_read_timeout(Some(timeout));
-                let _ = stream.set_write_timeout(Some(timeout));
-                return Ok(stream);
+        if let Some(reader) = self.reader.as_mut() {
+            let open_len = reader
+                .get_ref()
+                .metadata()
+                .map_err(|err| format!("stat open audit log {}: {err}", self.path.display()))?
+                .len();
+            if open_len < current_pos {
+                // Audit log was truncated in place; reset durable offset to 0.
+                state.byte_offset = 0;
+                self.pending.clear();
+                reader
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|err| format!("rewind truncated audit log: {err}"))?;
+                return Ok(true);
             }
-            Err(err) => last_err = Some(format!("connect SIEM sink {addr}: {err}")),
         }
+
+        if let Ok(path_meta) = fs::metadata(&self.path) {
+            #[cfg(unix)]
+            {
+                let path_id = (path_meta.dev(), path_meta.ino());
+                if self.file_id != Some(path_id) {
+                    // File at path was replaced (log rotation); reopen from 0.
+                    state.byte_offset = 0;
+                    self.reset();
+                    return Ok(true);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if path_meta.len() < current_pos {
+                    state.byte_offset = 0;
+                    self.reset();
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
     }
-    Err(last_err.unwrap_or_else(|| format!("connect SIEM sink {host}:{port} failed")))
 }
 
 fn sleep_interruptible(duration: Duration, stop: &AtomicBool) {

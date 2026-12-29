@@ -264,6 +264,32 @@ pub struct ResolveListData {
     pub conflicts: Vec<ResolveConflict>,
 }
 
+/// Summary of one side of a conflict entry in `pqvcs/resolve/v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ResolveSideSummary {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+impl ResolveSideSummary {
+    /// Formats a compact human-readable description of this side's kind and optional detail.
+    #[must_use]
+    pub fn display_summary(&self) -> String {
+        match self.detail.as_deref().filter(|d| !d.is_empty()) {
+            Some(detail) if !self.kind.is_empty() => format!("{} ({detail})", self.kind),
+            Some(detail) => detail.to_owned(),
+            None if !self.kind.is_empty() => self.kind.clone(),
+            None => "-".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ResolveConflict {
     pub path: String,
@@ -271,13 +297,47 @@ pub struct ResolveConflict {
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
-    pub modified: bool,
+    pub multi_sided: bool,
     #[serde(default)]
-    pub current: Option<String>,
+    pub modified_on_disk: bool,
     #[serde(default)]
-    pub base: Option<String>,
+    pub hunk_count: Option<usize>,
     #[serde(default)]
-    pub other: Option<String>,
+    pub sides: Vec<ResolveSideSummary>,
+}
+
+/// Payload of `ord resolve --show -- <path> --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResolveShowData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub is_working_copy: bool,
+    #[serde(default)]
+    pub conflicts: Vec<ResolveShowEntry>,
+}
+
+/// Detailed conflict preview entry returned by `ord resolve --show --json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveShowEntry {
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub multi_sided: bool,
+    #[serde(default)]
+    pub modified_on_disk: bool,
+    #[serde(default)]
+    pub hunk_count: Option<usize>,
+    #[serde(default)]
+    pub sides: Vec<ResolveSideSummary>,
+    #[serde(default)]
+    pub preview: String,
 }
 
 /// Payload of `ord agent list --json`.
@@ -868,6 +928,10 @@ pub struct AbandonData {
     #[serde(default)]
     pub conflicts: Vec<String>,
 }
+
+pub use crate::model_workspaces::{
+    WatchEvent, WatchEventFile, WorkspaceListData, WorkspaceStatusEntry,
+};
 
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {

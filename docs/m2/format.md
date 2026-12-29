@@ -870,7 +870,7 @@ Size limits, writing, and defensive reading:
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The table below defines the canonical `pqvcs/wcstate/v1` payload implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`); on disk, writers wrap compressible payloads in a self-describing Zstd envelope described in [On-disk Zstd framing (`\0ORDWC\x01`)](#on-disk-zstd-framing-0ordwcx01) below:
 
 | # | Field | Encoding |
 | --- | --- | --- |
@@ -969,6 +969,41 @@ Vector `wc-state.txt`, case `mixed-fingerprints`: two paths (`a.txt` with a pres
 00000000000081a4                    ;   fp[0].mode = 0o100644
 0000000000000000                    ;   fp[1]: absent
 ```
+
+#### On-disk Zstd framing (`\0ORDWC\x01`)
+
+Canonical `pqvcs/wcstate/v1` payloads always begin with the ASCII domain tag `"pqvcs/wcstate/v1\0"` (first byte `0x70`). An on-disk `.ord/wc-state` file therefore uses its leading byte as an unambiguous discriminator between raw canonical bytes and a self-describing Zstd-compressed envelope (implemented in `crates/pqvcs-cli-core/src/wc/state/framing.rs`):
+
+- **Raw canonical file** (first byte is **not** `0x00`, or the file is empty): the file holds the canonical `pqvcs/wcstate/v1` encoding verbatim.
+- **Zstd-framed file** (first byte **is** `0x00`): the file begins with a fixed **12-byte header** (`WC_STATE_HEADER_LEN = 12`) followed immediately by the compressed payload:
+
+```text
+Offset  Size  Field             Value / encoding
+------  ----  ----------------  ------------------------------------------------
+0       7     magic             `\0ORDWC\x01` (hex `00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`)
+7       1     codec             u8 codec identifier (`1` = `WC_STATE_COMP_ZSTD`, Zstandard RFC 8878)
+8       4     uncompressed_len  u32 big-endian canonical byte length
+12      var   payload           non-empty Zstandard-compressed canonical bytes
+```
+
+**Writer rules:** by default, a writer attempts Zstandard compression (codec `1`, fast level 1) and writes the 12-byte `\0ORDWC\x01` header plus compressed payload only when compression strictly reduces total on-disk byte size (`12 + compressed.len() < canonical.len()`, i.e. `framed_len < canonical.len()`). A writer stores the raw canonical bytes verbatim when:
+
+1. `ORD_WC_STATE_COMPRESSION=0` is set in the environment (mirroring `ORD_LOOSE_COMPRESSION=0`);
+2. `canonical.len() <= 12` or `canonical.len() > u32::MAX`; or
+3. compression does not strictly reduce total size (`framed_len >= canonical.len()`), such as tiny snapshots like the `empty` vector case.
+
+**Reader rules and bounds:**
+
+1. If the first byte is not `0x00`, treat the file bytes as raw canonical `pqvcs/wcstate/v1` bytes directly.
+2. If the first byte is `0x00`, the reader MUST validate all of the following and reject the file as corrupt local metadata on any violation (or return an I/O error on out-of-memory):
+   - the file is at least 12 bytes long (`WC_STATE_HEADER_LEN = 12`);
+   - bytes `0..7` equal `\0ORDWC\x01` (`00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`);
+   - byte `7` equals `1` (`WC_STATE_COMP_ZSTD`);
+   - `1 <= uncompressed_len <= MAX_WC_STATE_LEN`, where `MAX_WC_STATE_LEN = 268_435_456` bytes (`256 << 20`, 256 MiB, matching `MAX_OBJECT_LEN`);
+   - the compressed payload (bytes `12..`) is non-empty, decompresses cleanly as a single Zstandard frame with no trailing bytes, and produces exactly `uncompressed_len` bytes;
+   - the decompressed bytes then decode as canonical `pqvcs/wcstate/v1`.
+
+**Sibling `.ord/wc-state.journal` bindings:** when an append-only `.ord/wc-state.journal` accompanies `.ord/wc-state`, both full (`WcState::load_from_optional`, `crates/pqvcs-cli-core/src/wc/state.rs`) and scoped (`WcState::load_scoped_from_optional`, `crates/pqvcs-cli-core/src/wc/state/scoped.rs`) readers unwrap any `\0ORDWC\x01` frame before decoding canonical `pqvcs/wcstate/v1`, while computing the journal header binding fields `base_len` and `base_crc32c` over the **on-disk bytes** of `.ord/wc-state` (the compressed envelope when framed, or raw canonical bytes when unframed), matching `save_base_to` and `resolve_base_crc32c` (`crates/pqvcs-cli-core/src/wc/state/journal.rs`). Journal compaction (`JournalMeta::should_compact`) uses `base_uncompressed_len.max(base_len)` as its size-ratio basis so on-disk compression does not trigger premature compaction.
 
 An independent verifier never needs this file.
 
@@ -1213,4 +1248,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`.

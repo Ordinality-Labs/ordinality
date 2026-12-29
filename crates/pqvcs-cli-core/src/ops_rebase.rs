@@ -140,6 +140,8 @@ impl OpIndex {
                     if let Some(tail_frames) = self.log.frames().get(prev_frame_count..)
                         && !tail_frames.is_empty()
                     {
+                        let settled_prefix_offset = state.settled_prefix_offset;
+                        let settled_prefix_digest = state.settled_prefix_digest;
                         self.log
                             .file
                             .as_ref()
@@ -154,6 +156,8 @@ impl OpIndex {
                             .map(|digest| crate::ops_checkpoint::ChainDigestState {
                                 oplog_offset: self.log_file_len,
                                 digest,
+                                settled_prefix_offset,
+                                settled_prefix_digest,
                                 needs_settle: false,
                             })
                     } else if self.log_file_len == prev_end {
@@ -179,10 +183,13 @@ impl OpIndex {
         // File shrank or prefix boundary changed: fall back to full byte-0 replay.
         let path = repo.dir().join("oplog");
         let mut index = IndexData::default();
-        let (log, _report, replay_err) =
-            OpLogFile::open_and_stream(&path, |position, payload, op| {
-                apply_streamed_op(alg, &mut index, position, payload, op)
-            })?;
+        let (log, _report, chain_digest, replay_err) =
+            OpLogFile::open_and_stream_verified_with_chain(
+                &path,
+                alg,
+                |_, _| Ok(()),
+                |position, payload, op| apply_streamed_op(alg, &mut index, position, payload, op),
+            )?;
         if let Some(err) = replay_err {
             return Err(err);
         }
@@ -190,7 +197,8 @@ impl OpIndex {
         self.index = index;
         self.hydrated.take();
         self.log_file_len = self.log.end_offset();
-        self.chain_state = crate::ops_checkpoint::compute_chain_state(alg, &self.log);
+        self.chain_state =
+            crate::ops_checkpoint::chain_state_from_digest(alg, &self.log, chain_digest);
         crate::ops_checkpoint::write_checkpoint(
             repo,
             &self.log,

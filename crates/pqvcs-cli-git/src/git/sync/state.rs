@@ -179,12 +179,20 @@ pub(super) fn same_git_state(left: &GitState, right: &GitState) -> bool {
 }
 
 pub(crate) fn state_from_sync(ws_name: &[u8], sync: &GitSyncRecord) -> Option<GitState> {
+    state_from_sync_with_raw_tags(ws_name, sync, BTreeMap::new())
+}
+
+pub(crate) fn state_from_sync_with_raw_tags(
+    ws_name: &[u8],
+    sync: &GitSyncRecord,
+    raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
+) -> Option<GitState> {
     let head = sync.head_for_workspace(ws_name)?.clone();
     Some(GitState {
         head,
         head_commit: None,
         refs: sync.refs().iter().cloned().collect(),
-        raw_tag_oids: BTreeMap::new(),
+        raw_tag_oids,
         skipped_non_commit_tags: Vec::new(),
     })
 }

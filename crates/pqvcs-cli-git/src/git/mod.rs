@@ -13,6 +13,7 @@ pub mod import;
 pub mod index;
 pub mod lfs;
 pub mod mapping;
+pub(crate) mod mapping_cache;
 pub mod objects;
 pub mod refs;
 pub mod remotes;
