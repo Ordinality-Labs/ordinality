@@ -68,6 +68,8 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 # intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "agent checkpoint": "Run-scoped agent checkpoint creation; deferred from Agent Guardrails preview.",
+    "agent compare": "Side-by-side multi-run agent diff comparison; deferred from Agent Guardrails preview.",
+    "agent promote": "Winning agent run tree promotion and discard marking; deferred from Agent Guardrails preview.",
     "agent review": "Interactive agent hunk triage and save promotion; deferred from Agent Guardrails preview.",
     "agent rollback": "Run-scoped agent checkpoint rollback; deferred from Agent Guardrails preview.",
     "agent watch": "Live read-only agent run streaming watcher; terminal-first supervision utility.",
