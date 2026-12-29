@@ -123,23 +123,25 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 8\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 9\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Empty, zero-filled, and legacy format-4..format-7 inputs are rejected.
+    // Empty, zero-filled, and legacy format-4..format-8 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 8\n", "format = 4\n", 1)
+        .replacen("format = 9\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 8\n", "format = 5\n", 1);
+    let legacy_v5 = rendered.replacen("format = 9\n", "format = 5\n", 1);
     assert!(parse_cache(legacy_v5.as_bytes()).is_none());
-    let legacy_v6 = rendered.replacen("format = 8\n", "format = 6\n", 1);
+    let legacy_v6 = rendered.replacen("format = 9\n", "format = 6\n", 1);
     assert!(parse_cache(legacy_v6.as_bytes()).is_none());
-    let legacy_v7 = rendered.replacen("format = 8\n", "format = 7\n", 1);
+    let legacy_v7 = rendered.replacen("format = 9\n", "format = 7\n", 1);
     assert!(parse_cache(legacy_v7.as_bytes()).is_none());
+    let legacy_v8 = rendered.replacen("format = 9\n", "format = 8\n", 1);
+    assert!(parse_cache(legacy_v8.as_bytes()).is_none());
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {

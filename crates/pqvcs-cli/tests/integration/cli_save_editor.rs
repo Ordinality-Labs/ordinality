@@ -46,7 +46,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
-        message: None,
+        message: Default::default(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -132,7 +132,7 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
     let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
-        message: None,
+        message: Default::default(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -232,7 +232,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     // 1. `ord describe` without -m must return CliError::Integrate and never spawn $EDITOR.
     let describe_args = DescribeArgs {
         revision: None,
-        message: None,
+        message: Default::default(),
         force: false,
         dry_run: false,
     };
@@ -258,7 +258,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
 
     // 2. `ord save` without -m skips $EDITOR under --non-interactive and ORD_NON_INTERACTIVE=1.
     let save_args = SaveArgs {
-        message: None,
+        message: Default::default(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
@@ -333,7 +333,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         revision: None,
         from: None,
         into: None,
-        message: None,
+        message: Default::default(),
         force: false,
         patch: true,
         dry_run: false,
@@ -448,7 +448,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         revision: Some("@-".to_owned()),
         from: None,
         into: None,
-        message: None,
+        message: Default::default(),
         force: false,
         patch: false,
         dry_run: false,
@@ -480,7 +480,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         from_rehearsal: None,
         wave: None,
         strict_all_candidates: false,
-        message: None,
+        message: Default::default(),
         no_ff: false,
         force: false,
         dry_run: false,

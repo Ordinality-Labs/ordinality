@@ -78,6 +78,8 @@ pub struct GitConfig {
     pub email: Option<Vec<u8>>,
     /// The configured commit editor (`core.editor`), if set.
     pub editor: Option<Vec<u8>>,
+    /// The configured commit message template (`commit.template`), if set.
+    pub commit_template: Option<PathBuf>,
     /// The global excludes file to read, if any.
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
@@ -582,6 +584,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         attributes_file_exists: true,
@@ -676,11 +679,10 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         } else if key == b"user.email" {
             config.email = Some(entry.value.clone());
         } else if key == b"core.editor" {
-            if entry.has_value && !entry.value.is_empty() {
-                config.editor = Some(entry.value.clone());
-            } else {
-                config.editor = None;
-            }
+            config.editor =
+                (entry.has_value && !entry.value.is_empty()).then(|| entry.value.clone());
+        } else if key == b"commit.template" {
+            config.commit_template = optional_config_path(entry)?;
         } else if key == b"core.excludesfile" {
             config.excludes_file = optional_config_path(entry)?;
         } else if key == b"core.attributesfile" {
