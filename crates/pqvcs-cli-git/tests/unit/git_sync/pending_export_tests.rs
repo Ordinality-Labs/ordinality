@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    assert_main_head_at, fault, fs, interrupt_export_at, load, marker_path, op_type, parse_marker,
+    planned_main_commit, real_git, record, rescue_operations, store, store_file, sync_ref_map,
+    ChunkerParams, EntryKind, GitSyncRecord, ObjectFormat, ObjectId, PendingStage, Scratch, Tree,
+    TreeEntry, View,
+};
 
 fn save_two_dir_tree(scratch: &mut Scratch, tag: u8, a_data: &[u8], b_data: &[u8]) -> ObjectId {
     let repo = &scratch.fixture.repo;
