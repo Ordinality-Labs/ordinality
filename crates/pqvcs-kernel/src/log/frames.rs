@@ -38,6 +38,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::frames_scan::{scan_from, scan_from_parallel};
 use crate::clock::{Clock, SystemClock};
 use crate::error::KernelError;
 use crate::regular_file;
@@ -229,76 +230,6 @@ pub(super) struct Scan<T> {
     pub(super) bodies: Vec<T>,
     /// The first damaged frame, if one stopped the scan.
     pub(super) corruption: Option<u64>,
-}
-
-/// Reads every frame from `start_offset`, stopping at an unacknowledged tail.
-/// A frame is good when its CRC is valid and `decode` returns `Some`.
-fn scan_from<T>(
-    file: &File,
-    file_len: u64,
-    start_offset: u64,
-    base_index: u64,
-    mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
-) -> Result<Scan<T>, KernelError> {
-    let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-    if start_offset < file_len {
-        reader.seek(SeekFrom::Start(start_offset))?;
-    }
-    let mut bodies = Vec::new();
-    let mut scratch = Vec::new();
-    let mut corruption = None;
-    let mut pos: u64 = start_offset;
-    loop {
-        let index = base_index.saturating_add(frame_index(&frames));
-        let remaining = file_len.saturating_sub(pos);
-        if remaining < PREFIX_LEN {
-            break;
-        }
-        let mut prefix = [0u8; 4];
-        reader.read_exact(&mut prefix)?;
-        let len = u32::from_be_bytes(prefix);
-        let size = frame_size(len);
-        // The declared size is checked against the file before anything is
-        // allocated, so a hostile prefix can't ask for more than the file holds.
-        if size > remaining {
-            break;
-        }
-        let body_len = usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?;
-        let body_and_crc_len = body_len
-            .checked_add(4)
-            .ok_or(KernelError::Corrupt { index })?;
-        scratch.resize(body_and_crc_len, 0);
-        reader.read_exact(&mut scratch)?;
-        let (body, crc) = scratch
-            .split_last_chunk::<4>()
-            .ok_or(KernelError::Corrupt { index })?;
-        let end = pos.saturating_add(size);
-        let crc_ok = crc32c::crc32c(body) == u32::from_be_bytes(*crc);
-        if !crc_ok && end == file_len {
-            break;
-        }
-        match crc_ok.then(|| decode(body)).flatten() {
-            Some(decoded) => {
-                bodies.push(decoded);
-                frames.push(Frame { offset: pos, len });
-                pos = end;
-            }
-            // Damage, unless everything from here on is zero: then it is a
-            // zero-filled tail that was never acknowledged.
-            None if all_zero_from(&mut reader, pos)? => break,
-            None => {
-                corruption = Some(index);
-                break;
-            }
-        }
-    }
-    Ok(Scan {
-        frames,
-        end: pos,
-        bodies,
-        corruption,
-    })
 }
 
 const GF2_DIM: usize = 32;
@@ -543,6 +474,30 @@ pub(super) fn scan_checked_from<T>(
     Ok(scanned)
 }
 
+/// Like [`scan_checked_from`], using parallel CRC32C and pure `decode`
+/// verification when a chunk batch exceeds the parallel threshold.
+pub(super) fn scan_checked_from_parallel<T: Send>(
+    file: &File,
+    file_len: u64,
+    rule: TailRule,
+    start_offset: u64,
+    prefix_frames: Vec<Frame>,
+    decode: &(impl Fn(&[u8]) -> Option<T> + Sync),
+) -> Result<Scan<T>, KernelError> {
+    let mut scanned = scan_from_parallel(file, file_len, start_offset, prefix_frames, decode)?;
+    if scanned.corruption.is_none()
+        && let TailRule::Strict {
+            max_tail,
+            body_prefix,
+        } = rule
+        && file_len > scanned.end
+        && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
+    {
+        scanned.corruption = Some(frame_index(&scanned.frames));
+    }
+    Ok(scanned)
+}
+
 /// Opens the existing frame file at `path` for reading only and scans it.
 fn scan_file<T>(
     path: &Path,
@@ -662,7 +617,7 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_verified, open_verified_chunked, read_from, read_from_boundary,
+    open_from, open_parallel, open_verified, open_verified_chunked, read_from, read_from_boundary,
     read_from_open_file, read_verified, refresh_from,
 };
 
