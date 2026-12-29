@@ -9,6 +9,7 @@ import {
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
 } from "./dialogFormatting";
+import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -116,6 +117,15 @@ async function performGuardedSwitch(
 export function activate(context: vscode.ExtensionContext): void {
   warnedWorkspaceExecutablePath = false;
 
+  const initialFileDecorationsEnabled =
+    vscode.workspace
+      .getConfiguration?.("ordinality")
+      ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+  const fileDecorationProvider = new OrdinalityFileDecorationProvider(
+    vscode,
+    initialFileDecorationsEnabled
+  );
+
   let refreshWorkingCopy = (_repoRoot: string): void => {};
   let refreshRepoState = (_repoRoot: string): void => {};
   let refreshActiveRepo = (_repoRoot?: string): void => {};
@@ -125,6 +135,9 @@ export function activate(context: vscode.ExtensionContext): void {
     onRepoStateChanged: (repoRoot) => refreshRepoState(repoRoot),
     onActiveRepoChanged: (repoRoot) => refreshActiveRepo(repoRoot),
     onWorkspaceFoldersChanged: () => refreshWorkspaceFolders(),
+    onStatusUpdated: (repoRoot, status) =>
+      fileDecorationProvider.updateRepoStatus(repoRoot, status),
+    onRepoRemoved: (repoRoot) => fileDecorationProvider.removeRepo(repoRoot),
   });
 
   const getClient = (repoRoot?: string): OrdClient | undefined =>
@@ -212,7 +225,26 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     workspaceManager,
+    fileDecorationProvider,
     inlineBlame,
+    ...(typeof vscode.window.registerFileDecorationProvider === "function"
+      ? [vscode.window.registerFileDecorationProvider(fileDecorationProvider)]
+      : []),
+    ...(typeof vscode.workspace.onDidChangeConfiguration === "function"
+      ? [
+          vscode.workspace.onDidChangeConfiguration((event) => {
+            if (
+              event.affectsConfiguration("ordinality.fileDecorations.enabled")
+            ) {
+              const enabled =
+                vscode.workspace
+                  .getConfiguration?.("ordinality")
+                  ?.get<boolean>("fileDecorations.enabled", true) ?? true;
+              fileDecorationProvider.setEnabled(enabled);
+            }
+          }),
+        ]
+      : []),
     vscode.workspace.registerTextDocumentContentProvider(
       REV_SCHEME,
       contentProvider
