@@ -980,7 +980,7 @@ class StitchLoopSyncTest(unittest.TestCase):
                 proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 samples_ms.append((time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(proc.returncode, 0)
-        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
+        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_PARALLEL_RUNNER") else 80.0
         self.assertLess(statistics.median(samples_ms), budget_ms, f"compact CLI sync median exceeded {budget_ms:.0f} ms (samples={samples_ms})")
 
     def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:
