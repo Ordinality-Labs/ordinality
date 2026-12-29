@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -35,7 +34,7 @@ use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
 use crate::head::{self, LocalHead};
-use crate::helpers::load_view;
+use crate::helpers::{load_view, remove_dir_tree_no_follow};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
@@ -246,7 +245,7 @@ pub(super) fn clone_repo(
     );
     if let Err(err) = init_res {
         if !existed_before && target_dir.exists() {
-            if fs::remove_dir_all(&target_dir).is_ok() {
+            if remove_dir_tree_no_follow(&target_dir).is_ok() {
                 return Err(err);
             }
             return Err(CliError::Integrate(format!(

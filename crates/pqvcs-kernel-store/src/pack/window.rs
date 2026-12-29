@@ -239,7 +239,7 @@ impl DeltaWindow {
         self.insert_indexed(key, offset, depth, raw, index);
     }
 
-    pub(super) fn insert_indexed(
+    fn insert_indexed(
         &mut self,
         key: WindowKey,
         offset: u64,
