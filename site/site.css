@@ -225,7 +225,6 @@ p + .textlink { margin-top: 1rem }
   .overview svg { width: 2.5rem }
   .overview h2 { margin: 0 }
   .overview p { grid-column: 2; margin-top: .4rem }
-  nav ul { justify-content: center; gap: 1.5rem }
   .proof-file { width: 100% }
 }
 .switch { display: inline-flex; padding: .22rem; border: 1px solid #938a79; border-radius: 3rem; max-width: 100% }
