@@ -50,6 +50,7 @@ impl NestedChild {
             Self::GitPush => "push",
             Self::GitLfs => "lfs",
             Self::GitSubmodule => "submodule",
+            Self::GitSparse => "sparse",
             Self::GitMapping => "mapping",
             Self::GitSetupSigning => "setup-signing",
             Self::PrCheck => "check",
@@ -141,10 +142,15 @@ impl NestedChild {
         }
     }
 
+    pub(in crate::cli) const fn is_hidden(self) -> bool {
+        matches!(self, Self::RehearsePr)
+    }
+
     pub(super) fn build_shallow_command(self) -> ClapCommand {
         ClapCommand::new(self.cli_name())
             .about(self.about())
             .long_about(None)
+            .hide(self.is_hidden())
     }
 
     pub(in crate::cli) const fn children_for_group(top: TopCommand) -> &'static [Self] {
@@ -199,6 +205,7 @@ impl NestedChild {
                 Self::GitPush,
                 Self::GitLfs,
                 Self::GitSubmodule,
+                Self::GitSparse,
                 Self::GitMapping,
                 Self::GitSetupSigning,
             ],
