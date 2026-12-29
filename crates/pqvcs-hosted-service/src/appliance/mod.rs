@@ -3,6 +3,8 @@
 
 mod admin_api;
 mod admin_client;
+#[cfg(test)]
+mod admin_client_tests;
 mod bootstrap;
 mod iam;
 mod iam_helpers;
