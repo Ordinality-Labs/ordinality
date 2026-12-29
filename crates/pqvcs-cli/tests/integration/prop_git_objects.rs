@@ -373,34 +373,50 @@ fn check_second_write_does_not_replace(repo: &ScratchRepo, object: &Written) -> 
     let path = object_path(repo, &object.id);
     let original = fs::read(&path)
         .map_err(|error| format!("read written object {}: {error}", path.display()))?;
-    let mut sentinel = b"ord property 4 sentinel\n".to_vec();
-    sentinel.extend_from_slice(object.id.bytes());
-    fs::write(&path, &sentinel)
-        .map_err(|error| format!("replace object with sentinel {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    let original_identity = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&path)
+            .map_err(|error| format!("stat written object {}: {error}", path.display()))?;
+        (meta.dev(), meta.ino())
+    };
 
     let writer = repo.writer();
     let second = writer
         .write(object.ty, &object.body)
-        .and_then(|id| writer.flush().map(|()| id));
-    let after = fs::read(&path);
-    let restore = fs::write(&path, &original);
-    if let Err(error) = restore {
-        return Err(format!(
-            "restore object after no-replace check {}: {error}",
-            path.display()
-        ));
-    }
-    let second = second.map_err(|error| format!("second LooseWriter::write failed: {error:?}"))?;
+        .map_err(|error| format!("second LooseWriter::write failed: {error:?}"))?;
     if second != object.id {
         return Err("second LooseWriter::write returned a different GitId".to_string());
     }
-    let after =
-        after.map_err(|error| format!("read sentinel object {}: {error}", path.display()))?;
-    if after != sentinel {
+    if writer.contains_staged(&object.id).is_some() {
+        return Err(format!(
+            "second LooseWriter::write staged a replacement for valid object {}",
+            path.display()
+        ));
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("second LooseWriter::flush failed: {error:?}"))?;
+
+    let after = fs::read(&path)
+        .map_err(|error| format!("read preserved object {}: {error}", path.display()))?;
+    if after != original {
         return Err(format!(
             "second LooseWriter::write replaced the existing file {}",
             path.display()
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&path)
+            .map_err(|error| format!("stat preserved object {}: {error}", path.display()))?;
+        if (meta.dev(), meta.ino()) != original_identity {
+            return Err(format!(
+                "second LooseWriter::write replaced inode for existing file {}",
+                path.display()
+            ));
+        }
     }
     Ok(())
 }
