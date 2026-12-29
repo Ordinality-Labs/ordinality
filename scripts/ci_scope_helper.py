@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Unified JSON-line helper dispatcher for scripts/ci-scope.sh.
+
+Handles `workflow_diff`, `automation_modules`, and `graph_scope` requests in a
+single live Python process over stdio (`--serve-json`) or a localhost TCP
+socket (`--serve-tcp HOST:PORT`), avoiding repeated cold Python startups.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import site
+import socket
+import sys
+import threading
+from pathlib import Path
+from typing import Any, TextIO
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+try:
+    from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_workflow_diff as _wf_diff_mod
+    from scripts.automation import run_tests as _run_tests_mod
+except ModuleNotFoundError:
+    site.addsitedir(str(_REPO_ROOT))
+    from scripts import ci_scope_graph as _graph_mod
+    from scripts import ci_scope_workflow_diff as _wf_diff_mod
+    from scripts.automation import run_tests as _run_tests_mod
+
+_WorkspaceGraph = _graph_mod.WorkspaceGraph
+
+
+class HelperDispatcher:
+    """Stateful, cache-safe dispatcher for ci-scope.sh helper requests."""
+
+    def __init__(self) -> None:
+        self._discovered_automation_modules: list[str] | None = None
+        # Keyed strictly on (resolved_repo_root, manifest_fingerprint).
+        self._graph_cache: dict[tuple[str, str], _WorkspaceGraph] = {}
+        # Maps resolved_repo_root -> (member_dirs, last_fingerprint) for fast re-validation.
+        self._root_manifest_index: dict[str, tuple[tuple[str, ...], str]] = {}
+
+    def _get_discovered_modules(self) -> list[str]:
+        if self._discovered_automation_modules is None:
+            self._discovered_automation_modules = _run_tests_mod.discover_test_modules()
+        return self._discovered_automation_modules
+
+    def _load_graph_cached(
+        self,
+        repo_root: Path,
+        graph_cache_file: str = "",
+    ) -> _WorkspaceGraph:
+        resolved = repo_root.resolve()
+        root_key = str(resolved)
+        if not (resolved / "Cargo.toml").is_file():
+            raise FileNotFoundError(f"Missing Cargo.toml under {resolved}")
+
+        indexed = self._root_manifest_index.get(root_key)
+        if indexed is not None:
+            member_dirs, expected_fp = indexed
+            try:
+                actual_fp = _graph_mod.compute_workspace_manifest_fingerprint(
+                    resolved, member_dirs
+                )
+            except OSError:
+                actual_fp = ""
+            if actual_fp and actual_fp == expected_fp:
+                cached_graph = self._graph_cache.get((root_key, actual_fp))
+                if cached_graph is not None:
+                    return cached_graph
+
+        graph: _WorkspaceGraph | None = None
+        cache_path_str = graph_cache_file.strip() or os.environ.get(
+            _graph_mod.CI_SCOPE_GRAPH_CACHE_ENV, ""
+        ).strip()
+        if cache_path_str:
+            graph = _graph_mod.load_workspace_graph_from_cache(
+                resolved, Path(cache_path_str)
+            )
+        if graph is None:
+            member_dir_to_pkg, closures = _graph_mod.load_workspace_closures(resolved)
+            graph = _WorkspaceGraph(
+                member_dir_to_pkg=member_dir_to_pkg, closures=closures
+            )
+
+        member_dirs = tuple(sorted(graph.member_dir_to_pkg))
+        fp = _graph_mod.compute_workspace_manifest_fingerprint(resolved, member_dirs)
+        self._graph_cache[(root_key, fp)] = graph
+        self._root_manifest_index[root_key] = (member_dirs, fp)
+        return graph
+
+    def handle_request(self, req: Any) -> dict[str, Any]:
+        if not isinstance(req, dict):
+            return {"ok": False, "error": "request must be a JSON object"}
+        op = req.get("op")
+        if op == "workflow_diff":
+            return self._handle_workflow_diff(req)
+        if op == "automation_modules":
+            return self._handle_automation_modules(req)
+        if op == "graph_scope":
+            return self._handle_graph_scope(req)
+        return {"ok": False, "error": f"unknown op: {op!r}"}
+
+    def _handle_workflow_diff(self, req: dict[str, Any]) -> dict[str, Any]:
+        repo_root = req.get("repo_root")
+        base_sha = req.get("base_sha")
+        head_sha = req.get("head_sha")
+        event_name = req.get("event_name")
+        if not all(isinstance(x, str) for x in (repo_root, base_sha, head_sha, event_name)):
+            return {"ok": False, "error": "invalid workflow_diff arguments"}
+        workflow_path = req.get("workflow_path", _wf_diff_mod.DEFAULT_WORKFLOW_PATH)
+        if not isinstance(workflow_path, str):
+            return {"ok": False, "error": "invalid workflow_path"}
+        result = _wf_diff_mod.classify_git_workflow_diff(
+            Path(repo_root),
+            base_sha,
+            head_sha,
+            event_name,
+            workflow_path=workflow_path,
+        )
+        if result.fail_closed:
+            return {"ok": True, "fail_closed": True}
+        resp: dict[str, Any] = {"ok": True, "fail_closed": False}
+        for flag in sorted(result.flags):
+            resp[flag] = True
+        return resp
+
+    def _handle_automation_modules(self, req: dict[str, Any]) -> dict[str, Any]:
+        paths = self._extract_paths(req)
+        if paths is None:
+            return {"ok": False, "error": "invalid automation_modules paths"}
+        discovered = self._get_discovered_modules()
+        selected = _run_tests_mod.select_modules_for_paths(paths, discovered)
+        formatted = _run_tests_mod.format_selected_modules(selected, discovered)
+        return {"ok": True, "automation_modules": formatted}
+
+    def _handle_graph_scope(self, req: dict[str, Any]) -> dict[str, Any]:
+        repo_root = req.get("repo_root")
+        if not isinstance(repo_root, str) or not repo_root:
+            return {"ok": False, "error": "invalid repo_root"}
+        paths = self._extract_paths(req)
+        if paths is None:
+            return {"ok": False, "error": "invalid graph_scope paths"}
+        scoped = bool(req.get("check_workflow_scoped", False))
+        cache_file = req.get("graph_cache_file", "")
+        if not isinstance(cache_file, str):
+            cache_file = ""
+        graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
+        lanes = _graph_mod.classify_secondary_lanes_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        action_lanes = _graph_mod.classify_action_lanes_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        appliance_container = _graph_mod.classify_appliance_container_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        return {
+            "ok": True,
+            "fault": bool(lanes["fault"]),
+            "no_default": bool(lanes["no_default"]),
+            "e5": bool(lanes["e5"]),
+            "doctest": bool(lanes["doctest"]),
+            "sign_action": bool(action_lanes["sign_action"]),
+            "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "ord_tui": bool(visual_tool_lanes["ord_tui"]),
+            "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
+            "appliance_container": bool(appliance_container),
+        }
+
+    @staticmethod
+    def _extract_paths(req: dict[str, Any]) -> list[str] | None:
+        if "paths" in req:
+            raw = req["paths"]
+            if isinstance(raw, list) and all(isinstance(p, str) for p in raw):
+                return raw
+            return None
+        if "paths_text" in req:
+            raw_text = req["paths_text"]
+            if isinstance(raw_text, str):
+                return raw_text.splitlines()
+            return None
+        return []
+
+
+def _process_line(
+    dispatcher: HelperDispatcher,
+    raw_line: str,
+    auth_token: str = "",
+) -> str:
+    try:
+        req = json.loads(raw_line)
+    except ValueError:
+        return json.dumps({"ok": False, "error": "malformed json"}, separators=(",", ":"))
+    if auth_token:
+        if not isinstance(req, dict) or req.get("token") != auth_token:
+            return json.dumps({"ok": False, "error": "unauthorized"}, separators=(",", ":"))
+    try:
+        resp = dispatcher.handle_request(req)
+    except Exception as exc:  # noqa: BLE001
+        resp = {"ok": False, "error": str(exc)}
+    return json.dumps(resp, separators=(",", ":"))
+
+
+def serve_stdio(
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    *,
+    auth_token: str = "",
+) -> int:
+    in_stream = sys.stdin if stdin is None else stdin
+    out_stream = sys.stdout if stdout is None else stdout
+    dispatcher = HelperDispatcher()
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        out_stream.write(_process_line(dispatcher, line, auth_token=auth_token) + "\n")
+        out_stream.flush()
+    return 0
+
+
+def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
+    host, sep, port_str = bind_addr.rpartition(":")
+    if not sep or not host:
+        host, port_str = "127.0.0.1", bind_addr
+    port = int(port_str)
+    dispatcher = HelperDispatcher()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((host, port))
+    bound_host, bound_port = server.getsockname()
+    server.listen(16)
+    stop_event = threading.Event()
+
+    def _watch_stdin() -> None:
+        try:
+            sys.stdin.read()
+        except OSError:
+            pass
+        stop_event.set()
+        try:
+            server.close()
+        except OSError:
+            pass
+
+    watcher = threading.Thread(target=_watch_stdin, daemon=True)
+    watcher.start()
+    sys.stdout.write(f"READY {bound_host}:{bound_port}\n")
+    sys.stdout.flush()
+
+    try:
+        while not stop_event.is_set():
+            try:
+                conn, _addr = server.accept()
+            except OSError:
+                break
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            with conn:
+                rfile = conn.makefile("r", encoding="utf-8", errors="replace")
+                wfile = conn.makefile("w", encoding="utf-8")
+                try:
+                    for raw_line in rfile:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        wfile.write(
+                            _process_line(dispatcher, line, auth_token=auth_token) + "\n"
+                        )
+                        wfile.flush()
+                except OSError:
+                    pass
+                finally:
+                    rfile.close()
+                    wfile.close()
+    finally:
+        try:
+            server.close()
+        except OSError:
+            pass
+    return 0

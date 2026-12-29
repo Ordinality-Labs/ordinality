@@ -451,7 +451,10 @@ diff --ord a/lib.rs b/lib.rs
         &mut plain,
         &diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::Raw,
     );
@@ -459,7 +462,10 @@ diff --ord a/lib.rs b/lib.rs
         &mut colored,
         &diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::Raw,
     );
@@ -511,7 +517,10 @@ diff --ord a/uneven.txt b/uneven.txt
         &mut plain,
         &diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::TerminalSanitized,
     );
@@ -519,7 +528,10 @@ diff --ord a/uneven.txt b/uneven.txt
         &mut colored,
         &diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::TerminalSanitized,
     );
@@ -551,7 +563,10 @@ diff --ord a/add.txt b/add.txt
         &mut add_plain,
         &add_diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::TerminalSanitized,
     );
@@ -559,7 +574,10 @@ diff --ord a/add.txt b/add.txt
         &mut add_colored,
         &add_diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::TerminalSanitized,
     );
@@ -588,7 +606,10 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
         &mut plain,
         &diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 70 },
+        PatchLayout::SideBySide {
+            width: 70,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::Raw,
     );
@@ -596,7 +617,10 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
         &mut colored,
         &diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 70 },
+        PatchLayout::SideBySide {
+            width: 70,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::Raw,
     );
@@ -608,9 +632,16 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
     assert!(!plain.contains('\u{202e}'), "{plain:?}");
     assert!(plain.contains("    日本語😀old\\x1b[31m"), "{plain}");
     assert!(plain.contains("    日本語😀new\\xe2\\x80\\xae"), "{plain}");
+    // With default Wrap overflow, the trailing `rtl` past column 27 wraps across row 1 and row 2.
+    assert!(
+        plain.contains("    日本語😀new\\xe2\\x80\\xaer\n"),
+        "{plain}"
+    );
+    assert!(plain.contains("|      tl\n"), "{plain}");
     assert_eq!(strip_ansi(&colored), plain);
 
-    // Verify exact display-width alignment of the center divider across all body lines.
+    // Verify exact display-width alignment of the center divider across all body lines
+    // (including the wrapped continuation row for line 1).
     let divider_cols: Vec<usize> = plain
         .lines()
         .skip(4)
@@ -619,8 +650,11 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
             Some(crate::display::display_width(&line[..idx]))
         })
         .collect();
-    assert_eq!(divider_cols.len(), 2, "{plain}");
-    assert_eq!(divider_cols[0], divider_cols[1], "{plain}");
+    assert_eq!(divider_cols.len(), 3, "{plain}");
+    assert!(
+        divider_cols.iter().all(|&c| c == divider_cols[0]),
+        "misaligned dividers: {divider_cols:?}\n{plain}"
+    );
 }
 
 #[test]
@@ -643,6 +677,7 @@ diff --ord a/narrow.rs b/narrow.rs
         Style::plain(),
         PatchLayout::SideBySide {
             width: MIN_SIDE_BY_SIDE_WIDTH - 1,
+            overflow: SideBySideOverflow::Wrap,
         },
         false,
         PatchRenderMode::Raw,
@@ -670,7 +705,10 @@ Binary files a/old.bin and b/new.bin differ
         &mut meta_plain,
         &meta_diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::TerminalSanitized,
     );
@@ -678,7 +716,10 @@ Binary files a/old.bin and b/new.bin differ
         &mut meta_colored,
         &meta_diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::TerminalSanitized,
     );
@@ -707,7 +748,10 @@ Binary files a/old.bin and b/new.bin differ
         &mut big_plain,
         &big_diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::TerminalSanitized,
     );
@@ -715,7 +759,10 @@ Binary files a/old.bin and b/new.bin differ
         &mut big_colored,
         &big_diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::TerminalSanitized,
     );
@@ -886,7 +933,10 @@ fn side_by_side_strips_single_trailing_cr_and_preserves_full_pane_width() {
         &mut plain,
         &diffs,
         Style::plain(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         false,
         PatchRenderMode::TerminalSanitized,
     );
@@ -894,7 +944,10 @@ fn side_by_side_strips_single_trailing_cr_and_preserves_full_pane_width() {
         &mut colored,
         &diffs,
         Style::colored(),
-        PatchLayout::SideBySide { width: 80 },
+        PatchLayout::SideBySide {
+            width: 80,
+            overflow: SideBySideOverflow::Wrap,
+        },
         true,
         PatchRenderMode::TerminalSanitized,
     );

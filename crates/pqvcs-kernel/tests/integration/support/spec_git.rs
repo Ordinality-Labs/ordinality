@@ -2,8 +2,6 @@
 //!
 //! Exposed through `tests/integration/support/mod.rs` alongside `crate::reference`.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::git::{HeadState, ObjectFormat, Origin};
 
 use crate::reference::git as spec;

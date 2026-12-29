@@ -218,7 +218,7 @@ Wraps an in-toto Statement v1 payload (`https://in-toto.io/Statement/v1`) in a p
 - `--revocation-file <PATH>`: Optional signed revocation manifest JSON file to embed in the `.pqbundle`.
 - `--timestamp-token <PATH>`: Optional RFC 3161 DER timestamp token file to embed in the `.pqbundle`.
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS endpoints (requires `--features https-transport`).
 - `--profile <P>`: Require the selected signing key to have profile `default` or `strict`.
