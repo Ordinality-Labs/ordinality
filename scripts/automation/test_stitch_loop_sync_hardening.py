@@ -978,9 +978,10 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             ".spannercgignore",
         ):
             self.assertIn(expected, wf_text)
-        # Standalone sidecar [workspace] boundaries and pinned rust-toolchain.toml remain intact.
+        # Root Cargo.toml does not absorb standalone sidecars, and pinned rust-toolchain.toml / .gitignore remain intact.
+        root_cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         for sidecar in ("ord-mcp", "ord-tui", "sentry-telemetry"):
-            self.assertIn("[workspace]", (ROOT / "sidecars" / sidecar / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertNotIn(f"sidecars/{sidecar}", root_cargo_toml)
         self.assertIn('channel = "1.100.1"', (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
         self.assertIn("*.scip", (ROOT / ".gitignore").read_text(encoding="utf-8"))
 
