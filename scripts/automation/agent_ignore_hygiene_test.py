@@ -22,6 +22,7 @@ try:
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        _glob_to_regex,
         collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -42,6 +43,7 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
         MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        _glob_to_regex,
         collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -589,3 +591,49 @@ class AgentIgnoreHygieneMixin:
             with self.subTest(case=label):
                 with self.assertRaises(ValueError):
                     parse_spannercg_json_excludes(raw)
+
+    def test_cached_glob_to_regex_and_pattern_matching_parity(self) -> None:
+        _glob_to_regex.cache_clear()
+        first = _glob_to_regex("docs/**/*.json")
+        second = _glob_to_regex("docs/**/*.json")
+        self.assertIs(first, second)
+        cache_info = _glob_to_regex.cache_info()
+        self.assertEqual(cache_info.misses, 1)
+        self.assertEqual(cache_info.hits, 1)
+
+        patterns = (
+            "/docs/**/*.json",
+            "!docs/m7/keep.json",
+            "build/",
+            "crates/*/generated/",
+            "crates/*/tests/**",
+            "*.lock",
+            "docs/m?/note.md",
+            "   ",
+            "!",
+        )
+        cases = (
+            ("docs/top.json", True),
+            ("docs/m7/audit.json", True),
+            ("docs\\m7\\audit.json", True),
+            ("/docs/m7/audit.json", True),
+            ("docs/m7/keep.json", False),
+            ("docs\\m7\\keep.json", False),
+            ("build/out.txt", True),
+            ("nested/build/out.txt", True),
+            ("build", True),
+            ("crates/a/generated/file.rs", True),
+            ("crates/a/b/generated/file.rs", False),
+            ("crates/a/tests/unit.rs", True),
+            ("crates/a/tests/nested/unit.rs", True),
+            ("Cargo.lock", True),
+            ("sidecars/ord-tui/Cargo.lock", True),
+            ("docs/m7/note.md", True),
+            ("docs/m10/note.md", False),
+            ("crates/a/src/lib.rs", False),
+        )
+        # Evaluate twice so both cold and warm caches produce identical results.
+        for _ in range(2):
+            for rel_path, expected in cases:
+                with self.subTest(rel_path=rel_path):
+                    self.assertEqual(is_ignored_by_patterns(rel_path, patterns), expected)
