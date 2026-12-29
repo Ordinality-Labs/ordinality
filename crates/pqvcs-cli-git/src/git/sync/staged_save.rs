@@ -505,6 +505,7 @@ impl StagedSaveExport {
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
+                &prepared.actual_state.raw_tag_oids,
                 refresh_mode,
             );
         }
@@ -668,6 +669,7 @@ impl StagedSaveExport {
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
+                &actual_state.raw_tag_oids,
                 refresh_mode,
             );
         }
