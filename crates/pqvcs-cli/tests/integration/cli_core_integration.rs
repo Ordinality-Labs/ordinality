@@ -10,6 +10,7 @@ mod cli_context_and_config;
 mod cli_daily_vcs;
 mod cli_diff;
 mod cli_diff_side_by_side;
+mod cli_diff_whitespace;
 mod cli_doctor_gc;
 mod cli_doctor_keystore;
 mod cli_doctor_local_metadata;

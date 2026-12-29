@@ -2,18 +2,17 @@ use pqvcs_cli_git::git::{colocate, mapping};
 use pqvcs_kernel::git::{
     git_object_id, GitCommitRecord, GitObjectType, HeadState, ObjectFormat, Origin,
 };
-use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{encoding::Canonical, history::ChangeId, record::op_type, store::ObjectStore};
 
 use super::{
     hex_prefix, log, Change, DiffFilter, GitSyncRecord, GraphStyleArg, Listing, LogArgs, LogFormat,
     LogTemplate, ObjectId, OpsQuery, RenderOptions, Repo, RevisionQuery, RowDecorations,
     RunContext, View, HEX_PREFIX, MIN_UNIQUE_PREFIX,
 };
-use crate::ops::record;
-use crate::ops::test_support::{fixture, init, revision, view, Fixture};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::store::ObjectStore;
+use crate::ops::{
+    record,
+    test_support::{fixture, init, revision, view, Fixture},
+};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -30,10 +29,7 @@ fn store_commit(
 }
 
 fn hostile_commit_body() -> Vec<u8> {
-    let mut body = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor ".to_vec();
-    body.extend_from_slice(b"Bad \x1bName <bad@example.invalid> 0 +0000\ncommitter ");
-    body.extend_from_slice(b"C\xffD <cd@example.invalid> 0 +0000\n\nmessage\n");
-    body
+    b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Bad \x1bName <bad@example.invalid> 0 +0000\ncommitter C\xffD <cd@example.invalid> 0 +0000\n\nmessage\n".to_vec()
 }
 
 fn plain_commit_body(message: &str) -> Vec<u8> {
@@ -70,6 +66,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         patch: false,
         no_patch: false,
         patch_mode: super::super::diff::PatchRenderMode::Raw,
+        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
         reverse: false,
         follow: false,
         find_renames: None,
@@ -912,6 +909,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         stat: false,
         name_status: false,
         patch: false,
+        whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
         no_patch: false,
         line_ranges: vec![],
         reverse: false,
