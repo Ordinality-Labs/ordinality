@@ -46,6 +46,7 @@ pqvcs-wire.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]

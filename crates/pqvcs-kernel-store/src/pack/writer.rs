@@ -1,4 +1,4 @@
-//! Streaming v2 offset-delta packfile writer (and v1 writer for test coverage).
+//! Streaming v3 Zstd offset-delta packfile writer (plus legacy v1/v2 writers for test coverage).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -15,7 +15,7 @@ use super::window::{
     MAX_WINDOW_TOTAL_BYTES,
 };
 use super::{
-    alg_to_byte, invalid_data, IndexEntry, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
+    alg_to_byte, invalid_data, IndexEntry, LookupHit, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
     COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
     IDX_RECORD_META_LEN, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_WRITE_BUF_CAPACITY,
     TRAILER_LEN,
@@ -119,7 +119,7 @@ struct WorkItem {
     _permit: BudgetPermit,
 }
 
-struct PreparedEntry {
+pub(crate) struct PreparedEntry {
     seq: usize,
     id: ObjectId,
     raw: Vec<u8>,
@@ -228,7 +228,37 @@ impl PackEmitter {
         })
     }
 
-    fn emit(&mut self, entry: PreparedEntry) -> Result<(), KernelError> {
+    fn new_streaming(
+        pack_file: fs::File,
+        alg: HashAlgorithm,
+        format: PackVersion,
+    ) -> Result<Self, KernelError> {
+        let hash_ctx = aws_lc_rs::digest::Context::new(match alg {
+            HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
+            HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
+        });
+        let mut placeholder_header = [0u8; HEADER_LEN];
+        if let Some(slot) = placeholder_header.get_mut(..8) {
+            slot.copy_from_slice(format.magic());
+        }
+        if let Some(slot) = placeholder_header.get_mut(8) {
+            *slot = alg_to_byte(alg);
+        }
+        let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
+        pack_writer.write_all(&placeholder_header)?;
+        Ok(Self {
+            pack_writer,
+            hash_ctx,
+            pack_crc: 0,
+            offset: u64::try_from(HEADER_LEN).unwrap_or(16),
+            index_entries: Vec::new(),
+            total_uncompressed: 0,
+            delta_window: DeltaWindow::new(),
+            format,
+        })
+    }
+
+    fn emit(&mut self, entry: PreparedEntry) -> Result<LookupHit, KernelError> {
         let PreparedEntry {
             id,
             raw,
@@ -338,7 +368,11 @@ impl PackEmitter {
                 }
             }
         }
-        Ok(())
+        Ok(LookupHit {
+            offset: entry_offset,
+            stored_len,
+            uncompressed_len,
+        })
     }
 
     fn finish(mut self) -> Result<PackBuildOutput, KernelError> {
@@ -724,7 +758,7 @@ pub(super) fn publish_index_file(
     Ok(idx_bytes)
 }
 
-/// Streams objects identified by `ids` into a new v2 delta-compressed `.pack`
+/// Streams objects identified by `ids` into a new v3 Zstd delta-compressed `.pack`
 /// and sorted `.idx` under `packs_dir`, publishing `.pack` then `.idx`
 /// atomically with fsync.
 ///
@@ -848,6 +882,9 @@ pub fn write_v1_pack(
 ) -> Result<PackSummary, KernelError> {
     write_objects_in_format(packs_dir, alg, objects, PackVersion::V1)
 }
+
+mod streaming;
+pub(crate) use streaming::StreamingPackWriter;
 
 #[cfg(test)]
 mod tests;

@@ -341,6 +341,12 @@ pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
+/// Builds the full top-level `clap::Command` definition for dynamic completion
+/// fallback without constructing categorized help strings.
+fn build_cli_command_for_completion() -> ClapCommand {
+    complete::attach_completers(Cli::command())
+}
+
 /// Builds the full top-level `clap::Command` definition for `ord help --all`.
 #[cfg(test)]
 pub(crate) fn build_all_cli_command() -> ClapCommand {
