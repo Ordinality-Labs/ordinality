@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 #[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(unix)]
 use std::fs::File;
 use std::io;
 #[cfg(target_os = "linux")]
