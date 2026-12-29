@@ -1780,13 +1780,13 @@ try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
                 $workerPlanLines = @(& {
                     $PSNativeCommandUseErrorActionPreference = $false
-                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan 2>$null
+                    $workerWorkflowScopedArgs = if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { @("--check-workflow-scoped") } else { @() }
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerWorkflowScopedArgs 2>$null
                 })
                 $workerPlanOk = ($LASTEXITCODE -eq 0)
             } catch {
                 $workerPlanOk = $false
             }
-
             if ($workerPlanOk) {
                 $scopeFault = ""
                 $scopeNoDefault = ""
