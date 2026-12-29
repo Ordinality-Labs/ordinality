@@ -709,7 +709,7 @@ jobs:
           cat > "$notes_file" <<EOF
           # Ordinality ${TAG} (Early Developer Preview)
 
-          > **Early developer preview.** Ordinality is offline-first by default—all local CLI commands run with zero network calls unless explicitly enrolled in an optional single-tenant self-hosted appliance (\`deploy/appliance/README.md\`). File formats are drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
+          > **Early developer preview.** Ordinality is offline-first by default—all local CLI commands run with zero network calls unless explicitly enrolled in an optional single-tenant self-hosted appliance (\`deploy/appliance/README.md\`). File formats are drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build or cryptographic certification is offered, and \`ord\` device keys and default software keys are not hardware-backed (see PKCS#11 HSM support for \`pqvcs-sign\` below).
 
           ## Preview binaries
 

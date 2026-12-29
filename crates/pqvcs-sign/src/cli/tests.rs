@@ -943,6 +943,7 @@ fn subcommand_help_renders_centralized_native_signer_backend_text() {
         for required in [
             "Windows Credential Manager",
             "cryptoki",
+            "--features pkcs11",
             "PQVCS_PKCS11_HELPER",
             "AWS KMS SigV4",
             "--features https-transport",
