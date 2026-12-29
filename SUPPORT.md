@@ -12,7 +12,7 @@ Choose the right channel based on what you need:
 
 | Need | Channel |
 | --- | --- |
-| Usage questions, workflow advice, evaluation feedback | [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions) |
+| Usage questions, workflow advice, evaluation feedback | [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose) |
 | Reproducible CLI, Git colocation, or verification bugs | [GitHub Issues (Bug report)](https://github.com/Ordinality-Labs/ordinality/issues/new?template=bug_report.yml) |
 | Feature proposals and design feedback | [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose) |
 | Security vulnerabilities | [GitHub Security Advisories](https://github.com/Ordinality-Labs/ordinality/security/advisories/new) (see [SECURITY.md](SECURITY.md)) |
@@ -36,7 +36,7 @@ after commercial license expiration.
 
 | Tier | Licensing / List Price | Seat Limit (`max_seats`) | Repository Limit (`max_repos`) | Included Entitlements & Support |
 | --- | --- | --- | --- | --- |
-| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Discussions & Issues |
+| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Issues |
 | **Pilot** | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | Self-hosted single-tenant appliance evaluation with all enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
 | **Team** | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`; business-hours email support |
 | **Enterprise** | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |

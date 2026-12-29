@@ -688,7 +688,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
                         str(summary),
                     ]
                 )
-            self.assertNotEqual(rc, 0)
+            self.assertEqual(rc, 1)
             self.assertEqual(gh_output.read_text(encoding="utf-8").strip(), "pages_enabled=false")
             self.assertIn("GitHub Pages deployment blocked", summary.read_text(encoding="utf-8"))
             self.assertIn("ERROR: GitHub Pages is disabled", stderr_buf.getvalue())
@@ -788,7 +788,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             # 2. Pages disabled on push -> pages_enabled=false, summary with remediation, fail fast
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("push")
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn("pages_enabled=false", out_text)
             self.assertIn("storefront_sync.py --apply", proc.stderr)
             self.assertIn("storefront_sync.py --apply", summary_text)
@@ -796,7 +796,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail fast
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("workflow_dispatch")
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn("pages_enabled=false", out_text)
             self.assertIn("storefront_sync.py --apply", proc.stderr)
             self.assertIn("storefront_sync.py --apply", summary_text)
