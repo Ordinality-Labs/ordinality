@@ -398,7 +398,7 @@ fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{resolve_hook_timeout, Duration};
 
     #[test]
     fn resolve_hook_timeout_honors_disabled_and_valid_ms_override() {

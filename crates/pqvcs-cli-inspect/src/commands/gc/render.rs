@@ -280,7 +280,7 @@ pub fn summary_json(summary: &GcSummary) -> Json {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render, GcSummary, OrphanItem, Style};
     use crate::commands::orphan::{OrphanClass, RecoveryGuidance};
     use crate::term::strip_ansi;
 
