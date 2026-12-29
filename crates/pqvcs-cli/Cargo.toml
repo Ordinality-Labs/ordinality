@@ -70,6 +70,7 @@ default = [
     "pqvcs-cli-inspect/default",
     "pqvcs-cli-mutate/default",
     "pqvcs-kernel/default",
+    "pqvcs-kernel-store/default",
     "pqvcs-keystore/default",
     "pqvcs-proof-verifier/default",
 ]
@@ -87,6 +88,7 @@ mldsa-context = [
     "pqvcs-cli-inspect/mldsa-context",
     "pqvcs-cli-mutate/mldsa-context",
     "pqvcs-kernel/mldsa-context",
+    "pqvcs-kernel-store/mldsa-context",
     "pqvcs-keystore/mldsa-context",
     "pqvcs-proof-verifier/mldsa-context",
 ]
