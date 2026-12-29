@@ -30,7 +30,10 @@ pub mod signer;
 mod windows_acl;
 
 pub use error::KeyStoreError;
-pub use file::{device_entry_name, durability_marker_name, Created, KeyStore, RotatedKey};
+pub use file::{
+    device_entry_name, durability_marker_name, Created, DeviceKeyDirEnvStatus, DeviceKeyDirSource,
+    KeyStore, RotatedKey, DEVICE_KEY_DIR_VAR, DEVICE_KEY_DIR_VARS, LEGACY_DEVICE_KEY_DIR_VAR,
+};
 pub use signer::{
     CloudKmsSigner, KeyUri, OsKeychainSigner, Pkcs11Signer, SignerBackend, SignerBackendKind,
     SoftwareSigner,
@@ -40,5 +43,7 @@ pub use signer::{
 mod backend_file_store_hooks;
 #[cfg(test)]
 mod backend_prop_keystore;
+#[cfg(test)]
+mod error_tests;
 #[cfg(all(test, unix))]
 mod helper_pool_tests;
