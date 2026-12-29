@@ -1,13 +1,16 @@
 //! Cryptographic trust-anchor, signature-forgery, bounded-file, and action regression tests
 //! for `ord proof verify` and `actions/verify-proof/run.sh`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
-use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{
+    binary, run_in_process_in, run_in_process_with_env, OrdHarness, TestDir,
+};
 
 const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
 const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;
@@ -23,9 +26,9 @@ fn proof_path(stdout: &[u8]) -> String {
 
 fn create_human_proof(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let ord = OrdHarness::shared(name);
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("hello.txt"), b"authentic change\n").unwrap();
-    let create = ord.run(["proof", "create", "--json"]);
+    let create = ord.run_in_process(["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create failed: {}{}",
@@ -79,13 +82,12 @@ fn forge_signature_field(
 }
 
 fn run_verify(cwd: &Path, args: &[&str]) -> Output {
-    Command::new(binary())
-        .arg("proof")
-        .arg("verify")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("run ord proof verify")
+    run_in_process_in(
+        cwd,
+        std::iter::once("proof")
+            .chain(std::iter::once("verify"))
+            .chain(args.iter().copied()),
+    )
 }
 
 #[test]
@@ -189,7 +191,7 @@ fn proof_verify_refuses_bit_flipped_action_signature_with_recomputed_digests() {
 fn proof_verify_refuses_untrusted_signer_key() {
     let (ord_a, valid_proof_a, _signers_a) = create_human_proof("proof-verify-untrusted-a");
     let ord_b = OrdHarness::new("proof-verify-untrusted-b");
-    assert!(ord_b.run(["init", "--no-git"]).status.success());
+    assert!(ord_b.run_in_process(["init", "--no-git"]).status.success());
     let signers_b = ord_b.work().join(".ord").join("signers");
 
     let out = run_verify(
@@ -285,19 +287,18 @@ fn proof_verify_fails_closed_without_trust_anchors() {
     assert!(empty_text.contains("--repo <PATH>"), "{empty_text}");
     assert!(!empty_text.contains("resign-action"), "{empty_text}");
 
-    let legacy_empty_out = Command::new(binary())
-        .arg("proof")
-        .arg("verify")
-        .args([
+    let legacy_empty_out = run_in_process_with_env(
+        fresh_dir.path(),
+        [
+            "proof",
+            "verify",
             valid_proof.to_str().unwrap(),
             "--trust-anchors",
             empty_anchors.to_str().unwrap(),
             "--json",
-        ])
-        .env("ORD_LEGACY_PROOF_JSON", "1")
-        .current_dir(fresh_dir.path())
-        .output()
-        .expect("run legacy ord proof verify");
+        ],
+        &[("ORD_LEGACY_PROOF_JSON", Some(OsStr::new("1")))],
+    );
     assert_eq!(
         legacy_empty_out.status.code(),
         Some(1),
@@ -373,7 +374,7 @@ fn proof_verify_crypto_warrant_child_helper() {
 #[test]
 fn proof_verify_refuses_tampered_warrant_device_signature() {
     let ord = OrdHarness::shared("proof-verify-warrant-tamper");
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
 
     let capture = ord.dir().join("agent-create.json");
     let current_exe = std::env::current_exe().expect("current test binary");
@@ -814,9 +815,9 @@ fn verify_proof_action_script_reports_io_error_as_error() {
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
     let ord = OrdHarness::shared("proof-producer");
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("copied.txt"), b"copied bundle\n").unwrap();
-    let create = ord.run(["proof", "create", "--json"]);
+    let create = ord.run_in_process(["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create failed: {}",
@@ -827,18 +828,19 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
         .join(crate::proof_verify::proof_path(&create.stdout));
     let signers_dir = ord.work().join(".ord").join("signers");
 
-    // This process records the producer-side result, then exits before the
-    // verifier subprocess is started. The accepted proof's result record and
-    // the CLI projection are both checked against the second process output.
-    let recorded = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&original)
-        .arg("--trust-anchors")
-        .arg(&signers_dir)
-        .arg("--json")
-        .current_dir(ord.work())
-        .output()
-        .expect("run producer-side proof evaluation");
+    // Record the producer-side result in-process, then verify the copied bundle
+    // in an independent verifier subprocess to check cross-process parity.
+    let recorded = run_in_process_in(
+        &ord.work(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            original.as_os_str(),
+            OsStr::new("--trust-anchors"),
+            signers_dir.as_os_str(),
+            OsStr::new("--json"),
+        ],
+    );
     assert!(
         recorded.status.success(),
         "producer-side proof evaluation failed: {}{}",

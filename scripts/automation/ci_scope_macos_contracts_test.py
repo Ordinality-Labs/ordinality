@@ -304,7 +304,7 @@ class CiScopeMacosContractsMixin:
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
             "needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]",
-            "if: always()",
+            "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
         self.assertNotIn("macos_extra_checks", macos_body)
