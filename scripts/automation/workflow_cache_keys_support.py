@@ -318,10 +318,23 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                     f"{job_id} Save target cache must gate on {AWS_LC_PREFIX_VALID_GUARD}: {save_if}",
                 )
 
+                static_full_scope_guard = (
+                    "needs.scope.outputs.fault == 'true' && "
+                    "needs.scope.outputs.no_default == 'true'"
+                )
+                if job_id in ("linux_static", "windows_static"):
+                    test_case.assertIn(
+                        static_full_scope_guard,
+                        save_if,
+                        f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
+                    )
+
                 main_prune_clause = (
                     f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
                     f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
                 )
+                if job_id in ("linux_static", "windows_static"):
+                    main_prune_clause += f" && {static_full_scope_guard}"
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"
@@ -346,14 +359,9 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         "",
                     )
                     test_case.assertIn(
-                        main_prune_clause,
+                        f"({main_prune_clause}) || {pr_prune_clause}",
                         step_if,
-                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD}: {step_if}",
-                    )
-                    test_case.assertIn(
-                        f"|| {pr_prune_clause}",
-                        step_if,
-                        f"{job_id} {step_name} must keep pull_request cache_pruning dry run independent of AWS-LC prefix state: {step_if}",
+                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD} and keep pull_request cache_pruning dry run independent: {step_if}",
                     )
 
     test_case.assertEqual(found_restore_jobs, expected_restore_jobs)

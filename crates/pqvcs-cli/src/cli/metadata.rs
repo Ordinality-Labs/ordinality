@@ -72,6 +72,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Gc(_) => "gc",
         Command::Config(_) => "config",
         Command::Proof(_) => "proof",
+        Command::Bundle(_) => "bundle",
         Command::Version(_) => "version",
         Command::Agent(_) => "agent",
         Command::Hosted(_) => "hosted",

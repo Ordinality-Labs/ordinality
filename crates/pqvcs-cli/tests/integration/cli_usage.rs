@@ -596,9 +596,9 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         .collect();
 
     #[cfg(not(feature = "hosted-client"))]
-    let expected_visible_count = 54;
-    #[cfg(feature = "hosted-client")]
     let expected_visible_count = 55;
+    #[cfg(feature = "hosted-client")]
+    let expected_visible_count = 56;
     assert_eq!(
         listed_commands.len(),
         expected_visible_count,
@@ -650,6 +650,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "workspace",
         "completions",
         "bugreport",
+        "bundle",
     ] {
         assert!(
             listed_commands.contains(&expected),
