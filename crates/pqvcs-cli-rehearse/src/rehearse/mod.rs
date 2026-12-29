@@ -19,6 +19,8 @@ pub(crate) mod pairs;
 pub(crate) mod pairs_export;
 pub(crate) mod pairs_matrix;
 pub(crate) mod pairs_render;
+#[cfg(test)]
+mod pairs_tests;
 pub(crate) mod pairs_types;
 pub(crate) mod paths;
 pub(crate) mod plan;

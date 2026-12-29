@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pqvcs_cli_core::repo::LockHolderInfo;
 
@@ -115,9 +115,8 @@ pub(super) fn scan_stale_locks_and_roots(
     }
 
     // 3. Stale Git lock files when colocated.
-    if colocated && let Ok(dot_git) = colocate::validate_dot_git(repo.root()) {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+    if colocated && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root()) {
+        for (lock_name, lock_path, _parent_dir) in git_dirs.lock_paths() {
             if lock_path.exists() {
                 let is_bridge_owned = lock_name == "index.lock"
                     && crate::git::index::lock::is_owned_index_lock(&lock_path).unwrap_or(false);
@@ -184,40 +183,24 @@ pub(super) fn scan_stale_locks_and_roots(
     Ok(())
 }
 
-/// Inspects `.ord/workspaces/<id>/workspace-state` (or `root`) entries if
-/// present, reporting missing, moved, or foreign workspace roots.
+/// Inspects `.ord/workspaces/<name>/root` entries via the shared workspace
+/// registry inspector, reporting corrupt, missing, moved, or foreign workspace roots.
 fn scan_linked_workspace_roots(repo: &Repo, idx: &OpIndex, items: &mut Vec<OrphanItem>) {
-    let workspaces_dir = repo.dir().join("workspaces");
-    let Ok(entries) = fs::read_dir(&workspaces_dir) else {
+    let Ok(scan) = pqvcs_cli_core::workspace_registry::inspect_workspace_roots(repo.dir()) else {
         return;
     };
     let current_view = idx
         .current_view()
         .and_then(|view_id| load_view(repo.store(), view_id).ok());
-    let mut dirs: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            Some((name, e.path()))
-        })
-        .collect();
-    dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (ws_id, ws_dir) in dirs {
-        let root_file = ws_dir.join("root");
-        let Ok(raw) = fs::read_to_string(&root_file) else {
-            continue;
-        };
-        let recorded = raw.trim();
-        if recorded.is_empty() {
-            continue;
-        }
+    for (ws_id, recorded_path) in scan.valid {
+        let recorded = recorded_path.to_string_lossy();
         let short = short_hex(&ws_id);
         let can_forget = ws_id != Repo::DEFAULT_WORKSPACE_NAME
             && current_view
                 .as_ref()
                 .is_some_and(|v| v.workspace(ws_id.as_bytes()).is_some());
-        if let Some(reason) = detect_foreign_path(recorded, cfg!(windows)) {
+        if let Some(reason) = detect_foreign_path(&recorded, cfg!(windows)) {
             let recovery = if can_forget {
                 RecoveryGuidance::command(format!(
                     "ord workspace forget {}",
@@ -243,7 +226,6 @@ fn scan_linked_workspace_roots(repo: &Repo, idx: &OpIndex, items: &mut Vec<Orpha
             });
             continue;
         }
-        let recorded_path = Path::new(recorded);
         if !recorded_path.is_dir() {
             let recovery = if can_forget {
                 RecoveryGuidance::command(format!(
@@ -266,6 +248,23 @@ fn scan_linked_workspace_roots(repo: &Repo, idx: &OpIndex, items: &mut Vec<Orpha
                 blocks_gc: true,
             });
         }
+    }
+
+    for corrupt in scan.corrupt {
+        let short = short_hex(&corrupt.name);
+        let escaped_name = escape(corrupt.name.as_bytes());
+        items.push(OrphanItem {
+            class: OrphanClass::StaleLockOrRoot,
+            id: format!("workspace:{short}"),
+            summary: format!(
+                "linked workspace {short} root metadata (.ord/workspaces/{escaped_name}/root) is corrupt: {}",
+                corrupt.reason
+            ),
+            reachable_elsewhere: false,
+            reachability_locations: Vec::new(),
+            recovery: RecoveryGuidance::command("ord verify --repair"),
+            blocks_gc: true,
+        });
     }
 }
 

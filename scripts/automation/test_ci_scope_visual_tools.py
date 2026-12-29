@@ -152,6 +152,16 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("path: target/debug/ord", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
+                self.assertIn("uses: ./actions/setup-ci-tools", body)
+                self.assertLess(
+                    body.index("uses: ./actions/setup-ci-tools"),
+                    body.index("run: scripts/sccache-probe.sh"),
+                )
+                self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+                self.assertIn("- name: Restore target cache", body)
+                self.assertIn("key: rust-target-build-", body)
+                self.assertIn("- name: Restore source mtimes from target cache", body)
+                self.assertNotIn("- name: Save target cache", body)
                 self.assertIn(
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
@@ -168,7 +178,12 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         vscode_body = extract_job_body(text, "linux_vscode_extension")
         for step_name in (
             "Setup pinned Rust toolchain",
+            "Setup CI tools",
+            "Configure sccache",
             "Cache Cargo registry and tools",
+            "Configure mold",
+            "Restore target cache",
+            "Restore source mtimes from target cache",
             "Build ord CLI binary",
         ):
             step_match = re.search(
@@ -179,9 +194,12 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             self.assertIsNotNone(step_match, f"missing step {step_name} in linux_vscode_extension")
             assert step_match is not None
             self.assertIn(
-                "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                 step_match.group(1),
             )
+
+        prune_body = extract_job_body(text, "prune_target_caches")
+        self.assertIn("linux_ord_tui", prune_body)
 
     def test_linux_gate_enforces_visual_tool_results_across_scenarios(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
