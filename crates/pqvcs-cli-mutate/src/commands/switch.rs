@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 
 use clap::Args;
+use pqvcs_cli_git::git::remotes::{set_branch_upstream, validate_upstream, ResolvedUpstream};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -59,6 +60,9 @@ pub struct SwitchArgs {
         requires = "create"
     )]
     pub revision: Option<String>,
+    /// Configure upstream tracking for the newly created branch (requires `-c`/`--create`).
+    #[arg(long, value_name = "UPSTREAM", requires = "create")]
+    pub track: Option<String>,
     /// Carry unsaved working-copy edits onto the target branch or revision.
     #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
@@ -94,6 +98,7 @@ pub(crate) struct SwitchPlan {
     next_branches: Vec<(Vec<u8>, ObjectId)>,
     next_head: LocalHead,
     created_branch: bool,
+    upstream: Option<ResolvedUpstream>,
     carried_edits: bool,
     orphaned: Option<OrphanedSnapshot>,
     conflicts: Vec<Vec<u8>>,
@@ -336,6 +341,26 @@ where
                 }
             }
         }
+        if let (Some(upstream), LocalHead::Attached(branch_bytes)) =
+            (&plan.upstream, &plan.next_head)
+        {
+            let branch_name = std::str::from_utf8(branch_bytes).map_err(|_| {
+                CliError::Branch(
+                    "branch name must be valid UTF-8 to configure upstream tracking".to_owned(),
+                )
+            })?;
+            match crate::git::config::find_and_read(&repo)? {
+                crate::git::config::FoundGitConfig::Ready(git, _) => {
+                    set_branch_upstream(&git, branch_name, upstream)?;
+                }
+                crate::git::config::FoundGitConfig::Unavailable(reason) => {
+                    return Err(CliError::Branch(format!(
+                        "cannot configure upstream tracking: Git is unavailable ({})",
+                        reason.0
+                    )));
+                }
+            }
+        }
         let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
         write_stdout(ctx, &output)
     })();
@@ -380,6 +405,10 @@ fn format_switch_carry_suggestion(args: &SwitchArgs) -> String {
             cmd.push_str(" -r ");
             cmd.push_str(&escape(rev.as_bytes()));
         }
+        if let Some(upstream) = args.track.as_deref() {
+            cmd.push_str(" --track ");
+            cmd.push_str(&escape(upstream.as_bytes()));
+        }
     }
     cmd.push_str(" --carry");
     cmd
@@ -420,21 +449,22 @@ where
                     ("action", Json::text(action)),
                 ]));
             }
-            let body = json::success(
-                cmd_name,
-                Json::Object(vec![
-                    ("dry_run", Json::Bool(true)),
-                    ("head", head_json(&plan.next_head)),
-                    ("created_branch", Json::Bool(plan.created_branch)),
-                    ("revision", Json::text(format_object_id(&plan.target_rev))),
-                    ("change_id", Json::text(plan.target_change.id.render())),
-                    ("carried_edits", Json::Bool(plan.carried_edits)),
-                    ("orphaned_change_id", orphaned_change_id_json(&plan)),
-                    ("orphaned_revision", orphaned_revision_json(&plan)),
-                    ("conflicts", conflicts_json(&plan.conflicts)),
-                    ("paths", Json::Array(changes)),
-                ]),
-            );
+            let mut fields = vec![
+                ("dry_run", Json::Bool(true)),
+                ("head", head_json(&plan.next_head)),
+                ("created_branch", Json::Bool(plan.created_branch)),
+                ("revision", Json::text(format_object_id(&plan.target_rev))),
+                ("change_id", Json::text(plan.target_change.id.render())),
+                ("carried_edits", Json::Bool(plan.carried_edits)),
+                ("orphaned_change_id", orphaned_change_id_json(&plan)),
+                ("orphaned_revision", orphaned_revision_json(&plan)),
+                ("conflicts", conflicts_json(&plan.conflicts)),
+                ("paths", Json::Array(changes)),
+            ];
+            if let Some(upstream) = &plan.upstream {
+                fields.push(("upstream", Json::text(upstream.display.clone())));
+            }
+            let body = json::success(cmd_name, Json::Object(fields));
             return write_stdout(ctx, &body);
         }
 
@@ -492,14 +522,16 @@ fn plan_switch(
         return Err(dirty_switch_error(carry_suggestion));
     }
 
-    let (target_rev, target_change, next_branches, next_head, created_branch) = if args.detach {
+    let (target_rev, target_change, next_branches, next_head, created_branch, upstream) = if args
+        .detach
+    {
         let rev_expr = args.target.as_deref().unwrap_or("@-");
         let target_rev = revset::resolve_with(repo, store, idx, Some(view), rev_expr)?;
         if target_rev == *active_wc {
             return Err(CliError::Switch(
-                "cannot switch to the working-copy change '@'; save it first or target a saved revision such as '@-'"
-                    .to_owned(),
-            ));
+                    "cannot switch to the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                        .to_owned(),
+                ));
         }
         let target_change = load_change(store, &target_rev)?;
         (
@@ -508,6 +540,7 @@ fn plan_switch(
             view.branches().to_vec(),
             LocalHead::Detached,
             false,
+            None,
         )
     } else {
         let target_name = args
@@ -520,11 +553,11 @@ fn plan_switch(
             validate_branch_name(target_name)?;
             if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
                 return Err(CliError::Branch(format!(
-                    "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
-                    escape(name_bytes),
-                    escape(conflict),
-                    escape(conflict),
-                )));
+                        "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
+                        escape(name_bytes),
+                        escape(conflict),
+                        escape(conflict),
+                    )));
             }
             if view.branch(name_bytes).is_some() {
                 return Err(CliError::Switch(format!(
@@ -533,13 +566,35 @@ fn plan_switch(
                     escape(name_bytes),
                 )));
             }
+            let upstream = match args.track.as_deref() {
+                Some(upstream_spec) => {
+                    if !crate::git::colocate::is_colocated(repo) {
+                        return Err(CliError::Branch(
+                                "cannot use '--track' in a standalone repository without Git colocation; run 'ord git colocate' first"
+                                    .to_owned(),
+                            ));
+                    }
+                    match crate::git::config::find_and_read_read_only(repo)? {
+                        crate::git::config::FoundGitConfig::Ready(git, _) => {
+                            Some(validate_upstream(&git, upstream_spec)?)
+                        }
+                        crate::git::config::FoundGitConfig::Unavailable(reason) => {
+                            return Err(CliError::Branch(format!(
+                                "cannot use '--track': Git is unavailable ({})",
+                                reason.0
+                            )));
+                        }
+                    }
+                }
+                None => None,
+            };
             let start_expr = args.revision.as_deref().unwrap_or("@-");
             let target_rev = revset::resolve_with(repo, store, idx, Some(view), start_expr)?;
             if target_rev == *active_wc {
                 return Err(CliError::Switch(
-                    "cannot create a branch at the working-copy change '@'; save it first or pass '-r @-'"
-                        .to_owned(),
-                ));
+                        "cannot create a branch at the working-copy change '@'; save it first or pass '-r @-'"
+                            .to_owned(),
+                    ));
             }
             let target_change = load_change(store, &target_rev)?;
             let mut next_branches = view.branches().to_vec();
@@ -550,6 +605,7 @@ fn plan_switch(
                 next_branches,
                 LocalHead::Attached(name_bytes.to_vec()),
                 true,
+                upstream,
             )
         } else if target_name == "-" {
             let Some(prev_branch) = head::previous_attached_branch(repo, view)? else {
@@ -573,13 +629,14 @@ fn plan_switch(
                 view.branches().to_vec(),
                 LocalHead::Attached(prev_branch),
                 false,
+                None,
             )
         } else {
             let Some(target_rev) = view.branch(name_bytes).cloned() else {
                 return Err(CliError::Switch(format!(
-                    "branch '{}' does not exist; pass --create (-c) to create it or --detach to switch to a revision",
-                    escape(name_bytes),
-                )));
+                        "branch '{}' does not exist; pass --create (-c) to create it or --detach to switch to a revision",
+                        escape(name_bytes),
+                    )));
             };
             if !args.force {
                 refuse_branch_checked_out_elsewhere(repo, store, view, name_bytes)?;
@@ -591,6 +648,7 @@ fn plan_switch(
                 view.branches().to_vec(),
                 LocalHead::Attached(name_bytes.to_vec()),
                 false,
+                None,
             )
         }
     };
@@ -609,6 +667,7 @@ fn plan_switch(
         next_branches,
         next_head,
         created_branch,
+        upstream,
     )
 }
 
@@ -647,6 +706,7 @@ pub(crate) fn plan_target_switch(
         view.branches().to_vec(),
         next_head,
         false,
+        None,
     )
 }
 
@@ -665,6 +725,7 @@ fn finish_switch_plan(
     next_branches: Vec<(Vec<u8>, ObjectId)>,
     next_head: LocalHead,
     created_branch: bool,
+    upstream: Option<ResolvedUpstream>,
 ) -> Result<SwitchPlan, CliError> {
     let (next_tree, carried_edits, orphaned, conflicts) = if !has_unsaved_edits {
         (target_change.tree.clone(), false, None, Vec::new())
@@ -707,6 +768,7 @@ fn finish_switch_plan(
         next_branches,
         next_head,
         created_branch,
+        upstream,
         carried_edits,
         orphaned,
         conflicts,
@@ -749,12 +811,17 @@ fn format_dry_run_header(plan: &SwitchPlan) -> String {
     let change = prefix(&change_id, CHANGE_PREFIX);
     let rev = hex_prefix(plan.target_rev.digest(), HEX_PREFIX);
     match &plan.next_head {
-        LocalHead::Attached(name) if plan.created_branch => {
-            format!(
+        LocalHead::Attached(name) if plan.created_branch => match &plan.upstream {
+            Some(up) => format!(
+                "would create and switch to branch {} at {change} {rev} (tracking {})",
+                escape(name),
+                up.display,
+            ),
+            None => format!(
                 "would create and switch to branch {} at {change} {rev}",
                 escape(name)
-            )
-        }
+            ),
+        },
         LocalHead::Attached(name) => {
             format!("would switch to branch {} at {change} {rev}", escape(name))
         }
@@ -770,38 +837,44 @@ fn render_switch_output(
     as_json: bool,
 ) -> String {
     if as_json {
-        return json::success(
-            cmd_name,
-            Json::Object(vec![
-                ("dry_run", Json::Bool(false)),
-                ("head", head_json(&plan.next_head)),
-                ("created_branch", Json::Bool(plan.created_branch)),
-                ("revision", Json::text(format_object_id(&plan.target_rev))),
-                ("change_id", Json::text(plan.target_change.id.render())),
-                ("op_id", Json::text(format_object_id(op))),
-                (
-                    "updated",
-                    Json::Number(u64::try_from(checkout_report.written.len()).unwrap_or(u64::MAX)),
-                ),
-                (
-                    "removed",
-                    Json::Number(u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX)),
-                ),
-                ("carried_edits", Json::Bool(plan.carried_edits)),
-                ("orphaned_change_id", orphaned_change_id_json(plan)),
-                ("orphaned_revision", orphaned_revision_json(plan)),
-                ("conflicts", conflicts_json(&plan.conflicts)),
-            ]),
-        );
+        let mut fields = vec![
+            ("dry_run", Json::Bool(false)),
+            ("head", head_json(&plan.next_head)),
+            ("created_branch", Json::Bool(plan.created_branch)),
+            ("revision", Json::text(format_object_id(&plan.target_rev))),
+            ("change_id", Json::text(plan.target_change.id.render())),
+            ("op_id", Json::text(format_object_id(op))),
+            (
+                "updated",
+                Json::Number(u64::try_from(checkout_report.written.len()).unwrap_or(u64::MAX)),
+            ),
+            (
+                "removed",
+                Json::Number(u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX)),
+            ),
+            ("carried_edits", Json::Bool(plan.carried_edits)),
+            ("orphaned_change_id", orphaned_change_id_json(plan)),
+            ("orphaned_revision", orphaned_revision_json(plan)),
+            ("conflicts", conflicts_json(&plan.conflicts)),
+        ];
+        if let Some(upstream) = &plan.upstream {
+            fields.push(("upstream", Json::text(upstream.display.clone())));
+        }
+        return json::success(cmd_name, Json::Object(fields));
     }
 
     let change_id = plan.target_change.id.render();
     let change = prefix(&change_id, CHANGE_PREFIX);
     let rev = hex_prefix(plan.target_rev.digest(), HEX_PREFIX);
     let mut out = match &plan.next_head {
-        LocalHead::Attached(name) if plan.created_branch => {
-            format!("switched to new branch {} ({change} {rev})\n", escape(name))
-        }
+        LocalHead::Attached(name) if plan.created_branch => match &plan.upstream {
+            Some(up) => format!(
+                "switched to new branch {} ({change} {rev}), tracking {}\n",
+                escape(name),
+                up.display,
+            ),
+            None => format!("switched to new branch {} ({change} {rev})\n", escape(name)),
+        },
         LocalHead::Attached(name) => {
             format!("switched to branch {} ({change} {rev})\n", escape(name))
         }
@@ -837,14 +910,14 @@ fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
-/// Refuses attaching to `branch` if another workspace's `.ord/head` (or the
-/// primary workspace's implicit `main` attachment) is already attached to it.
-pub(crate) fn refuse_branch_checked_out_elsewhere(
+/// Returns the name of another workspace whose `.ord/head` (or the primary
+/// workspace's implicit `main` attachment) is attached to `branch`, if any.
+pub(crate) fn branch_checked_out_elsewhere(
     repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     branch: &[u8],
-) -> Result<(), CliError> {
+) -> Option<String> {
     let current_ws = repo.workspace_name();
 
     if current_ws != Repo::DEFAULT_WORKSPACE_NAME {
@@ -866,11 +939,7 @@ pub(crate) fn refuse_branch_checked_out_elsewhere(
             Err(_) => false,
         };
         if primary_attached {
-            return Err(CliError::Switch(format!(
-                "branch '{}' is already checked out in workspace '{}'; switch that workspace first, use '--detach', or pass '--force' to override",
-                escape(branch),
-                Repo::DEFAULT_WORKSPACE_NAME,
-            )));
+            return Some(Repo::DEFAULT_WORKSPACE_NAME.to_owned());
         }
     }
 
@@ -894,12 +963,26 @@ pub(crate) fn refuse_branch_checked_out_elsewhere(
             pqvcs_cli_core::head::read_at_workspace_dir(&ws_ord)
             && other_branch.as_slice() == branch
         {
-            return Err(CliError::Switch(format!(
-                "branch '{}' is already checked out in workspace '{}'; switch that workspace first, use '--detach', or pass '--force' to override",
-                escape(branch),
-                escape(ws_name_bytes),
-            )));
+            return Some(escape(ws_name_bytes));
         }
+    }
+    None
+}
+
+/// Refuses attaching to `branch` if another workspace's `.ord/head` (or the
+/// primary workspace's implicit `main` attachment) is already attached to it.
+pub(crate) fn refuse_branch_checked_out_elsewhere(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    branch: &[u8],
+) -> Result<(), CliError> {
+    if let Some(other_ws) = branch_checked_out_elsewhere(repo, store, view, branch) {
+        return Err(CliError::Switch(format!(
+            "branch '{}' is already checked out in workspace '{}'; switch that workspace first, use '--detach', or pass '--force' to override",
+            escape(branch),
+            other_ws,
+        )));
     }
     Ok(())
 }
