@@ -851,7 +851,7 @@ fn merge_from_rehearsal_interactive_editor_and_non_interactive_guards() {
         from_rehearsal: Some(plan.to_path_buf()),
         wave: Some(1),
         strict_all_candidates: false,
-        message: message.map(str::to_owned),
+        message: (message.map(str::to_owned)).into(),
         no_ff: false,
         force: false,
         dry_run,
