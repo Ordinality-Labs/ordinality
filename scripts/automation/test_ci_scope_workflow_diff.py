@@ -433,6 +433,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             include_metadata=True,
             use_subprocess=True,
         )
+        self.assertEqual(out["check_workflow_scoped"], "false")
         self.assertEqual(out["tier"], "high-risk-core")
         for expected_true in (
             "rust",
@@ -440,6 +441,8 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             "windows_rust",
             "macos_rust",
             "rust_workspace",
+            "local_rust",
+            "local_rust_workspace",
             "prototype_browser",
             "deps",
             "actions",
@@ -666,6 +669,197 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertEqual(forced["automation"], "true")
         self.assertEqual(forced["m8_lab"], "true")
         self.assertEqual(forced["automation_modules"], "all")
+
+    def test_staged_workflow_diff_respects_git_index_file_and_fails_closed_safely(self) -> None:
+        import os
+        import shutil
+        from ci_scope_test_support import BASH, SCRIPT
+
+        # Initial commit without HEAD fails closed.
+        empty_repo = self.tmp_root / "initial_no_head"
+        empty_repo.mkdir()
+        git(empty_repo, "init")
+        wf_empty = empty_repo / ".github" / "workflows" / "check.yml"
+        wf_empty.parent.mkdir(parents=True, exist_ok=True)
+        wf_empty.write_text(CHECK_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
+        git(empty_repo, "add", ".github/workflows/check.yml")
+        no_head_res = wf_diff.classify_staged_workflow_diff(empty_repo)
+        self.assertTrue(no_head_res.fail_closed)
+
+        repo, _base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        wf_path = repo / ".github" / "workflows" / "check.yml"
+
+        # Stage linux_pulumi edit, then overwrite worktree with unstaged fail-closed header edit.
+        wf_path.write_text(self._inject_comment_in_job(workflow_text, "linux_pulumi"), encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+        wf_path.write_text(workflow_text.replace("  push:\n", "  push: # unstaged\n", 1), encoding="utf-8")
+
+        cli_proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
+                "--repo-root",
+                str(repo),
+                "--staged",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(
+            parse_kv(cli_proc.stdout),
+            {
+                "fail_closed": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "true",
+                "pulumi": "true",
+            },
+        )
+
+        # Verify GIT_INDEX_FILE preservation for partial index commits.
+        alt_index = self.tmp_root / "alt.index"
+        shutil.copy2(repo / ".git" / "index", alt_index)
+        alt_env = dict(os.environ, GIT_INDEX_FILE=str(alt_index))
+        wf_path.write_text(self._inject_comment_in_job(workflow_text, "macos_build"), encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml", env=alt_env)
+        # Put malformed YAML in default index.
+        wf_path.write_text("jobs:\n\tlinux_pulumi:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+
+        alt_proc = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
+            cwd=repo,
+            env=alt_env,
+            input=".github/workflows/check.yml\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        alt_out = parse_kv(alt_proc.stdout)
+        self.assertEqual(alt_out["check_workflow_scoped"], "true")
+        self.assertEqual(alt_out["macos_rust"], "true")
+        self.assertEqual(alt_out["macos_specific"], "true")
+        self.assertEqual(alt_out["linux_rust"], "false")
+        self.assertEqual(alt_out["windows_rust"], "false")
+        self.assertEqual(alt_out["local_rust"], "true")
+        self.assertEqual(alt_out["local_rust_workspace"], "true")
+        self.assertEqual(alt_out["rust_compile"], "true")
+        self.assertEqual(alt_out["deps"], "false")
+        self.assertEqual(alt_out["pulumi"], "false")
+
+        # Default index with malformed YAML fails closed.
+        bad_proc = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
+            cwd=repo,
+            input=".github/workflows/check.yml\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        bad_out = parse_kv(bad_proc.stdout)
+        self.assertEqual(bad_out["check_workflow_scoped"], "false")
+        self.assertEqual(bad_out["deps"], "true")
+        self.assertEqual(bad_out["local_rust"], "true")
+
+    def test_diff_mode_two_dot_and_three_dot_and_classify_stdin_range_flags(self) -> None:
+        from ci_scope_test_support import BASH, SCRIPT
+
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+
+        # Advance main on linux_appliance_container while branch edits linux_pulumi.
+        main_adv = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "main",
+            self._inject_comment_in_job(workflow_text, "linux_appliance_container"),
+        )
+        branch_head = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "feature-pulumi",
+            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
+            extra_files={"crates/pqvcs-bench/src/lib.rs": "// bench change\n"},
+        )
+
+        # three-dot (merge-base..head) sees only linux_pulumi (not main's linux_appliance_container).
+        three_dot_proc = subprocess.run(
+            [
+                BASH,
+                SCRIPT.as_posix(),
+                "--classify-stdin",
+                "--base-sha",
+                main_adv,
+                "--head-sha",
+                branch_head,
+                "--diff-mode",
+                "three-dot",
+            ],
+            cwd=repo,
+            input=".github/workflows/check.yml\ncrates/pqvcs-bench/src/lib.rs\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        three_out = parse_kv(three_dot_proc.stdout)
+        self.assertEqual(three_out["check_workflow_scoped"], "true")
+        self.assertEqual(three_out["pulumi"], "true")
+        self.assertEqual(three_out["appliance_container"], "false")
+        self.assertEqual(three_out["affected_crates"], "pqvcs-bench")
+        self.assertEqual(three_out["local_rust"], "true")
+        self.assertEqual(three_out["local_rust_workspace"], "false")
+        self.assertEqual(three_out["rust_workspace"], "false")
+        self.assertEqual(three_out["deps"], "false")
+        self.assertEqual(three_out["sentry_sidecar"], "false")
+        self.assertEqual(three_out["ord_tui"], "false")
+        self.assertEqual(three_out["vscode_extension"], "false")
+
+        # two-dot (main_adv..branch_head) diffs main_adv directly against branch_head,
+        # so it sees both linux_appliance_container and linux_pulumi.
+        two_dot_proc = subprocess.run(
+            [
+                BASH,
+                SCRIPT.as_posix(),
+                "--classify-stdin",
+                "--base-sha",
+                main_adv,
+                "--head-sha",
+                branch_head,
+                "--diff-mode",
+                "two-dot",
+            ],
+            cwd=repo,
+            input=".github/workflows/check.yml\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        two_out = parse_kv(two_dot_proc.stdout)
+        self.assertEqual(two_out["check_workflow_scoped"], "true")
+        self.assertEqual(two_out["pulumi"], "true")
+        self.assertEqual(two_out["appliance_container"], "true")
+        self.assertEqual(two_out["local_rust"], "false")
+        self.assertEqual(two_out["local_rust_workspace"], "false")
+        self.assertEqual(two_out["rust_compile"], "false")
+        self.assertEqual(two_out["deps"], "false")
+
+        # Invalid CLI flag combinations exit 2.
+        for bad_args in (
+            ["--staged"],
+            ["--classify-stdin", "--staged", "--base-sha", base_sha],
+            ["--classify-stdin", "--base-sha", base_sha],
+            ["--classify-stdin", "--base-sha", base_sha, "--head-sha", branch_head, "--diff-mode", "bad"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad = subprocess.run(
+                    [BASH, SCRIPT.as_posix(), *bad_args],
+                    cwd=repo,
+                    input=".github/workflows/check.yml\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(bad.returncode, 2)
 
 
 if __name__ == "__main__":

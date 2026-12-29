@@ -397,12 +397,72 @@ def _run_git(repo_root: Path, args: Iterable[str]) -> subprocess.CompletedProces
     )
 
 
+def classify_staged_workflow_diff(
+    repo_root: Path,
+    *,
+    workflow_path: str = DEFAULT_WORKFLOW_PATH,
+    job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
+) -> WorkflowDiffResult:
+    """Inspect the staged git diff for `workflow_path` (`HEAD` vs index).
+
+    Preserves the caller's git environment (including `GIT_INDEX_FILE`) so
+    partial commits (`git commit <path>`, `git add -p`) classify the exact
+    staged index blob rather than the working tree.
+    """
+    try:
+        head_check = _run_git(repo_root, ["rev-parse", "--verify", "-q", "HEAD"])
+        if head_check.returncode != 0:
+            return WorkflowDiffResult(
+                fail_closed=True,
+                touched_jobs=(),
+                flags=frozenset(),
+                reason="Unable to resolve HEAD for staged diff",
+            )
+        base_blob = _run_git(repo_root, ["show", f"HEAD:{workflow_path}"])
+        head_blob = _run_git(repo_root, ["show", f":{workflow_path}"])
+        diff_proc = _run_git(
+            repo_root,
+            [
+                "diff",
+                "--cached",
+                "--unified=0",
+                "--no-renames",
+                "--no-ext-diff",
+                "--",
+                workflow_path,
+            ],
+        )
+    except (OSError, UnicodeDecodeError) as exc:
+        return WorkflowDiffResult(
+            fail_closed=True,
+            touched_jobs=(),
+            flags=frozenset(),
+            reason=f"Git read error: {exc}",
+        )
+
+    if base_blob.returncode != 0 or head_blob.returncode != 0 or diff_proc.returncode != 0:
+        return WorkflowDiffResult(
+            fail_closed=True,
+            touched_jobs=(),
+            flags=frozenset(),
+            reason="Git show or cached diff failed",
+        )
+
+    return classify_workflow_diff_texts(
+        base_blob.stdout,
+        head_blob.stdout,
+        diff_proc.stdout,
+        job_scope_map=job_scope_map,
+    )
+
+
 def classify_git_workflow_diff(
     repo_root: Path,
     base_sha: str,
     head_sha: str,
-    event_name: str,
+    event_name: str | None = None,
     *,
+    diff_mode: str | None = None,
     workflow_path: str = DEFAULT_WORKFLOW_PATH,
     job_scope_map: dict[str, tuple[str, ...] | None] = CHECK_WORKFLOW_JOB_SCOPE_MAP,
 ) -> WorkflowDiffResult:
@@ -415,7 +475,27 @@ def classify_git_workflow_diff(
             reason="Invalid base or head SHA",
         )
 
-    if event_name == "pull_request":
+    if diff_mode is not None:
+        if diff_mode == "three-dot":
+            mb = _run_git(repo_root, ["merge-base", base_sha, head_sha])
+            effective_base = mb.stdout.strip()
+            if mb.returncode != 0 or not _is_valid_oid(effective_base):
+                return WorkflowDiffResult(
+                    fail_closed=True,
+                    touched_jobs=(),
+                    flags=frozenset(),
+                    reason="Unable to resolve merge-base for three-dot diff",
+                )
+        elif diff_mode == "two-dot":
+            effective_base = base_sha
+        else:
+            return WorkflowDiffResult(
+                fail_closed=True,
+                touched_jobs=(),
+                flags=frozenset(),
+                reason=f"Unsupported diff_mode {diff_mode!r}",
+            )
+    elif event_name == "pull_request":
         mb = _run_git(repo_root, ["merge-base", base_sha, head_sha])
         effective_base = mb.stdout.strip()
         if mb.returncode != 0 or not _is_valid_oid(effective_base):
@@ -488,12 +568,23 @@ def main(argv: list[str] | None = None) -> int:
         description="Classify touched `.github/workflows/check.yml` jobs into CI scope flags."
     )
     parser.add_argument("--repo-root", default=".", help="Path to git repository root.")
-    parser.add_argument("--base-sha", required=True, help="Base commit SHA.")
-    parser.add_argument("--head-sha", required=True, help="Head commit SHA.")
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Diff HEAD against the staged index blob (preserving GIT_INDEX_FILE).",
+    )
+    parser.add_argument("--base-sha", default=None, help="Base commit SHA.")
+    parser.add_argument("--head-sha", default=None, help="Head commit SHA.")
     parser.add_argument(
         "--event-name",
-        required=True,
+        default=None,
         help="GitHub Actions event name (pull_request or push).",
+    )
+    parser.add_argument(
+        "--diff-mode",
+        choices=("two-dot", "three-dot"),
+        default=None,
+        help="Commit-range diff mode (two-dot for base..head, three-dot for base...head).",
     )
     parser.add_argument(
         "--workflow-path",
@@ -502,13 +593,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    result = classify_git_workflow_diff(
-        Path(args.repo_root),
-        args.base_sha,
-        args.head_sha,
-        args.event_name,
-        workflow_path=args.workflow_path,
-    )
+    if args.staged:
+        if any(v is not None for v in (args.base_sha, args.head_sha, args.event_name, args.diff_mode)):
+            parser.error("--staged cannot be combined with --base-sha, --head-sha, --event-name, or --diff-mode")
+        result = classify_staged_workflow_diff(
+            Path(args.repo_root),
+            workflow_path=args.workflow_path,
+        )
+    else:
+        if not args.base_sha or not args.head_sha:
+            parser.error("--base-sha and --head-sha are required unless --staged is set")
+        if args.diff_mode is None and args.event_name is None:
+            parser.error("either --diff-mode or --event-name is required unless --staged is set")
+        if args.diff_mode is not None and args.event_name is not None:
+            parser.error("--diff-mode and --event-name cannot both be set")
+        result = classify_git_workflow_diff(
+            Path(args.repo_root),
+            args.base_sha,
+            args.head_sha,
+            args.event_name,
+            diff_mode=args.diff_mode,
+            workflow_path=args.workflow_path,
+        )
     if result.fail_closed:
         print("fail_closed=true")
         return 0

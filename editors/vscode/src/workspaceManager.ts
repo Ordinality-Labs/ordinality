@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { OrdinalityScmProvider } from "./scmProvider";
+import { StatusData } from "./types";
 
 export interface ManagedOrdRepo {
   readonly root: string;
@@ -15,6 +16,8 @@ export interface WorkspaceRefreshCallbacks {
   onRepoStateChanged?: (repoRoot: string) => void;
   onActiveRepoChanged?: (repoRoot: string | undefined) => void;
   onWorkspaceFoldersChanged?: () => void;
+  onStatusUpdated?: (repoRoot: string, status: StatusData | undefined) => void;
+  onRepoRemoved?: (repoRoot: string) => void;
 }
 
 export function findOrdRepoRoot(startDir: string): string | undefined {
@@ -103,6 +106,7 @@ export class WorkspaceManager implements vscode.Disposable {
       if (!discovered.has(root)) {
         managed.scm?.dispose();
         this.repos.delete(root);
+        this.refreshCallbacks.onRepoRemoved?.(root);
       }
     }
 
@@ -127,6 +131,9 @@ export class WorkspaceManager implements vscode.Disposable {
                 } else {
                   this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
                 }
+              },
+              (statusRoot, status) => {
+                this.refreshCallbacks.onStatusUpdated?.(statusRoot, status);
               }
             )
           : undefined;
