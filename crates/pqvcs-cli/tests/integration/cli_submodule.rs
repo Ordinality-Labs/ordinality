@@ -10,8 +10,8 @@ mod tests {
     use std::sync::OnceLock;
 
     use pqvcs_cli_test_support::git::{
-        colocated_repo, disable_git_maintenance_at, git, git_executable, init_git, isolate_git, ok,
-        ok_ord_in_process, ord_command, RepoTemplate,
+        colocated_repo, disable_git_maintenance_at, git, git_executable, init_git, isolate_git,
+        ok_ord_in_process, RepoTemplate,
     };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness};
 
@@ -345,8 +345,8 @@ mod tests {
             "expected submodule to be aligned after ord git submodule update --init:\n{after}"
         );
 
-        // `ord git submodule status` delegates cleanly with inherited stdout and prints the recorded commit.
-        let sub_status = stdout(&ok(ord_command(&ord, &["git", "submodule", "status"])));
+        // `ord git submodule status` delegates cleanly and prints the recorded commit.
+        let sub_status = stdout(&ok_ord_in_process(&ord, &["git", "submodule", "status"]));
         assert!(
             sub_status.contains(&first[..12]),
             "expected submodule status output to contain recorded commit:\n{sub_status}"
@@ -392,10 +392,14 @@ mod tests {
         let new_path = std::env::join_paths(paths).unwrap();
 
         let run_with_fake_lfs = |args: &[&str]| {
-            let mut cmd = ord.command(args);
-            isolate_git(&mut cmd, &ord);
-            cmd.env("PATH", &new_path);
-            ok(cmd)
+            let out = pqvcs_cli_test_support::git::run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                args,
+                &[("PATH", Some(new_path.as_os_str()))],
+            );
+            assert!(out.status.success(), "ord {args:?}: {out:?}");
+            out
         };
 
         run_with_fake_lfs(&["git", "lfs", "status"]);

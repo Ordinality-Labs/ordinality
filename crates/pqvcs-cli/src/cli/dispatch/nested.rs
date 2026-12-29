@@ -61,8 +61,8 @@ use pqvcs_cli_mutate::commands::stash::{
 };
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommentsArgs, PrCreateArgs,
-    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs,
-    PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReplyArgs,
+    PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +127,8 @@ pub(in crate::cli) enum NestedChild {
     PrDiff,
     PrStatus,
     PrReview,
+    PrReply,
+    PrResolveThread,
     PrMerge,
     FileAnnotate,
     FileShow,
@@ -266,6 +268,8 @@ impl NestedChild {
             (TopCommand::Pr, "diff") => Some(Self::PrDiff),
             (TopCommand::Pr, "status") => Some(Self::PrStatus),
             (TopCommand::Pr, "review") => Some(Self::PrReview),
+            (TopCommand::Pr, "reply") => Some(Self::PrReply),
+            (TopCommand::Pr, "resolve-thread") => Some(Self::PrResolveThread),
             (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -412,6 +416,10 @@ impl NestedChild {
             Self::PrDiff => PrDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::PrStatus => PrStatusArgs::augment_args(ClapCommand::new("status")),
             Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
+            Self::PrReply => PrReplyArgs::augment_args(ClapCommand::new("reply")),
+            Self::PrResolveThread => {
+                PrResolveThreadArgs::augment_args(ClapCommand::new("resolve-thread"))
+            }
             Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -566,6 +574,8 @@ impl NestedChild {
             Self::PrDiff => "Print the unified diff for a pull request or merge request",
             Self::PrStatus => "Show pull/merge request status for the current branch and authenticated user",
             Self::PrReview => "Submit a review (approve, comment, request changes, or inline comment) on a request",
+            Self::PrReply => "Reply to an existing inline review thread",
+            Self::PrResolveThread => "Resolve or unresolve an existing inline review thread",
             Self::PrMerge => "Merge a pull request or merge request",
             Self::FileAnnotate => "Attribute each line of a file to its originating revision and signer",
             Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
