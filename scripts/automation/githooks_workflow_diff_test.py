@@ -1,0 +1,260 @@
+"""Pre-commit and pre-push hook regression tests for local `.github/workflows/check.yml` diff scoping."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+try:
+    from scripts.automation.githooks_test_support import (
+        PINNED_SHA,
+        ROOT,
+        git,
+        write_executable,
+        write_text,
+    )
+except ModuleNotFoundError:
+    from githooks_test_support import (
+        PINNED_SHA,
+        ROOT,
+        git,
+        write_executable,
+        write_text,
+    )
+
+_CHECK_WORKFLOW_FIXTURE = (
+    "name: check\n"
+    "on:\n"
+    "  push:\n"
+    "jobs:\n"
+    "  scope:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    f"      - uses: actions/checkout@{PINNED_SHA}\n"
+    "  linux_pulumi:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    f"      - uses: actions/checkout@{PINNED_SHA}\n"
+    "  linux_appliance_container:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    f"      - uses: actions/checkout@{PINNED_SHA}\n"
+    "  linux_build:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    f"      - uses: actions/checkout@{PINNED_SHA}\n"
+    "  macos_build:\n"
+    "    runs-on: macos-15\n"
+    "    steps:\n"
+    f"      - uses: actions/checkout@{PINNED_SHA}\n"
+)
+
+
+def _inject_job_comment(workflow_text: str, job_id: str, comment: str = "    # hook-diff-test") -> str:
+    needle = f"\n  {job_id}:\n"
+    if needle not in workflow_text:
+        raise AssertionError(f"missing job {job_id} in fixture")
+    return workflow_text.replace(needle, f"{needle}{comment}\n", 1)
+
+
+def _setup_check_workflow_and_cli_crate(repo: Path) -> str:
+    write_text(repo / ".github" / "workflows" / "check.yml", _CHECK_WORKFLOW_FIXTURE)
+    write_text(
+        repo / "Cargo.toml",
+        '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n',
+    )
+    write_text(
+        repo / "crates" / "pqvcs-cli" / "Cargo.toml",
+        '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n',
+    )
+    write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+    git(repo, "add", ".github/workflows/check.yml", "Cargo.toml", "crates/pqvcs-cli")
+    git(repo, "commit", "-m", "add check.yml and pqvcs-cli")
+    return git(repo, "rev-parse", "HEAD")
+
+
+class PreCommitWorkflowDiffHooksMixin:
+    def test_pre_commit_scopes_non_rust_check_workflow_edits_and_preserves_git_index_file(self):
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True)
+        _setup_check_workflow_and_cli_crate(self.repo)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # 1. Stage a non-Rust job edit (linux_appliance_container) while leaving an unstaged
+        #    fail-closed top-level edit in the worktree -> pre-commit inspects the index and skips Cargo.
+        write_text(
+            self.repo / ".github" / "workflows" / "check.yml",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
+        )
+        git(self.repo, "add", ".github/workflows/check.yml")
+        write_text(
+            self.repo / ".github" / "workflows" / "check.yml",
+            _CHECK_WORKFLOW_FIXTURE.replace("  push:\n", "  push: # unstaged-header-edit\n", 1),
+        )
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("GitHub Actions SHA pinning", res.stdout)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertFalse(cargo_log.exists(), "scoped non-Rust check.yml edit must skip Cargo")
+
+        # 2. Partial commit with alternate GIT_INDEX_FILE: default index has a fail-closed
+        #    scope-job edit, while GIT_INDEX_FILE has only a scoped macos_build edit (non-Linux).
+        alt_index = self.tmp_root / "partial.index"
+        shutil.copy2(self.repo / ".git" / "index", alt_index)
+        alt_env = dict(env, GIT_INDEX_FILE=str(alt_index))
+        write_text(
+            self.repo / ".github" / "workflows" / "check.yml",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "macos_build"),
+        )
+        git(self.repo, "add", ".github/workflows/check.yml", env=alt_env)
+        # Put fail-closed edit into default index.
+        write_text(
+            self.repo / ".github" / "workflows" / "check.yml",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "scope"),
+        )
+        git(self.repo, "add", ".github/workflows/check.yml")
+        res_partial = self.run_hook(".githooks/pre-commit", alt_env)
+        self.assertEqual(res_partial.returncode, 0, res_partial.stdout + res_partial.stderr)
+        self.assertIn("GitHub Actions SHA pinning", res_partial.stdout)
+        self.assertFalse(cargo_log.exists(), "partial commit via GIT_INDEX_FILE must skip Cargo")
+
+        # 3. Running against the default index (which has the fail-closed scope-job edit)
+        #    fails closed and invokes Cargo workspace clippy/deps.
+        write_executable(self.repo / "scripts" / "cargo-env.sh", "#!/bin/sh\nreturn 0 2>/dev/null || exit 0\n")
+        res_fc = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_fc.returncode, 0, res_fc.stdout + res_fc.stderr)
+        self.assertTrue(cargo_log.exists(), "fail-closed check.yml edit must invoke Cargo")
+        cargo_calls = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy", cargo_calls)
+        self.assertIn("deny", cargo_calls)
+
+
+class PrePushWorkflowDiffHooksMixin:
+    def test_pre_push_scopes_check_workflow_only_mixed_and_multi_ref_pushes(self):
+        self.init_hook_repo(real_action_pins=True)
+        base_sha = _setup_check_workflow_and_cli_crate(self.repo)
+
+        worker_env_log = self.tmp_root / "worker_env.log"
+        worker_recorder = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'printf \'ARGS=%s\\n\' "$*" > "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            'printf \'NEEDS_DEPS=%s\\n\' "${ORD_WORKER_NEEDS_DEPS-<unset>}" >> "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            'printf \'CHECK_WF_SCOPED=%s\\n\' "${ORD_WORKER_CHECK_WORKFLOW_SCOPED-<unset>}" >> "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            'if [ -n "${ORD_WORKER_CHANGED_FILES_FILE:-}" ] && [ -f "$ORD_WORKER_CHANGED_FILES_FILE" ]; then\n'
+            '  cat "$ORD_WORKER_CHANGED_FILES_FILE" >> "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            "fi\n"
+        )
+        write_executable(self.repo / "scripts" / "check.sh", worker_recorder)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(bin_dir / "pwsh", worker_recorder)
+        env = self.hook_env(bin_dir, HOOK_TEST_WORKER_ENV_LOG=worker_env_log)
+
+        def commit_branch(branch: str, wf_text: str, extra: dict[str, str] | None = None) -> str:
+            git(self.repo, "checkout", "-B", branch, base_sha)
+            write_text(self.repo / ".github" / "workflows" / "check.yml", wf_text)
+            add_paths = [".github/workflows/check.yml"]
+            for rel, content in (extra or {}).items():
+                write_text(self.repo / rel, content)
+                add_paths.append(rel)
+            git(self.repo, "add", *add_paths)
+            git(self.repo, "commit", "-m", f"branch {branch}")
+            return git(self.repo, "rev-parse", "HEAD")
+
+        # 1. Scoped non-Rust workflow-only push skips check.sh/check.ps1 completely.
+        wf_only_sha = commit_branch(
+            "wf-only",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
+        )
+        res_wf = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/wf-only {wf_only_sha} refs/heads/wf-only {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_wf.returncode, 0, res_wf.stdout + res_wf.stderr)
+        self.assertIn("GitHub Actions SHA pinning", res_wf.stdout)
+        self.assertIn("skipping full check suite", res_wf.stdout)
+        self.assertFalse(worker_env_log.exists())
+
+        # 2. Mixed crate + unrelated workflow job push stays scoped to pqvcs-cli and exports
+        #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=1.
+        mixed_sha = commit_branch(
+            "mixed-cli-wf",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_appliance_container"),
+            extra={"crates/pqvcs-cli/src/main.rs": "fn main() { println!(\"ok\"); }\n"},
+        )
+        res_mixed = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/mixed-cli-wf {mixed_sha} refs/heads/mixed-cli-wf {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        mixed_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-cli", mixed_log)
+        self.assertIn("NEEDS_DEPS=0\n", mixed_log)
+        self.assertIn("CHECK_WF_SCOPED=1\n", mixed_log)
+        worker_env_log.unlink()
+
+        # 3. Multi-ref push where both refs touching check.yml are cleanly scoped without
+        #    workspace Rust expansion keeps ORD_WORKER_CHECK_WORKFLOW_SCOPED=1.
+        res_multi_ok = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/mixed-cli-wf {mixed_sha} refs/heads/mixed-cli-wf {base_sha}\n"
+                f"refs/heads/wf-only {wf_only_sha} refs/heads/wf-only {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_ok.returncode, 0, res_multi_ok.stdout + res_multi_ok.stderr)
+        multi_ok_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-cli", multi_ok_log)
+        self.assertIn("CHECK_WF_SCOPED=1\n", multi_ok_log)
+        worker_env_log.unlink()
+
+        # 4. Multi-ref push where a second ref touches a fail-closed job (scope) clears
+        #    ORD_WORKER_CHECK_WORKFLOW_SCOPED=0 and expands to --workspace.
+        fc_sha = commit_branch(
+            "wf-fail-closed",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "scope"),
+        )
+        res_multi_fc = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/mixed-cli-wf {mixed_sha} refs/heads/mixed-cli-wf {base_sha}\n"
+                f"refs/heads/wf-fail-closed {fc_sha} refs/heads/wf-fail-closed {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_fc.returncode, 0, res_multi_fc.stdout + res_multi_fc.stderr)
+        multi_fc_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--workspace", multi_fc_log)
+        self.assertIn("CHECK_WF_SCOPED=0\n", multi_fc_log)
+        self.assertIn("NEEDS_DEPS=1\n", multi_fc_log)
+        worker_env_log.unlink()
+
+        # 5. Multi-ref push where a second ref touches a workspace Rust job (linux_build)
+        #    expands to --workspace and sets ORD_WORKER_CHECK_WORKFLOW_SCOPED=0.
+        linux_rust_sha = commit_branch(
+            "wf-linux-build",
+            _inject_job_comment(_CHECK_WORKFLOW_FIXTURE, "linux_build"),
+        )
+        res_multi_rust = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/mixed-cli-wf {mixed_sha} refs/heads/mixed-cli-wf {base_sha}\n"
+                f"refs/heads/wf-linux-build {linux_rust_sha} refs/heads/wf-linux-build {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_rust.returncode, 0, res_multi_rust.stdout + res_multi_rust.stderr)
+        multi_rust_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--workspace", multi_rust_log)
+        self.assertIn("CHECK_WF_SCOPED=0\n", multi_rust_log)
+        _ = os.name

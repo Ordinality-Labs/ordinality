@@ -274,6 +274,7 @@ def copy_hook_support_into(
         ".githooks/pre-commit",
         ".githooks/pre-push",
         "scripts/ci-scope.sh",
+        "scripts/ci_scope_workflow_diff.py",
         "scripts/cargo-env.sh",
     ):
         source = ROOT / relative
