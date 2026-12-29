@@ -13,6 +13,11 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::diff_core::{
+    diff_path_entries, render_patches_styled, render_stat_entries_styled,
+    render_stat_summary_styled, PatchRenderMode,
+};
+use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use crate::commands::save_helpers::print_snapshot_warnings;
 use crate::commands::undo_helpers::{refuse_git_in_progress, warn_dry_run_preflight};
 use crate::commands::RunContext;
@@ -155,6 +160,57 @@ pub fn render_dry_run_preview(
     let mut out = String::new();
     let _ = writeln!(out, "{}", style.header(header));
     out.push_str(&render_wc_diff(store, from, to, style)?);
+    Ok(out)
+}
+
+/// Renders optional `--stat` and/or `--patch` preview blocks for the tree
+/// transition `from -> to` without mutating `store`.
+///
+/// Uses [`TreeCache::diff_trees`] so untouched sibling directories and their
+/// blobs are never read. Returns an empty string when neither `show_stat` nor
+/// `show_patch` is requested or when the two trees have no differing paths.
+pub fn render_tree_diff_preview(
+    store: &dyn ObjectStore,
+    from: &ObjectId,
+    to: &ObjectId,
+    show_stat: bool,
+    show_patch: bool,
+    style: Style,
+    patch_mode: PatchRenderMode,
+) -> Result<String, CliError> {
+    if (!show_stat && !show_patch) || from == to {
+        return Ok(String::new());
+    }
+    let mut cache = TreeCache::new(store);
+    let diff = cache.diff_trees(from, to)?;
+    if diff.is_empty() {
+        return Ok(String::new());
+    }
+    let mut diffs = Vec::with_capacity(diff.len());
+    for (path, entry) in diff {
+        if entry.old == entry.new || (entry.old.is_none() && entry.new.is_none()) {
+            continue;
+        }
+        diffs.push(diff_path_entries(
+            store,
+            &path,
+            entry.old.as_ref(),
+            entry.new.as_ref(),
+            DEFAULT_CONTEXT_LINES,
+            show_patch,
+        )?);
+    }
+    if diffs.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::new();
+    if show_stat {
+        render_stat_entries_styled(&mut out, &diffs, "", style);
+        render_stat_summary_styled(&mut out, &diffs, style);
+    }
+    if show_patch {
+        render_patches_styled(&mut out, &diffs, style, patch_mode);
+    }
     Ok(out)
 }
 
