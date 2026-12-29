@@ -6,7 +6,9 @@
 # macOS, and Windows binaries, while file formats remain drafts and not frozen,
 # neither the default composite profile nor the strict ML-DSA-87 profile is
 # represented as CNSA 2.0 compliant, and no FIPS-validated build or
-# hardware-backed key is offered. Tested on Linux runners (`ubuntu-latest`) only.
+# cryptographic certification is offered. Default software CI keys are not
+# hardware-backed (`pqvcs-sign` supports PKCS#11 HSMs via `PQVCS_PKCS11_HELPER`
+# or source builds with `--features pkcs11`). Tested on Linux runners (`ubuntu-latest`) only.
 #
 # Setup:
 # 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):

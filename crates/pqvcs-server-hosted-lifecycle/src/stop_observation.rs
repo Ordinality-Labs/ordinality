@@ -1621,14 +1621,9 @@ fn read_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Vec<u8>, StopObservationError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(8192, Some(MAX_RECORD_BYTES));
-    options.clamp_to_adapter_max = true;
-    options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, MAX_RECORD_BYTES, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound.into())
         }
