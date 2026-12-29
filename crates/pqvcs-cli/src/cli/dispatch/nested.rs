@@ -7,7 +7,10 @@ use crate::commands::bisect::{
     BisectMarkArgs, BisectResetArgs, BisectRunArgs, BisectSkipArgs, BisectStartArgs,
     BisectStatusArgs,
 };
-use crate::commands::branch::{BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
+use crate::commands::branch::{
+    BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchRenameArgs, BranchSetArgs,
+    BranchTrackArgs, BranchUntrackArgs,
+};
 use crate::commands::bundle::{BundleCreateArgs, BundleImportArgs, BundleVerifyArgs};
 use crate::commands::config::{
     ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -58,8 +61,8 @@ use pqvcs_cli_mutate::commands::stash::{
 };
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommentsArgs, PrCreateArgs,
-    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs,
-    PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReplyArgs,
+    PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +127,8 @@ pub(in crate::cli) enum NestedChild {
     PrDiff,
     PrStatus,
     PrReview,
+    PrReply,
+    PrResolveThread,
     PrMerge,
     FileAnnotate,
     FileShow,
@@ -182,6 +187,9 @@ pub(in crate::cli) enum NestedChild {
     BranchList,
     BranchCreate,
     BranchSet,
+    BranchRename,
+    BranchTrack,
+    BranchUntrack,
     BranchDelete,
     StashPush,
     StashShow,
@@ -260,6 +268,8 @@ impl NestedChild {
             (TopCommand::Pr, "diff") => Some(Self::PrDiff),
             (TopCommand::Pr, "status") => Some(Self::PrStatus),
             (TopCommand::Pr, "review") => Some(Self::PrReview),
+            (TopCommand::Pr, "reply") => Some(Self::PrReply),
+            (TopCommand::Pr, "resolve-thread") => Some(Self::PrResolveThread),
             (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -318,6 +328,9 @@ impl NestedChild {
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
+            (TopCommand::Branch, "rename") => Some(Self::BranchRename),
+            (TopCommand::Branch, "track") => Some(Self::BranchTrack),
+            (TopCommand::Branch, "untrack") => Some(Self::BranchUntrack),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "show") => Some(Self::StashShow),
@@ -403,6 +416,10 @@ impl NestedChild {
             Self::PrDiff => PrDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::PrStatus => PrStatusArgs::augment_args(ClapCommand::new("status")),
             Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
+            Self::PrReply => PrReplyArgs::augment_args(ClapCommand::new("reply")),
+            Self::PrResolveThread => {
+                PrResolveThreadArgs::augment_args(ClapCommand::new("resolve-thread"))
+            }
             Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -469,6 +486,9 @@ impl NestedChild {
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
+            Self::BranchRename => BranchRenameArgs::augment_args(ClapCommand::new("rename")),
+            Self::BranchTrack => BranchTrackArgs::augment_args(ClapCommand::new("track")),
+            Self::BranchUntrack => BranchUntrackArgs::augment_args(ClapCommand::new("untrack")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
@@ -554,6 +574,8 @@ impl NestedChild {
             Self::PrDiff => "Print the unified diff for a pull request or merge request",
             Self::PrStatus => "Show pull/merge request status for the current branch and authenticated user",
             Self::PrReview => "Submit a review (approve, comment, request changes, or inline comment) on a request",
+            Self::PrReply => "Reply to an existing inline review thread",
+            Self::PrResolveThread => "Resolve or unresolve an existing inline review thread",
             Self::PrMerge => "Merge a pull request or merge request",
             Self::FileAnnotate => "Attribute each line of a file to its originating revision and signer",
             Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
@@ -618,6 +640,15 @@ impl NestedChild {
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
+            Self::BranchRename => {
+                "Rename a local branch (defaults to the active branch when `<old>` is omitted)"
+            }
+            Self::BranchTrack => {
+                "Configure upstream tracking for a local branch in colocated `.git/config`"
+            }
+            Self::BranchUntrack => {
+                "Clear upstream tracking for a local branch in colocated `.git/config`"
+            }
             Self::BranchDelete => "Delete a local branch from the current view",
             Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
             Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",

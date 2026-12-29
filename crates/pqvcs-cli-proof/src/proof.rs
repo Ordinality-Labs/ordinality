@@ -1682,9 +1682,9 @@ pub fn capture_working_copy_ephemeral_at<'a>(
     change_time: Option<u64>,
 ) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan =
-        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
-    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay, None)?;
+    let (scan, mut bridge) =
+        git_bridge::scan_ephemeral_with_context(repo, idx, include, &overlay, change_time)?;
+    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay, Some(&mut bridge))?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -1703,8 +1703,8 @@ pub fn capture_working_copy_ephemeral_for_run(
     change_time: Option<u64>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan =
-        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
+    let (scan, mut bridge) =
+        git_bridge::scan_ephemeral_with_context(repo, idx, include, &overlay, change_time)?;
     capture_scan_with_store_actor(
         repo,
         idx,
@@ -1714,7 +1714,7 @@ pub fn capture_working_copy_ephemeral_for_run(
         Some(run),
         Some(array48(delegation_id)?),
         &overlay,
-        None,
+        Some(&mut bridge),
     )
 }
 

@@ -13,22 +13,22 @@ from unittest import mock
 
 try:
     from scripts.automation.harness_helpers import write_executable
+    from scripts.automation.prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from scripts.automation.prune_gha_buildkit_test import PruneGhaBuildkitMixin
 except ModuleNotFoundError:
     from harness_helpers import write_executable
+    from prune_gha_backoff_boundary_test import PruneGhaBackoffBoundaryMixin
     from prune_gha_buildkit_test import PruneGhaBuildkitMixin
 
+from scripts import prune_gha_api as _prune_gha_api
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
-
 
 def _load_prune_gha_module():
     return _prune_gha_target_caches
 
-
-class PruneGhaTargetCachesTest(PruneGhaBuildkitMixin, unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaBackoffBoundaryMixin, PruneGhaBuildkitMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -114,6 +114,7 @@ class PruneGhaTargetCachesTest(PruneGhaBuildkitMixin, unittest.TestCase):
         argv = ["--repo", "danielrwhitaker/ordinality", *args]
         with (
             mock.patch.object(mod.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(_prune_gha_api.time, "sleep", side_effect=lambda _s: None),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -593,13 +594,13 @@ cat "{caches_file.as_posix()}"
             ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
             ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"),
             ("ord-verify-proof-target-macOS-ARM64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-macOS-ARM64"),
-            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"), ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"),
+            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"), ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"), ("pqvcs-sign-target-Linux-X64-awslc1-tc1-lock1-2026-12-21", "pqvcs-sign-target-Linux-X64"),
             ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
             "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
-            "pqvcs-sign-deps-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
+            "pqvcs-sign-deps-Linux-X64", "pqvcs-sign-target-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
             "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
@@ -994,7 +995,6 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(self.run_script(val_cfg, "--expected-head", "not-a-sha").returncode, 2)
         self.assertEqual(self.run_script(val_cfg, "--ref", "", "--expected-head", head_new).returncode, 2)
         self.assertEqual(val_cfg["calls"], [])
-
 
 if __name__ == "__main__":
     unittest.main()

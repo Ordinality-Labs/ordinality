@@ -28,9 +28,7 @@ use pqvcs_server_error::error::{
 };
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::{Reader, RecordError, MAX_LIST_ITEMS, MAX_RECORD_BYTES};
-use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, StorageFs, StoragePath,
-};
+use pqvcs_server_foundation::storage::{BoundedReadError, StorageFs, StoragePath};
 use pqvcs_server_governance::request_index::{
     RequestIndex, RequestIntent, RequestScope, RequestToken, StoredRequest,
     TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
@@ -50,7 +48,6 @@ const SIGNATURE_TAG: &[u8] = b"pqvcs/idempotent-status/signature/v1\0";
 const RECORD_TAG: &[u8] = b"pqvcs/idempotent-status/record/v1\0";
 const LINK_TAG: &[u8] = b"pqvcs/idempotent-status/link/v1\0";
 const GROUP_PIN_TAG: &[u8] = b"pqvcs/idempotent-status/group-pin/v1\0";
-const LINK_READ_CHUNK_BYTES: usize = 128;
 const MAX_LINK_BYTES: usize = 512;
 const NO_INSTALL_BINDING: &[u8] = b"";
 
@@ -650,10 +647,13 @@ where
     }
 
     fn read_bounded_link(&mut self, path: &StoragePath) -> Result<Vec<u8>, DomainError> {
-        let mut options = BoundedReadOptions::new(LINK_READ_CHUNK_BYTES, Some(MAX_LINK_BYTES));
-        options.stop_on_short_read = true;
-        match read_bounded_object(self.requests.cas_mut().storage_mut(), path, options) {
-            Ok(output) => Ok(output.bytes),
+        match self.requests.cas_mut().storage_mut().read_object_bounded(
+            path,
+            0,
+            MAX_LINK_BYTES,
+            false,
+        ) {
+            Ok(bytes) => Ok(bytes),
             Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
                 Err(DomainError::from(StorageFailure::NotFound))
             }

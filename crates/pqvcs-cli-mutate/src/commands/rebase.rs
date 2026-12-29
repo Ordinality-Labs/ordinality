@@ -15,7 +15,7 @@ use clap::{ArgAction, ArgGroup, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ConflictOrigin, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -29,14 +29,17 @@ use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
 use pqvcs_cli_engine::commands::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
     ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
-    resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
+    load_change_cached, load_current_view, reachable_children_cached, resolve_revisions,
+    resolve_single, rev_prefix, topo_sort_cached,
+};
+pub(crate) use pqvcs_cli_engine::commands::integrate::{
+    replay_revision, replay_revision_with_cache,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -113,7 +116,8 @@ pub struct RebaseArgs {
     /// Abort a paused interactive or `--exec` rebase and restore the original view.
     #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
     pub abort: bool,
-    /// Allow rebase during an active Git operation (overrides the Git-operation guard).
+    /// Allow rebase during an active Git operation (overrides the Git-operation guard),
+    /// or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
     #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what rebase would change without modifying the repository or working copy.
@@ -297,26 +301,13 @@ pub(super) fn record_and_emit_rebase_plan(
             });
     }
 
-    let mut out = format!(
-        "rebased {} {}\n",
-        plan.rebased_count,
-        if plan.rebased_count == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    for path in &plan.auto_resolved_paths {
-        out.push_str(&format!(
-            "auto-resolved {} from cache\n",
-            crate::display::escape(path)
-        ));
-    }
+    let style = ctx.presentation().style();
+    let mut out = format_rebase_summary(plan.rebased_count, &plan.auto_resolved_paths, style);
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             next_wc,
-            ctx.presentation().style(),
+            style,
         ));
     }
 
@@ -382,22 +373,9 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             return write_stdout(ctx, &out);
         }
 
-        let mut out = format!(
-            "would rebase {} {}\n",
-            plan.rebased_count,
-            if plan.rebased_count == 1 {
-                "revision"
-            } else {
-                "revisions"
-            }
-        );
         let style = ctx.presentation().style();
-        for path in &plan.auto_resolved_paths {
-            out.push_str(&format!(
-                "would auto-resolve {} from cache\n",
-                crate::display::escape(path)
-            ));
-        }
+        let mut out =
+            format_rebase_dry_run_summary(plan.rebased_count, &plan.auto_resolved_paths, style);
         out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
@@ -790,60 +768,49 @@ fn replay_set(
     }
     Ok(())
 }
-
-pub(crate) fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let (new_id, conflicts, _) =
-        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
-    Ok((new_id, conflicts))
-}
-
-#[allow(clippy::type_complexity)]
-pub(crate) fn replay_revision_with_cache(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-    resolution_cache: Option<&ResolutionCache>,
-) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
-    let old_parent_tree =
-        parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
-        (
-            old_change.tree.clone(),
-            new_parent_res.conflicts,
-            Vec::new(),
-        )
+fn format_rebase_summary(
+    rebased_count: usize,
+    auto_resolved_paths: &[Vec<u8>],
+    style: Style,
+) -> String {
+    let noun = if rebased_count == 1 {
+        "revision"
     } else {
-        let merged = tree_merge::merge_trees_with_resolution_cache(
-            cache,
-            hash_alg,
-            &old_parent_tree,
-            &new_parent_res.tree,
-            &old_change.tree,
-            ConflictOrigin::Rebase,
-            resolution_cache,
-        )?;
-        (merged.tree, merged.conflicts, merged.auto_resolved)
+        "revisions"
     };
-
-    let new_change = Change {
-        id: old_change.id,
-        parents: new_parents,
-        predecessors: vec![old_id.clone()],
-        tree: new_tree,
-        description: old_change.description.clone(),
-        time: now,
-    };
-    let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts, auto_resolved))
+    let mut out = format!("{} {rebased_count} {noun}\n", style.ok("rebased"));
+    for path in auto_resolved_paths {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            style.ok("auto-resolved"),
+            style.path(&crate::display::escape(path)),
+            style.dim("from cache"),
+        ));
+    }
+    out
 }
+
+fn format_rebase_dry_run_summary(
+    rebased_count: usize,
+    auto_resolved_paths: &[Vec<u8>],
+    style: Style,
+) -> String {
+    let noun = if rebased_count == 1 {
+        "revision"
+    } else {
+        "revisions"
+    };
+    let mut out = format!("{} {rebased_count} {noun}\n", style.dim("would rebase"));
+    for path in auto_resolved_paths {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            style.ok("would auto-resolve"),
+            style.path(&crate::display::escape(path)),
+            style.dim("from cache"),
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -28,19 +28,8 @@ pub(super) fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, re
             !text.contains('\x1b') && !text.contains('\n') && !text.contains('\r'),
             "{label} {field} contains unescaped control char: {text:?}"
         );
-        for forbidden in [
-            "LockMode::Write",
-            "PQVCS_KEY_DIR",
-            "reopen the log",
-            "KeyId(",
-            "NotYetAdded",
-            "Profile::",
-            "ArtifactError::",
-        ] {
-            assert!(
-                !text.contains(forbidden),
-                "{label} {field} leaked internal jargon {forbidden:?}: {text:?}"
-            );
+        if let Some(leak) = super::extra_tests::find_diagnostic_leak(text) {
+            panic!("{label} {field} leaked {leak}: {text:?}");
         }
     }
 }
@@ -959,9 +948,10 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             false,
         ),
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
+        ("ForgeExit", CliError::ForgeExit { exit_code: 124 }, false),
     ];
 
-    assert_eq!(cases.len(), 87);
+    assert_eq!(cases.len(), 88);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

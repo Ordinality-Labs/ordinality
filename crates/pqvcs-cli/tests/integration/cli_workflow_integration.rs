@@ -10,6 +10,7 @@ mod cli_bisect;
 mod cli_bisect_guard_status;
 #[cfg(unix)]
 mod cli_bisect_symlink;
+mod cli_branch_rename_track;
 mod cli_branch_switch;
 mod cli_cherry_pick;
 mod cli_dry_run_save_resolve_tag;
@@ -21,6 +22,7 @@ mod cli_inline_patches;
 mod cli_integrate;
 mod cli_interactive_workflows;
 mod cli_pr;
+mod cli_pr_daily_workflows;
 mod cli_pr_doctor_progress;
 mod cli_pr_lifecycle;
 mod cli_pr_lifecycle_warnings;
@@ -28,7 +30,10 @@ mod cli_pr_presentation;
 mod cli_pr_reviews_and_stack;
 mod cli_pr_stack_batching;
 mod cli_pr_stack_merge;
+mod cli_pr_threads_and_checks;
 mod cli_pr_trust;
+#[cfg(unix)]
+mod cli_rebase_resume_and_guards;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
 mod cli_rehearse_pairs;

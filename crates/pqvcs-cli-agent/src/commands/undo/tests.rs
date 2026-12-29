@@ -161,12 +161,16 @@ fn render_undo_done_formats_counts_and_all_checkout_notices() {
         "sha384:0123456789ab",
         "snapshot",
         &report,
+        &[],
         Style::plain(),
     );
     assert_eq!(
         plain,
         format!(
             "undid sha384:0123456789ab (snapshot)\n\
+                 written a.txt\n\
+                 written b.txt\n\
+                 removed c.txt\n\
                  3 paths changed: 2 written, 1 removed\n\
                  rescued 2 files into {rescue_prefix}\n\
                  unmaterialized bad\\x0apath.txt\n\
@@ -181,6 +185,7 @@ fn render_undo_done_formats_counts_and_all_checkout_notices() {
         "sha384:0123456789ab",
         "snapshot",
         &report,
+        &[],
         Style::colored(),
     );
     assert!(
@@ -198,6 +203,7 @@ fn render_undo_done_handles_zero_changes_and_redo_action() {
         "sha384:fedcba987654",
         "save",
         &report,
+        &[],
         Style::plain(),
     );
     assert_eq!(
@@ -209,10 +215,296 @@ fn render_undo_done_handles_zero_changes_and_redo_action() {
         "sha384:fedcba987654",
         "save",
         &report,
+        &[],
         Style::colored(),
     );
     assert!(colored.contains("\x1b["));
     assert_eq!(strip_ansi(&colored), plain);
+}
+
+#[test]
+fn render_undo_done_includes_branch_deltas_and_escapes_control_chars() {
+    use pqvcs_cli_engine::commands::log_helpers::{hex_prefix, HEX_PREFIX};
+
+    let wc = ObjectId::of_encoded(HashAlgorithm::Sha384, b"wc");
+    let r1 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"r1");
+    let r2 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"r2");
+    let r3 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"r3");
+
+    let before = View::new(
+        wc.clone(),
+        vec![
+            (b"drop\x1bname".to_vec(), r1.clone()),
+            (b"main".to_vec(), r1.clone()),
+        ],
+    )
+    .unwrap();
+    let after = View::new(
+        wc,
+        vec![
+            (b"add\nbranch".to_vec(), r3.clone()),
+            (b"main".to_vec(), r2.clone()),
+        ],
+    )
+    .unwrap();
+    let deltas = diff_branches(Some(&before), &after);
+    assert_eq!(deltas.len(), 3);
+
+    let report = checkout::CheckoutReport {
+        written: vec![b"dir/bad\nfile.txt".to_vec()],
+        removed: vec![b"old\x1bfile.txt".to_vec()],
+        ..Default::default()
+    };
+
+    let plain = render_undo_done(
+        "undid",
+        "sha384:0123456789ab",
+        "branch",
+        &report,
+        &deltas,
+        Style::plain(),
+    );
+    assert!(!plain.contains('\x1b'), "plain output must have no ANSI");
+    let r1_hex = hex_prefix(r1.digest(), HEX_PREFIX);
+    let r2_hex = hex_prefix(r2.digest(), HEX_PREFIX);
+    let r3_hex = hex_prefix(r3.digest(), HEX_PREFIX);
+    assert_eq!(
+        plain,
+        [
+            "undid sha384:0123456789ab (branch)\n",
+            "written dir/bad\\x0afile.txt\n",
+            "removed old\\x1bfile.txt\n",
+            "2 paths changed: 1 written, 1 removed\n",
+            "branches (3):\n",
+            &format!("  added   add\\x0abranch -> {r3_hex}\n"),
+            &format!("  deleted drop\\x1bname (was {r1_hex})\n"),
+            &format!("  moved   main: {r1_hex} -> {r2_hex}\n"),
+        ]
+        .concat()
+    );
+
+    let colored = render_undo_done(
+        "undid",
+        "sha384:0123456789ab",
+        "branch",
+        &report,
+        &deltas,
+        Style::colored(),
+    );
+    assert!(colored.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored), plain);
+}
+
+#[test]
+fn undo_and_redo_args_accept_stat_and_patch_across_modes() {
+    use clap::Parser;
+
+    use crate::commands::redo::RedoArgs;
+
+    #[derive(Debug, Parser)]
+    struct UndoCli {
+        #[command(flatten)]
+        args: UndoArgs,
+    }
+
+    #[derive(Debug, Parser)]
+    struct RedoCli {
+        #[command(flatten)]
+        args: RedoArgs,
+    }
+
+    let cases: &[(&[&str], bool, bool)] = &[
+        (&["undo", "--stat"], true, false),
+        (&["undo", "--patch"], false, true),
+        (&["undo", "-p"], false, true),
+        (&["undo", "--stat", "-p"], true, true),
+        (&["undo", "--op", "abcd", "--stat", "--patch"], true, true),
+        (
+            &["undo", "--op", "abcd", "--selective", "--stat", "-p"],
+            true,
+            true,
+        ),
+        (&["undo", "--revision", "@-", "--stat", "-p"], true, true),
+        (
+            &["undo", "--run", "deadbeef", "--stat", "--patch"],
+            true,
+            true,
+        ),
+    ];
+    for (argv, expect_stat, expect_patch) in cases {
+        let parsed = UndoCli::try_parse_from(*argv)
+            .unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}"));
+        assert_eq!(parsed.args.stat, *expect_stat, "argv={argv:?}");
+        assert_eq!(parsed.args.patch, *expect_patch, "argv={argv:?}");
+    }
+
+    let redo_cases: &[(&[&str], bool, bool)] = &[
+        (&["redo"], false, false),
+        (&["redo", "--stat"], true, false),
+        (&["redo", "--patch"], false, true),
+        (&["redo", "-p"], false, true),
+        (&["redo", "-n", "--stat", "-p"], true, true),
+    ];
+    for (argv, expect_stat, expect_patch) in redo_cases {
+        let parsed = RedoCli::try_parse_from(*argv)
+            .unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}"));
+        assert_eq!(parsed.args.stat, *expect_stat, "argv={argv:?}");
+        assert_eq!(parsed.args.patch, *expect_patch, "argv={argv:?}");
+    }
+}
+
+#[test]
+fn render_tree_diff_preview_skips_untouched_subtrees_and_preserves_ansi_parity() {
+    use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel::store::MemoryStore;
+    use pqvcs_kernel_test_support::CountingStore;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |s: &[u8]| {
+        let obj = pqvcs_kernel::object::Blob {
+            content: s.to_vec(),
+        };
+        store.put(&obj.encode().unwrap()).unwrap()
+    };
+    let put_tree = |entries: Vec<TreeEntry>| {
+        store
+            .put(&Tree::new(entries).unwrap().encode().unwrap())
+            .unwrap()
+    };
+
+    let untouched_blob = blob(b"untouched content\n");
+    let untouched = put_tree(vec![TreeEntry {
+        name: b"keep.txt".to_vec(),
+        kind: EntryKind::File,
+        target: untouched_blob.clone(),
+    }]);
+    let touched_from = put_tree(vec![
+        TreeEntry {
+            name: b"edit.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"line1\nv2\n"),
+        },
+        TreeEntry {
+            name: b"added.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"added\n"),
+        },
+    ]);
+    let touched_to = put_tree(vec![
+        TreeEntry {
+            name: b"edit.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"line1\nv1\n"),
+        },
+        TreeEntry {
+            name: b"removed.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob(b"removed\n"),
+        },
+    ]);
+    let from_root = put_tree(vec![
+        TreeEntry {
+            name: b"touched".to_vec(),
+            kind: EntryKind::Directory,
+            target: touched_from,
+        },
+        TreeEntry {
+            name: b"untouched".to_vec(),
+            kind: EntryKind::Directory,
+            target: untouched.clone(),
+        },
+    ]);
+    let to_root = put_tree(vec![
+        TreeEntry {
+            name: b"touched".to_vec(),
+            kind: EntryKind::Directory,
+            target: touched_to,
+        },
+        TreeEntry {
+            name: b"untouched".to_vec(),
+            kind: EntryKind::Directory,
+            target: untouched.clone(),
+        },
+    ]);
+
+    let counting = CountingStore::new(&store);
+    let plain = render_tree_diff_preview(
+        &counting,
+        &from_root,
+        &to_root,
+        true,
+        true,
+        Style::plain(),
+        PatchRenderMode::TerminalSanitized,
+    )
+    .unwrap();
+    assert!(!plain.contains('\x1b'), "plain output must have no ANSI");
+    assert!(
+        plain.contains("3 files changed"),
+        "missing stat summary:\n{plain}"
+    );
+    assert!(
+        plain.contains("diff --ord a/touched/edit.txt b/touched/edit.txt"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("-v2\n") && plain.contains("+v1\n"),
+        "{plain}"
+    );
+    assert!(
+        !counting.get_ids().contains(&untouched),
+        "untouched sibling directory must not be decoded during --stat/--patch preview"
+    );
+    assert!(
+        !counting.get_ids().contains(&untouched_blob),
+        "untouched sibling blob must not be read during --stat/--patch preview"
+    );
+
+    let colored = render_tree_diff_preview(
+        &store,
+        &from_root,
+        &to_root,
+        true,
+        true,
+        Style::colored(),
+        PatchRenderMode::TerminalSanitized,
+    )
+    .unwrap();
+    assert!(
+        colored.contains("\x1b["),
+        "expected ANSI escapes: {colored}"
+    );
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // No-op flags and equal trees produce empty output without reading blobs.
+    let noop_counting = CountingStore::new(&store);
+    assert_eq!(
+        render_tree_diff_preview(
+            &noop_counting,
+            &from_root,
+            &to_root,
+            false,
+            false,
+            Style::plain(),
+            PatchRenderMode::Raw,
+        )
+        .unwrap(),
+        ""
+    );
+    assert_eq!(
+        render_tree_diff_preview(
+            &noop_counting,
+            &from_root,
+            &from_root,
+            true,
+            true,
+            Style::plain(),
+            PatchRenderMode::Raw,
+        )
+        .unwrap(),
+        ""
+    );
+    assert!(noop_counting.get_ids().is_empty());
 }
 
 #[test]

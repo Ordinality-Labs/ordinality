@@ -3,6 +3,7 @@
 mod cli_proof_warrant;
 mod cli_provenance;
 mod cli_undo;
+mod cli_undo_preview;
 mod cli_verify;
 mod cli_verify_batch;
 mod cli_verify_scope;
@@ -23,6 +24,7 @@ mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
 mod unit_ops;
+mod unit_ops_v4;
 mod unit_proof;
 mod unit_repo;
 mod unit_wc_checkout;

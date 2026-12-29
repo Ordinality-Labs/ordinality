@@ -144,6 +144,7 @@ pub(super) fn resolve_interactive_in(
         return write_out(output, &list);
     }
 
+    let style = ctx.presentation().style();
     // Load the deterministic list of conflicted paths under LockMode::Read and
     // drop the repository handle before interacting with the user.
     let target_paths = {
@@ -152,7 +153,7 @@ pub(super) fn resolve_interactive_in(
         let wc = load_working_copy(&repo, &idx)?;
         let conflicts = conflict_entries(&wc.flat);
         if conflicts.is_empty() {
-            return write_out(output, "no conflicts\n");
+            return write_out(output, &super::format::format_no_conflicts(style));
         }
         if raw_paths.is_empty() {
             conflicts.keys().cloned().collect::<Vec<_>>()
@@ -171,7 +172,6 @@ pub(super) fn resolve_interactive_in(
         }
     };
 
-    let style = ctx.presentation().style();
     let total = target_paths.len();
     let mut resolved_count = 0usize;
     let mut skipped_count = 0usize;
@@ -189,7 +189,7 @@ pub(super) fn resolve_interactive_in(
         let header = format!(
             "{} {}",
             style.header(&progress),
-            format_conflict_entry(path, &snapshot.summary, snapshot.modified),
+            format_conflict_entry(path, &snapshot.summary, snapshot.modified, style),
         );
         write_out(output, &header)?;
 
@@ -229,7 +229,8 @@ pub(super) fn resolve_interactive_in(
                         },
                     ) {
                         Ok((how, report)) => {
-                            let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
+                            let rendered =
+                                render_resolved(&[(path.clone(), how)], Some(&report), style);
                             write_out(output, &rendered)?;
                             resolved_count = resolved_count.saturating_add(1);
                             break;
@@ -245,7 +246,8 @@ pub(super) fn resolve_interactive_in(
                 "m" | "mergetool" | "merge" => {
                     match run_wizard_mergetool(ctx, force, path, &snapshot.conflict_id) {
                         Ok((how, report)) => {
-                            let rendered = render_resolved(&[(path.clone(), how)], report.as_ref());
+                            let rendered =
+                                render_resolved(&[(path.clone(), how)], report.as_ref(), style);
                             write_out(output, &rendered)?;
                             resolved_count = resolved_count.saturating_add(1);
                             break;
@@ -284,7 +286,7 @@ pub(super) fn resolve_interactive_in(
                         ) {
                             Ok((how, report)) => {
                                 let rendered =
-                                    render_resolved(&[(path.clone(), how)], Some(&report));
+                                    render_resolved(&[(path.clone(), how)], Some(&report), style);
                                 write_out(output, &rendered)?;
                                 resolved_count = resolved_count.saturating_add(1);
                                 break;
@@ -397,7 +399,9 @@ fn commit_wizard_resolution(
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
-    let mut bridge = crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let mut bridge = crate::commands::prepare_before_snapshot_allowing_rebase(
+        &repo, &mut idx, &signer, &signer,
+    )?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
     let pre_entry = verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;

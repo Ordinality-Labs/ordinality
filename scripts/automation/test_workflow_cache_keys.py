@@ -20,6 +20,7 @@ try:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -43,6 +44,7 @@ except ModuleNotFoundError:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -678,6 +680,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertLess(analyze_idx, prune_idx)
         self.assertLess(prune_idx, save_idx)
 
+        analyze_rust_body = extract_workflow_job_body(text, "analyze_rust")
+        self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", analyze_rust_body)
+        self.assertIn("- name: Save CodeQL Rust extraction target cache\n        id: save_target_cache", analyze_rust_body)
+        prune_caches_body = extract_workflow_job_body(text, "prune_caches")
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'",
+            prune_caches_body,
+        )
+
     def test_validator_catches_drifted_rust_cache_and_old_actions_cache_pins(self) -> None:
         drifted_yaml = (
             "jobs:\n"
@@ -870,6 +882,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
+
+    def test_target_cache_strip_state_keys_and_lane_parity(self) -> None:
+        assert_target_cache_strip_state_contract(self)
 
     def test_target_cache_keys_encode_linker_rustflags_hash(self) -> None:
         assert_target_cache_encodes_linker_rustflags_hash(self)

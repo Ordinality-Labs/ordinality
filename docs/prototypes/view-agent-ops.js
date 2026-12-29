@@ -240,27 +240,46 @@
           }
         });
 
+        var agentControlsCtx = {
+          getState: ctx.getState,
+          appendCliLog: appendCliLog,
+          cliEnvelope: cliEnvelope,
+          announceStatus: announceStatus,
+          escapeHtml: escapeHtml,
+          preserveFocus: preserveFocus,
+          renderAgentGuardrails: renderAgentGuardrails
+        };
+        var handledCustomMode = Boolean(
+          window.OrdAgentControls &&
+            typeof window.OrdAgentControls.renderExtensions === 'function' &&
+            window.OrdAgentControls.renderExtensions(agentControlsCtx, state, selected)
+        );
+
         var isDiff = state.agentPaneMode === 'diff';
-        var agentDiffBtn = document.getElementById('agent-mode-diff-btn');
-        var agentStatBtn = document.getElementById('agent-mode-stat-btn');
-        if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
-          window.OrdAriaState.syncPressedGroup(
-            [agentDiffBtn, agentStatBtn],
-            isDiff ? agentDiffBtn : agentStatBtn,
-            { activeClassName: 'btn btn-sm btn-primary', inactiveClassName: 'btn btn-sm' }
-          );
-        } else {
-          agentDiffBtn.className = isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-          agentDiffBtn.setAttribute('aria-pressed', isDiff ? 'true' : 'false');
-          agentStatBtn.className = !isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-          agentStatBtn.setAttribute('aria-pressed', !isDiff ? 'true' : 'false');
+        if (!handledCustomMode) {
+          var agentDiffBtn = document.getElementById('agent-mode-diff-btn');
+          var agentStatBtn = document.getElementById('agent-mode-stat-btn');
+          if (!window.OrdAgentControls) {
+            if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+              window.OrdAriaState.syncPressedGroup(
+                [agentDiffBtn, agentStatBtn],
+                isDiff ? agentDiffBtn : agentStatBtn,
+                { activeClassName: 'btn btn-sm btn-primary', inactiveClassName: 'btn btn-sm' }
+              );
+            } else {
+              agentDiffBtn.className = isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+              agentDiffBtn.setAttribute('aria-pressed', isDiff ? 'true' : 'false');
+              agentStatBtn.className = !isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+              agentStatBtn.setAttribute('aria-pressed', !isDiff ? 'true' : 'false');
+            }
+          }
+          document.getElementById('agent-pane-label').textContent =
+            (isDiff ? 'UNIFIED DIFF' : 'FILE STAT') +
+            (state.agentScopeFilter ? ' \u00b7 ' + state.agentScopeFilter : '');
+          document.getElementById('agent-pane-cmd').textContent = isDiff
+            ? 'ord agent diff ' + selected.prefix + ' --json'
+            : 'ord agent diff ' + selected.prefix + ' --stat --json';
         }
-        document.getElementById('agent-pane-label').textContent =
-          (isDiff ? 'UNIFIED DIFF' : 'FILE STAT') +
-          (state.agentScopeFilter ? ' \u00b7 ' + state.agentScopeFilter : '');
-        document.getElementById('agent-pane-cmd').textContent = isDiff
-          ? 'ord agent diff ' + selected.prefix + ' --json'
-          : 'ord agent diff ' + selected.prefix + ' --stat --json';
 
         var filteredFiles = state.agentScopeFilter
           ? selected.files.filter(function (f) {
@@ -269,7 +288,9 @@
           : selected.files;
 
         var bodyEl = document.getElementById('agent-pane-body');
-        if (isDiff) {
+        if (handledCustomMode) {
+          /* Rendered by OrdAgentControls */
+        } else if (isDiff) {
           bodyEl.innerHTML =
             '<div class="unified-diff-box" tabindex="0" role="region" aria-label="Agent run unified diff">' +
             selected.diff
@@ -374,9 +395,16 @@
       var workloadOpts = ['coder', 'auth-bot', 'lint-fix', 'test-gen'];
       if (workloadOpts.indexOf(policy.name) === -1) workloadOpts.unshift(policy.name);
 
+      var syncGate = window.OrdShellBus && window.OrdShellBus.store ? window.OrdShellBus.store.getHostedSyncStatus() : { syncEnabled: true };
       var policyMetaEl = document.getElementById('agent-policy-meta');
       preserveFocus(policyMetaEl, function () {
         policyMetaEl.innerHTML =
+          '<div class="kv-row kv-row-control">' +
+          '<span class="kv-label">Hosted sync gate</span>' +
+          '<button type="button" class="badge ' + (syncGate.syncEnabled ? 'badge-ok' : 'badge-danger') + '" id="agent-hosted-sync-gate-btn" title="Open Hosted Policy to manage transfer sync gate">' +
+          (syncGate.syncEnabled ? 'sync enabled' : 'local-only (sync disabled)') +
+          '</button>' +
+          '</div>' +
           '<div class="kv-row kv-row-control">' +
           '<label class="kv-label" for="agent-workload-select">Workload name</label>' +
           '<div class="kv-control-group">' +
@@ -441,6 +469,12 @@
           '</div>' +
           '</div>';
 
+        var syncGateBtn = document.getElementById('agent-hosted-sync-gate-btn');
+        if (syncGateBtn) {
+          syncGateBtn.addEventListener('click', function () {
+            switchView('hosted-policy-gates');
+          });
+        }
         var workloadSel = document.getElementById('agent-workload-select');
         if (workloadSel) {
           workloadSel.addEventListener('change', function (e) {
@@ -609,6 +643,7 @@
               '<div class="queue-meta">' +
               '<span class="queue-path">' +
               escapeHtml(op.op_id) +
+              (op.impacted ? '<span class="impact-row-tag">Updated</span>' : '') +
               '</span>' +
               '<span class="code-chip">' +
               escapeHtml(op.op_type) +

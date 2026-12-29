@@ -177,6 +177,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::Diff(_) => "pr diff",
             PrCommand::Status(_) => "pr status",
             PrCommand::Review(_) => "pr review",
+            PrCommand::Reply(_) => "pr reply",
+            PrCommand::ResolveThread(_) => "pr resolve-thread",
             PrCommand::Merge(_) => "pr merge",
         },
         Command::File(cmd) => match cmd {
@@ -193,6 +195,9 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             None | Some(BranchCommand::List(_)) => "branch list",
             Some(BranchCommand::Create(_)) => "branch create",
             Some(BranchCommand::Set(_)) => "branch set",
+            Some(BranchCommand::Rename(_)) => "branch rename",
+            Some(BranchCommand::Track(_)) => "branch track",
+            Some(BranchCommand::Untrack(_)) => "branch untrack",
             Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",

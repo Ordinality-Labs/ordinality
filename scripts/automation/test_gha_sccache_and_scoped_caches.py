@@ -342,7 +342,10 @@ cat "{caches_file.as_posix()}"
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
+            "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
+            "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
+            "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
             "windows_e5": ("Restore target cache", "target_cache"),
             "windows_secondary_fault_build": ("Restore target cache", "target_cache"),
@@ -373,12 +376,50 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                )
+            elif job_name == "linux_verify_proof_action":
+                expected_export_if = (
+                    f"if: needs.scope.outputs.linux_rust != 'true' && "
+                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: needs.scope.outputs.linux_rust != 'true' && "
+                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                )
+                self.assertLess(
+                    job_body.index("- name: Configure sccache"),
+                    job_body.index("- name: Restore source mtimes from verify-proof target cache"),
+                    "linux_verify_proof_action must configure sccache before restoring source mtimes",
+                )
+            elif job_name == "linux_ord_tui":
+                cold_ord_expr = (
+                    "(needs.scope.outputs.linux_rust != 'true' && "
+                    "steps.ord_cache.outputs.cache-hit != 'true' && "
+                    "steps.target_cache.outputs.cache-matched-key == '')"
+                )
+                expected_export_if = (
+                    f"if: runner.environment == 'github-hosted' && "
+                    f"(steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
+                )
+                expected_sccache_if = (
+                    f"if: runner.environment != 'github-hosted' || "
+                    f"steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
+                )
+                self.assertLess(
+                    job_body.index("- name: Restore source mtimes from target cache"),
+                    job_body.index(f"- name: {restore_name}"),
+                    "linux_ord_tui must restore ord-tui target cache after restoring target cache mtimes",
+                )
+                self.assertLess(
+                    job_body.index("- name: Configure sccache"),
+                    job_body.index("- name: Build ord CLI binary"),
+                    "linux_ord_tui must configure sccache before building ord CLI binary",
                 )
             else:
                 expected_export_if = (
@@ -397,12 +438,7 @@ cat "{caches_file.as_posix()}"
                 job_body,
                 f"{job_name} must skip Configure sccache on warm github-hosted target cache hit",
             )
-        for uncached_job in (
-            "linux_sign_action",
-            "linux_verify_proof_action",
-            "linux_ord_tui",
-            "linux_vscode_extension",
-        ):
+        for uncached_job in ("linux_vscode_extension",):
             job_match = re.search(
                 rf"^  {re.escape(uncached_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
                 text,
@@ -631,6 +667,7 @@ cat "{caches_file.as_posix()}"
                     "cargo-deny-",
                     "node-cache-",
                     "sentry-sidecar-",
+                    "ord-replay-",
                 ):
                     self.assertNotIn(
                         forbidden_prefix,
@@ -748,15 +785,24 @@ cat "{caches_file.as_posix()}"
 
     def test_buildkit_gha_caches_are_age_bounded_not_keep_truncated(self) -> None:
         mod = _load_prune_gha_module()
+        self.assertEqual(mod.DEFAULT_BUILDKIT_MAX_MIB, 1024)
         self.assertIn("buildkit-gha", mod.FAMILY_ORDER)
         self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
+        digest = "a" * 64
         for key in (
             "buildkit-blob-sha256:abcdef0123456789",
             "buildkit-index-appliance-container-main",
             "buildkit-v1-appliance-container",
+            f"sha256:{digest}",
+            f"blob-1-sha256:{digest}",
+            f"appliance-container-sha256:{digest}",
         ):
             self.assertEqual(mod.classify_cache_key(key), ("buildkit-gha", "buildkit-"))
         self.assertIsNone(mod.classify_cache_key("buildkit-"))
+        self.assertEqual(
+            mod.classify_cache_key("index-appliance-container-f921bd05#4"),
+            ("buildkit-index", "index-appliance-container"),
+        )
 
         caches = [
             {
@@ -770,9 +816,9 @@ cat "{caches_file.as_posix()}"
             {
                 "id": 7002,
                 "ref": "refs/heads/main",
-                "key": "buildkit-blob-sha256:fresh2",
+                "key": f"sha256:{digest}",
                 "created_at": "2026-12-25T01:00:00Z",
-                "last_accessed_at": "2026-12-26T01:00:00Z",
+                "last_accessed_at": "2026-12-26T00:00:00Z",
                 "size_in_bytes": 60_000_000,
             },
             {
@@ -797,7 +843,6 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
-            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )
@@ -811,6 +856,132 @@ cat "{caches_file.as_posix()}"
             {action.entry["id"] for action in plan.to_delete if action.family == "stale-pr"},
             {7004},
         )
+
+        # All pruner workflow callers enforce the same non-zero BuildKit budget on main.
+        for workflow_path, expected_cmd in (
+            (
+                CHECK_WORKFLOW,
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 1024',
+            ),
+            (
+                CHECK_WORKFLOW,
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "codeql.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+            (
+                ROOT / ".github" / "workflows" / "bencher.yml",
+                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 1024",
+            ),
+        ):
+            self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))
+
+    def test_binary_closure_hash_is_scoped_to_non_dev_closure_and_fails_closed(self) -> None:
+        graph_mod = _load_ci_scope_graph_module()
+        real_hash = graph_mod.compute_binary_closure_hash(ROOT, "pqvcs-cli")
+        self.assertRegex(real_hash, r"^[0-9a-f]{64}$")
+        cli_real = subprocess.run(
+            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--binary-closure-hash", "pqvcs-cli"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(cli_real.stdout.strip(), real_hash)
+        member_dir_to_pkg, closures = graph_mod.load_workspace_closures(
+            ROOT, roots=("pqvcs-cli",), include_root_dev=False
+        )
+        closure_pkgs = closures["custom"][0] | closures["custom"][1]
+        self.assertEqual(len(closure_pkgs), 24)
+        self.assertLess(len(closure_pkgs), len(member_dir_to_pkg))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "bin_hash_ws"
+            (ws / "crates").mkdir(parents=True)
+            members = ["pqvcs-cli", "pqvcs-dep", "pqvcs-dev-only", "pqvcs-unrelated", "pqvcs-server-hosted-lifecycle"]
+            members_toml = ", ".join(f'"crates/{m}"' for m in members)
+            (ws / "Cargo.toml").write_text(f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n', encoding="utf-8")
+            (ws / "Cargo.lock").write_text("# lock v1\n", encoding="utf-8")
+            (ws / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
+            (ws / ".cargo").mkdir()
+            (ws / ".cargo" / "config.toml").write_text("[build]\n", encoding="utf-8")
+            (ws / "docs" / "m4").mkdir(parents=True)
+            (ws / "docs" / "m4" / "operations-guide.md").write_text("v1\n", encoding="utf-8")
+            for m in members:
+                crate_dir = ws / "crates" / m
+                (crate_dir / "src").mkdir(parents=True)
+                extra = ""
+                if m == "pqvcs-cli":
+                    extra = (
+                        '\n[dependencies]\npqvcs-dep = { path = "../pqvcs-dep" }\n'
+                        '[dev-dependencies]\npqvcs-dev-only = { path = "../pqvcs-dev-only" }\n'
+                    )
+                (crate_dir / "Cargo.toml").write_text(
+                    f'[package]\nname = "{m}"\nversion = "0.1.0"\nedition = "2021"\n{extra}', encoding="utf-8"
+                )
+                (crate_dir / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
+
+            base = graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli")
+            self.assertRegex(base, r"^[0-9a-f]{64}$")
+
+            # Unrelated crate, dev-only dep, and out-of-closure embedded fixture must not change hash.
+            (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
+            (ws / "crates" / "pqvcs-dev-only" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
+            (ws / "docs" / "m4" / "operations-guide.md").write_text("v2\n", encoding="utf-8")
+            self.assertEqual(graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli"), base)
+
+            # In-closure embedded fixture changes hash for its owning crate.
+            lifecycle_base = graph_mod.compute_binary_closure_hash(ws, "pqvcs-server-hosted-lifecycle")
+            (ws / "docs" / "m4" / "operations-guide.md").write_text("v3\n", encoding="utf-8")
+            self.assertNotEqual(graph_mod.compute_binary_closure_hash(ws, "pqvcs-server-hosted-lifecycle"), lifecycle_base)
+
+            # In-closure source and global files rotate the hash.
+            (ws / "crates" / "pqvcs-dep" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 3 }\n", encoding="utf-8")
+            after_dep = graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli")
+            self.assertNotEqual(after_dep, base)
+            (ws / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            self.assertNotEqual(graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli"), after_dep)
+
+            # Fail closed on unknown crate or corrupt manifest.
+            with self.assertRaises(ValueError):
+                graph_mod.compute_binary_closure_hash(ws, "nonexistent-crate")
+            (ws / "crates" / "pqvcs-dep" / "Cargo.toml").write_text("not = [valid toml\n", encoding="utf-8")
+            bad_cli = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ws), "--binary-closure-hash", "pqvcs-cli"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_cli.returncode, 0)
+
+    def test_check_workflow_ord_replay_main_population_and_restore_only_consumers(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+        main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 5)
+
+        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_vscode_extension"):
+            with self.subTest(job=job_name):
+                match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(match, f"missing job {job_name}")
+                assert match is not None
+                body = match.group(1)
+                self.assertNotIn(f"uses: actions/cache@{cache_sha}", body)
+                self.assertIn("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", body)
+                self.assertIn(f"uses: actions/cache/restore@{cache_sha}", body)
+                self.assertIn(f"uses: actions/cache/save@{cache_sha}", body)
+                save_match = re.search(
+                    r"^      - name: Save ord binary cache[^\n]*\n((?:        [^\n]*\n)+)",
+                    body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(save_match, f"missing Save ord binary cache step in {job_name}")
+                assert save_match is not None
+                save_body = save_match.group(1)
+                self.assertIn(main_guard, save_body)
+                self.assertIn("continue-on-error: true", save_body)
+                self.assertIn("path: target/debug/ord", save_body)
 
 
 if __name__ == "__main__":

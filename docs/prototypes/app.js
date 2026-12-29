@@ -394,10 +394,11 @@
         paths: paths.join(', '),
         ttl: actor === 'bridge' ? 'n/a (bridge sync)' : 'n/a (device key)'
       },
-      files: files
+      files: files,
+      impacted: Boolean(partial.impacted)
     };
     state.data.actionLog.unshift(normalized);
-    renderActionLog();
+    if (!partial.skipRender) renderActionLog();
     return normalized;
   }
 
@@ -463,9 +464,8 @@
     }
     var proofRunStatus = document.getElementById('proof-run-status');
     if (proofRunStatus) { proofRunStatus.textContent = ''; proofRunStatus.classList.add('is-hidden'); }
-    if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
-      window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true });
-    }
+    if (shellBus.store) shellBus.store.reset(state, { reason: 'repo-switch', repoId: resolvedRepoId });
+    if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true });
     renderAll();
     if (!opts.silent) {
       announceStatus(
@@ -500,28 +500,20 @@
       moreMenu.open = false;
       moreMenu.classList.toggle('has-active', isMoreActive);
       var moreSummary = moreMenu.querySelector('.more-views-summary');
-      if (moreSummary) {
-        moreSummary.textContent = isMoreActive
-          ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName)
-          : 'More Views';
-      }
+      if (moreSummary) moreSummary.textContent = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views';
     }
     document.querySelectorAll('.view-panel').forEach(function (panel) {
-      if (panel.getAttribute('data-view-panel') === viewName) {
-        panel.classList.add('is-active');
-      } else {
-        panel.classList.remove('is-active');
-      }
+      panel.classList.toggle('is-active', panel.getAttribute('data-view-panel') === viewName);
     });
-    if (viewName === 'conflict-resolver') {
-      renderConflictResolver();
-    } else if (viewName === 'action-log') {
-      renderActionLog();
-    } else if (viewName === 'offline-proofs') {
-      renderOfflineProofs();
-    } else if (viewName === 'git-bridge') {
-      renderGitBridge();
+    if (shellBus.store) {
+      shellBus.store.clearViewImpact(viewName);
+      shellBus.store.flushPendingRenders(viewName);
+      shellBus.store.syncNavImpactBadges(viewName);
     }
+    if (viewName === 'conflict-resolver') renderConflictResolver();
+    else if (viewName === 'action-log') renderActionLog();
+    else if (viewName === 'offline-proofs') renderOfflineProofs();
+    else if (viewName === 'git-bridge') renderGitBridge();
     if (VIEW_TITLES[viewName]) {
       document.title = VIEW_TITLES[viewName];
     }
@@ -1713,12 +1705,12 @@
     return state.proofFaults[bundleId];
   }
 
-  function isSignerTrusted(signer) {
-    if (Object.prototype.hasOwnProperty.call(state.trustedSigners, signer)) {
-      return Boolean(state.trustedSigners[signer]);
-    }
-    return true;
+  function getSignerTrustStatus(signer) {
+    if (shellBus.store && typeof shellBus.store.getSignerStatus === 'function') return shellBus.store.getSignerStatus(signer);
+    var trusted = Object.prototype.hasOwnProperty.call(state.trustedSigners, signer) ? Boolean(state.trustedSigners[signer]) : true;
+    return { trusted: trusted, revoked: false, reason: null, keyShortId: null };
   }
+  function isSignerTrusted(signer) { return Boolean(getSignerTrustStatus(signer).trusted); }
 
   function normalizeRepoPath(raw) {
     return String(raw || '')
@@ -1774,24 +1766,20 @@
           }
     });
 
+    var signerStatus = getSignerTrustStatus(bundle.signer);
     var sigFailed = Boolean(faults.signer || !trusted);
     checks.push({
       key: 'signature',
       name: 'ML-DSA-87 + ECDSA P-384 signature check',
       status: sigFailed ? 'REFUSED' : 'PASS',
-      detail: !trusted
-        ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
-        : faults.signer
-          ? 'simulated untrusted signer key ' + bundle.signer
-          : 'device key ' + bundle.signer + ' (trusted)',
-      refusal: sigFailed
-        ? {
-            source: 'offline_verifier',
-            code: 'UNTRUSTED_SIGNER_KEY',
-            field: 'signerDevice',
-            signer: bundle.signer
-          }
-        : null
+      detail: signerStatus.revoked
+        ? 'device key ' + bundle.signer + ' (revoked)'
+        : !trusted
+          ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
+          : faults.signer
+            ? 'simulated untrusted signer key ' + bundle.signer
+            : 'device key ' + bundle.signer + ' (trusted)',
+      refusal: sigFailed ? { source: 'offline_verifier', code: 'UNTRUSTED_SIGNER_KEY', field: 'signerDevice', signer: bundle.signer } : null
     });
 
     var digestFailed = Boolean(faults.digest);
@@ -2339,6 +2327,7 @@
             (isSelected ? 'queue-hunks-active' : 'queue-hunks-muted') +
             '">' +
             escapeHtml(b.warrantScope) +
+            (shellBus.store && shellBus.store.isBundleImpacted(b.bundleId) ? '<span class="impact-row-tag">Updated</span>' : '') +
             '</span>' +
             '<span class="mono ' +
             verdictCls +
@@ -2384,10 +2373,14 @@
       verdictEl.className = verdictBadgeClass(verification.verdict);
     }
 
+    var signerStatus = getSignerTrustStatus(selected.signer);
     var trustBadgeCls = trusted ? 'badge badge-ok' : 'badge badge-refused';
-    var trustBadgeText = trusted ? 'Trusted' : 'Untrusted';
-    var trustBtnText = trusted ? 'Untrust Key' : 'Trust Key';
+    var trustBadgeText = signerStatus.revoked ? 'Revoked' : trusted ? 'Trusted' : 'Untrusted';
+    var trustBtnHtml = signerStatus.revoked
+      ? '<button type="button" class="btn btn-sm" id="inspect-signer-key-btn">Inspect Key</button>'
+      : '<button type="button" class="btn btn-sm" id="toggle-signer-trust-btn">' + (trusted ? 'Untrust Key' : 'Trust Key') + '</button>';
     var activeTreeHash = verification.evaluatedTreeHash || selected.treeDigest;
+    if (shellBus.renderOfflineProofSyncBanner) shellBus.renderOfflineProofSyncBanner(selected, switchView);
 
     var metaEl = document.getElementById('proof-detail-meta');
     preserveFocus(metaEl, function () {
@@ -2415,14 +2408,8 @@
         '<span class="kv-val">' +
         escapeHtml(selected.signer) +
         '</span>' +
-        '<span class="' +
-        trustBadgeCls +
-        '" id="proof-signer-trust-badge">' +
-        trustBadgeText +
-        '</span>' +
-        '<button type="button" class="btn btn-sm" id="toggle-signer-trust-btn">' +
-        trustBtnText +
-        '</button>' +
+        '<span class="' + trustBadgeCls + '" id="proof-signer-trust-badge">' + trustBadgeText + '</span>' +
+        trustBtnHtml +
         '</div>' +
         '</div>' +
         '<div class="kv-row">' +
@@ -2460,31 +2447,33 @@
         navigateToGitBridgeByChangeId(selected.changeId);
       });
 
-      document.getElementById('toggle-signer-trust-btn').addEventListener('click', function () {
-        var nextTrusted = !isSignerTrusted(selected.signer);
-        state.trustedSigners[selected.signer] = nextTrusted;
-        var cmd = nextTrusted
-          ? '$ ord key trust ' + selected.signer
-          : '$ ord key untrust ' + selected.signer;
-        var out = nextTrusted
-          ? 'Marked signer ' + selected.signer + ' as locally trusted in .ord/trust.'
-          : 'Cleared local trust for signer ' + selected.signer + ' (subsequent verification will refuse).';
-        appendCliLog(cmd, out);
-        if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
-          window.OrdLiveAnnouncer.announceStatus(out);
-        }
-        state.data.proofBundles.forEach(function (b) {
-          if (b.signer === selected.signer) {
-            state.proofDirty[b.bundleId] = true;
-            delete state.resolverProofStatus[b.bundleId];
-          }
+      var inspectKeyBtn = document.getElementById('inspect-signer-key-btn');
+      if (inspectKeyBtn) {
+        inspectKeyBtn.addEventListener('click', function () {
+          if (signerStatus.keyShortId) state.selectedKeyShortId = signerStatus.keyShortId;
+          renderKeyTrustBlame();
+          switchView('key-trust-blame');
         });
-        var feedbackEl = document.getElementById('proof-verify-feedback');
-        if (feedbackEl) {
-          feedbackEl.textContent = out + ' Click Re-verify Offline to evaluate.';
-        }
-        renderOfflineProofs();
-      });
+      }
+      var toggleTrustBtn = document.getElementById('toggle-signer-trust-btn');
+      if (toggleTrustBtn) {
+        toggleTrustBtn.addEventListener('click', function () {
+          var nextTrusted = !isSignerTrusted(selected.signer);
+          if (shellBus.store) {
+            shellBus.store.mutateSignerKey(nextTrusted ? 'trust' : 'untrust', { signerId: selected.signer, sourceView: 'offline-proofs' });
+          } else {
+            state.trustedSigners[selected.signer] = nextTrusted;
+            state.data.proofBundles.forEach(function (b) { if (b.signer === selected.signer) { state.proofDirty[b.bundleId] = true; delete state.resolverProofStatus[b.bundleId]; } });
+          }
+          var cmd = (nextTrusted ? '$ ord key trust ' : '$ ord key untrust ') + selected.signer;
+          var out = nextTrusted ? 'Marked signer ' + selected.signer + ' as locally trusted in .ord/trust.' : 'Cleared local trust for signer ' + selected.signer + ' (subsequent verification will refuse).';
+          appendCliLog(cmd, out);
+          if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') window.OrdLiveAnnouncer.announceStatus(out);
+          var feedbackEl = document.getElementById('proof-verify-feedback');
+          if (feedbackEl) feedbackEl.textContent = out + ' Click Re-verify Offline to evaluate.';
+          renderOfflineProofs();
+        });
+      }
 
       document.getElementById('proof-meta-scope-btn').addEventListener('click', function () {
         var input = document.getElementById('scope-path-input');
@@ -2703,13 +2692,8 @@
             '<span class="card-id">#' +
             escapeHtml(entry.id) +
             '</span>' +
-            '<span class="' +
-            kindBadgeCls +
-            '"' +
-            badgeIdAttr +
-            '>' +
-            escapeHtml(badgeTitle) +
-            '</span>' +
+            '<span class="' + kindBadgeCls + '"' + badgeIdAttr + '>' + escapeHtml(badgeTitle) + '</span>' +
+            (entry.impacted ? '<span class="impact-row-tag">Updated</span>' : '') +
             '</span>' +
             '<span class="card-top-meta">' +
             proofBadgeHtml +
@@ -4546,17 +4530,19 @@
     /* View 9: Hosted Policy Gates Events */
     document.getElementById('hosted-toggle-sync-btn').addEventListener('click', function () {
       var st = state.data.hostedPolicy.status;
-      st.sync_enabled = !st.sync_enabled;
-      var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
+      var nextEnabled = !st.sync_enabled;
+      if (shellBus.store) {
+        shellBus.store.setHostedSyncEnabled(nextEnabled, { sourceView: 'hosted-policy-gates' });
+      } else {
+        st.sync_enabled = nextEnabled;
+      }
+      var syncCmd = st.sync_enabled ? '$ ord hosted enable-sync && ord hosted status --json' : '$ ord hosted disable-sync && ord hosted status --json';
       var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
       document.getElementById('hosted-sync-feedback').textContent = syncMsg;
       announceStatus(syncMsg);
-      appendCliLog(
-        '$ ord hosted ' + subcmd + ' && ord hosted status --json',
-        cliEnvelope('hosted status', st)
-      );
+      appendCliLog(syncCmd, cliEnvelope('hosted status', st));
       renderHostedPolicy();
     });
 
@@ -4800,12 +4786,9 @@
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') {
-        window.OrdWorkingCopy.reset();
-      }
-      if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') {
-        window.OrdPrWorkbench.reset();
-      }
+      if (shellBus.store) shellBus.store.reset(state, { reason: 'reset', repoId: state.repoId });
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') window.OrdWorkingCopy.reset();
+      if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
       [
         'resolver-save-feedback',
         'proof-verify-feedback',
@@ -4837,20 +4820,24 @@
     });
   }
 
-  function renderAll() {
-    renderConflictResolver();
-    renderGitBridge();
-    renderOfflineProofs();
-    renderActionLog();
-    renderRehearsalMatrix();
-    renderAgentGuardrails();
-    renderOpDiffEvolog();
-    renderKeyTrustBlame();
-    renderHostedPolicy();
-    renderCliDrawer();
+  function renderViewByName(viewName) {
+    if (viewName === 'conflict-resolver') renderConflictResolver();
+    else if (viewName === 'git-bridge') renderGitBridge();
+    else if (viewName === 'offline-proofs') renderOfflineProofs();
+    else if (viewName === 'action-log') renderActionLog();
+    else if (viewName === 'rehearsal-matrix') renderRehearsalMatrix();
+    else if (viewName === 'agent-guardrails') renderAgentGuardrails();
+    else if (viewName === 'op-diff-evolog') renderOpDiffEvolog();
+    else if (viewName === 'key-trust-blame') renderKeyTrustBlame();
+    else if (viewName === 'hosted-policy-gates') renderHostedPolicy();
   }
-
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
+  function renderAll() {
+    renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); renderActionLog();
+    renderRehearsalMatrix(); renderAgentGuardrails(); renderOpDiffEvolog();
+    renderKeyTrustBlame(); renderHostedPolicy(); renderCliDrawer();
+  }
+  if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge };
   wireEvents();
   renderAll();
   if (window.location.hash) {
