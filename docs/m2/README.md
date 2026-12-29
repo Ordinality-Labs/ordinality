@@ -436,6 +436,29 @@ Flags:
 
 Every target path is validated before any mutation (rejecting absolute paths, `..` traversal, NUL bytes, `.ord`/`.git` aliases, Windows-unportable names, and out-of-scope agent delegation paths).
 
+### Formatting revisions with `ord fix`
+
+`ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n | --dry-run] [--force] [--json]` runs configured stdin-to-stdout formatters across matching regular files in mutable revisions, rebases non-targeted descendants, updates the working copy, and syncs colocated Git refs in one atomic signed rebase operation (reversible with `ord undo`; see also the [Revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)). Without `--dry-run`, `ord fix` opens the repository with an exclusive write lock and snapshots the working copy first; with `-n` / `--dry-run`, it opens the repository with a shared read lock and modifies nothing.
+
+Flags:
+
+- `-s <revset>` / `--source <revset>`: format the specified revision(s) and their mutable descendants (mutually exclusive with `-r`/`--revset`; repeatable).
+- `-r <revset>` / `--revset <revset>`: format the exact revision(s) matched by `<revset>` without expanding descendants (mutually exclusive with `-s`/`--source`; repeatable).
+- `--include-unchanged-files`: format all matching regular files in each target revision's tree instead of only files changed relative to each revision's parent(s).
+- `--tool <name>`: run only the named configured formatter tool(s) (repeatable).
+- `-n` / `--dry-run`: preview planned formatting changes under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
+- `--force`: allow fixing while a colocated Git operation is in progress.
+- `--json`: emit the `ordinality.cli.v1` JSON envelope (`"command":"fix"`) with `data.schema` set to `"pqvcs/fix/v1"`, containing `dry_run`, `noop`, `op_id`, `tools_used`, `cache_hits`, `tool_invocations`, `formatted_file_count`, `rewritten_count`, `error_count`, `rewritten_revisions`, `errors`, and `conflicts`.
+
+Formatter tools are configured via layered preferences (`ord config set`):
+
+- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder).
+- `fix.tool.<name>.patterns`: comma-separated repository-relative path globs (for example `**/*.rs`).
+- `fix.tool.<name>.enabled`: `true` or `false` (defaults to `true`).
+- `fix.default_revset`: default revset when neither `-s` nor `-r` is passed (defaults to `mutable() & ancestors(@)`).
+
+Revisions matching `immutable()` are refused before mutating any state. Symlinks, binary or non-UTF-8 files, and conflicted tree entries are skipped safely. Identical file blobs across a stack invoke each matching formatter once via in-memory content-addressed caching, and non-zero formatter exits leave that file unchanged while reporting stderr.
+
 ### `ord undo [--op <Op_ID prefix> [--selective] | --run <Run_ID prefix> [--stat] [--patch] | -r <rev> [--parent <N>]] [-y | --yes] [-n | --dry-run] [-f | --force] [--exclude <path>...] [--json] [<path>...]`
 
 Takes back one step, files included, or reverses a specific operation, agent run, or revision.
