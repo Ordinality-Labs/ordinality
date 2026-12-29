@@ -16,15 +16,14 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
 
 class SiteTrySmokeTests(unittest.TestCase):
-    def test_extracts_quickstart_and_verify_snippets_for_unix_and_windows(self) -> None:
+    def test_extracts_quickstart_and_verify_snippets_for_all_platforms(self) -> None:
         snippets = site_try_smoke.extract_snippets(TRY_HTML.read_text(encoding="utf-8"))
         for section in ("quickstart", "verify"):
-            for system in ("unix", "windows"):
+            for system in ("macos", "linux", "windows"):
                 self.assertIn((section, system), snippets)
 
-        verify_unix = snippets[("verify", "unix")]
-        verify_windows = snippets[("verify", "windows")]
-        for snippet in (verify_unix, verify_windows):
+        for system in ("macos", "linux", "windows"):
+            snippet = snippets[("verify", system)]
             self.assertIn("PQVCS_KEY_DIR", snippet)
             self.assertIn("init --no-git", snippet)
             self.assertIn("proof create", snippet)

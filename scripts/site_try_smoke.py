@@ -26,7 +26,8 @@ UNIX_ORD_LINES = (
     'ORD="$PWD/target/release/ord"',
 )
 REQUIRED_SECTIONS = ("quickstart", "verify")
-REQUIRED_SYSTEMS = ("unix", "windows")
+REQUIRED_SYSTEMS = ("macos", "linux", "windows")
+POSIX_SYSTEMS = ("linux", "macos")
 PROOF_VERIFY_RE = re.compile(r"ord\s+proof\s+verify\b[^\n\"'<]*")
 
 
@@ -140,8 +141,9 @@ def run_linux_snippets(
     ord_bin: Path,
     *,
     repo_root: Path = ROOT,
+    systems: tuple[str, ...] = POSIX_SYSTEMS,
 ) -> None:
-    """Run Section 02 (quickstart) and Section 03 (verify) Linux snippets."""
+    """Run Section 02 (quickstart) and Section 03 (verify) POSIX shell snippets."""
     bash = shutil.which("bash")
     if bash is None:
         raise RuntimeError("bash executable not found on PATH")
@@ -156,36 +158,37 @@ def run_linux_snippets(
         for key in ("TMPDIR", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             Path(env[key]).mkdir(parents=True, exist_ok=True)
 
-        for section in REQUIRED_SECTIONS:
-            key = (section, "unix")
-            if key not in snippets:
-                raise ValueError(f"Missing unix snippet for section {section!r}")
-            script = prepare_linux_snippet(snippets[key], ord_bin)
-            print(f"==> Running site/try.html #{section} (unix)")
-            proc = subprocess.run(
-                [bash, "-c", script],
-                cwd=repo_root,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"site/try.html #{section} (unix) exited {proc.returncode}\n"
-                    f"stdout:\n{proc.stdout}\n"
-                    f"stderr:\n{proc.stderr}"
+        for system in systems:
+            for section in REQUIRED_SECTIONS:
+                key = (section, system)
+                if key not in snippets:
+                    raise ValueError(f"Missing {system} snippet for section {section!r}")
+                script = prepare_linux_snippet(snippets[key], ord_bin)
+                print(f"==> Running site/try.html #{section} ({system})")
+                proc = subprocess.run(
+                    [bash, "-c", script],
+                    cwd=repo_root,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
                 )
-            if section == "verify":
-                payload = parse_verify_json(proc.stdout)
-                verdict = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-                if verdict.get("accepted") is not True or verdict.get("code") != "OK":
+                if proc.returncode != 0:
                     raise RuntimeError(
-                        f"site/try.html #verify expected accepted=true and code=OK, got: {payload!r}\n"
-                        f"stdout:\n{proc.stdout}"
+                        f"site/try.html #{section} ({system}) exited {proc.returncode}\n"
+                        f"stdout:\n{proc.stdout}\n"
+                        f"stderr:\n{proc.stderr}"
                     )
-                if '"accepted":true' not in proc.stdout.replace(" ", "") or '"code":"OK"' not in proc.stdout.replace(" ", ""):
-                    raise RuntimeError(f"site/try.html #verify stdout missing expected JSON fields:\n{proc.stdout}")
+                if section == "verify":
+                    payload = parse_verify_json(proc.stdout)
+                    verdict = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+                    if verdict.get("accepted") is not True or verdict.get("code") != "OK":
+                        raise RuntimeError(
+                            f"site/try.html #verify ({system}) expected accepted=true and code=OK, got: {payload!r}\n"
+                            f"stdout:\n{proc.stdout}"
+                        )
+                    if '"accepted":true' not in proc.stdout.replace(" ", "") or '"code":"OK"' not in proc.stdout.replace(" ", ""):
+                        raise RuntimeError(f"site/try.html #verify ({system}) stdout missing expected JSON fields:\n{proc.stdout}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -211,9 +214,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--system",
-        choices=("unix", "linux"),
-        default="unix",
-        help="Snippet platform to execute (default: unix).",
+        choices=("all", "linux", "macos"),
+        default="all",
+        help="POSIX snippet platform(s) to execute (default: all).",
     )
     args = parser.parse_args(argv)
 
@@ -236,8 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {err}", file=sys.stderr)
         return 1
 
-    if args.system in ("unix", "linux"):
-        run_linux_snippets(snippets, ord_bin)
+    systems = POSIX_SYSTEMS if args.system == "all" else (args.system,)
+    run_linux_snippets(snippets, ord_bin, systems=systems)
 
     print("Site try.html snippet smoke test passed.")
     return 0
