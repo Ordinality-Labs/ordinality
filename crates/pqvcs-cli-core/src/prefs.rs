@@ -150,6 +150,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "bookmark",
     "switch",
     "checkout",
+    "next",
+    "prev",
     "stash",
     "tag",
     "key",
@@ -205,6 +207,8 @@ impl PrefScope {
 pub enum PrefKey {
     /// Preferred interactive commit/merge editor (`core.editor`).
     CoreEditor,
+    /// Default commit message template file path (`commit.template`).
+    CommitTemplate,
     /// Preferred author display name (`user.name`).
     UserName,
     /// Preferred author email address (`user.email`).
@@ -313,6 +317,10 @@ impl PrefKey {
     /// Static preference keys and short descriptions for shell completion.
     pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
         ("core.editor", "preference: interactive commit/merge editor"),
+        (
+            "commit.template",
+            "preference: default commit message template file",
+        ),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
         ("ui.color", "preference: default terminal color mode"),
@@ -401,6 +409,7 @@ impl PrefKey {
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
             "core.editor" => Ok(Self::CoreEditor),
+            "commit.template" => Ok(Self::CommitTemplate),
             "user.name" => Ok(Self::UserName),
             "user.email" => Ok(Self::UserEmail),
             "ui.color" => Ok(Self::UiColor),
@@ -475,6 +484,7 @@ impl PrefKey {
     pub fn as_key_string(&self) -> String {
         match self {
             Self::CoreEditor => "core.editor".to_owned(),
+            Self::CommitTemplate => "commit.template".to_owned(),
             Self::UserName => "user.name".to_owned(),
             Self::UserEmail => "user.email".to_owned(),
             Self::UiColor => "ui.color".to_owned(),

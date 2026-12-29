@@ -489,18 +489,6 @@ def h(value: Any) -> bytes:
     return bytes.fromhex(value) if isinstance(value, str) else value
 
 
-def scope_from_pins(pins: dict[str, Any]) -> dict[str, bytes]:
-    return {
-        "authorityDomain": h(pins["authorityDomain"]),
-        "journal": h(pins["journal"]),
-        "repository": h(pins["repository"]),
-        "team": h(pins["team"]),
-        "target": h(pins["target"]),
-        "publicationLog": h(pins["publicationLog"]),
-        "origin": h(pins["origin"]),
-    }
-
-
 def same_scope(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return all(h(a[key]) == h(b[key]) for key in (
         "authorityDomain", "journal", "repository", "team", "target", "publicationLog", "origin"
