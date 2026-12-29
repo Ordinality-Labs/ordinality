@@ -380,15 +380,11 @@ class CiScopeWorkflowContractsTest(
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
                 {
-                    "fault": "false",
-                    "no_default": "false",
-                    "e5": "false",
-                    "doctest": "false",
-                    "sign_action": "false",
-                    "verify_proof_action": "false",
-                    "ord_tui": "false",
-                    "vscode_extension": "false",
-                    "appliance_container": "false",
+                    "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
+                    "sign_action": "false", "verify_proof_action": "false",
+                    "ord_tui": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
+                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                 },
             )
 

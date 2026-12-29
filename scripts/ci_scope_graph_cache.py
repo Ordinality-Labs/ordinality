@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 CI_SCOPE_GRAPH_CACHE_ENV = "CI_SCOPE_GRAPH_CACHE_FILE"
-GRAPH_CACHE_VERSION = 1
+GRAPH_CACHE_VERSION = 2
 
 
 class WorkspaceGraph(NamedTuple):
     member_dir_to_pkg: dict[str, str]
     closures: dict[str, tuple[frozenset[str], frozenset[str]]]
+    reverse_deps_with_dev: dict[str, frozenset[str]]
 
 
 def compute_workspace_manifest_fingerprint(
@@ -46,6 +47,9 @@ def serialize_workspace_graph(
             name: [sorted(roots), sorted(deps)]
             for name, (roots, deps) in graph.closures.items()
         },
+        "reverse_deps_with_dev": {
+            pkg: sorted(rdeps) for pkg, rdeps in graph.reverse_deps_with_dev.items()
+        },
     }
 
 
@@ -63,11 +67,13 @@ def load_workspace_graph_from_cache(
     expected_fp = payload.get("fingerprint")
     raw_members = payload.get("member_dir_to_pkg")
     raw_closures = payload.get("closures")
+    raw_rev = payload.get("reverse_deps_with_dev")
     if (
         not isinstance(expected_fp, str)
         or not isinstance(raw_members, dict)
         or not raw_members
         or not isinstance(raw_closures, dict)
+        or not isinstance(raw_rev, dict)
     ):
         return None
     if not all(
@@ -95,4 +101,13 @@ def load_workspace_graph_from_cache(
         ):
             return None
         closures[name] = (frozenset(pair[0]), frozenset(pair[1]))
-    return WorkspaceGraph(member_dir_to_pkg=dict(raw_members), closures=closures)
+    reverse_deps_with_dev: dict[str, frozenset[str]] = {}
+    for pkg, rdeps in raw_rev.items():
+        if not isinstance(pkg, str) or not isinstance(rdeps, list) or not all(isinstance(x, str) for x in rdeps):
+            return None
+        reverse_deps_with_dev[pkg] = frozenset(rdeps)
+    return WorkspaceGraph(
+        member_dir_to_pkg=dict(raw_members),
+        closures=closures,
+        reverse_deps_with_dev=reverse_deps_with_dev,
+    )
