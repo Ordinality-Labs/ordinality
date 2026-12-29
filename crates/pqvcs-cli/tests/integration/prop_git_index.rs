@@ -551,7 +551,7 @@ fn rescue_order_child() {
     let ctx = RunContext::current().unwrap();
     let result = save(
         &SaveArgs {
-            message: Some(SAVE_ADVANCE[2].to_owned()),
+            message: (Some(SAVE_ADVANCE[2].to_owned())).into(),
             include: vec![],
             allow_empty: false,
             no_verify: false,

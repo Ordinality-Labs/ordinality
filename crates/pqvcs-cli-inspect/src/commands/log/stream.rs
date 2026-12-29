@@ -25,7 +25,8 @@ use super::super::rev_order::{
 };
 use super::super::tree_path::TreeEntry;
 use super::follow::{
-    follow_revision_file_details, follow_revision_patch_lines, FollowRevInfo, FollowState,
+    follow_rename_detail_line, follow_revision_file_details, follow_revision_patch_lines,
+    FollowRevInfo, FollowState,
 };
 use super::format::{classify_node, revision_patch_lines};
 use super::template::TemplateState;
@@ -645,6 +646,10 @@ impl<S: ObjectStore> Listing<'_, S> {
                 lines.extend(patch_lines);
             }
             lines
+        } else if query.template.is_none()
+            && let Some(line) = follow_info.and_then(|info| follow_rename_detail_line(info, style))
+        {
+            vec![line]
         } else {
             Vec::new()
         };

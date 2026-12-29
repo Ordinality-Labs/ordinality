@@ -25,6 +25,7 @@ use super::integrate::{
     load_change_cached, load_current_view, parents_tree, reachable_children_cached, resolve_single,
     rev_prefix, topo_sort_cached,
 };
+use super::message::{self, MessageArgs};
 use super::rebase::replay_revision;
 use super::reshape::{
     change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
@@ -58,9 +59,9 @@ pub struct SquashArgs {
     /// Destination revision to squash changes into.
     #[arg(long, value_name = "DEST", requires = "from")]
     pub into: Option<String>,
-    /// Description for the updated destination revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
+    #[command(flatten)]
+    pub message: MessageArgs,
     /// Allow squash during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
@@ -128,6 +129,7 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    args.message.validate(args.patch, "ord squash -p/--patch")?;
     if args.patch {
         ctx.require_interactive_patch(
             "ord squash",
@@ -135,6 +137,7 @@ fn squash_with_terminal_and_input(
             "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
         )?;
     }
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
 
     let interactive = if args.patch {
         let (candidates, expected_source_tree, editor) = {
@@ -219,13 +222,13 @@ fn squash_with_terminal_and_input(
                 args,
                 &repo_paths,
                 interactive.as_ref(),
-                args.message.as_deref(),
+                explicit_message.as_deref(),
                 true,
             )
         });
     }
 
-    let message = if args.message.is_none()
+    let message = if explicit_message.is_none()
         && args.paths.is_empty()
         && !args.patch
         && ctx.is_interactive(is_terminal)
@@ -234,6 +237,7 @@ fn squash_with_terminal_and_input(
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
+            let _ = message::resolve_trailers(&args.message, &repo)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let simulated_view = if idx.current_view().is_some() {
@@ -266,7 +270,7 @@ fn squash_with_terminal_and_input(
             None => None,
         }
     } else {
-        args.message.clone()
+        explicit_message
     };
 
     run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
@@ -463,9 +467,15 @@ fn compute_squash(
             (squashed, remaining, drop_src)
         };
 
-    let final_desc = match message {
+    let trailers = message::resolve_trailers(&args.message, repo)?;
+    let base_desc = match message {
         Some(msg) => msg.as_bytes().to_vec(),
         None => combine_descriptions(&dest_change.description, &source_change.description),
+    };
+    let final_desc = if trailers.is_empty() {
+        base_desc
+    } else {
+        message::compose_message(&String::from_utf8_lossy(&base_desc), &trailers).into_bytes()
     };
 
     let now = SystemClock.now();

@@ -33,7 +33,10 @@ pub mod helpers;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
+mod ops_checkpoint_codec;
 mod ops_checkpoint_guard;
+#[cfg(test)]
+mod ops_checkpoint_tests;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;
@@ -42,6 +45,9 @@ pub mod repo;
 mod repo_workspace;
 pub mod stderr;
 pub mod temp_name;
+pub mod trailers;
+#[cfg(test)]
+mod trailers_tests;
 pub mod tree_path;
 pub mod wc;
 #[cfg(windows)]
