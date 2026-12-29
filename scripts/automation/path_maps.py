@@ -32,7 +32,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    "CONTRIBUTING.md": ("test_required_checks",),
+    "CONTRIBUTING.md": ("test_check_static_workers", "test_required_checks"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -336,6 +336,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "docs/agent-context/conventions.md": (
         "test_agent_navigation_hygiene",
+        "test_check_static_workers",
         "test_ci_scope_workflow_contracts",
         "test_stitch_snapshot",
     ),
