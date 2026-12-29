@@ -170,6 +170,15 @@ pub enum CliError {
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
+    /// A witness trust-anchors file could not be loaded or decoded.
+    #[error("{0}")]
+    WitnessTrustAnchors(String),
+    /// Proof verification failed before a structured verifier verdict could be rendered.
+    #[error("proof verification failed: {0}")]
+    ProofVerification(String),
+    /// Offline protected proof composition (`ord proof protect`) failed.
+    #[error("proof protection failed: {0}")]
+    ProofProtect(String),
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
@@ -404,7 +413,7 @@ pub enum CliError {
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
     /// A dead run cannot be attributed safely from this agent process.
-    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run 'ord agent close' outside the agent first")]
+    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run 'ord agent close <prefix>' outside the agent first")]
     DeadRunRecovery,
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
@@ -652,6 +661,9 @@ impl CliError {
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
+            Self::WitnessTrustAnchors(_) => "witness_trust_anchors_error",
+            Self::ProofVerification(_) => "proof_verification_error",
+            Self::ProofProtect(_) => "proof_protection_failed",
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",

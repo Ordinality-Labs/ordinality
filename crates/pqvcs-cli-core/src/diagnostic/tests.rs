@@ -28,19 +28,8 @@ pub(super) fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, re
             !text.contains('\x1b') && !text.contains('\n') && !text.contains('\r'),
             "{label} {field} contains unescaped control char: {text:?}"
         );
-        for forbidden in [
-            "LockMode::Write",
-            "PQVCS_KEY_DIR",
-            "reopen the log",
-            "KeyId(",
-            "NotYetAdded",
-            "Profile::",
-            "ArtifactError::",
-        ] {
-            assert!(
-                !text.contains(forbidden),
-                "{label} {field} leaked internal jargon {forbidden:?}: {text:?}"
-            );
+        if let Some(leak) = super::extra_tests::find_diagnostic_leak(text) {
+            panic!("{label} {field} leaked {leak}: {text:?}");
         }
     }
 }
@@ -421,6 +410,11 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             "UnknownRun",
             CliError::UnknownRun("deadbeef".to_owned()),
             "ord agent list",
+        ),
+        (
+            "Key",
+            CliError::Key("unknown key prefix".to_owned()),
+            "ord key list --full",
         ),
         (
             "UntrustedSigner",

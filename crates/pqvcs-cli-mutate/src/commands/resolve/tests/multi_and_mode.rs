@@ -169,7 +169,44 @@ fn validate_tool_conflict_rejects_mode_only_conflict() {
     let err = validate_tool_conflict(repo.store(), b"run.sh", &mode_only).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("mode-only conflict"), "{msg}");
-    assert!(msg.contains("ord resolve --take <side>"), "{msg}");
+    assert!(msg.contains("ord resolve --take <side> run.sh"), "{msg}");
+}
+
+#[test]
+fn partial_tool_summary_propagates_stdout_write_error() {
+    let summary = render_partial_tool_summary(&[b"first.txt".to_vec()], &[b"second.txt".to_vec()]);
+    assert!(summary.contains("first.txt"), "{summary}");
+    assert!(summary.contains("second.txt"), "{summary}");
+
+    let err = tool_mode::write_partial_summary_or_err(
+        &summary,
+        CliError::Resolve("merge tool failed".to_owned()),
+        |_| {
+            Err(CliError::Io {
+                path: std::path::PathBuf::from("standard output"),
+                source: io::Error::new(io::ErrorKind::StorageFull, "disk full"),
+            })
+        },
+    );
+    assert!(
+        matches!(err, CliError::Io { ref path, .. } if path == std::path::Path::new("standard output")),
+        "expected stdout I/O error to be propagated, got: {err:?}"
+    );
+
+    let mut written = String::new();
+    let original = tool_mode::write_partial_summary_or_err(
+        &summary,
+        CliError::Resolve("merge tool failed".to_owned()),
+        |text| {
+            written.push_str(text);
+            Ok(())
+        },
+    );
+    assert_eq!(written, summary);
+    assert!(
+        matches!(original, CliError::Resolve(ref msg) if msg == "merge tool failed"),
+        "expected original resolve error when stdout write succeeds, got: {original:?}"
+    );
 }
 
 #[test]

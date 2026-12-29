@@ -32,6 +32,7 @@ mod cli_init;
 mod cli_json;
 mod cli_json_early_errors;
 mod cli_key;
+mod cli_key_prefix;
 mod cli_local_metadata_unification;
 mod cli_lock_timeout;
 mod cli_log_export;
@@ -45,6 +46,7 @@ mod cli_preferences_ui_diff;
 mod cli_presentation;
 mod cli_recovery_bugreport;
 mod cli_save;
+mod cli_save_amend_replay;
 #[cfg(unix)]
 mod cli_save_editor;
 mod cli_stash_show;

@@ -45,5 +45,5 @@ fn pack_compressor_pool_caps_concurrent_and_idle_contexts() {
     let state = pool.state.lock().expect("pool lock");
     assert_eq!(state.in_use, 0);
     assert!(state.idle.len() <= 2);
-    assert!(MAX_PACK_COMPRESSORS <= 4);
+    const { assert!(MAX_PACK_COMPRESSORS <= 4) };
 }

@@ -13,12 +13,14 @@ try:
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
         assert_action_deps_cache_contract,
+        assert_download_artifact_merge_multiple_requires_pattern,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -35,12 +37,14 @@ except ModuleNotFoundError:
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
         assert_action_deps_cache_contract,
+        assert_download_artifact_merge_multiple_requires_pattern,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -869,6 +873,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
 
+    def test_target_cache_strip_state_keys_and_lane_parity(self) -> None:
+        assert_target_cache_strip_state_contract(self)
+
     def test_target_cache_keys_encode_linker_rustflags_hash(self) -> None:
         assert_target_cache_encodes_linker_rustflags_hash(self)
 
@@ -964,6 +971,14 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
         assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
+
+    def test_download_artifact_merge_multiple_requires_pattern(self) -> None:
+        assert_download_artifact_merge_multiple_requires_pattern(
+            self,
+            iter_workflow_and_action_files,
+            extract_steps,
+            strip_yaml_scalar,
+        )
 
 
 if __name__ == "__main__":
