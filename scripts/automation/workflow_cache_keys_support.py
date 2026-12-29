@@ -318,10 +318,23 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                     f"{job_id} Save target cache must gate on {AWS_LC_PREFIX_VALID_GUARD}: {save_if}",
                 )
 
+                static_full_scope_guard = (
+                    "needs.scope.outputs.fault == 'true' && "
+                    "needs.scope.outputs.no_default == 'true'"
+                )
+                if job_id in ("linux_static", "windows_static"):
+                    test_case.assertIn(
+                        static_full_scope_guard,
+                        save_if,
+                        f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
+                    )
+
                 main_prune_clause = (
                     f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
                     f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
                 )
+                if job_id in ("linux_static", "windows_static"):
+                    main_prune_clause += f" && {static_full_scope_guard}"
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"
@@ -346,14 +359,9 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         "",
                     )
                     test_case.assertIn(
-                        main_prune_clause,
+                        f"({main_prune_clause}) || {pr_prune_clause}",
                         step_if,
-                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD}: {step_if}",
-                    )
-                    test_case.assertIn(
-                        f"|| {pr_prune_clause}",
-                        step_if,
-                        f"{job_id} {step_name} must keep pull_request cache_pruning dry run independent of AWS-LC prefix state: {step_if}",
+                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD} and keep pull_request cache_pruning dry run independent: {step_if}",
                     )
 
     test_case.assertEqual(found_restore_jobs, expected_restore_jobs)
@@ -836,3 +844,89 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     prune_body = _job_body("prune_target_caches")
     test_case.assertIn("linux_ord_tui", prune_body)
+
+
+def validate_download_artifact_steps(
+    rel_path: str,
+    text: str,
+    extract_steps,
+    strip_yaml_scalar,
+) -> list[str]:
+    """Fail if any actions/download-artifact step sets merge-multiple: true without pattern."""
+    violations: list[str] = []
+    for step in extract_steps(text):
+        if not step.uses_raw:
+            continue
+        uses_ref = strip_yaml_scalar(step.uses_raw)
+        if not uses_ref.startswith("actions/download-artifact@"):
+            continue
+        if step.with_inputs.get("merge-multiple", "").strip().lower() == "true":
+            if not step.with_inputs.get("pattern", "").strip():
+                label = f"{rel_path}:{step.line_no}" + (f" ({step.name})" if step.name else "")
+                violations.append(
+                    f"{label}: actions/download-artifact with merge-multiple: true must set a non-empty pattern"
+                )
+    return violations
+
+
+def assert_download_artifact_merge_multiple_requires_pattern(
+    test_case: unittest.TestCase,
+    iter_workflow_and_action_files,
+    extract_steps,
+    strip_yaml_scalar,
+) -> None:
+    """Verify every actions/download-artifact step with merge-multiple: true specifies pattern."""
+    yaml_files = iter_workflow_and_action_files()
+    test_case.assertTrue(yaml_files, "expected workflow/action YAML files to scan")
+    merge_multiple_steps = 0
+    violations: list[str] = []
+    for path in yaml_files:
+        rel_path = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for step in extract_steps(text):
+            if (
+                step.uses_raw
+                and strip_yaml_scalar(step.uses_raw).startswith("actions/download-artifact@")
+                and step.with_inputs.get("merge-multiple", "").strip().lower() == "true"
+            ):
+                merge_multiple_steps += 1
+        violations.extend(
+            validate_download_artifact_steps(rel_path, text, extract_steps, strip_yaml_scalar)
+        )
+    test_case.assertGreaterEqual(merge_multiple_steps, 4)
+    test_case.assertEqual(violations, [], "\n".join(violations))
+
+    compare_text = (ROOT / "actions" / "compare-repro-records" / "action.yml").read_text(
+        encoding="utf-8"
+    )
+    test_case.assertRegex(
+        compare_text,
+        r"(?m)^inputs:\n\s+record-pattern:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']record-\*[\"']",
+    )
+    dl_steps = [s for s in extract_steps(compare_text) if s.name == "Download build records"]
+    test_case.assertEqual(len(dl_steps), 1)
+    test_case.assertEqual(dl_steps[0].with_inputs.get("pattern"), "${{ inputs.record-pattern }}")
+    test_case.assertEqual(dl_steps[0].with_inputs.get("path"), "records")
+    test_case.assertEqual(dl_steps[0].with_inputs.get("merge-multiple"), "true")
+
+    synthetic_bad = (
+        "jobs:\n  demo:\n    steps:\n"
+        "      - name: Missing pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          path: out\n          merge-multiple: true\n"
+        "      - name: Blank pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          pattern: \"   \"\n          merge-multiple: true\n"
+        "      - name: Valid pattern\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          pattern: record-*\n          merge-multiple: true\n"
+        "      - name: Non-merged download\n"
+        "        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
+        "        with:\n          name: single-artifact\n          merge-multiple: false\n"
+    )
+    bad_violations = validate_download_artifact_steps(
+        "synthetic.yml", synthetic_bad, extract_steps, strip_yaml_scalar
+    )
+    test_case.assertEqual(len(bad_violations), 2, "\n".join(bad_violations))
+    test_case.assertIn("Missing pattern", bad_violations[0])
+    test_case.assertIn("Blank pattern", bad_violations[1])

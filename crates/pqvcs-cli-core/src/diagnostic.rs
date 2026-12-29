@@ -354,6 +354,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
         ),
+        CliError::Bundle(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord bundle verify <file>' to inspect bundle integrity and signer trust",
+        ),
         CliError::Editor(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "set VISUAL or EDITOR, or pass '-m <message>' directly",
@@ -398,9 +402,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
         ),
-        CliError::Key(msg) => {
-            CliDiagnostic::with_hint(msg.clone(), "run 'ord key list' to inspect configured keys")
-        }
+        CliError::Key(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord key list' (or 'ord key list --full' for complete 96-character IDs) to inspect configured keys",
+        ),
         CliError::UntrustedSigner { key_ids } => CliDiagnostic::with_hint(
             format!("untrusted signer key(s): {}", key_ids.join(", ")),
             untrusted_signer_hint(key_ids),

@@ -784,7 +784,7 @@ class PrePushHooksTest(
         )
         push_stdin = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
-        # 1. With cargo-nextest on PATH, runs fmt, check, clippy, nextest; skips Pulumi and check.sh.
+        # 1. With cargo-nextest on PATH, runs fmt, clippy, nextest (no redundant cargo check); skips Pulumi and check.sh.
         res_nextest = self.run_hook(".githooks/pre-push", env, push_stdin, "origin")
         self.assertEqual(res_nextest.returncode, 0, res_nextest.stdout + res_nextest.stderr)
         self.assertFalse(npm_log.exists())
@@ -793,7 +793,6 @@ class PrePushHooksTest(
             cargo_log.read_text(encoding="utf-8").splitlines(),
             [
                 "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
                 "nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
             ],
@@ -813,7 +812,6 @@ class PrePushHooksTest(
             cargo_log_fallback.read_text(encoding="utf-8").splitlines(),
             [
                 "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
                 "test --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
             ],
@@ -910,7 +908,7 @@ class PrePushHooksTest(
         res_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {core_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_full.returncode, 0, res_full.stdout + res_full.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertIn("ORD_FULL_PREPUSH=1", res_full.stdout)
         self.assertTrue(check_log.exists())
 
@@ -926,7 +924,7 @@ class PrePushHooksTest(
         res_sidecar_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {sidecar_sha} refs/heads/main {core_sha}\n", "origin")
         self.assertEqual(res_sidecar_full.returncode, 0, res_sidecar_full.stdout + res_sidecar_full.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertFalse(check_log.exists())
 
         # 4. Mixed push (core + sidecar + Pulumi) runs all three.
@@ -940,7 +938,7 @@ class PrePushHooksTest(
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertIn("--package pqvcs-cli", check_log.read_text(encoding="utf-8"))
 
         # 5. Fail-open (empty stdin) runs Pulumi, Sentry sidecar, and check.sh.
@@ -950,7 +948,7 @@ class PrePushHooksTest(
         res_fail_open = self.run_hook(".githooks/pre-push", env, "", "origin")
         self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertTrue(check_log.exists())
 
     def test_pre_push_mixed_crate_fixture_and_global_workspace_fallback(self):

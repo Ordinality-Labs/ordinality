@@ -161,7 +161,7 @@ fn dir_fd_cache_lru_order_eviction_counts_and_emfile_shrink_retry() {
         fs::create_dir_all(wc_root.join(format!("d{i}"))).unwrap();
     }
 
-    let mut cache = DirFdCache::new(&wc_root, 3).unwrap();
+    let mut cache = DirFdCache::new(&wc_root, 3, NameFolding::default()).unwrap();
     checkout_probe::reset();
 
     // Fill cache to capacity: LRU tail is d0, MRU head is d2.
@@ -215,7 +215,7 @@ fn dir_fd_cache_lru_order_eviction_counts_and_emfile_shrink_retry() {
     // Verify EMFILE shrink-and-retry: with 6 cached entries (cap 8), an EMFILE
     // on openat evicts half (3 LRU entries), shrinks cap to 3, retries once,
     // and inserts the new entry while keeping len <= shrunk cap.
-    let mut cache2 = DirFdCache::new(&wc_root, 8).unwrap();
+    let mut cache2 = DirFdCache::new(&wc_root, 8, NameFolding::default()).unwrap();
     checkout_probe::reset();
     for i in 0..6 {
         let name = format!("d{i}");
@@ -291,7 +291,7 @@ fn dir_fd_cache_invalidate_evicts_folded_aliases_and_clears_exact_verified() {
         fs::create_dir_all(wc_root.join(rel)).unwrap();
     }
 
-    let mut cache = DirFdCache::new(&wc_root, 64).unwrap();
+    let mut cache = DirFdCache::new(&wc_root, 64, NameFolding::default()).unwrap();
     assert!(cache.is_exact_verified(b""));
 
     // Case-folding (NTFS): invalidating `Dir` evicts `Dir`, `dir`, and folded
@@ -366,6 +366,140 @@ fn dir_fd_cache_invalidate_evicts_folded_aliases_and_clears_exact_verified() {
     assert_eq!(cache.len(), 0);
     assert!(!cache.is_exact_verified(b"dir"));
     assert!(cache.is_exact_verified(b""));
+}
+
+#[test]
+fn dir_fd_cache_indexed_invalidation_avoids_rescanning_cached_dirs() {
+    let f = setup();
+    let wc_root = root(&f);
+    let parent_count = 100usize;
+    for i in 0..parent_count {
+        fs::create_dir_all(wc_root.join(format!("Dir_{i:04}/Sub"))).unwrap();
+    }
+
+    let mut cache = DirFdCache::new(&wc_root, parent_count * 2 + 16, NTFS).unwrap();
+    for i in 0..parent_count {
+        let sub = format!("Dir_{i:04}/Sub");
+        assert!(matches!(
+            cache.resolve(&wc_root, sub.as_bytes()).unwrap(),
+            DirLookup::Dir(_)
+        ));
+    }
+    assert_eq!(cache.len(), parent_count * 2);
+
+    // Perform `parent_count` invalidations (half folded hits with descendants,
+    // half misses). With the BTreeMap folded-key index, each `invalidate`
+    // invokes `folding.key()` exactly once instead of rescanning all cached FDs.
+    cache.reset_fold_key_calls();
+    for i in 0..(parent_count / 2) {
+        let hit_upper = format!("DIR_{i:04}");
+        cache.invalidate(hit_upper.as_bytes(), NTFS);
+        let miss = format!("Missing_{i:04}");
+        cache.invalidate(miss.as_bytes(), NTFS);
+    }
+    assert_eq!(
+        cache.fold_key_calls(),
+        parent_count,
+        "expected exactly 1 folding.key() call per invalidate (no scan over cached entries)"
+    );
+    assert_eq!(cache.len(), parent_count);
+    for i in 0..(parent_count / 2) {
+        assert!(!cache.contains(format!("Dir_{i:04}").as_bytes()));
+        assert!(!cache.contains(format!("Dir_{i:04}/Sub").as_bytes()));
+    }
+    for i in (parent_count / 2)..parent_count {
+        assert!(cache.contains(format!("Dir_{i:04}").as_bytes()));
+        assert!(cache.contains(format!("Dir_{i:04}/Sub").as_bytes()));
+    }
+
+    // Verify LRU eviction and free-slot reuse remove stale `by_folded` entries
+    // so invalidating an evicted key never evicts the new occupant of its slot.
+    let mut small = DirFdCache::new(&wc_root, 3, NTFS).unwrap();
+    for i in 0..3 {
+        let name = format!("Dir_{i:04}");
+        assert!(matches!(
+            small.resolve(&wc_root, name.as_bytes()).unwrap(),
+            DirLookup::Dir(_)
+        ));
+    }
+    // Evicts LRU `Dir_0000` (slot 0) and reuses its slot for `Dir_0003`.
+    assert!(matches!(
+        small.resolve(&wc_root, b"Dir_0003").unwrap(),
+        DirLookup::Dir(_)
+    ));
+    assert!(!small.contains(b"Dir_0000"));
+    assert!(small.contains(b"Dir_0003"));
+    small.reset_fold_key_calls();
+    small.invalidate(b"DIR_0000", NTFS);
+    assert_eq!(small.fold_key_calls(), 1);
+    assert_eq!(small.len(), 3);
+    assert!(
+        small.contains(b"Dir_0003"),
+        "invalidating evicted key must not affect the new occupant of its reused slot"
+    );
+    small.invalidate(b"DIR_0003", NTFS);
+    assert!(!small.contains(b"Dir_0003"));
+    assert_eq!(small.len(), 2);
+    // Re-insert into the freed slot and verify it is indexed properly.
+    assert!(matches!(
+        small.resolve(&wc_root, b"Dir_0004").unwrap(),
+        DirLookup::Dir(_)
+    ));
+    assert_eq!(small.len(), 3);
+    small.invalidate(b"DIR_0004", NTFS);
+    assert!(!small.contains(b"Dir_0004"));
+    assert_eq!(small.len(), 2);
+
+    // Verify NameFolding mode switches rebuild the index once and subsequent
+    // invalidations in the new mode invoke `folding.key()` once per call.
+    fs::create_dir_all(wc_root.join("cafe\u{0301}/sub")).unwrap();
+    let mut mode_cache = DirFdCache::new(&wc_root, 16, NTFS).unwrap();
+    for d in [
+        b"Dir_0000".as_slice(),
+        b"Dir_0001",
+        "cafe\u{0301}/sub".as_bytes(),
+    ] {
+        assert!(matches!(
+            mode_cache.resolve(&wc_root, d).unwrap(),
+            DirLookup::Dir(_)
+        ));
+    }
+    // Cached entries: Dir_0000, Dir_0001, cafe\u{0301}, cafe\u{0301}/sub (4 total).
+    assert_eq!(mode_cache.len(), 4);
+    mode_cache.reset_fold_key_calls();
+    mode_cache.invalidate("Caf\u{00e9}".as_bytes(), APFS);
+    assert_eq!(
+        mode_cache.fold_key_calls(),
+        5,
+        "switching NTFS -> APFS should rebuild 4 cached entries + 1 target key"
+    );
+    assert!(!mode_cache.contains("cafe\u{0301}".as_bytes()));
+    assert!(!mode_cache.contains("cafe\u{0301}/sub".as_bytes()));
+    assert!(mode_cache.contains(b"Dir_0000"));
+    assert!(mode_cache.contains(b"Dir_0001"));
+
+    mode_cache.reset_fold_key_calls();
+    mode_cache.invalidate(b"Missing", APFS);
+    assert_eq!(
+        mode_cache.fold_key_calls(),
+        1,
+        "subsequent invalidation in APFS mode must not rebuild index"
+    );
+
+    // Switch to exact-byte mode: `DIR_0000` must not evict `Dir_0000`.
+    mode_cache.reset_fold_key_calls();
+    mode_cache.invalidate(b"DIR_0000", NameFolding::default());
+    assert_eq!(
+        mode_cache.fold_key_calls(),
+        3,
+        "switching APFS -> exact should rebuild 2 cached entries + 1 target key"
+    );
+    assert!(mode_cache.contains(b"Dir_0000"));
+    mode_cache.reset_fold_key_calls();
+    mode_cache.invalidate(b"Dir_0000", NameFolding::default());
+    assert_eq!(mode_cache.fold_key_calls(), 1);
+    assert!(!mode_cache.contains(b"Dir_0000"));
+    assert!(mode_cache.contains(b"Dir_0001"));
 }
 
 #[test]

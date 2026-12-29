@@ -173,6 +173,11 @@ pub(super) const DEFAULT_AGENT_REMOTE_ACTIONS_STR: &str = "prompt";
 /// Test-only: minimum allowed agent TTL / timeout in milliseconds, below [`AgentDuration::MIN`].
 pub const AGENT_MIN_DURATION_ENV: &str = "ORD_TEST_AGENT_MIN_DURATION_MS";
 
+/// Test-only: finalization reserve before delegation expiry in milliseconds,
+/// overriding the default `min(2s, ttl / 4)` reserve so short-TTL tests can
+/// terminate promptly while keeping ample headroom for signing `RUN_END`.
+pub const AGENT_FINALIZATION_RESERVE_ENV: &str = "ORD_TEST_AGENT_FINALIZATION_RESERVE_MS";
+
 /// Parsing and formatting helpers for sub-hour agent delegation TTLs and timeouts.
 #[derive(Debug, Clone, Copy)]
 pub struct AgentDuration;
