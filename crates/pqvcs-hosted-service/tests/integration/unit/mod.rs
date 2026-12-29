@@ -1,6 +1,7 @@
 //! Consolidated unit tests relocated from `src/`.
 
 mod appliance;
+mod appliance_admin_client;
 mod appliance_admin_scim;
 mod appliance_jwks_rotation;
 mod appliance_oidc_concurrency;
