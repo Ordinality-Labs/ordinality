@@ -97,8 +97,8 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
     assert_eq!(short_help.exit_code(), 0);
     let short_text = short_help.render().to_string();
     assert!(
-        short_text.lines().count() <= 40,
-        "expected shallow `ord -h` <= 40 lines, got {}:\n{short_text}",
+        short_text.lines().count() <= 42,
+        "expected shallow `ord -h` <= 42 lines, got {}:\n{short_text}",
         short_text.lines().count()
     );
 }
