@@ -105,9 +105,12 @@ In Ordinality, every state change is recorded as a signed operation in
 
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
-| `git branch` | `ord branch list` | Lists signed branches synced with colocated Git `refs/heads/*`. |
-| `git branch <name>` | `ord branch create <name>` | Creates a branch (also aliased as `ord bookmark`). |
-| `git switch <branch>` / `git checkout <branch>` | `ord switch <branch>` | Updates working copy, `.ord/head`, and colocated Git `HEAD` (alias `checkout`). |
+| `git branch` | `ord branch list` | Lists signed branches synced with colocated Git `refs/heads/*` (pass `-v` for upstream tracking status). |
+| `git branch <name>` | `ord branch create <name> [--track <upstream>]` | Creates a branch and optionally configures upstream tracking (also aliased as `ord bookmark`). |
+| `git branch -m [<old>] <new>` | `ord branch rename [<old>] <new> [-f\|--force]` | Renames a local branch (defaults to active branch), updates `.ord/head`, and migrates `[branch "<old>"]` in colocated `.git/config`. `ord undo` restores the signed branch name and `.ord/head`, but does not revert external `.git/config` tracking edits. |
+| `git branch -u <upstream> [<branch>]` | `ord branch track <upstream> [<branch>]` | Configures `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` (outside the signed oplog; not reverted by `ord undo`). |
+| `git branch --unset-upstream [<branch>]` | `ord branch untrack [<branch>]` | Clears upstream tracking config for a branch in colocated `.git/config`. |
+| `git switch <branch>` / `git checkout -b <name> --track <upstream>` | `ord switch <branch>` / `ord switch -c <name> --track <upstream>` | Updates working copy, `.ord/head`, colocated Git `HEAD`, and optional upstream tracking (alias `checkout`). |
 | `git tag <name>` | `ord tag set <name>` | Creates lightweight tags synced with `refs/tags/*`. |
 | `git stash push` / `git stash pop` | `ord stash push` / `ord stash pop` | Signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`); see also `ord shelve`. |
 

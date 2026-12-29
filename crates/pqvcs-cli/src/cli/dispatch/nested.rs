@@ -7,7 +7,10 @@ use crate::commands::bisect::{
     BisectMarkArgs, BisectResetArgs, BisectRunArgs, BisectSkipArgs, BisectStartArgs,
     BisectStatusArgs,
 };
-use crate::commands::branch::{BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
+use crate::commands::branch::{
+    BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchRenameArgs, BranchSetArgs,
+    BranchTrackArgs, BranchUntrackArgs,
+};
 use crate::commands::bundle::{BundleCreateArgs, BundleImportArgs, BundleVerifyArgs};
 use crate::commands::config::{
     ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
@@ -181,6 +184,9 @@ pub(in crate::cli) enum NestedChild {
     BranchList,
     BranchCreate,
     BranchSet,
+    BranchRename,
+    BranchTrack,
+    BranchUntrack,
     BranchDelete,
     StashPush,
     StashShow,
@@ -316,6 +322,9 @@ impl NestedChild {
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
+            (TopCommand::Branch, "rename") => Some(Self::BranchRename),
+            (TopCommand::Branch, "track") => Some(Self::BranchTrack),
+            (TopCommand::Branch, "untrack") => Some(Self::BranchUntrack),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "show") => Some(Self::StashShow),
@@ -466,6 +475,9 @@ impl NestedChild {
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
+            Self::BranchRename => BranchRenameArgs::augment_args(ClapCommand::new("rename")),
+            Self::BranchTrack => BranchTrackArgs::augment_args(ClapCommand::new("track")),
+            Self::BranchUntrack => BranchUntrackArgs::augment_args(ClapCommand::new("untrack")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
@@ -614,6 +626,15 @@ impl NestedChild {
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
+            Self::BranchRename => {
+                "Rename a local branch (defaults to the active branch when `<old>` is omitted)"
+            }
+            Self::BranchTrack => {
+                "Configure upstream tracking for a local branch in colocated `.git/config`"
+            }
+            Self::BranchUntrack => {
+                "Clear upstream tracking for a local branch in colocated `.git/config`"
+            }
             Self::BranchDelete => "Delete a local branch from the current view",
             Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
             Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",
