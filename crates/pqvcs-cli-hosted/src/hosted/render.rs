@@ -256,7 +256,7 @@ pub(super) fn write_status_unenrolled_json<S: JsonSink>(w: &mut JsonObject<'_, S
     w.field_bool("enrolled", false);
     w.field_str(
         "next_step",
-        "run `ord hosted preview --out <file> ...` to inspect enrollment terms before enrolling",
+        "run `ord hosted preview --help` to see preview options before enrolling",
     );
 }
 
@@ -266,7 +266,7 @@ pub(super) fn status_unenrolled_text(style: Style) -> String {
     let _ = writeln!(out, "{} = {}", style.header("enrolled"), style.dim("false"));
     let _ = writeln!(
         out,
-        "{} = run `ord hosted preview --out <file> ...` to inspect enrollment terms, then `ord hosted enroll --from-preview <file> --approve-digest <digest>`",
+        "{} = run `ord hosted preview --help` to see preview options, then `ord hosted enroll --from-preview <file> --approve-digest <digest>`",
         style.header("next_step"),
     );
     out
@@ -309,24 +309,7 @@ mod tests {
     };
 
     use super::*;
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut bytes = s.bytes().peekable();
-        while let Some(b) = bytes.next() {
-            if b == 0x1b && bytes.peek() == Some(&b'[') {
-                bytes.next();
-                for c in bytes.by_ref() {
-                    if (0x40..=0x7e).contains(&c) {
-                        break;
-                    }
-                }
-            } else {
-                out.push(b as char);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     fn sample_preview(target: Vec<u8>) -> EnrollmentPreview {
         let identity = HostedRepositoryIdentity::new(
