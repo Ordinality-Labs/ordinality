@@ -304,24 +304,7 @@ fn render_json(out: &BisectOutput) -> String {
 mod tests {
     use super::super::{CandidateSummary, CulpritReport};
     use super::{render_text, BisectOutput, Style};
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     fn base_output(state_label: &'static str, action: &'static str) -> BisectOutput {
         BisectOutput {
