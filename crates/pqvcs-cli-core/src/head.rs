@@ -473,11 +473,11 @@ mod tests {
     use pqvcs_kernel::crypto::keys::Profile;
     use pqvcs_kernel::hash::HashAlgorithm;
 
-    use super::*;
+    use super::{fs, lookup_before, read, replace, write, CliError, LocalHead, Repo};
     use crate::ops::test_support::TestDir;
 
-    fn test_id(byte: u8) -> ObjectId {
-        ObjectId::of_encoded(HashAlgorithm::Sha384, &[byte])
+    fn test_id(byte: u8) -> super::ObjectId {
+        super::ObjectId::of_encoded(HashAlgorithm::Sha384, &[byte])
     }
 
     #[test]
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(read(&repo).unwrap(), None);
 
         let op1 = test_id(1);
-        write_transition(
+        super::write_transition(
             &repo,
             &op1,
             None,
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(lookup_before(&repo, &op1).unwrap(), Some(None));
 
         let op2 = test_id(2);
-        write_transition(
+        super::write_transition(
             &repo,
             &op2,
             Some(LocalHead::Attached(b"feat/auth".to_vec())),
@@ -522,9 +522,9 @@ mod tests {
         let dir = TestDir::new();
         let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
 
-        for i in 0..(MAX_HISTORY_ENTRIES + 10) {
+        for i in 0..(super::MAX_HISTORY_ENTRIES + 10) {
             let op = test_id((i % 250) as u8);
-            write_transition(
+            super::write_transition(
                 &repo,
                 &op,
                 Some(LocalHead::Detached),
@@ -532,8 +532,8 @@ mod tests {
             )
             .unwrap();
         }
-        let parsed = read_file(&repo).unwrap().unwrap();
-        assert_eq!(parsed.history.len(), MAX_HISTORY_ENTRIES);
+        let parsed = super::read_file(&repo).unwrap().unwrap();
+        assert_eq!(parsed.history.len(), super::MAX_HISTORY_ENTRIES);
     }
 
     #[test]
@@ -541,11 +541,11 @@ mod tests {
         let wc = test_id(10);
         let r1 = test_id(1);
         let r2 = test_id(2);
-        let view = View::new(wc, vec![(b"main".to_vec(), r1.clone())]).unwrap();
+        let view = super::View::new(wc, vec![(b"main".to_vec(), r1.clone())]).unwrap();
 
         // Deleted branch reconciles to main when wc_parent == main.
         assert_eq!(
-            reconcile_for_view(
+            super::reconcile_for_view(
                 &view,
                 Some(&r1),
                 Some(&LocalHead::Attached(b"feat/gone".to_vec())),
@@ -556,7 +556,7 @@ mod tests {
 
         // Deleted branch reconciles to Detached when wc_parent matches no branch.
         assert_eq!(
-            reconcile_for_view(
+            super::reconcile_for_view(
                 &view,
                 Some(&r2),
                 Some(&LocalHead::Attached(b"feat/gone".to_vec())),
@@ -567,7 +567,7 @@ mod tests {
 
         // Non-history candidate that no longer matches wc_parent reconciles away.
         assert_eq!(
-            reconcile_for_view(
+            super::reconcile_for_view(
                 &view,
                 Some(&r2),
                 Some(&LocalHead::Attached(b"main".to_vec())),
@@ -582,11 +582,11 @@ mod tests {
         let dir = TestDir::new();
         let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
         drop(repo);
-        let ro = Repo::open(&dir.0, LockMode::Read).unwrap();
+        let ro = Repo::open(&dir.0, super::LockMode::Read).unwrap();
         let err = write(&ro, &LocalHead::Detached).unwrap_err();
         assert!(matches!(
             err,
-            CliError::Kernel(KernelError::InvalidParams(_))
+            CliError::Kernel(super::KernelError::InvalidParams(_))
         ));
     }
 
@@ -594,7 +594,7 @@ mod tests {
     fn corrupt_head_variants_return_corrupt_local_metadata_and_replace_recovers() {
         let dir = TestDir::new();
         let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let path = head_path(&repo);
+        let path = super::head_path(&repo);
 
         // Empty file.
         fs::write(&path, b"").unwrap();
@@ -618,7 +618,7 @@ mod tests {
         ));
 
         // Oversized (>32 KiB).
-        fs::write(&path, vec![b'a'; (MAX_HEAD_BYTES as usize) + 1]).unwrap();
+        fs::write(&path, vec![b'a'; (super::MAX_HEAD_BYTES as usize) + 1]).unwrap();
         assert!(matches!(
             read(&repo).unwrap_err(),
             CliError::CorruptLocalMetadata { .. }

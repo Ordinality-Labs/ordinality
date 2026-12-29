@@ -383,6 +383,7 @@ fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> PathBuf {
 }
 
 mod files_txn_tests;
+mod flush_barriers_tests;
 mod ignorecase_tests;
 mod loose_tag_tests;
 mod normalization_tests;
