@@ -42,10 +42,9 @@ use super::stack::{
     collect_ordered_stack, compute_sync_plan, git_rev_parse_head, sync_stack_section, StackLink,
     SyncBranchPlan,
 };
-#[path = "sync_git.rs"]
-mod sync_git;
+mod git;
 
-use self::sync_git::fast_forward_local_trunk;
+use self::git::fast_forward_local_trunk;
 use super::sync_render::{
     render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
 };
