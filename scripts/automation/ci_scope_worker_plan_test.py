@@ -256,6 +256,7 @@ class CiScopeWorkerPlanMixin:
         scoped_ci_config_paths = (
             ".config/windows-shard-weights.json",
             ".config/linux-shard-weights.json",
+            ".config/macos-shard-weights.json",
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",

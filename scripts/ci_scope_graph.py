@@ -326,6 +326,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
 NON_SECONDARY_CI_CONFIG_PATTERNS = (
     ".config/windows-shard-weights.json",
     ".config/linux-shard-weights.json",
+    ".config/macos-shard-weights.json",
     ".config/nextest.toml",
     ".config/nextest-archive-bins.txt",
     "actions/configure-windows-lld-link/action.yml",
