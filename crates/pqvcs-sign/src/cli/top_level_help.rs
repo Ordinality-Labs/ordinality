@@ -200,14 +200,16 @@ Signs release files and CI artifacts with post-quantum signatures, and verifies 
 Usage: pqvcs-sign [OPTIONS] [COMMAND]
 
 Commands:
-  sign        Sign files: writes <file>.pqsig for each one
-  verify      Verify files against Key_IDs the project publishes
-  inspect     Show what a .pqsig file says, without verifying anything
-  key         Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
-  setup-ci    Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
-  keygen      Generate a new local or CI signing key and write it to a new file
-  git-signer  Git gpg.program adapter for signing and verifying commits and tags
-  help        Print this message or the help of the given subcommand(s)
+  sign                Sign files: writes <file>.pqsig for each one
+  verify              Verify files against Key_IDs the project publishes
+  inspect             Show what a .pqsig file says, without verifying anything
+  key                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
+  setup-ci            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
+  keygen              Generate a new local or CI signing key and write it to a new file
+  git-signer          Git gpg.program adapter for signing and verifying commits and tags
+  attest              Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle
+  verify-attestation  Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
   -V, --version       Print the version, the build kind, the composite algorithm ID, and HTTPS transport status
@@ -222,14 +224,16 @@ pub(super) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
     "Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).\n\n",
     "Usage: pqvcs-sign [OPTIONS] [COMMAND]\n\n",
     "Commands:\n",
-    "  sign        Sign files: writes <file>.pqsig for each one\n",
-    "  verify      Verify files against Key_IDs the project publishes\n",
-    "  inspect     Show what a .pqsig file says, without verifying anything\n",
-    "  key         Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
-    "  setup-ci    Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
-    "  keygen      Generate a new local or CI signing key and write it to a new file\n",
-    "  git-signer  Git gpg.program adapter for signing and verifying commits and tags\n",
-    "  help        Print this message or the help of the given subcommand(s)\n\n",
+    "  sign                Sign files: writes <file>.pqsig for each one\n",
+    "  verify              Verify files against Key_IDs the project publishes\n",
+    "  inspect             Show what a .pqsig file says, without verifying anything\n",
+    "  key                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
+    "  setup-ci            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
+    "  keygen              Generate a new local or CI signing key and write it to a new file\n",
+    "  git-signer          Git gpg.program adapter for signing and verifying commits and tags\n",
+    "  attest              Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle\n",
+    "  verify-attestation  Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact\n",
+    "  help                Print this message or the help of the given subcommand(s)\n\n",
     "Options:\n",
     "  -V, --version\n",
     "          Print the version, the build kind, the composite algorithm ID, and HTTPS transport status\n\n",
@@ -255,14 +259,16 @@ Signs release files and CI artifacts with post-quantum signatures, and verifies 
 \x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mpqvcs-sign\x1b[0m [OPTIONS] [COMMAND]
 
 \x1b[1m\x1b[4mCommands:\x1b[0m
-  \x1b[1msign\x1b[0m        Sign files: writes <file>.pqsig for each one
-  \x1b[1mverify\x1b[0m      Verify files against Key_IDs the project publishes
-  \x1b[1minspect\x1b[0m     Show what a .pqsig file says, without verifying anything
-  \x1b[1mkey\x1b[0m         Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
-  \x1b[1msetup-ci\x1b[0m    Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
-  \x1b[1mkeygen\x1b[0m      Generate a new local or CI signing key and write it to a new file
-  \x1b[1mgit-signer\x1b[0m  Git gpg.program adapter for signing and verifying commits and tags
-  \x1b[1mhelp\x1b[0m        Print this message or the help of the given subcommand(s)
+  \x1b[1msign\x1b[0m                Sign files: writes <file>.pqsig for each one
+  \x1b[1mverify\x1b[0m              Verify files against Key_IDs the project publishes
+  \x1b[1minspect\x1b[0m             Show what a .pqsig file says, without verifying anything
+  \x1b[1mkey\x1b[0m                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)
+  \x1b[1msetup-ci\x1b[0m            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)
+  \x1b[1mkeygen\x1b[0m              Generate a new local or CI signing key and write it to a new file
+  \x1b[1mgit-signer\x1b[0m          Git gpg.program adapter for signing and verifying commits and tags
+  \x1b[1mattest\x1b[0m              Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle
+  \x1b[1mverify-attestation\x1b[0m  Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact
+  \x1b[1mhelp\x1b[0m                Print this message or the help of the given subcommand(s)
 
 \x1b[1m\x1b[4mOptions:\x1b[0m
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m       Print the version, the build kind, the composite algorithm ID, and HTTPS transport status
@@ -277,14 +283,16 @@ pub(super) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
     "Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).\n\n",
     "\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mpqvcs-sign\x1b[0m [OPTIONS] [COMMAND]\n\n",
     "\x1b[1m\x1b[4mCommands:\x1b[0m\n",
-    "  \x1b[1msign\x1b[0m        Sign files: writes <file>.pqsig for each one\n",
-    "  \x1b[1mverify\x1b[0m      Verify files against Key_IDs the project publishes\n",
-    "  \x1b[1minspect\x1b[0m     Show what a .pqsig file says, without verifying anything\n",
-    "  \x1b[1mkey\x1b[0m         Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
-    "  \x1b[1msetup-ci\x1b[0m    Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
-    "  \x1b[1mkeygen\x1b[0m      Generate a new local or CI signing key and write it to a new file\n",
-    "  \x1b[1mgit-signer\x1b[0m  Git gpg.program adapter for signing and verifying commits and tags\n",
-    "  \x1b[1mhelp\x1b[0m        Print this message or the help of the given subcommand(s)\n\n",
+    "  \x1b[1msign\x1b[0m                Sign files: writes <file>.pqsig for each one\n",
+    "  \x1b[1mverify\x1b[0m              Verify files against Key_IDs the project publishes\n",
+    "  \x1b[1minspect\x1b[0m             Show what a .pqsig file says, without verifying anything\n",
+    "  \x1b[1mkey\x1b[0m                 Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)\n",
+    "  \x1b[1msetup-ci\x1b[0m            Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret)\n",
+    "  \x1b[1mkeygen\x1b[0m              Generate a new local or CI signing key and write it to a new file\n",
+    "  \x1b[1mgit-signer\x1b[0m          Git gpg.program adapter for signing and verifying commits and tags\n",
+    "  \x1b[1mattest\x1b[0m              Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle\n",
+    "  \x1b[1mverify-attestation\x1b[0m  Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact\n",
+    "  \x1b[1mhelp\x1b[0m                Print this message or the help of the given subcommand(s)\n\n",
     "\x1b[1m\x1b[4mOptions:\x1b[0m\n",
     "  \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m\n",
     "          Print the version, the build kind, the composite algorithm ID, and HTTPS transport status\n\n",
