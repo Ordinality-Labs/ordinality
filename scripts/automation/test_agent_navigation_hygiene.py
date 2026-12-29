@@ -7,6 +7,8 @@ and `scripts/check.ps1` run identically without `rg` or third-party dependencies
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,6 +113,11 @@ REQUIRED_IGNORE_ENTRIES = (
     "docs/m8/audit-wire-evidence/*.log",
     "docs/m8/audit-wire-evidence/*.exit",
     ".github/badges/**",
+    "docs/m4/approved-wire-table.md",
+    "docs/m7/candidate-wire-table.md",
+    "docs/m7/m8-wire-dossier.md",
+    "scripts/file-size-ratchet-baseline.json",
+    "scripts/wildcard-ratchet-baseline.json",
 )
 
 
@@ -343,6 +350,11 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "docs/m8/audit-wire-evidence/matrix.log",
             "docs/m8/audit-wire-evidence/matrix.exit",
             ".github/badges/coverage.svg",
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
@@ -353,7 +365,8 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
         expected_searchable_paths = (
             "docs/m9/corpus_tool.py",
-            "docs/m4/approved-wire-table.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m8/independent_reader.py",
             "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
@@ -370,6 +383,110 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     is_ignored_by_patterns(rel_path, patterns),
                     f"expected {rel_path!r} to remain searchable by default",
                 )
+
+    def test_ripgrep_scoped_subdir_searches_match_root_ignore_rules(self) -> None:
+        rg_bin = shutil.which("rg")
+        if rg_bin is None:
+            self.skipTest("ripgrep (rg) is not installed on PATH")
+
+        def run_rg_files(*args: str) -> set[str]:
+            proc = subprocess.run(
+                [rg_bin, "--files", *args],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return {
+                line.replace("\\", "/")
+                for line in proc.stdout.splitlines()
+                if line.strip()
+            }
+
+        root_files = run_rg_files()
+        for subdir in ("docs", "crates", "crates/pqvcs-kernel", "scripts"):
+            with self.subTest(subdir=subdir):
+                prefix = f"{subdir}/"
+                expected_subset = {path for path in root_files if path.startswith(prefix)}
+                actual_subset = run_rg_files(subdir)
+                leaked = sorted(actual_subset - expected_subset)
+                missing = sorted(expected_subset - actual_subset)
+                self.assertEqual(
+                    leaked,
+                    [],
+                    f"`rg --files {subdir}` leaked {len(leaked)} root-ignored file(s): {leaked[:10]}",
+                )
+                self.assertEqual(
+                    missing,
+                    [],
+                    f"`rg --files {subdir}` missed {len(missing)} root-searchable file(s): {missing[:10]}",
+                )
+
+        # `.github` is a hidden directory so default root `rg --files` skips it; compare against
+        # `rg --files --hidden` (excluding nested dotfiles like `.ignore`) and verify badges stay hidden.
+        root_hidden_files = run_rg_files("--hidden")
+        expected_github = {
+            path
+            for path in root_hidden_files
+            if path.startswith(".github/")
+            and not any(part.startswith(".") for part in path.split("/")[1:])
+        }
+        actual_github = run_rg_files(".github")
+        self.assertEqual(
+            sorted(actual_github - expected_github),
+            [],
+            f"`rg --files .github` leaked root-ignored file(s): {sorted(actual_github - expected_github)[:10]}",
+        )
+        self.assertEqual(
+            sorted(expected_github - actual_github),
+            [],
+            f"`rg --files .github` missed expected file(s): {sorted(expected_github - actual_github)[:10]}",
+        )
+        self.assertEqual(
+            [path for path in sorted(actual_github) if path.startswith(".github/badges/")],
+            [],
+            "`rg --files .github` must not return files under .github/badges/",
+        )
+
+        # Verify excluded generated docs and ratchet baseline are absent from root and scoped runs.
+        docs_files = run_rg_files("docs")
+        scripts_files = run_rg_files("scripts")
+        crates_files = run_rg_files("crates")
+        kernel_files = run_rg_files("crates/pqvcs-kernel")
+
+        for excluded in (
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, docs_files)
+
+        for excluded in (
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, scripts_files)
+
+        # Verify hand-authored generator scripts remain searchable.
+        for searchable in (
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
+            "docs/m9/corpus_tool.py",
+        ):
+            self.assertIn(searchable, root_files)
+            self.assertIn(searchable, docs_files)
+
+        # Verify zero vector files leak from crates/ or crates/pqvcs-kernel/.
+        self.assertEqual(
+            [p for p in sorted(crates_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
+        self.assertEqual(
+            [p for p in sorted(kernel_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
 
     def test_ignore_and_spannercgignore_exclude_prototypes_and_vendored_plugins(self) -> None:
         excluded_non_product_js_ts = (

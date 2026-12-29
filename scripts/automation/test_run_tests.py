@@ -224,7 +224,6 @@ class WeightedLptBatchingTest(unittest.TestCase):
             *(f"test_fast_suite.FastSuiteTest.test_case_{idx:02d}" for idx in range(16)),
             "test_ci_scope_treeless_fallback.CiScopeTreelessFallbackTest.test_treeless_git_fallback_on_300_file_compare_ceiling",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests",
-            "test_required_checks.RulesetSyncContractTest.test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config",
             "test_githooks_pre_push.PrePushHooksTest.test_pre_push_targets_owning_automation_module_and_fails_open",
             "test_worker_overlap.WorkerOverlapBehaviorTests.test_check_sh_worker_overlaps_static_with_clippy_propagates_failures_and_skips_naming_guard",

@@ -37,6 +37,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "docs/.ignore": ("test_agent_navigation_hygiene",),
+    "scripts/.ignore": ("test_agent_navigation_hygiene",),
+    ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
+    "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
@@ -88,6 +92,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_windows_shard_weights",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
+    ".github/workflows/full-ci.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
