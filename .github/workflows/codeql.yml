@@ -91,6 +91,8 @@ jobs:
       actions: read
       contents: read
       security-events: write
+    outputs:
+      cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}
     env:
       ORD_BUILD_COMMIT: ci-build
     steps:
@@ -145,6 +147,7 @@ jobs:
         shell: bash
         run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json" --repo .
       - name: Save CodeQL Rust extraction target cache
+        id: save_target_cache
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
@@ -213,7 +216,7 @@ jobs:
   prune_caches:
     name: prune caches
     needs: [analyze_rust]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped'
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
