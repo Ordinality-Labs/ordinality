@@ -542,3 +542,28 @@ fn closure_budget_checks_payload_and_path_bytes_without_materializing() {
     .check(&object)
     .is_err());
 }
+
+#[test]
+fn replay_merge_accepts_v1_and_v2_and_refuses_v3() {
+    use pqvcs_wire::merge::{MERGE_ENGINE_VERSION_V1, MERGE_ENGINE_VERSION_V2};
+
+    for version in [MERGE_ENGINE_VERSION_V1, MERGE_ENGINE_VERSION_V2] {
+        let mut fixture = clean_fixture(false);
+        fixture.record.engine_version = version;
+        let success = replay(&mut fixture.lookup, &fixture.record, &fixture.policy, &[]).unwrap();
+        assert_eq!(success.result_tree_id, fixture.record.result_tree);
+    }
+
+    let mut v3_fixture = clean_fixture(false);
+    v3_fixture.record.engine_version = 3;
+    expect_error(
+        replay(
+            &mut v3_fixture.lookup,
+            &v3_fixture.record,
+            &v3_fixture.policy,
+            &[],
+        ),
+        ReplayErrorKind::EngineMismatch,
+        ReplayPosition::Record,
+    );
+}

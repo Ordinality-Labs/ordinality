@@ -4,6 +4,7 @@ use pqvcs_cli_git::git::colocate;
 use pqvcs_cli_git::git::config::{self, GitConfig};
 use pqvcs_cli_git::git::mapping;
 use pqvcs_cli_git::git::refs;
+use pqvcs_kernel::store::ObjectStore;
 
 use super::{
     object48, object_format_name, GitObservationSnapshot, HeadState, ProofSnapshotError,
@@ -11,7 +12,27 @@ use super::{
 };
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::wc::scan::RevisionScan;
 use crate::CliError;
+
+pub(super) fn scan_ephemeral_with_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    overlay: &dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<(RevisionScan, BridgeContext), CliError> {
+    let mut bridge = BridgeContext::default();
+    let scan = crate::wc::scan::scan_revision_with_store_at_with_context(
+        repo,
+        idx,
+        include,
+        overlay,
+        change_time,
+        Some(&mut bridge),
+    )?;
+    Ok((scan, bridge))
+}
 
 pub(super) fn resolve_git_and_config_read_only(
     repo: &Repo,

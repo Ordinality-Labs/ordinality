@@ -460,16 +460,12 @@ fn prepare_acceptance<'a, S: StorageFs + ?Sized>(
 }
 
 struct ReadBuffers {
-    scratch: Vec<u8>,
     out: Vec<u8>,
 }
 
 impl ReadBuffers {
     fn new() -> Self {
-        Self {
-            scratch: Vec::new(),
-            out: Vec::new(),
-        }
+        Self { out: Vec::new() }
     }
 }
 
@@ -484,46 +480,32 @@ fn read_exact_object<S: StorageFs + ?Sized>(
     max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage, max_object_bytes);
-    if width == 0 {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    if read_width(storage, max_object_bytes) == 0 {
         return Err(StorageFailure::Corrupted);
     }
     buffers.out.clear();
-    buffers.out.reserve(len);
-    let mut offset = 0u64;
-    while buffers.out.len() < len {
-        let remaining = len
-            .checked_sub(buffers.out.len())
-            .ok_or(StorageFailure::Corrupted)?;
-        let chunk_len = remaining.min(width);
-        if buffers.scratch.len() < chunk_len {
-            buffers.scratch.resize(chunk_len, 0);
+    let bytes = match storage.read_object_bounded(path, 0, len, false) {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            return Err(StorageFailure::NotFound);
         }
-        let buf = buffers
-            .scratch
-            .get_mut(..chunk_len)
-            .ok_or(StorageFailure::Corrupted)?;
-        let count = match storage.read_at(path, offset, buf) {
-            Ok(count) => count,
-            Err(StorageFailure::OutOfRange) => return Err(StorageFailure::Corrupted),
-            Err(failure) => return Err(failure),
-        };
-        if count == 0 || count > chunk_len {
-            return Err(StorageFailure::Corrupted);
+        Err(
+            BoundedReadError::ZeroReadBound
+            | BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::ProtocolCountViolation { .. }
+            | BoundedReadError::Storage(StorageFailure::OutOfRange),
+        ) => return Err(StorageFailure::Corrupted),
+        Err(BoundedReadError::OffsetOverflow { .. }) => {
+            return Err(StorageFailure::BoundsExceeded);
         }
-        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        buffers.out.extend_from_slice(slice);
-        let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
-        offset = offset
-            .checked_add(advance)
-            .ok_or(StorageFailure::BoundsExceeded)?;
+        Err(BoundedReadError::Storage(failure)) => return Err(failure),
+    };
+    if bytes.len() != len {
+        return Err(StorageFailure::Corrupted);
     }
-    let mut probe = [0u8; 1];
-    match storage.read_at(path, offset, &mut probe) {
-        Ok(0) | Err(StorageFailure::OutOfRange) => Ok(()),
-        Ok(_) => Err(StorageFailure::Corrupted),
-        Err(failure) => Err(failure),
-    }
+    buffers.out.extend_from_slice(&bytes);
+    Ok(())
 }
 
 fn read_bounded_object<S: StorageFs + ?Sized>(
@@ -534,94 +516,33 @@ fn read_bounded_object<S: StorageFs + ?Sized>(
     max_object_bytes: usize,
     buffers: &mut ReadBuffers,
 ) -> Result<(), StorageFailure> {
-    let width = read_width(storage, max_object_bytes);
-    if width == 0 {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    if read_width(storage, max_object_bytes) == 0 {
         return Err(StorageFailure::Corrupted);
     }
-    let hard_limit = max_bytes
-        .checked_add(1)
-        .ok_or(StorageFailure::BoundsExceeded)?;
+    if max_bytes.checked_add(1).is_none() {
+        return Err(StorageFailure::BoundsExceeded);
+    }
     buffers.out.clear();
     if let Some(expected) = expected_len {
         buffers.out.reserve(expected.min(max_bytes));
     }
-    let mut offset = 0u64;
-    loop {
-        if buffers.out.len() > max_bytes {
-            return Err(StorageFailure::BoundsExceeded);
+    let bytes = match storage.read_object_bounded(path, 0, max_bytes, false) {
+        Ok(bytes) => bytes,
+        Err(BoundedReadError::Storage(StorageFailure::OutOfRange)) => return Ok(()),
+        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+            return Err(StorageFailure::NotFound);
         }
-        let remaining = hard_limit
-            .checked_sub(buffers.out.len())
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        if remaining == 0 {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let chunk_len = remaining.min(width);
-        if buffers.scratch.len() < chunk_len {
-            buffers.scratch.resize(chunk_len, 0);
-        }
-        let buf = buffers
-            .scratch
-            .get_mut(..chunk_len)
-            .ok_or(StorageFailure::Corrupted)?;
-        let count = match storage.read_at(path, offset, buf) {
-            Ok(0) => return Ok(()),
-            Ok(count) => count,
-            Err(StorageFailure::OutOfRange) => return Ok(()),
-            Err(failure) => return Err(failure),
-        };
-        if count > chunk_len {
+        Err(
+            BoundedReadError::SizeLimitExceeded { .. } | BoundedReadError::OffsetOverflow { .. },
+        ) => return Err(StorageFailure::BoundsExceeded),
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::ProtocolCountViolation { .. }) => {
             return Err(StorageFailure::Corrupted);
         }
-        let next_len = buffers
-            .out
-            .len()
-            .checked_add(count)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        if next_len > max_bytes {
-            return Err(StorageFailure::BoundsExceeded);
-        }
-        let slice = buf.get(..count).ok_or(StorageFailure::Corrupted)?;
-        buffers.out.extend_from_slice(slice);
-        let advance = u64::try_from(count).map_err(|_| StorageFailure::BoundsExceeded)?;
-        offset = offset
-            .checked_add(advance)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn ensure_immutable_bytes<S: StorageFs + ?Sized>(
-    storage: &mut S,
-    path: &StoragePath,
-    bytes: &[u8],
-    max_object_bytes: usize,
-    error_stage: &'static str,
-    conflict_field: &'static str,
-    indeterminate_evidence: bool,
-    buffers: &mut ReadBuffers,
-) -> Result<(), DurableAcceptanceError> {
-    match storage.create_exclusive(path, bytes) {
-        Ok(()) => return Ok(()),
-        Err(StorageFailure::AlreadyExists) => {}
-        Err(failure) => {
-            return Err(if indeterminate_evidence {
-                indeterminate(error_stage, failure)
-            } else {
-                storage_error(error_stage, failure)
-            });
-        }
-    }
-    verify_immutable_bytes(
-        storage,
-        path,
-        bytes,
-        max_object_bytes,
-        error_stage,
-        conflict_field,
-        indeterminate_evidence,
-        buffers,
-    )
+        Err(BoundedReadError::Storage(failure)) => return Err(failure),
+    };
+    buffers.out.extend_from_slice(&bytes);
+    Ok(())
 }
 
 fn sync_directory<S: StorageFs + ?Sized>(
@@ -631,6 +552,21 @@ fn sync_directory<S: StorageFs + ?Sized>(
     indeterminate_evidence: bool,
 ) -> Result<(), DurableAcceptanceError> {
     storage.sync_dir(path).map_err(|failure| {
+        if indeterminate_evidence {
+            indeterminate(stage, failure)
+        } else {
+            storage_error(stage, failure)
+        }
+    })
+}
+
+fn sync_directories<S: StorageFs + ?Sized>(
+    storage: &mut S,
+    paths: &[&StoragePath],
+    stage: &'static str,
+    indeterminate_evidence: bool,
+) -> Result<(), DurableAcceptanceError> {
+    storage.sync_dirs(paths).map_err(|failure| {
         if indeterminate_evidence {
             indeterminate(stage, failure)
         } else {
@@ -681,81 +617,95 @@ fn write_and_sync_pre_publication<S: StorageFs + ?Sized>(
     storage: &mut S,
     paths: &DurableAcceptancePaths,
     prepared: &PreparedAcceptance<'_>,
+    extra_sync_dir: Option<&StoragePath>,
     indeterminate_evidence: bool,
     buffers: &mut ReadBuffers,
 ) -> Result<(), DurableAcceptanceError> {
-    if !prepared.objects.is_empty() {
-        let batch: Vec<(&StoragePath, &[u8])> = prepared
-            .objects
-            .iter()
-            .map(|object| (&object.path, object.bytes))
-            .collect();
-        let outcomes = storage.create_exclusive_batch(&batch).map_err(|failure| {
-            if indeterminate_evidence {
-                indeterminate("object write", failure)
-            } else {
-                storage_error("object write", failure)
-            }
-        })?;
-        if outcomes.len() != prepared.objects.len() {
-            let failure =
-                StorageFailure::Backend(BackendError::new(BackendErrorKind::ProtocolViolation));
-            return Err(if indeterminate_evidence {
-                indeterminate("object write", failure)
-            } else {
-                storage_error("object write", failure)
-            });
+    let mut batch: Vec<(&StoragePath, &[u8])> =
+        Vec::with_capacity(prepared.objects.len().saturating_add(1));
+    for object in &prepared.objects {
+        batch.push((&object.path, object.bytes));
+    }
+    batch.push((&prepared.staged_path, prepared.record_bytes.as_slice()));
+
+    let write_stage = if prepared.objects.is_empty() {
+        "staged acceptance write"
+    } else {
+        "object write"
+    };
+    let outcomes = storage.create_exclusive_batch(&batch).map_err(|failure| {
+        if indeterminate_evidence {
+            indeterminate(write_stage, failure)
+        } else {
+            storage_error(write_stage, failure)
         }
-        for (object, outcome) in prepared.objects.iter().zip(outcomes) {
-            if outcome == CreateExclusiveOutcome::AlreadyExists {
-                verify_immutable_bytes(
-                    storage,
-                    &object.path,
-                    object.bytes,
-                    prepared.max_object_bytes,
-                    "object write",
-                    "payload object",
-                    indeterminate_evidence,
-                    buffers,
-                )?;
-            }
-        }
-        sync_directory(
-            storage,
-            &paths.objects_prefix,
-            "object directory sync",
-            indeterminate_evidence,
-        )?;
-        for object in &prepared.objects {
+    })?;
+    if outcomes.len() != batch.len() {
+        let failure =
+            StorageFailure::Backend(BackendError::new(BackendErrorKind::ProtocolViolation));
+        return Err(if indeterminate_evidence {
+            indeterminate(write_stage, failure)
+        } else {
+            storage_error(write_stage, failure)
+        });
+    }
+
+    for (object, outcome) in prepared.objects.iter().zip(&outcomes) {
+        if *outcome == CreateExclusiveOutcome::AlreadyExists {
             verify_immutable_bytes(
                 storage,
                 &object.path,
                 object.bytes,
                 prepared.max_object_bytes,
-                "object data reread",
+                "object write",
                 "payload object",
                 indeterminate_evidence,
                 buffers,
             )?;
         }
     }
+    if outcomes.last() == Some(&CreateExclusiveOutcome::AlreadyExists) {
+        verify_immutable_bytes(
+            storage,
+            &prepared.staged_path,
+            &prepared.record_bytes,
+            prepared.max_object_bytes,
+            "staged acceptance write",
+            "staged acceptance",
+            indeterminate_evidence,
+            buffers,
+        )?;
+    }
 
-    ensure_immutable_bytes(
-        storage,
-        &prepared.staged_path,
-        &prepared.record_bytes,
-        prepared.max_object_bytes,
-        "staged acceptance write",
-        "staged acceptance",
-        indeterminate_evidence,
-        buffers,
-    )?;
-    sync_directory(
-        storage,
-        &paths.staged_prefix,
-        "staged directory sync",
-        indeterminate_evidence,
-    )?;
+    let mut dirs: Vec<&StoragePath> = Vec::with_capacity(3);
+    if !prepared.objects.is_empty() {
+        dirs.push(&paths.objects_prefix);
+    }
+    dirs.push(&paths.staged_prefix);
+    if let Some(extra_dir) = extra_sync_dir {
+        dirs.push(extra_dir);
+    }
+    let sync_stage = if extra_sync_dir.is_some() {
+        "acceptance directory sync"
+    } else if prepared.objects.is_empty() {
+        "staged directory sync"
+    } else {
+        "object directory sync"
+    };
+    sync_directories(storage, &dirs, sync_stage, indeterminate_evidence)?;
+
+    for object in &prepared.objects {
+        verify_immutable_bytes(
+            storage,
+            &object.path,
+            object.bytes,
+            prepared.max_object_bytes,
+            "object data reread",
+            "payload object",
+            indeterminate_evidence,
+            buffers,
+        )?;
+    }
     verify_immutable_bytes(
         storage,
         &prepared.staged_path,
@@ -832,13 +782,8 @@ fn complete_exact_retry<S: StorageFs + ?Sized>(
     prepared: &PreparedAcceptance<'_>,
     buffers: &mut ReadBuffers,
 ) -> Result<CapturedDurableAcceptance, DurableAcceptanceError> {
-    write_and_sync_pre_publication(storage, paths, prepared, true, buffers)?;
-    sync_directory(
-        storage,
-        &paths.acceptance_head.parent(),
-        "acceptance directory sync",
-        true,
-    )?;
+    let head_parent = paths.acceptance_head.parent();
+    write_and_sync_pre_publication(storage, paths, prepared, Some(&head_parent), true, buffers)?;
     let metadata = storage
         .stat(&paths.acceptance_head)
         .map_err(|failure| indeterminate("acceptance stat", failure))?;
@@ -937,7 +882,7 @@ pub fn capture_durable_acceptance<S: StorageFs + ?Sized>(
         }
     }
 
-    write_and_sync_pre_publication(storage, paths, &prepared, false, &mut buffers)?;
+    write_and_sync_pre_publication(storage, paths, &prepared, None, false, &mut buffers)?;
     let staged_reread = sha384(&prepared.record_bytes);
     let mode = publish_mode(initial_metadata);
     let publish_receipt =

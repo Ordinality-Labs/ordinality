@@ -25,6 +25,9 @@ use pqvcs_kernel::hash::ObjectId;
 /// Default maximum number of simultaneously open `.pack` file handles cached per store.
 const DEFAULT_MAX_OPEN_HANDLES: usize = 32;
 
+/// Minimum number of `.idx` files to load before fanning out across worker threads.
+const PARALLEL_INDEX_LOAD_THRESHOLD: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MetadataStamp {
     modified: Option<SystemTime>,
@@ -101,6 +104,22 @@ impl PackIndexSnapshot {
     /// matching pack index, or `Ok(None)` if absent.
     pub fn lookup_uncompressed_len(&self, id: &ObjectId) -> Result<Option<u32>, KernelError> {
         Ok(self.merged.lookup_uncompressed_len(id))
+    }
+
+    /// Returns every object ID in `reachable` that appears in at least one pack
+    /// listed in `superseded_pack_paths` and does not appear in any pack listed
+    /// in `retained_pack_paths`.
+    pub fn reachable_objects_exclusive_to_packs(
+        &self,
+        superseded_pack_paths: &HashSet<&Path>,
+        retained_pack_paths: &HashSet<&Path>,
+        reachable: &HashSet<ObjectId>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        self.merged.reachable_objects_exclusive_to_packs(
+            superseded_pack_paths,
+            retained_pack_paths,
+            reachable,
+        )
     }
 }
 
@@ -677,8 +696,7 @@ impl PackCache {
         let disk_paths = pack::list_index_files(&self.packs_dir)?;
 
         let revalidate_files = matches!(mode, RefreshMode::Revalidate);
-        let mut newly_loaded: Vec<CachedPackIndex> = Vec::new();
-        let mut replaced_paths: HashSet<PathBuf> = HashSet::new();
+        let mut to_load: Vec<(&Path, MetadataStamp)> = Vec::new();
         let mut disk_set: HashSet<PathBuf> = HashSet::with_capacity(disk_paths.len());
         for path in &disk_paths {
             if !revalidate_files && existing_stamps.contains_key(path) {
@@ -692,16 +710,16 @@ impl PackCache {
             if existing_stamps.get(path) == Some(&disk_stamp) {
                 continue;
             }
-            let loaded = pack::load_index(path)?;
-            #[cfg(debug_assertions)]
-            self.index_loads.fetch_add(1, Ordering::Relaxed);
-            if existing_stamps.contains_key(path) {
-                replaced_paths.insert(path.clone());
+            to_load.push((path.as_path(), disk_stamp));
+        }
+
+        let mut newly_loaded = self.load_indexes_batch(&to_load)?;
+        let mut replaced_paths: HashSet<PathBuf> = HashSet::new();
+        for entry in &newly_loaded {
+            let idx_path = entry.index.idx_path();
+            if existing_stamps.contains_key(idx_path) {
+                replaced_paths.insert(idx_path.to_path_buf());
             }
-            newly_loaded.push(CachedPackIndex {
-                stamp: disk_stamp,
-                index: Arc::new(loaded),
-            });
         }
         let added_or_modified = !newly_loaded.is_empty();
         let is_force_rescan = matches!(mode, RefreshMode::ForceRescan { .. });
@@ -712,16 +730,12 @@ impl PackCache {
         };
 
         let mut removed_packs: Vec<PathBuf> = Vec::new();
-        let mut next_indexes: Vec<CachedPackIndex> = Vec::with_capacity(
-            current_state
-                .indexes
-                .len()
-                .saturating_add(newly_loaded.len()),
-        );
+        let mut kept_indexes: Vec<CachedPackIndex> =
+            Vec::with_capacity(current_state.indexes.len());
         for entry in &current_state.indexes {
             let idx_path = entry.index.idx_path();
             if disk_set.contains(idx_path) && !replaced_paths.contains(idx_path) {
-                next_indexes.push(entry.clone());
+                kept_indexes.push(entry.clone());
             } else {
                 removed_packs.push(entry.index.pack_path().to_path_buf());
             }
@@ -734,25 +748,93 @@ impl PackCache {
             Vec::new()
         };
 
-        let next_merged = if added_or_modified || removed_any {
-            if added_or_modified {
-                next_indexes.extend(newly_loaded);
-                next_indexes.sort_by(|a, b| a.index.idx_path().cmp(b.index.idx_path()));
-            }
-            let index_arc: Arc<[Arc<LoadedPackIndex>]> = Arc::from(
-                next_indexes
+        let (next_indexes, next_merged) = if added_or_modified || removed_any {
+            let can_append = added_or_modified && !removed_any && !current_state.indexes.is_empty();
+            if can_append {
+                newly_loaded.sort_by(|a, b| a.index.idx_path().cmp(b.index.idx_path()));
+                let total_packs = kept_indexes.len().saturating_add(newly_loaded.len());
+                let mut next_indexes = Vec::with_capacity(total_packs);
+                let mut slot_remap = Vec::with_capacity(kept_indexes.len());
+                let mut added_slots = Vec::with_capacity(newly_loaded.len());
+
+                let mut old_iter = kept_indexes.into_iter();
+                let mut new_iter = newly_loaded.into_iter();
+                let mut old_cur = old_iter.next();
+                let mut new_cur = new_iter.next();
+
+                while let (Some(old_entry), Some(new_entry)) = (old_cur.as_ref(), new_cur.as_ref())
+                {
+                    if old_entry.index.idx_path() <= new_entry.index.idx_path() {
+                        if let Some(entry) = old_cur.take() {
+                            slot_remap.push(next_indexes.len());
+                            next_indexes.push(entry);
+                            old_cur = old_iter.next();
+                        }
+                    } else if let Some(entry) = new_cur.take() {
+                        added_slots.push((next_indexes.len(), Arc::clone(&entry.index)));
+                        next_indexes.push(entry);
+                        new_cur = new_iter.next();
+                    }
+                }
+                if let Some(entry) = old_cur {
+                    slot_remap.push(next_indexes.len());
+                    next_indexes.push(entry);
+                    for entry in old_iter {
+                        slot_remap.push(next_indexes.len());
+                        next_indexes.push(entry);
+                    }
+                }
+                if let Some(entry) = new_cur {
+                    added_slots.push((next_indexes.len(), Arc::clone(&entry.index)));
+                    next_indexes.push(entry);
+                    for entry in new_iter {
+                        added_slots.push((next_indexes.len(), Arc::clone(&entry.index)));
+                        next_indexes.push(entry);
+                    }
+                }
+
+                let index_arc: Arc<[Arc<LoadedPackIndex>]> = Arc::from(
+                    next_indexes
+                        .iter()
+                        .map(|entry| Arc::clone(&entry.index))
+                        .collect::<Vec<_>>(),
+                );
+                let pack_paths: Vec<&Path> = next_indexes
                     .iter()
-                    .map(|entry| Arc::clone(&entry.index))
-                    .collect::<Vec<_>>(),
-            );
-            let pack_paths: Vec<&Path> = next_indexes
-                .iter()
-                .map(|entry| entry.index.pack_path())
-                .collect();
-            let slots = self.handle_pool.get_or_create_slots(&pack_paths);
-            Arc::new(MergedPackSnapshot::build(index_arc, slots)?)
+                    .map(|entry| entry.index.pack_path())
+                    .collect();
+                let slots = self.handle_pool.get_or_create_slots(&pack_paths);
+                let merged = Arc::new(current_state.merged.append_packs(
+                    index_arc,
+                    slots,
+                    &slot_remap,
+                    &added_slots,
+                )?);
+                (next_indexes, merged)
+            } else {
+                let mut next_indexes = kept_indexes;
+                if added_or_modified {
+                    next_indexes.extend(newly_loaded);
+                    next_indexes.sort_by(|a, b| a.index.idx_path().cmp(b.index.idx_path()));
+                }
+                let index_arc: Arc<[Arc<LoadedPackIndex>]> = Arc::from(
+                    next_indexes
+                        .iter()
+                        .map(|entry| Arc::clone(&entry.index))
+                        .collect::<Vec<_>>(),
+                );
+                let pack_paths: Vec<&Path> = next_indexes
+                    .iter()
+                    .map(|entry| entry.index.pack_path())
+                    .collect();
+                let slots = self.handle_pool.get_or_create_slots(&pack_paths);
+                (
+                    next_indexes,
+                    Arc::new(MergedPackSnapshot::build(index_arc, slots)?),
+                )
+            }
         } else {
-            Arc::clone(&current_state.merged)
+            (kept_indexes, Arc::clone(&current_state.merged))
         };
 
         let next_state = Arc::new(PackIndexState {
@@ -781,6 +863,73 @@ impl PackCache {
         }
 
         Ok(added_or_modified || removed_any)
+    }
+
+    fn load_indexes_batch(
+        &self,
+        to_load: &[(&Path, MetadataStamp)],
+    ) -> Result<Vec<CachedPackIndex>, KernelError> {
+        if to_load.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parallelism = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1);
+        let newly_loaded = if to_load.len() >= PARALLEL_INDEX_LOAD_THRESHOLD && parallelism > 1 {
+            let worker_count = parallelism.min(to_load.len());
+            let chunk_size = to_load.len().div_ceil(worker_count);
+            let chunk_results: Vec<Result<Vec<CachedPackIndex>, KernelError>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = to_load
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope.spawn(move || -> Result<Vec<CachedPackIndex>, KernelError> {
+                                let mut loaded_chunk = Vec::with_capacity(chunk.len());
+                                for &(path, disk_stamp) in chunk {
+                                    let loaded = pack::load_index(path)?;
+                                    loaded_chunk.push(CachedPackIndex {
+                                        stamp: disk_stamp,
+                                        index: Arc::new(loaded),
+                                    });
+                                }
+                                Ok(loaded_chunk)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().map_err(|_| {
+                                KernelError::Io(io::Error::other(
+                                    "pack index loader thread panicked",
+                                ))
+                            })?
+                        })
+                        .collect()
+                });
+
+            let mut combined = Vec::with_capacity(to_load.len());
+            for chunk_result in chunk_results {
+                combined.extend(chunk_result?);
+            }
+            combined
+        } else {
+            let mut combined = Vec::with_capacity(to_load.len());
+            for &(path, disk_stamp) in to_load {
+                let loaded = pack::load_index(path)?;
+                combined.push(CachedPackIndex {
+                    stamp: disk_stamp,
+                    index: Arc::new(loaded),
+                });
+            }
+            combined
+        };
+
+        #[cfg(debug_assertions)]
+        self.index_loads
+            .fetch_add(newly_loaded.len(), Ordering::Relaxed);
+
+        Ok(newly_loaded)
     }
 
     fn get_or_open_pack(
