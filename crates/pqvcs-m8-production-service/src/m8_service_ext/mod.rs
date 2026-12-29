@@ -7,10 +7,13 @@ use pqvcs_hosted_service::admission::{
 use pqvcs_hosted_service::license::{DeploymentMode, LicenseError, LicenseGate};
 use serde_json::Value;
 
+pub(crate) mod scope_locks;
 pub mod w3_life_exit;
 pub mod w3_ops_dr;
 pub mod w3_witness_prot;
 
+#[cfg(test)]
+mod concurrency_benchmarks;
 #[cfg(test)]
 pub(crate) mod concurrency_harness;
 #[cfg(test)]

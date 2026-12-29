@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Playwright E2E tests for interactive CLI workbench controls across Ordinality prototype views."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
+
+
+def run_verification(screenshots_dir: Path | None = None) -> None:
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with serve_prototypes() as port:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 1. Agent Guardrails: Review Hunks, Watch Stream, Checkpoints, Rollback
+            page.goto(f"http://127.0.0.1:{port}/index.html#agent-guardrails", wait_until="load")
+            assert page.locator("#view-agent-guardrails.is-active").is_visible()
+            assert page.locator("#agent-mode-review-btn").is_visible()
+            assert_no_horizontal_overflow(page, "#agent-guardrails (default)", max_overflow_px=0)
+
+            # Switch to Review Hunks tab, triage hunk, and promote
+            page.locator("#agent-mode-review-btn").click()
+            assert page.locator("#agent-hunk-promote-btn").is_visible()
+            page.locator("#agent-hunk-drop-btn").click()
+            page.locator("#agent-hunk-keep-btn").click()
+            page.locator("#agent-hunk-promote-btn").click()
+            assert "Promoted" in (page.locator("#agent-action-feedback").text_content() or "")
+
+            # Create checkpoint & rollback
+            page.locator("#agent-create-checkpoint-btn").click()
+            assert page.locator("#agent-checkpoint-list .agent-checkpoint-row").count() >= 3
+            page.locator("#agent-checkpoint-list [data-agent-rollback]").first.click()
+            assert "Rolled back" in (page.locator("#agent-action-feedback").text_content() or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "agent-guardrails-review.png"))
+
+            # Switch to Watch Stream tab and toggle watch
+            page.locator("#agent-mode-watch-btn").click()
+            assert page.locator(".agent-watch-stream").is_visible()
+            page.locator("#agent-watch-toggle-btn").click()
+            assert "watch" in (page.locator("#agent-action-feedback").text_content() or "").lower()
+            assert_no_horizontal_overflow(page, "#agent-guardrails (watch)", max_overflow_px=0)
+
+            # 2. PR Workbench: inline comments viewer & composer (ord pr comments)
+            page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+            assert page.locator("#view-pr-workbench.is-active").is_visible()
+            page.locator("#pr-comments-btn").click()
+            assert page.locator("#pr-comments-panel").is_visible()
+            assert "ord pr comments" in (page.locator("#pr-cli-output-cmd").text_content() or "")
+            before_comments = page.locator("#pr-comments-list .pr-comment-card").count()
+            page.locator("#pr-comments-input").fill("Looks solid after verifying the digest check.")
+            page.locator("#pr-comments-submit-btn").click()
+            assert page.locator("#pr-comments-list .pr-comment-card").count() == before_comments + 1
+            assert_no_horizontal_overflow(page, "#pr-workbench (comments)", max_overflow_px=0)
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "pr-workbench-comments.png"))
+
+            # 3. Rehearsal Matrix: Synthesize Plan (ord rehearse plan)
+            page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+            assert page.locator("#view-rehearsal-matrix.is-active").is_visible()
+            page.locator("#rehearsal-synthesize-plan-btn").click()
+            assert page.locator("#rehearsal-plan-preview").is_visible()
+            assert page.locator(".rehearsal-plan-steps li").count() >= 2
+            assert_no_horizontal_overflow(page, "#rehearsal-matrix (plan)", max_overflow_px=0)
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "rehearsal-plan.png"))
+
+            # 4. Working Copy: Branches & Tags drawer, Verify, History Actions, Workspace Init
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            assert page.locator("#view-working-copy.is-active").is_visible()
+            page.locator("#wc-branches-toggle").click()
+            assert page.locator("#wc-branches-body").is_visible()
+            page.locator("#wc-branch-name-input").fill("feat/cli-controls")
+            page.locator("#wc-branch-create-form button[type='submit']").click()
+            assert "feat/cli-controls" in (page.locator("#wc-branch-list").text_content() or "")
+            page.locator('#wc-branch-list button[data-branch-switch="feat/cli-controls"]').click()
+            assert "Switched working copy" in (page.locator("#command-output-pre").text_content() or "")
+            page.locator("#wc-tag-name-input").fill("v0.2.0-rc1")
+            page.locator("#wc-tag-set-form button[type='submit']").click()
+            assert "v0.2.0-rc1" in (page.locator("#wc-tag-list").text_content() or "")
+
+            page.locator("#wc-verify-btn").click()
+            assert "Verified repository integrity" in (page.locator("#command-output-pre").text_content() or "")
+
+            page.locator("#wc-history-actions-toggle").click()
+            assert page.locator("#wc-history-actions-panel").is_visible()
+            page.locator('#wc-history-actions-panel button[data-wc-hist="cherry-pick"]').click()
+            assert "Dry-run cherry-pick" in (page.locator("#command-output-pre").text_content() or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "working-copy-branches.png"))
+            assert_no_horizontal_overflow(page, "#working-copy (branches & history)", max_overflow_px=0)
+
+            # Repo Doctor ord verify button
+            page.locator("#toggle-doctor-btn").click()
+            assert page.locator("#repo-doctor-drawer.is-open").is_visible()
+            page.locator("#doctor-verify-btn").click()
+            assert '"command": "verify"' in (page.locator("#doctor-preview-box").text_content() or "")
+            page.keyboard.press("Escape")
+
+            # Settings popover: ord who, ord version, ord init
+            page.locator("#toggle-settings-btn").click()
+            assert page.locator("#settings-popover").is_visible()
+            page.locator("#settings-who-btn").click()
+            assert "ML-DSA-87" in (page.locator("#settings-cli-output").text_content() or "")
+            page.locator("#settings-version-btn").click()
+            assert "0.1.0-preview" in (page.locator("#settings-cli-output").text_content() or "")
+            page.locator("#settings-init-btn").click()
+            assert "colocation" in (page.locator("#settings-cli-output").text_content() or "")
+            page.keyboard.press("Escape")
+
+            # 5. Op Diff & Evolog: Revision Actions bar
+            page.goto(f"http://127.0.0.1:{port}/index.html#op-diff-evolog", wait_until="load")
+            assert page.locator("#view-op-diff-evolog.is-active").is_visible()
+            for verb in ("cherry-pick", "revert", "abandon", "describe", "restore"):
+                page.locator(f'#opdiff-rev-actions-section button[data-opdiff-rev-cmd="{verb}"]').click()
+                assert verb in (page.locator("#opdiff-feedback").text_content() or "")
+            assert_no_horizontal_overflow(page, "#op-diff-evolog", max_overflow_px=0)
+
+            # 6. Offline Proofs: ord proof create
+            page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
+            assert page.locator("#view-offline-proofs.is-active").is_visible()
+            page.locator("#proof-create-toggle-btn").click()
+            assert page.locator("#proof-create-form").is_visible()
+            page.locator("#proof-create-submit-btn").click()
+            assert "ord proof create" in (page.locator("#proof-verify-feedback").text_content() or "")
+            assert_no_horizontal_overflow(page, "#offline-proofs", max_overflow_px=0)
+
+            # 7. Git Bridge: ord git colocate
+            page.goto(f"http://127.0.0.1:{port}/index.html#git-bridge", wait_until="load")
+            assert page.locator("#view-git-bridge.is-active").is_visible()
+            page.locator("#bridge-colocate-btn").click()
+            assert "ord git colocate" in (page.locator("#sync-rail-feedback").text_content() or "")
+            assert_no_horizontal_overflow(page, "#git-bridge", max_overflow_px=0)
+
+            # 8. CLI Command Log recorded entries
+            page.locator("#toggle-cli-btn").click()
+            assert page.locator("#cli-drawer.is-open").is_visible()
+            assert page.locator("#cli-log-entries .cli-entry").count() >= 5
+
+            browser.close()
+
+    assert not console_errors, f"Console errors: {console_errors}"
+    assert not page_errors, f"Page errors: {page_errors}"
+    print("PASS: All interactive CLI workbench controls verified end-to-end with zero overflow.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--screenshots-dir", type=Path, default=None)
+    args = parser.parse_args()
+    run_verification(args.screenshots_dir)
+
+
+if __name__ == "__main__":
+    main()

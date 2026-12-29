@@ -6,7 +6,9 @@ use pqvcs_cli::repo::{LockMode, Repo};
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
-use pqvcs_cli_test_support::git::{ok_ord_in_process as ok_ord, run_ord_in_process_with_env};
+use pqvcs_cli_test_support::git::{
+    colocated_with_bare_origin, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
+};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -31,7 +33,7 @@ fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn git_push_dry_run_is_readonly_holds_read_lock_and_reports_unexported_stack_branches() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("git-push-dry-run-readonly");
+    let (ord, _bare) = colocated_with_bare_origin("git-push-dry-run-readonly");
 
     // Create and push a feature branch so refs/heads/feat-unexported matches
     // refs/remotes/origin/feat-unexported.
@@ -139,7 +141,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_order() {
-    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-push-stack-bidirectional");
+    let (ord, bare) = colocated_with_bare_origin("git-push-stack-bidirectional");
 
     // Create an unrelated sibling branch off main to ensure it is NOT included.
     ok_ord(&ord, &["switch", "-c", "unrelated-branch"]);
@@ -224,7 +226,7 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
 
 #[test]
 fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
-    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-push-tags-delete");
+    let (ord, bare) = colocated_with_bare_origin("git-push-tags-delete");
 
     // Create a tag and push it with `ord git push --tags`.
     git_ok(&ord, &["tag", "v1.0.0"]);

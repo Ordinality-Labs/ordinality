@@ -44,7 +44,10 @@ history or Git moves.
 - `--timeout <duration>`: maximum wall-clock runtime for the child command,
   supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
 - `--on-scope-violation <mode>`: action when the run ends with out-of-scope
-  edits (`revert` or `keep`; defaults to configured preference or `revert`).
+  edits (`revert`, `keep`, or `prompt`; defaults to configured preference or
+  `revert`). In `prompt` mode on an interactive terminal, `ord agent` prompts
+  to approve under the local device key, revert, or keep on disk (falling back
+  to `revert` when non-interactive).
 - `--scope <glob>`: allowed repository-relative path glob (repeatable; defaults
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
@@ -216,6 +219,29 @@ explicit CLI deny rule, combine `--profile`, `--no-default-deny`, and
 ```console
 $ ord agent --profile backend --no-default-deny --deny-path "src/secrets/**" -- ./run-migration.sh
 ```
+
+### Comparing competing runs and promoting a winner
+
+When running parallel or repeated agent attempts on the same task, compare two
+or more runs side by side without modifying `.ord/` or the working copy, then
+promote the winning attempt with a forward Device-signed `OP_RESTORE` (and
+optional Device-signed `SAVE` revision):
+
+```console
+$ ord agent compare <run-a> <run-b>
+$ ord agent compare <run-a> <run-b> --stat --patch --path src/
+$ ord agent compare <run-a> <run-b> --json
+$ ord agent promote <run-a> --dry-run
+$ ord agent promote <run-a> --save -m "Adopt winning fix" --discard <run-b>
+```
+
+`ord agent compare` resolves each run's actual workspace working-copy tree
+(including runs executed in linked secondary workspaces), reports base-view
+alignment, separates shared paths from per-run unique paths, and emits
+deterministic `ordinality.cli.v1` JSON when `--json` is passed. `ord agent promote`
+refuses active or dead runs, keeps all losing runs intact in the signed
+operation log (recording `--discard` only in local `.ord/runs/<run_id>/metadata`),
+and never deletes secondary workspaces automatically.
 
 ---
 
