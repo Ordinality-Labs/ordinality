@@ -918,9 +918,8 @@ fn staged_save_export_deletion_under_concurrent_pack_refs_records_accurate_sync_
     colocate::colocate(&f.repo).unwrap();
     fs::write(root.join("a.txt"), b"hello\n").unwrap();
     assert!(real_git(&root, &["add", "a.txt"]).status.success());
-    assert!(real_git(&root, &["commit", "-q", "-m", "init"])
-        .status
-        .success());
+    let commit = ["-c", "user.name=Test", "-c", "user.email=t@e", "commit", "-q", "-m", "init"];
+    assert!(real_git(&root, &commit).status.success());
     let branch_count = 6usize;
     for i in 0..branch_count {
         let name = format!("drop-{i:02}");
