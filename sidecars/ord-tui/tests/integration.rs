@@ -18,8 +18,8 @@ use ord_tui::model::{
     DiffFile, DiffSummary, EvologData, EvologEntry, FileListData, LogData, LogRevision, ProofIds,
     ProofShowData, RehearseCandidate, RehearseExcluded, RehearsePlanData, RehearseTotals,
     RehearseWavePlacement, RehearseWavePlan, RehearseWaveRow, ResolveConflict, ResolveListData,
-    StatusChange, StatusData, StatusGit, StatusGitHead, UndoFilePlan, UndoPlanData, VerifiedSigner,
-    VerifyData,
+    ResolveShowEntry, ResolveSideSummary, StatusChange, StatusData, StatusGit, StatusGitHead,
+    UndoFilePlan, UndoPlanData, VerifiedSigner, VerifyData,
 };
 use ord_tui::sanitize::is_unsafe_display_char;
 use ord_tui::ui;
@@ -574,12 +574,40 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             path: format!("cp_{payload}"),
             kind: format!("ck_{payload}"),
             origin: Some(format!("co_{payload}")),
-            modified: true,
-            current: Some(format!("cc_{payload}")),
-            base: Some(format!("cb_{payload}")),
-            other: Some(format!("cx_{payload}")),
+            multi_sided: true,
+            modified_on_disk: true,
+            hunk_count: Some(2),
+            sides: vec![
+                ResolveSideSummary {
+                    role: format!("cr_{payload}"),
+                    label: format!("cl_{payload}"),
+                    kind: format!("csk_{payload}"),
+                    detail: Some(format!("cd_{payload}")),
+                },
+                ResolveSideSummary {
+                    role: "base".to_owned(),
+                    label: format!("cb_{payload}"),
+                    kind: "file".to_owned(),
+                    detail: None,
+                },
+            ],
         }],
     };
+    app.conflict_preview = Some(ResolveShowEntry {
+        path: format!("cp_{payload}"),
+        kind: format!("ck_{payload}"),
+        origin: Some(format!("co_{payload}")),
+        multi_sided: true,
+        modified_on_disk: true,
+        hunk_count: Some(2),
+        sides: vec![ResolveSideSummary {
+            role: format!("cr_{payload}"),
+            label: format!("cl_{payload}"),
+            kind: format!("csk_{payload}"),
+            detail: Some(format!("cd_{payload}")),
+        }],
+        preview: format!("<<<<<<< ours\n\t{payload}\n>>>>>>> theirs"),
+    });
     app.agents = AgentListData {
         runs: vec![AgentRunSummary {
             run_id: format!("ar_{payload}"),

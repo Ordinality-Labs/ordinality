@@ -40,8 +40,8 @@ use pqvcs_server_foundation::rec_codec::{
     RecordErrorKind, TypedId, MAX_RECORD_BYTES,
 };
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, CreateExclusiveOutcome,
-    OutOfRangePolicy, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+    BoundedReadError, CreateExclusiveOutcome, PublishMode, PublishReceipt, StorageFs,
+    StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_foundation::wire::WireError;
 use pqvcs_server_ops_core::envelope_v2::EnvelopeV2;
@@ -703,12 +703,8 @@ fn read_object<S: StorageFs + ?Sized>(
     path: &StoragePath,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ClientLandSyncError> {
-    let chunk = max_bytes.clamp(1, 8192);
-    let mut options = BoundedReadOptions::new(chunk, Some(max_bytes));
-    options.clamp_to_adapter_max = true;
-    options.out_of_range = OutOfRangePolicy::EofAfterStart;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    match storage.read_object_bounded(path, 0, max_bytes, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound.into())
         }
