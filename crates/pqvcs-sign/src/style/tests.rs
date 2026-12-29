@@ -1,6 +1,9 @@
 use std::ffi::OsString;
 
-use super::*;
+use super::{
+    resolve_stdio_colors_with_env_and_tty, resolve_stream_color_with_env, strip_ansi, ColorChoice,
+    SignStyle,
+};
 
 type StyleFn = fn(SignStyle, &str) -> String;
 
