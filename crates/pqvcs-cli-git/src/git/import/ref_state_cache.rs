@@ -9,17 +9,27 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::wc::state::{unix_fingerprint_settled_threshold_ns, FAST_PATH_MARGIN_NS};
 use pqvcs_kernel::git::ObjectFormat;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::atomic_write::{atomic_write_with_retry, WriteDurability};
+use super::super::refs::{parse_git_id, HeadLink};
 use super::super::MAX_GIT_CONFIG_BYTES;
+
+mod baseline;
+mod codec;
+
+pub(crate) use baseline::{
+    capture_or_load_pre_export_baseline, refresh_after_export, ExportRefreshMode, PreExportBaseline,
+};
+use codec::{decode_cache, encode_cache};
 
 /// Magic header and internal draft format version for `.ord/git/ref-state-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
@@ -42,8 +52,16 @@ const NANOS_PER_SEC: u64 = 1_000_000_000;
 
 /// Sub-second racy-timestamp margin on Windows NTFS (50 ms, well above the
 /// ~15.6 ms system clock quantum used by `GetSystemTimeAsFileTime`).
-#[cfg(any(windows, test))]
 const WINDOWS_SUBSECOND_MARGIN_NS: u64 = 50_000_000;
+
+/// Maximum bounded settle wait before giving up and leaving the cache unsettled
+/// (5 ms on Unix, 60 ms on Windows NTFS — strictly below the 2 s coarse margin).
+#[cfg(windows)]
+const MAX_SETTLE_WAIT_NS: u64 = 60_000_000;
+/// Maximum bounded settle wait before giving up and leaving the cache unsettled
+/// (5 ms on Unix, 60 ms on Windows NTFS — strictly below the 2 s coarse margin).
+#[cfg(not(windows))]
+const MAX_SETTLE_WAIT_NS: u64 = 5_000_000;
 
 /// Managed loose-ref root directories relative to `common_dir`.
 const MANAGED_REF_ROOTS: &[&[u8]] = &[
@@ -54,9 +72,16 @@ const MANAGED_REF_ROOTS: &[&[u8]] = &[
 ];
 
 #[cfg(debug_assertions)]
+type DebugHook = Box<dyn FnOnce()>;
+
+#[cfg(debug_assertions)]
 std::thread_local! {
     static CACHE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CACHE_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SETTLE_WAIT_HOOK: std::cell::RefCell<Option<DebugHook>> =
+        const { std::cell::RefCell::new(None) };
+    static PRE_EXPORT_REFRESH_HOOK: std::cell::RefCell<Option<DebugHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Resets thread-local `.ord/git/ref-state-cache` hit/miss counters for tests.
@@ -79,6 +104,42 @@ pub fn ref_state_cache_hit_count() -> usize {
 #[doc(hidden)]
 pub fn ref_state_cache_miss_count() -> usize {
     CACHE_MISSES.with(std::cell::Cell::get)
+}
+
+/// Installs a one-shot hook invoked during the bounded settle wait right before
+/// re-statting unsettled entries (debug builds only, for tests).
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn set_settle_wait_hook(hook: Option<Box<dyn FnOnce()>>) {
+    SETTLE_WAIT_HOOK.with(|slot| {
+        *slot.borrow_mut() = hook;
+    });
+}
+
+/// Installs a one-shot hook invoked immediately before baseline verification in
+/// derived export refresh (debug builds only, for tests).
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn set_pre_export_refresh_hook(hook: Option<Box<dyn FnOnce()>>) {
+    PRE_EXPORT_REFRESH_HOOK.with(|slot| {
+        *slot.borrow_mut() = hook;
+    });
+}
+
+#[cfg(debug_assertions)]
+fn run_settle_wait_hook() {
+    let hook = SETTLE_WAIT_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(f) = hook {
+        f();
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn run_pre_export_refresh_hook() {
+    let hook = PRE_EXPORT_REFRESH_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(f) = hook {
+        f();
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -117,29 +178,35 @@ struct StatFingerprint {
 }
 
 impl StatFingerprint {
-    /// Returns `true` when this entry's timestamp is strictly settled past the
-    /// filesystem clock quantum relative to `written_ns`.
-    fn is_settled(&self, written_ns: u64) -> bool {
-        if self.mtime_ns == 0 || written_ns == 0 {
-            return false;
+    /// Returns the timestamp (`written_ns`) at or after which this entry is
+    /// considered settled past the filesystem clock quantum, or `None` if
+    /// `mtime_ns == 0` or the threshold overflows.
+    fn settled_threshold_ns(&self) -> Option<u64> {
+        if self.mtime_ns == 0 {
+            return None;
         }
-        let threshold = match self.identity {
+        match self.identity {
             PlatformIdentity::Unix { ctime_ns, .. } => {
                 unix_fingerprint_settled_threshold_ns(self.mtime_ns, ctime_ns)
             }
             PlatformIdentity::Windows { .. } => {
-                #[cfg(any(windows, test))]
                 let margin = if !self.mtime_ns.is_multiple_of(NANOS_PER_SEC) {
                     WINDOWS_SUBSECOND_MARGIN_NS
                 } else {
                     FAST_PATH_MARGIN_NS
                 };
-                #[cfg(not(any(windows, test)))]
-                let margin = FAST_PATH_MARGIN_NS;
                 self.mtime_ns.checked_add(margin)
             }
-        };
-        threshold.is_some_and(|t| written_ns >= t)
+        }
+    }
+
+    /// Returns `true` when this entry's timestamp is strictly settled past the
+    /// filesystem clock quantum relative to `written_ns`.
+    fn is_settled(&self, written_ns: u64) -> bool {
+        if written_ns == 0 {
+            return false;
+        }
+        self.settled_threshold_ns().is_some_and(|t| written_ns >= t)
     }
 }
 
@@ -342,7 +409,11 @@ pub(crate) fn refresh_after_write_with_settled(
         let _ = fs::remove_file(cache_path(repo));
         return;
     };
-    let encoded = encode_cache(repo, &cache);
+    write_cache(repo, &cache);
+}
+
+fn write_cache(repo: &Repo, cache: &RefStateCache) {
+    let encoded = encode_cache(repo, cache);
     if (encoded.len() as u64) > MAX_REF_STATE_CACHE_BYTES {
         let _ = fs::remove_file(cache_path(repo));
         return;
@@ -431,6 +502,35 @@ fn capture_cache(
     common_dir: &Path,
     settled: bool,
 ) -> Option<RefStateCache> {
+    let mut cache =
+        capture_cache_first_pass(latest_sync_id, object_format, git_dir, common_dir, settled)?;
+    if settled {
+        settle_cache_if_needed(&mut cache, git_dir, common_dir);
+    }
+    Some(cache)
+}
+
+/// First-pass metadata capture without sleeping for unsettled entries.
+fn capture_cache_first_pass(
+    latest_sync_id: &ObjectId,
+    object_format: ObjectFormat,
+    git_dir: &Path,
+    common_dir: &Path,
+    settled: bool,
+) -> Option<RefStateCache> {
+    capture_cache_first_pass_with_head(latest_sync_id, object_format, git_dir, common_dir, settled)
+        .map(|(cache, _)| cache)
+}
+
+/// First-pass metadata capture returning both the cache snapshot and the parsed
+/// `.git/HEAD` link observed during capture.
+fn capture_cache_first_pass_with_head(
+    latest_sync_id: &ObjectId,
+    object_format: ObjectFormat,
+    git_dir: &Path,
+    common_dir: &Path,
+    settled: bool,
+) -> Option<(RefStateCache, HeadLink)> {
     // Capture `written_ns` BEFORE statting any files or directories so that any
     // concurrent modification during capture produces an mtime >= written_ns and
     // is rejected by the racy-timestamp guard. When `settled` is `false`, record
@@ -446,6 +546,52 @@ fn capture_cache(
         0
     };
 
+    let (config_stat, packed_refs, dirs) = capture_config_and_dirs(common_dir)?;
+
+    // Capture per-worktree `HEAD` and parse its target when attached.
+    let head_path = git_dir.join("HEAD");
+    let BoundedFile::Bytes(head_bytes) = read_bounded(&head_path, MAX_HEAD_FILE_BYTES).ok()? else {
+        return None;
+    };
+    let head_stat = stat_present(&head_path, false)?;
+    let head_link = parse_head_link(&head_bytes, object_format)?;
+    let active_loose_ref = match &head_link {
+        HeadLink::Symbolic(target) => {
+            let target_path = join_safe_rel_path(common_dir, target)?;
+            let target_stat = stat_optional(&target_path, false)?;
+            Some((target.clone(), target_stat))
+        }
+        HeadLink::Detached(_) => None,
+    };
+
+    Some((
+        RefStateCache {
+            written_ns,
+            object_format,
+            sync_id: latest_sync_id.clone(),
+            git_dir: git_dir.as_os_str().as_encoded_bytes().to_vec(),
+            common_dir: common_dir.as_os_str().as_encoded_bytes().to_vec(),
+            config_stat,
+            head_stat,
+            active_loose_ref,
+            packed_refs,
+            dirs,
+        },
+        head_link,
+    ))
+}
+
+/// Captures `.git/config`, `packed-refs`, and all managed ref directories under
+/// `common_dir`. Returns `None` for `reftable`, unreadable `.git/config`,
+/// symlinks, or directory budget overflows.
+#[allow(clippy::type_complexity)]
+fn capture_config_and_dirs(
+    common_dir: &Path,
+) -> Option<(
+    StatFingerprint,
+    Option<StatFingerprint>,
+    Vec<(Vec<u8>, Option<StatFingerprint>)>,
+)> {
     // Check `.git/config` is readable and does not configure `reftable`.
     let config_path = common_dir.join("config");
     let BoundedFile::Bytes(config_bytes) = read_bounded(&config_path, MAX_GIT_CONFIG_BYTES).ok()?
@@ -461,21 +607,6 @@ fn capture_cache(
         return None;
     }
     let config_stat = stat_present(&config_path, false)?;
-
-    // Capture per-worktree `HEAD` and parse its target when attached.
-    let head_path = git_dir.join("HEAD");
-    let BoundedFile::Bytes(head_bytes) = read_bounded(&head_path, MAX_HEAD_FILE_BYTES).ok()? else {
-        return None;
-    };
-    let head_stat = stat_present(&head_path, false)?;
-    let active_loose_ref = match parse_head_target(&head_bytes, object_format)? {
-        Some(target) => {
-            let target_path = join_safe_rel_path(common_dir, &target)?;
-            let target_stat = stat_optional(&target_path, false)?;
-            Some((target, target_stat))
-        }
-        None => None,
-    };
 
     // Capture `packed-refs` or its absence.
     let packed_refs = stat_optional(&common_dir.join("packed-refs"), false)?;
@@ -493,23 +624,123 @@ fn capture_cache(
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    Some(RefStateCache {
-        written_ns,
-        object_format,
-        sync_id: latest_sync_id.clone(),
-        git_dir: git_dir.as_os_str().as_encoded_bytes().to_vec(),
-        common_dir: common_dir.as_os_str().as_encoded_bytes().to_vec(),
-        config_stat,
-        head_stat,
-        active_loose_ref,
-        packed_refs,
-        dirs,
-    })
+    Some((config_stat, packed_refs, dirs))
 }
 
-/// Parses `.git/HEAD` to determine whether it is attached to a managed ref
-/// (`Ok(Some(ref_name))`), detached (`Ok(None)`), or unsupported (`None`).
-fn parse_head_target(data: &[u8], format: ObjectFormat) -> Option<Option<Vec<u8>>> {
+/// Waits up to [`MAX_SETTLE_WAIT_NS`] for recently written entries in `cache`
+/// to cross their settle threshold, then re-stats only the previously unsettled
+/// entries. Falls back to `cache.written_ns = 0` if the required wait exceeds
+/// [`MAX_SETTLE_WAIT_NS`] (e.g. coarse whole-second filesystems or backward
+/// clock skew) or if any re-statted entry changed during the wait.
+fn settle_cache_if_needed(cache: &mut RefStateCache, git_dir: &Path, common_dir: &Path) {
+    if cache.written_ns == 0 {
+        return;
+    }
+
+    let mut unsettled: Vec<(PathBuf, bool, StatFingerprint)> = Vec::new();
+    if !cache.config_stat.is_settled(cache.written_ns) {
+        unsettled.push((common_dir.join("config"), false, cache.config_stat));
+    }
+    if !cache.head_stat.is_settled(cache.written_ns) {
+        unsettled.push((git_dir.join("HEAD"), false, cache.head_stat));
+    }
+    if let Some((ref rel, Some(stat))) = cache.active_loose_ref
+        && !stat.is_settled(cache.written_ns)
+    {
+        let Some(path) = join_safe_rel_path(common_dir, rel) else {
+            cache.written_ns = 0;
+            return;
+        };
+        unsettled.push((path, false, stat));
+    }
+    if let Some(stat) = cache.packed_refs
+        && !stat.is_settled(cache.written_ns)
+    {
+        unsettled.push((common_dir.join("packed-refs"), false, stat));
+    }
+    for (rel, opt_stat) in &cache.dirs {
+        if let Some(stat) = *opt_stat
+            && !stat.is_settled(cache.written_ns)
+        {
+            let Some(path) = join_safe_rel_path(common_dir, rel) else {
+                cache.written_ns = 0;
+                return;
+            };
+            unsettled.push((path, true, stat));
+        }
+    }
+
+    if unsettled.is_empty() {
+        return;
+    }
+
+    let mut max_threshold = 0u64;
+    for (_, _, stat) in &unsettled {
+        let Some(threshold) = stat.settled_threshold_ns() else {
+            cache.written_ns = 0;
+            return;
+        };
+        if threshold > max_threshold {
+            max_threshold = threshold;
+        }
+    }
+
+    let now = now_ns();
+    if now == 0 {
+        cache.written_ns = 0;
+        return;
+    }
+    let initial_remaining = max_threshold.saturating_sub(now);
+    if initial_remaining > MAX_SETTLE_WAIT_NS {
+        cache.written_ns = 0;
+        return;
+    }
+
+    let mut budget_ns = MAX_SETTLE_WAIT_NS;
+    let mut remaining = initial_remaining;
+    let mut new_written_ns = now;
+    while remaining > 0 {
+        if remaining > budget_ns {
+            cache.written_ns = 0;
+            return;
+        }
+        thread::sleep(Duration::from_nanos(remaining));
+        budget_ns = budget_ns.saturating_sub(remaining);
+        new_written_ns = now_ns();
+        if new_written_ns == 0 {
+            cache.written_ns = 0;
+            return;
+        }
+        remaining = max_threshold.saturating_sub(new_written_ns);
+        if remaining > 0 && budget_ns == 0 {
+            cache.written_ns = 0;
+            return;
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    run_settle_wait_hook();
+
+    for (path, expect_dir, expected_stat) in &unsettled {
+        if !expected_stat.is_settled(new_written_ns) {
+            cache.written_ns = 0;
+            return;
+        }
+        if stat_present(path, *expect_dir) != Some(*expected_stat) {
+            cache.written_ns = 0;
+            return;
+        }
+    }
+
+    cache.written_ns = new_written_ns;
+    if !cache.all_entries_settled() {
+        cache.written_ns = 0;
+    }
+}
+
+/// Parses `.git/HEAD` into a managed symbolic ref target or detached OID,
+/// returning `None` for unmanaged targets or malformed content.
+fn parse_head_link(data: &[u8], format: ObjectFormat) -> Option<HeadLink> {
     let line = data
         .strip_suffix(b"\n")
         .unwrap_or(data)
@@ -522,17 +753,9 @@ fn parse_head_target(data: &[u8], format: ObjectFormat) -> Option<Option<Vec<u8>
         if !is_managed_ref_name(target) || !is_safe_rel_path(target) {
             return None;
         }
-        Some(Some(target.to_vec()))
+        Some(HeadLink::Symbolic(target.to_vec()))
     } else {
-        let expected_hex_len = match format {
-            ObjectFormat::Sha1 => 40,
-            ObjectFormat::Sha256 => 64,
-        };
-        if line.len() == expected_hex_len && line.iter().all(u8::is_ascii_hexdigit) {
-            Some(None)
-        } else {
-            None
-        }
+        parse_git_id(format, line).map(HeadLink::Detached)
     }
 }
 
@@ -761,220 +984,4 @@ fn stat_optional(path: &Path, expect_dir: bool) -> Option<Option<StatFingerprint
 #[cfg(not(any(unix, windows)))]
 fn stat_optional(_path: &Path, _expect_dir: bool) -> Option<Option<StatFingerprint>> {
     None
-}
-
-// ---------------------------------------------------------------------------
-// Binary serialization / deserialization
-// ---------------------------------------------------------------------------
-
-fn encode_cache(repo: &Repo, cache: &RefStateCache) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(512usize.saturating_add(cache.dirs.len().saturating_mul(64)));
-    buf.extend_from_slice(CACHE_MAGIC);
-    buf.extend_from_slice(&cache.written_ns.to_le_bytes());
-    buf.push(match cache.object_format {
-        ObjectFormat::Sha1 => 0,
-        ObjectFormat::Sha256 => 1,
-    });
-    buf.push(match cache.sync_id.alg() {
-        HashAlgorithm::Sha384 => 0,
-        HashAlgorithm::Sha512 => 1,
-    });
-    buf.extend_from_slice(cache.sync_id.digest());
-    push_bytes(&mut buf, &cache.git_dir);
-    push_bytes(&mut buf, &cache.common_dir);
-    push_stat(&mut buf, &cache.config_stat);
-    push_stat(&mut buf, &cache.head_stat);
-    match &cache.active_loose_ref {
-        None => buf.push(0),
-        Some((rel_path, stat)) => {
-            buf.push(1);
-            push_bytes(&mut buf, rel_path);
-            push_opt_stat(&mut buf, stat.as_ref());
-        }
-    }
-    push_opt_stat(&mut buf, cache.packed_refs.as_ref());
-    let dir_count = u32::try_from(cache.dirs.len()).unwrap_or(u32::MAX);
-    buf.extend_from_slice(&dir_count.to_le_bytes());
-    for (rel_path, stat) in &cache.dirs {
-        push_bytes(&mut buf, rel_path);
-        push_opt_stat(&mut buf, stat.as_ref());
-    }
-    let digest = repo.config().hash.digest(&buf);
-    buf.extend_from_slice(&digest);
-    buf
-}
-
-fn decode_cache(repo: &Repo, bytes: &[u8]) -> Option<RefStateCache> {
-    let digest_len = repo.config().hash.len();
-    let payload_len = bytes.len().checked_sub(digest_len)?;
-    let (payload, expected_digest) = bytes.split_at_checked(payload_len)?;
-    if repo.config().hash.digest(payload).as_slice() != expected_digest {
-        return None;
-    }
-
-    let mut cur = payload;
-    if take_bytes(&mut cur, CACHE_MAGIC.len())? != CACHE_MAGIC {
-        return None;
-    }
-    let written_ns = take_u64(&mut cur)?;
-    let object_format = match take_u8(&mut cur)? {
-        0 => ObjectFormat::Sha1,
-        1 => ObjectFormat::Sha256,
-        _ => return None,
-    };
-    let alg = match take_u8(&mut cur)? {
-        0 => HashAlgorithm::Sha384,
-        1 => HashAlgorithm::Sha512,
-        _ => return None,
-    };
-    let sync_id = ObjectId::from_digest(alg, take_bytes(&mut cur, alg.len())?).ok()?;
-    let git_dir = take_len_bytes(&mut cur)?;
-    let common_dir = take_len_bytes(&mut cur)?;
-    let config_stat = take_stat(&mut cur)?;
-    let head_stat = take_stat(&mut cur)?;
-    let active_loose_ref = match take_u8(&mut cur)? {
-        0 => None,
-        1 => {
-            let rel_path = take_len_bytes(&mut cur)?;
-            let stat = take_opt_stat(&mut cur)?;
-            Some((rel_path, stat))
-        }
-        _ => return None,
-    };
-    let packed_refs = take_opt_stat(&mut cur)?;
-    let dir_count = usize::try_from(take_u32(&mut cur)?).ok()?;
-    if dir_count > MAX_CACHED_REF_DIRS {
-        return None;
-    }
-    let mut dirs = Vec::new();
-    dirs.try_reserve_exact(dir_count).ok()?;
-    for _ in 0..dir_count {
-        let rel_path = take_len_bytes(&mut cur)?;
-        let stat = take_opt_stat(&mut cur)?;
-        dirs.push((rel_path, stat));
-    }
-    if !cur.is_empty() {
-        return None;
-    }
-
-    Some(RefStateCache {
-        written_ns,
-        object_format,
-        sync_id,
-        git_dir,
-        common_dir,
-        config_stat,
-        head_stat,
-        active_loose_ref,
-        packed_refs,
-        dirs,
-    })
-}
-
-fn push_bytes(buf: &mut Vec<u8>, data: &[u8]) {
-    let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
-    buf.extend_from_slice(&len.to_le_bytes());
-    buf.extend_from_slice(data);
-}
-
-fn push_opt_stat(buf: &mut Vec<u8>, stat: Option<&StatFingerprint>) {
-    match stat {
-        None => buf.push(0),
-        Some(stat) => {
-            buf.push(1);
-            push_stat(buf, stat);
-        }
-    }
-}
-
-fn push_stat(buf: &mut Vec<u8>, stat: &StatFingerprint) {
-    buf.extend_from_slice(&stat.size.to_le_bytes());
-    buf.extend_from_slice(&stat.mtime_ns.to_le_bytes());
-    match stat.identity {
-        PlatformIdentity::Unix {
-            dev,
-            ino,
-            ctime_ns,
-            mode,
-        } => {
-            buf.push(1);
-            buf.extend_from_slice(&dev.to_le_bytes());
-            buf.extend_from_slice(&ino.to_le_bytes());
-            buf.extend_from_slice(&ctime_ns.to_le_bytes());
-            buf.extend_from_slice(&mode.to_le_bytes());
-        }
-        PlatformIdentity::Windows {
-            volume_serial,
-            file_index,
-            creation_time_ns,
-            file_attributes,
-        } => {
-            buf.push(2);
-            buf.extend_from_slice(&volume_serial.to_le_bytes());
-            buf.extend_from_slice(&file_index.to_le_bytes());
-            buf.extend_from_slice(&creation_time_ns.to_le_bytes());
-            buf.extend_from_slice(&file_attributes.to_le_bytes());
-        }
-    }
-}
-
-fn take_bytes<'a>(cur: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-    let (head, tail) = cur.split_at_checked(len)?;
-    *cur = tail;
-    Some(head)
-}
-
-fn take_u8(cur: &mut &[u8]) -> Option<u8> {
-    take_bytes(cur, 1)?.first().copied()
-}
-
-fn take_u32(cur: &mut &[u8]) -> Option<u32> {
-    let bytes: [u8; 4] = take_bytes(cur, 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-fn take_u64(cur: &mut &[u8]) -> Option<u64> {
-    let bytes: [u8; 8] = take_bytes(cur, 8)?.try_into().ok()?;
-    Some(u64::from_le_bytes(bytes))
-}
-
-fn take_len_bytes(cur: &mut &[u8]) -> Option<Vec<u8>> {
-    let len = usize::try_from(take_u32(cur)?).ok()?;
-    if len > 64 * 1024 {
-        return None;
-    }
-    Some(take_bytes(cur, len)?.to_vec())
-}
-
-fn take_opt_stat(cur: &mut &[u8]) -> Option<Option<StatFingerprint>> {
-    match take_u8(cur)? {
-        0 => Some(None),
-        1 => Some(Some(take_stat(cur)?)),
-        _ => None,
-    }
-}
-
-fn take_stat(cur: &mut &[u8]) -> Option<StatFingerprint> {
-    let size = take_u64(cur)?;
-    let mtime_ns = take_u64(cur)?;
-    let identity = match take_u8(cur)? {
-        1 => PlatformIdentity::Unix {
-            dev: take_u64(cur)?,
-            ino: take_u64(cur)?,
-            ctime_ns: take_u64(cur)?,
-            mode: take_u32(cur)?,
-        },
-        2 => PlatformIdentity::Windows {
-            volume_serial: take_u32(cur)?,
-            file_index: take_u64(cur)?,
-            creation_time_ns: take_u64(cur)?,
-            file_attributes: take_u32(cur)?,
-        },
-        _ => return None,
-    };
-    Some(StatFingerprint {
-        size,
-        mtime_ns,
-        identity,
-    })
 }
