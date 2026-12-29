@@ -752,7 +752,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
 
-        # Unknown files fail open to both OSes.
+        # Unknown files fail open to both OSes and trigger automation contract checks.
         self.assertEqual(
             self.run_classify_stdin("scripts/unclassified-new-helper.sh\n", mode="check"),
             {
@@ -762,7 +762,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "false",
                 "sign_action": "false",

@@ -717,7 +717,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
             (["scripts/automation/pr_brief.py"], ["test_file_size_ratchet", "test_preflight"]),
-            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests"]),
+            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests", "test_run_tests_selection"]),
             (["scripts/automation/review_check.py"], ["test_file_size_ratchet", "test_preflight"]),
             (["scripts/automation/repair_worker.py"], ["test_file_size_ratchet", "test_repair_worker"]),
             (["scripts/automation/installed_tool.py"], ["test_file_size_ratchet", "test_repair_worker"]),
@@ -895,8 +895,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
     def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
         temp_suite = self.tmp_root / "runner_suite"
         temp_suite.mkdir()
-        shutil.copy2(ROOT / "scripts" / "automation" / "run_tests.py", temp_suite / "run_tests.py")
-        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", temp_suite / "path_maps.py")
+        for name in ("run_tests.py", "run_tests_batching.py", "path_maps.py"):
+            shutil.copy2(ROOT / "scripts" / "automation" / name, temp_suite / name)
         (temp_suite / "test_alpha.py").write_text(
             "import unittest\n\n\nclass AlphaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             encoding="utf-8",

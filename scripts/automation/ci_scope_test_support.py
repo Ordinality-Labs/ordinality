@@ -85,7 +85,7 @@ _CLASSIFY_WORKER_FIELDS: tuple[str, ...] = (
     "docs_static", "prototype_browser", "binary_replay", "deps", "actions",
     "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action",
     "verify_proof_action", "action_cold", "sentry_sidecar", "ord_tui",
-    "vscode_extension", "pulumi", "appliance_container", "tier", "affected_crates",
+    "vscode_extension", "pulumi", "site", "appliance_container", "tier", "affected_crates",
 )
 _CLASSIFY_FILTER_KEYS = frozenset({
     "rust", "linux_rust", "windows_rust", "deps", "actions",

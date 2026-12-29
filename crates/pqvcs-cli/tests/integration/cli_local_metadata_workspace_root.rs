@@ -25,19 +25,7 @@ fn corrupt_workspace_root_detected_and_repaired_across_corruption_modes() {
     for (label, mode) in cases {
         let ord = OrdHarness::shared(&format!("corrupt-ws-root-{label}"));
         assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
-        let hello = ord.work().join("hello.txt");
-        fs::write(&hello, b"v1\n").unwrap();
-        // Backdate past FAST_PATH_MARGIN_NS (2 s) so `save` records a fresh
-        // entry and later scans have no freshness to gain in `wc-state`.
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        fs::File::options()
-            .write(true)
-            .open(&hello)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        // Settle past FINGERPRINT_FAST_PATH_MARGIN_NS (1 ms) after the Unix ctime bump.
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        pqvcs_cli_test_support::write_backdated(&ord.work().join("hello.txt"), b"v1\n");
         assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
         let ws2_dir = ord.work().parent().unwrap().join(format!("ws2-{label}"));
