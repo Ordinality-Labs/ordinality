@@ -461,7 +461,7 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
         let summary = format!(
             "{} #{} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             target.repo_arg(),
             planned_cmd.join(" "),
         );
@@ -533,7 +533,7 @@ pub(super) fn close(args: &PrCloseArgs, ctx: &RunContext) -> Result<(), CliError
         let summary = format!(
             "{} #{} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             target.repo_arg(),
             planned_cmd.join(" "),
         );
@@ -600,7 +600,7 @@ pub(super) fn reopen(args: &PrReopenArgs, ctx: &RunContext) -> Result<(), CliErr
         let summary = format!(
             "{} #{} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             target.repo_arg(),
             planned_cmd.join(" "),
         );
@@ -666,7 +666,7 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
         let summary = format!(
             "{} #{} in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             target.repo_arg(),
             planned_cmd.join(" "),
         );

@@ -761,7 +761,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         let summary = format!(
             "{} #{} ({}) in {} [{}]",
             target.kind.short_label(),
-            args.number,
+            number,
             action.as_str(),
             target.repo_arg(),
             planned_cmd.join(" "),
