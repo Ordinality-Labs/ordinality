@@ -1,7 +1,7 @@
 //! Explicit directory and presentation context for running an `ord` command.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, debug_assertions))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,6 +196,7 @@ pub struct RunContext {
     pager_cmd: Option<String>,
     stdout: OutputSink,
     stderr: OutputSink,
+    stdin_bytes: Option<Vec<u8>>,
     lock_timeout: Option<Duration>,
     command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
@@ -227,6 +228,7 @@ impl RunContext {
             pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            stdin_bytes: None,
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -289,6 +291,7 @@ impl RunContext {
                 pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                stdin_bytes: None,
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -317,6 +320,7 @@ impl RunContext {
                 pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                stdin_bytes: None,
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -334,6 +338,7 @@ impl RunContext {
             pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            stdin_bytes: None,
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -433,6 +438,29 @@ impl RunContext {
         self.stdout = OutputSink::Buffer(stdout);
         self.stderr = OutputSink::Buffer(stderr);
         self
+    }
+
+    /// Attaches an explicit in-memory byte buffer to serve as standard input
+    /// during in-process execution instead of reading `io::stdin()`.
+    pub fn with_stdin_bytes(mut self, bytes: Vec<u8>) -> Self {
+        self.stdin_bytes = Some(bytes);
+        self
+    }
+
+    /// Reads all bytes from the attached in-memory stdin buffer if present, or
+    /// from the process's standard input otherwise.
+    pub fn read_stdin_bytes(&self) -> Result<Vec<u8>, CliError> {
+        if let Some(bytes) = &self.stdin_bytes {
+            return Ok(bytes.clone());
+        }
+        let mut buf = Vec::new();
+        io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<stdin>"),
+                source,
+            })?;
+        Ok(buf)
     }
 
     /// Returns whether the configured stdout sink is an interactive terminal.
