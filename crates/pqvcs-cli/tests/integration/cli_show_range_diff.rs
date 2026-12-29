@@ -841,21 +841,22 @@ fn show_side_by_side_renders_two_columns_falls_back_narrow_and_preserves_json() 
 
     // Configure diff.layout = side-by-side: piped stdout stays raw unified, while
     // `--color=always` activates side-by-side and accepts `--width`, and `--unified` overrides it.
-    let set_layout = ord.run(["config", "set", "--local", "diff.layout", "side-by-side"]);
+    let set_layout =
+        ord.run_in_process(["config", "set", "--local", "diff.layout", "side-by-side"]);
     assert_eq!(set_layout.status.code(), Some(0), "{}", stderr(&set_layout));
 
-    let piped = ord.run(["show", "@-"]);
+    let piped = ord.run_in_process(["show", "@-"]);
     assert_eq!(piped.status.code(), Some(0), "{}", stderr(&piped));
     let piped_text = stdout(&piped);
     assert!(piped_text.contains("-    let x = 1;\n"), "{piped_text}");
     assert!(piped_text.contains("+    let x = 2;\n"), "{piped_text}");
     assert!(!piped_text.contains(" | "), "{piped_text}");
 
-    let cfg_sbs = ord.run(["--color=always", "show", "@-", "--width", "84"]);
+    let cfg_sbs = ord.run_in_process(["--color=always", "show", "@-", "--width", "84"]);
     assert_eq!(cfg_sbs.status.code(), Some(0), "{}", stderr(&cfg_sbs));
     assert_eq!(strip_ansi(&stdout(&cfg_sbs)), plain_text);
 
-    let unified_override = ord.run(["--color=always", "show", "@-", "--unified"]);
+    let unified_override = ord.run_in_process(["--color=always", "show", "@-", "--unified"]);
     assert_eq!(
         unified_override.status.code(),
         Some(0),
