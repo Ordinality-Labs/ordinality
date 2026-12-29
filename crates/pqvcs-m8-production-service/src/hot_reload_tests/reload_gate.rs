@@ -1,6 +1,10 @@
 //! Metadata-gated reload and peer secret cache tests for the hot-reload watcher.
 
-use super::*;
+use std::fs;
+
+use serde_json::{json, Value};
+
+use super::{atomic_write, DirectReloaderFixture};
 
 #[test]
 fn poll_once_metadata_gate_skips_idle_reads_and_reads_once_on_change() {
