@@ -106,6 +106,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",
+            Some(AgentCommand::Compare(_)) => "agent compare",
+            Some(AgentCommand::Promote(_)) => "agent promote",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {
