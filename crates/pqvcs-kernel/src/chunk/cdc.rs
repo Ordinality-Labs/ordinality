@@ -15,10 +15,23 @@ use super::ChunkerParams;
 /// Initial cursor buffer capacity before geometric growth up to `target_len`.
 const INITIAL_CDC_BUFFER_LEN: usize = 64 << 10;
 
-/// Returns the target cursor buffer capacity for `max_size`: 2x `max_size` so
-/// compaction stays amortized across cuts without a 16 MiB footprint.
+/// Target window payload bytes buffered before cutting a parallel window.
+/// Matches `PREPARED_WINDOW_MAX_BYTES` (8 MiB) in `pipeline.rs`.
+const CDC_WINDOW_TARGET_BYTES: usize = 8 << 20;
+
+/// Hard upper bound on `ReaderCdc` target buffer size (24 MiB) so large
+/// `max_size` configurations remain memory-bounded.
+const MAX_CDC_BUFFER_LEN: usize = 24 << 20;
+
+/// Returns the target cursor buffer capacity for `max_size`: at least
+/// `PREPARED_WINDOW_MAX_BYTES + max_size` (capped safely at `MAX_CDC_BUFFER_LEN`,
+/// while always holding at least `max_size`) so a full parallel window can be
+/// cut with at most one `compact()` shift.
 fn cdc_buffer_len(max_size: usize) -> usize {
-    max_size.saturating_mul(2).max(max_size)
+    CDC_WINDOW_TARGET_BYTES
+        .saturating_add(max_size)
+        .min(MAX_CDC_BUFFER_LEN)
+        .max(max_size)
 }
 
 /// Computes `(value as f64).log2().round() as u32` with pure integer arithmetic
@@ -175,12 +188,25 @@ impl Iterator for SliceCdc<'_> {
     }
 }
 
+/// Immutable view of a [`ReaderCdc`] buffer slice after cutting a window of
+/// chunk ranges without copying chunk bytes.
+pub(super) struct ChunkWindow<'a> {
+    pub(super) buffer: &'a [u8],
+    pub(super) remaining_buffered: usize,
+    pub(super) eof: bool,
+}
+
+impl ChunkWindow<'_> {
+    pub(super) fn is_at_eof(&self) -> bool {
+        self.eof && self.remaining_buffered == 0
+    }
+}
+
 /// Streaming FastCDC v2020 chunker driven directly by [`v2020::cut`].
 ///
 /// Tracks valid unread bytes in `buffer[pos..end]` and only compacts remaining
-/// bytes to index `0` when free tail space falls below `config.max_size`.
-/// Each yielded chunk is already canonically pre-prefixed with its 19-byte
-/// `DomainTag::CHUNK` header so downstream workers can hash it in place.
+/// bytes to index `0` when free tail space falls below `config.max_size` (or at
+/// most once per window in [`Self::next_chunk_window`]).
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct ReaderCdc<R: io::Read> {
@@ -191,6 +217,7 @@ pub struct ReaderCdc<R: io::Read> {
     source: R,
     eof: bool,
     config: CdcConfig,
+    compactions: usize,
 }
 
 impl<R: io::Read> ReaderCdc<R> {
@@ -224,7 +251,14 @@ impl<R: io::Read> ReaderCdc<R> {
             source,
             eof: false,
             config,
+            compactions: 0,
         }
+    }
+
+    /// Returns the number of `copy_within` buffer compactions performed so far.
+    #[doc(hidden)]
+    pub fn compaction_count(&self) -> usize {
+        self.compactions
     }
 
     pub(super) fn buffered_len(&self) -> usize {
@@ -263,6 +297,7 @@ impl<R: io::Read> ReaderCdc<R> {
         self.buffer.copy_within(self.pos..self.end, 0);
         self.end = self.end.saturating_sub(self.pos);
         self.pos = 0;
+        self.compactions = self.compactions.saturating_add(1);
     }
 
     pub(super) fn fill_at_least(&mut self, min_bytes: usize) -> io::Result<()> {
@@ -322,6 +357,119 @@ impl<R: io::Read> ReaderCdc<R> {
             }
         }
         Ok(())
+    }
+
+    /// Fills the cursor buffer for a window, performing at most one `compact`
+    /// shift when buffered bytes fall below the refill threshold.
+    fn fill_window(&mut self, fill_goal: usize) -> io::Result<()> {
+        let target = fill_goal.min(self.target_len).max(self.config.max_size);
+        let refill_threshold = target.div_euclid(2).max(self.config.max_size);
+        if self.eof || self.buffered_len() >= refill_threshold {
+            return Ok(());
+        }
+        if self.pos > 0 {
+            self.compact();
+        }
+        if self.buffer.len() < target {
+            self.buffer.resize(target, 0);
+        }
+        while !self.eof && self.end < target {
+            let read_end = self.buffer.len().min(target);
+            let Some(dst) = self.buffer.get_mut(self.end..read_end) else {
+                break;
+            };
+            if dst.is_empty() {
+                break;
+            }
+            match self.source.read(dst) {
+                Ok(0) => self.eof = true,
+                Ok(n) => self.end = self.end.saturating_add(n).min(read_end),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills the cursor buffer at most once (with at most one `compact` shift)
+    /// and cuts up to `max_chunks` chunks (and up to `max_bytes` bytes, always
+    /// at least one chunk if any bytes remain) directly inside the immutable
+    /// buffer slice without copying chunk bytes.
+    ///
+    /// Clears `ranges` and appends `(offset, len)` ranges valid within the
+    /// returned [`ChunkWindow::buffer`]. Returns `Ok(None)` at EOF when no
+    /// bytes remain.
+    pub(super) fn next_chunk_window(
+        &mut self,
+        max_chunks: usize,
+        max_bytes: u64,
+        ranges: &mut Vec<(usize, usize)>,
+    ) -> io::Result<Option<ChunkWindow<'_>>> {
+        ranges.clear();
+        let fill_goal = usize::try_from(max_bytes)
+            .unwrap_or(usize::MAX)
+            .saturating_add(self.config.max_size);
+        self.fill_window(fill_goal)?;
+        if self.buffered_len() == 0 {
+            return Ok(None);
+        }
+
+        let limit_chunks = max_chunks.max(1);
+        let mut window_bytes: u64 = 0;
+        while ranges.len() < limit_chunks {
+            if !ranges.is_empty() && window_bytes >= max_bytes {
+                break;
+            }
+            let remaining_len = self.buffered_len();
+            if remaining_len == 0 || (!self.eof && remaining_len < self.config.max_size) {
+                break;
+            }
+            let Some(remaining) = self.buffer.get(self.pos..self.end) else {
+                break;
+            };
+            let count = self.config.cut(remaining);
+            if count == 0 {
+                break;
+            }
+            let chunk_end = self
+                .pos
+                .checked_add(count)
+                .filter(|&e| e <= self.end)
+                .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
+            let start = self.pos;
+            self.pos = chunk_end;
+            let count_u64 = u64::try_from(count).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "chunk longer than u64::MAX")
+            })?;
+            window_bytes = window_bytes.saturating_add(count_u64);
+            ranges.push((start, count));
+        }
+
+        if ranges.is_empty() {
+            return Ok(None);
+        }
+        let remaining_buffered = self.buffered_len();
+        let eof = self.eof;
+        let buffer = self.buffer.get(..self.end).unwrap_or_default();
+        Ok(Some(ChunkWindow {
+            buffer,
+            remaining_buffered,
+            eof,
+        }))
+    }
+
+    /// Public hidden wrapper around [`Self::next_chunk_window`] for kernel
+    /// integration tests that verify window cutting and compaction bounds.
+    #[doc(hidden)]
+    pub fn cut_window_ranges(
+        &mut self,
+        max_chunks: usize,
+        max_bytes: u64,
+        ranges: &mut Vec<(usize, usize)>,
+    ) -> io::Result<Option<&[u8]>> {
+        Ok(self
+            .next_chunk_window(max_chunks, max_bytes, ranges)?
+            .map(|w| w.buffer))
     }
 
     pub(super) fn next_chunk_slice(&mut self) -> io::Result<Option<&[u8]>> {
