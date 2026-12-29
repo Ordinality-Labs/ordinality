@@ -147,7 +147,7 @@
     "crates/pqvcs-hosted-store/src/recovery.rs": 1996,
     "crates/pqvcs-hosted-store/src/transaction.rs": 1528,
     "crates/pqvcs-kernel-store/src/fs.rs": 995,
-    "crates/pqvcs-kernel-store/src/fs/batch.rs": 899,
+    "crates/pqvcs-kernel-store/src/fs/batch.rs": 888,
     "crates/pqvcs-kernel-store/src/pack.rs": 813,
     "crates/pqvcs-kernel-store/src/pack/writer.rs": 967,
     "crates/pqvcs-kernel-store/src/pack_cache.rs": 959,

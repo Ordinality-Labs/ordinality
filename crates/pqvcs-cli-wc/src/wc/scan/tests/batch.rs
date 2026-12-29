@@ -514,3 +514,70 @@ fn scan_hints_expected_size_upfront_before_first_put_batch() {
     assert_eq!(batch.staged_counts(), (0, 0));
     batch.finish().unwrap();
 }
+
+#[test]
+fn scan_hint_skips_rechecked_files_whose_size_and_mtime_match_their_record() {
+    use pqvcs_kernel_store::FsStoreBatch;
+    use std::cell::RefCell;
+
+    struct HintLog<'a> {
+        inner: &'a FsStoreBatch<'a>,
+        hints: RefCell<Vec<(u64, u64)>>,
+    }
+
+    impl ObjectStore for HintLog<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+            self.hints
+                .borrow_mut()
+                .push((expected_objects, expected_bytes));
+        }
+    }
+
+    let f = setup();
+    for i in 0..8usize {
+        write(&f, &format!("file_{i}.txt"), b"recorded\n");
+    }
+    let scan_hints = || {
+        let batch = f.repo.store().batch();
+        let log = HintLog {
+            inner: &batch,
+            hints: RefCell::new(Vec::new()),
+        };
+        let scan = scan_revision_with_store_and_rules(
+            &f.repo,
+            &f.idx,
+            &[],
+            &[],
+            &log,
+            None,
+            GitWcRules::default(),
+            None,
+        )
+        .unwrap();
+        let hints = log.hints.into_inner();
+        batch.finish().unwrap();
+        (scan.state, hints)
+    };
+
+    let (mut state, hints) = scan_hints();
+    assert_eq!(hints, vec![(8, 72)]);
+
+    // A zero `written_ms` makes every record racy, so each file is read again.
+    state.written_ms = 0;
+    state.save(&f.repo).unwrap();
+    let (_, hints) = scan_hints();
+    assert_eq!(hints, Vec::<(u64, u64)>::new());
+
+    write(&f, "file_0.txt", b"modified content\n");
+    let (_, hints) = scan_hints();
+    assert_eq!(hints, vec![(1, 17)]);
+}

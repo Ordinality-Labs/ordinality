@@ -517,49 +517,6 @@ impl Drop for MetadataLogRestoreGuard {
     }
 }
 
-/// Counts dirty regular files and symlinks (plus total raw file bytes) in a
-/// completed [`DirResult`] tree so [`Scan`] can hint the expected batch size
-/// before staging its first object.
-fn count_dirty_candidates(root: &DirResult) -> (u64, u64) {
-    let mut count: u64 = 0;
-    let mut bytes: u64 = 0;
-    let mut stack: Vec<&DirResult> = vec![root];
-    while let Some(dir) = stack.pop() {
-        for event in &dir.events {
-            match event {
-                WalkEvent::Subtree(slot) => {
-                    if let Some(child) = slot.get() {
-                        stack.push(child);
-                    }
-                }
-                WalkEvent::PreReadFile { size, .. } => {
-                    count = count.saturating_add(1);
-                    bytes = bytes.saturating_add(*size);
-                }
-                WalkEvent::PreReadSymlink { .. } => {
-                    count = count.saturating_add(1);
-                }
-                WalkEvent::DirtyFile { meta, .. } => {
-                    count = count.saturating_add(1);
-                    bytes = bytes.saturating_add(meta.len());
-                }
-                WalkEvent::DirtySymlink { .. } => {
-                    count = count.saturating_add(1);
-                }
-                WalkEvent::FreshUnchanged { .. }
-                | WalkEvent::FreshFile { .. }
-                | WalkEvent::FreshSymlink { .. }
-                | WalkEvent::MarkSeen(_)
-                | WalkEvent::UnmarkSeen(_)
-                | WalkEvent::Kept(_)
-                | WalkEvent::TooLarge(_, _)
-                | WalkEvent::Warning(_) => {}
-            }
-        }
-    }
-    (count, bytes)
-}
-
 impl<'a> Scan<'a> {
     /// Entry point for Steps 1 to 3: dispatches inline for small trees, narrow
     /// `path_scope` walks, or single-worker budgets; otherwise traverses
@@ -708,16 +665,12 @@ impl<'a> Scan<'a> {
             );
         }
 
-        self.apply_dir_result(root_result)
+        self.apply_dir_result_with_size_hint(root_result)
     }
 
     /// Replays a `DirResult` tree iteratively in exact depth-first
     /// lexicographic order on the coordinator thread.
-    fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
-        let (dirty_count, dirty_bytes) = count_dirty_candidates(&root);
-        if dirty_count > 0 {
-            self.batch.hint_expected_size(dirty_count, dirty_bytes);
-        }
+    pub(super) fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
         #[cfg(any(test, debug_assertions))]
         super::helpers::add_file_open_count(root.file_opens);
         #[cfg(test)]
