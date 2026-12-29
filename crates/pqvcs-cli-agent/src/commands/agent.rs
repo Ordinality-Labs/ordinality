@@ -49,18 +49,16 @@ mod watch;
 mod workspace_view;
 pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
 use checkpoint::{
-    agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
-    write_checkpoints_json, write_checkpoints_section,
+    agent_checkpoint, format_timeline_checkpoint_suffix, write_checkpoints_json,
+    write_checkpoints_section,
 };
 pub(crate) use close::close_dead_runs_verified;
-#[cfg(test)]
-use close::end_run;
-#[cfg(test)]
-use close::finalize_after_child_exit;
 use close::{
     agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit_with_context,
     resolve_child_exit_after_end,
 };
+#[cfg(test)]
+use close::{end_run, finalize_after_child_exit};
 use compare::agent_compare;
 use list::{format_duration, style_run_status};
 use metadata::{
@@ -81,7 +79,9 @@ use watch::agent_watch;
 pub(crate) use workspace_view::changed_by_run_with_cache;
 use workspace_view::view_root_tree_cached;
 pub use {
-    checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
+    checkpoint::{
+        read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand, CheckpointEntry,
+    },
     close::AgentCloseArgs,
     compare::AgentCompareArgs,
     diff::AgentDiffArgs,
