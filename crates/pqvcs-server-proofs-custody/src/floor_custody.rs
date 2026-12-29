@@ -792,10 +792,8 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
         let (base, entries_dir, statements_dir) = paths(&operator, &quorum.domain);
         let head_path = custody_path(&[base.clone(), "head.bin".to_owned()])?;
         let versioned_head = read_object_versioned(&mut storage, &head_path, MAX_HEAD_BYTES)?;
-        let mut chain = ValidatedDenyChain::empty();
-        let mut head = None;
-        let mut signed_through = 0u64;
-        let mut unsigned_seen = false;
+        let (mut chain, mut head, mut signed_through, mut unsigned_seen) =
+            (ValidatedDenyChain::empty(), None, 0u64, false);
         if let Some((bytes, generation, fence_token)) = versioned_head {
             let decoded = FloorHead::decode(&bytes)?;
             if decoded.operator != operator || decoded.domain != quorum.domain {
@@ -826,7 +824,6 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                     fence: decoded.fence,
                 });
             }
-            storage.sync_dir(&directory_path(&entries_dir)?)?;
             let mut has_signed_statement = false;
             for entry in chain.as_slice() {
                 let statement_path = object_path(&statements_dir, entry.fence)?;
@@ -858,10 +855,13 @@ impl<S: FloorStorageFs> FloorCustodian<S> {
                     Err(error) => return Err(error),
                 }
             }
+            let entries_dir = directory_path(&entries_dir)?;
+            let head_dir = head_path.parent();
             if has_signed_statement {
-                storage.sync_dir(&directory_path(&statements_dir)?)?;
+                storage.sync_dirs(&[&entries_dir, &directory_path(&statements_dir)?, &head_dir])?;
+            } else {
+                storage.sync_dirs(&[&entries_dir, &head_dir])?;
             }
-            storage.sync_dir(&head_path.parent())?;
             let replayed = read_object_versioned(&mut storage, &head_path, MAX_HEAD_BYTES)?
                 .ok_or(FloorCustodyError::Storage(StorageFailure::NotFound))?;
             if replayed != (bytes, generation, fence_token) {

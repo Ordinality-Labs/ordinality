@@ -316,6 +316,10 @@ pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                required: obj
+                    .get("required")
+                    .or_else(|| obj.get("isRequired"))
+                    .and_then(Value::as_bool),
             });
         }
         return Ok(checks);
@@ -351,6 +355,7 @@ pub(super) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                 state,
                 bucket,
                 url,
+                required: None,
             });
         }
     }
@@ -534,6 +539,14 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
             let Some(thread_obj) = node.as_object() else {
                 continue;
             };
+            let id = thread_obj
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
             let path = thread_obj
                 .get("path")
                 .and_then(Value::as_str)
@@ -580,6 +593,7 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
                 });
             }
             threads.push(InlineThread {
+                id,
                 path,
                 line,
                 is_resolved,
@@ -591,6 +605,14 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
             let Some(c_obj) = item.as_object() else {
                 continue;
             };
+            let id = c_obj
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
             let path = c_obj
                 .get("path")
                 .and_then(Value::as_str)
@@ -606,6 +628,7 @@ pub(crate) fn parse_pr_review_threads_json(stdout: &str) -> Result<Vec<InlineThr
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             threads.push(InlineThread {
+                id,
                 path,
                 line,
                 is_resolved,
