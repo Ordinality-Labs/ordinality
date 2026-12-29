@@ -47,7 +47,6 @@ use crate::sign_plan::{
     build_claims, io_error, plan, report_batch_failure, shell_quote, verify_options,
 };
 use crate::tlog::TlogSubmissionContext;
-use crate::verify::lpt_order;
 
 mod staging;
 mod tlog_batch;
