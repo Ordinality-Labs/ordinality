@@ -197,6 +197,7 @@ impl App {
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
             Tab::OpLog => self.filtered_op_log_indices().len(),
+            Tab::PullRequests => self.filtered_pr_indices().len(),
         }
     }
 
@@ -245,6 +246,11 @@ impl App {
                     self.op_log_selected = max_idx;
                 }
             }
+            Tab::PullRequests => {
+                if self.pr_selected > max_idx {
+                    self.pr_selected = max_idx;
+                }
+            }
         }
     }
 
@@ -266,6 +272,7 @@ impl App {
                 self.op_detail_scroll = 0;
                 self.request_selected_op_detail();
             }
+            Tab::PullRequests => self.pr_scroll = 0,
             _ => {}
         }
     }
@@ -285,6 +292,7 @@ impl App {
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
             (Tab::OpLog, PaneFocus::Right) => Some(&mut self.op_detail_scroll),
+            (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
             _ => None,
         }
     }
@@ -301,6 +309,7 @@ impl App {
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
             Tab::OpLog => Some(&mut self.op_detail_scroll),
+            Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Evolog | Tab::Conflicts => None,
         }
     }
@@ -450,6 +459,13 @@ impl App {
                     self.request_selected_op_detail();
                 }
             }
+            Tab::PullRequests => {
+                let next = step_index(self.pr_selected);
+                if next != self.pr_selected {
+                    self.pr_selected = next;
+                    self.pr_scroll = 0;
+                }
+            }
         }
     }
 
@@ -586,6 +602,7 @@ impl App {
             }
             Tab::Agents => self.request_selected_agent_detail(),
             Tab::OpLog => self.preview_op_restore_selected(),
+            Tab::PullRequests => self.request_selected_pr_details(),
             _ => {}
         }
     }

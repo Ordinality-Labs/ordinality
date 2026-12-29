@@ -508,6 +508,9 @@ impl App {
                 }
                 self.preview_rebase(revision, trimmed);
             }
+            PromptAction::PrCreateTitle { stack, draft } => {
+                self.handle_pr_create_title_submit(trimmed, stack, draft);
+            }
             _ => self.submit_ops_prompt(prompt),
         }
     }
@@ -558,6 +561,11 @@ impl App {
                     " Loading Resolve Preview ",
                     message,
                 );
+            }
+            action @ (PickerAction::PullMode
+            | PickerAction::PushMode
+            | PickerAction::PrCreateMode) => {
+                self.handle_remote_picker_submit(action, item.value);
             }
             other => self.submit_ops_picker(other, item),
         }
@@ -669,6 +677,14 @@ impl App {
                     " Marking Resolved ",
                     message,
                 );
+            }
+            action @ (ConfirmAction::Pull { .. }
+            | ConfirmAction::GitPush { .. }
+            | ConfirmAction::PrSync
+            | ConfirmAction::PrCreate { .. }
+            | ConfirmAction::PrCheckout { .. }
+            | ConfirmAction::PrReady { .. }) => {
+                self.execute_remote_confirm(action);
             }
             other => self.execute_ops_confirm(other),
         }

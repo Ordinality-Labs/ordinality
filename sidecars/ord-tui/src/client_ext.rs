@@ -52,7 +52,7 @@ impl OrdClient {
     }
 
     /// Runs `ord git sync --json` with cancellation support.
-    pub fn git_sync_cancellable(
+    pub fn git_sync_ext_cancellable(
         &self,
         handle: &Arc<ProcessHandle>,
     ) -> Result<GitSyncData, ClientError> {
@@ -65,7 +65,7 @@ impl OrdClient {
     }
 
     /// Runs `ord git fetch [remote] [--prune] --json` with cancellation support.
-    pub fn git_fetch_cancellable(
+    pub fn git_fetch_ext_cancellable(
         &self,
         remote: Option<&str>,
         prune: bool,
@@ -116,7 +116,7 @@ impl OrdClient {
     }
 
     /// Runs `ord git push [--dry-run] [--force-with-lease] [remote] [refspecs...] --json` with cancellation support.
-    pub fn git_push_cancellable(
+    pub fn git_push_opts_cancellable(
         &self,
         options: &GitPushOptions,
         handle: &Arc<ProcessHandle>,

@@ -584,6 +584,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 

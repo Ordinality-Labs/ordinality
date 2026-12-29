@@ -5,21 +5,26 @@ mod app_modal_worker;
 pub mod app_mutations;
 mod app_nav;
 pub mod app_ops;
+mod app_remote;
 mod app_worker;
 pub mod client;
 mod client_args;
 pub mod client_ext;
+mod client_remote;
 #[cfg(test)]
 mod client_tests;
 pub mod graph;
 pub mod modal;
 pub mod model;
 pub mod model_ext;
+pub mod model_remote;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
 pub mod ui_modals;
 mod ui_ops;
+mod ui_pr;
 mod ui_views;
 pub mod worker;
+mod worker_exec;

@@ -266,6 +266,7 @@ pub enum PromptAction {
     MergeRevsets,
     SplitPaths { revision: String },
     StashPushMessage,
+    PrCreateTitle { stack: bool, draft: bool },
 }
 
 /// Single selectable option inside a [`PickerModal`].
@@ -312,6 +313,9 @@ pub enum PickerAction {
     GitMenu,
     StashMenu,
     StashSelect { op: String },
+    PullMode,
+    PushMode,
+    PrCreateMode,
 }
 
 /// Dry-run confirmation preview modal before applying destructive or history-rewriting mutations.
@@ -378,7 +382,7 @@ pub enum ConfirmAction {
     GitPull {
         options: GitPullOptions,
     },
-    GitPush {
+    GitPushOpts {
         options: GitPushOptions,
     },
     Merge {
@@ -396,5 +400,25 @@ pub enum ConfirmAction {
     },
     OpRestore {
         op_id: String,
+    },
+    Pull {
+        stack: bool,
+    },
+    GitPush {
+        force_with_lease: bool,
+    },
+    PrSync,
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+    },
+    PrCheckout {
+        number: u64,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
     },
 }

@@ -84,6 +84,11 @@ impl App {
                 let id = self.dispatch(RequestKind::OpLog { limit: 100 });
                 self.latest_tab_req[Tab::OpLog.index()] = Some(id);
             }
+            Tab::PullRequests => {
+                // Strictly opt-in: switching to Tab::PullRequests never triggers forge network
+                // calls automatically. Users press `r` to fetch from forge or `K` for offline check.
+                self.tab_states[Tab::PullRequests.index()] = TabLoadState::Loaded;
+            }
         }
     }
 
@@ -504,7 +509,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::GitSync(result) => {
+            WorkerPayload::GitSyncExt(result) => {
                 if self.latest_git_remote_req != Some(id) {
                     return;
                 }
@@ -522,7 +527,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::GitFetch(result) => {
+            WorkerPayload::GitFetchExt(result) => {
                 if self.latest_git_remote_req != Some(id) {
                     return;
                 }
@@ -587,7 +592,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::GitPush { options, result } => {
+            WorkerPayload::GitPushOpts { options, result } => {
                 if self.latest_git_remote_req != Some(id) {
                     return;
                 }
@@ -616,7 +621,7 @@ impl App {
                                 "Press [y] to execute `ord git push --json`, or [n]/[Esc] to cancel."
                                     .to_owned(),
                             scroll: 0,
-                            action: ConfirmAction::GitPush { options },
+                            action: ConfirmAction::GitPushOpts { options },
                         }));
                     }
                     Ok(res) => {
@@ -656,6 +661,21 @@ impl App {
                     Err(err) => self.set_error(Tab::OpLog, &err),
                 }
             }
+            payload @ (WorkerPayload::GitFetch(_)
+            | WorkerPayload::Pull { .. }
+            | WorkerPayload::GitPush { .. }
+            | WorkerPayload::GitSync(_)
+            | WorkerPayload::PrStatus(_)
+            | WorkerPayload::PrStackStatus(_)
+            | WorkerPayload::PrList(_)
+            | WorkerPayload::PrView(_)
+            | WorkerPayload::PrChecks(_)
+            | WorkerPayload::PrComments(_)
+            | WorkerPayload::PrCheck(_)
+            | WorkerPayload::PrCreate { .. }
+            | WorkerPayload::PrSync { .. }
+            | WorkerPayload::PrCheckout { .. }
+            | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
         }
     }

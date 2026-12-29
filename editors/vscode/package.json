@@ -20,6 +20,7 @@
     "workspaceContains:.ord/**",
     "onView:ordinality.status",
     "onView:ordinality.oplog",
+    "onView:ordinality.prs",
     "onCommand:ordinality.refresh",
     "onCommand:ordinality.blameActiveFile",
     "onCommand:ordinality.save",
@@ -39,6 +40,8 @@
     "onCommand:ordinality.gitSync",
     "onCommand:ordinality.gitFetch",
     "onCommand:ordinality.gitPull",
+    "onCommand:ordinality.pull",
+    "onCommand:ordinality.pullStack",
     "onCommand:ordinality.gitPush",
     "onCommand:ordinality.gitColocate",
     "onCommand:ordinality.merge",
@@ -47,7 +50,13 @@
     "onCommand:ordinality.clean",
     "onCommand:ordinality.agentReview",
     "onCommand:ordinality.agentCheckpoint",
-    "onCommand:ordinality.agentRollback"
+    "onCommand:ordinality.agentRollback",
+    "onCommand:ordinality.prRefresh",
+    "onCommand:ordinality.prCheck",
+    "onCommand:ordinality.prSync",
+    "onCommand:ordinality.prCreate",
+    "onCommand:ordinality.prCheckout",
+    "onCommand:ordinality.prReady"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -98,6 +107,10 @@
         {
           "id": "ordinality.proof",
           "name": "Proof & Verification"
+        },
+        {
+          "id": "ordinality.prs",
+          "name": "Pull Requests & Stack"
         }
       ]
     },
@@ -219,13 +232,23 @@
       },
       {
         "command": "ordinality.gitSync",
-        "title": "Ordinality: Git Sync",
+        "title": "Ordinality: Sync Git Bridge",
         "icon": "$(sync)"
       },
       {
         "command": "ordinality.gitFetch",
-        "title": "Ordinality: Git Fetch",
+        "title": "Ordinality: Fetch from Remote",
         "icon": "$(cloud-download)"
+      },
+      {
+        "command": "ordinality.pull",
+        "title": "Ordinality: Pull Current Branch",
+        "icon": "$(repo-pull)"
+      },
+      {
+        "command": "ordinality.pullStack",
+        "title": "Ordinality: Pull Stack",
+        "icon": "$(layers)"
       },
       {
         "command": "ordinality.gitPull",
@@ -234,8 +257,8 @@
       },
       {
         "command": "ordinality.gitPush",
-        "title": "Ordinality: Preview & Git Push",
-        "icon": "$(repo-push)"
+        "title": "Ordinality: Push to Remote",
+        "icon": "$(cloud-upload)"
       },
       {
         "command": "ordinality.gitColocate",
@@ -280,6 +303,41 @@
       {
         "command": "ordinality.resolveConflictSide",
         "title": "Ordinality: Resolve Conflict Side"
+      },
+      {
+        "command": "ordinality.prRefresh",
+        "title": "Ordinality: Refresh Pull Requests & Stack",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ordinality.prCheck",
+        "title": "Ordinality: Check PR Readiness (Offline)",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "ordinality.prSync",
+        "title": "Ordinality: Preview & Sync PR Stack",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "ordinality.prCreate",
+        "title": "Ordinality: Preview & Create PR",
+        "icon": "$(git-pull-request-create)"
+      },
+      {
+        "command": "ordinality.prCheckout",
+        "title": "Ordinality: Checkout PR Branch",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "ordinality.prReady",
+        "title": "Ordinality: Mark PR Ready / Draft",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "ordinality.prViewDetails",
+        "title": "Ordinality: View PR Details",
+        "icon": "$(info)"
       }
     ],
     "menus": {
@@ -386,29 +444,39 @@
           "group": "2_history@10"
         },
         {
-          "command": "ordinality.gitSync",
-          "when": "scmProvider == ordinality",
-          "group": "3_git@1"
-        },
-        {
           "command": "ordinality.gitFetch",
           "when": "scmProvider == ordinality",
-          "group": "3_git@2"
+          "group": "3_remote@1"
+        },
+        {
+          "command": "ordinality.pull",
+          "when": "scmProvider == ordinality",
+          "group": "3_remote@2"
+        },
+        {
+          "command": "ordinality.pullStack",
+          "when": "scmProvider == ordinality",
+          "group": "3_remote@3"
         },
         {
           "command": "ordinality.gitPull",
           "when": "scmProvider == ordinality",
-          "group": "3_git@3"
+          "group": "3_remote@4"
         },
         {
           "command": "ordinality.gitPush",
           "when": "scmProvider == ordinality",
-          "group": "3_git@4"
+          "group": "3_remote@5"
+        },
+        {
+          "command": "ordinality.gitSync",
+          "when": "scmProvider == ordinality",
+          "group": "3_remote@6"
         },
         {
           "command": "ordinality.gitColocate",
           "when": "scmProvider == ordinality",
-          "group": "3_git@5"
+          "group": "3_remote@7"
         }
       ],
       "scm/resourceState/context": [
@@ -453,6 +521,26 @@
           "command": "ordinality.verifyRepo",
           "when": "view == ordinality.proof",
           "group": "navigation"
+        },
+        {
+          "command": "ordinality.prRefresh",
+          "when": "view == ordinality.prs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ordinality.prCheck",
+          "when": "view == ordinality.prs",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ordinality.prSync",
+          "when": "view == ordinality.prs",
+          "group": "navigation@3"
+        },
+        {
+          "command": "ordinality.prCreate",
+          "when": "view == ordinality.prs",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -495,6 +583,16 @@
           "command": "ordinality.abandon",
           "when": "view == ordinality.log && viewItem == logRevision",
           "group": "inline@2"
+        },
+        {
+          "command": "ordinality.prCheckout",
+          "when": "view == ordinality.prs && (viewItem == prItem || viewItem == prItemDraft)",
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.prReady",
+          "when": "view == ordinality.prs && (viewItem == prItem || viewItem == prItemDraft)",
+          "group": "inline@2"
         }
       ]
     },
@@ -525,7 +623,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

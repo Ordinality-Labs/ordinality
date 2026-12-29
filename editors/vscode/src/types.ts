@@ -572,59 +572,15 @@ export interface OpRestoreData {
   branches: BranchDelta[];
 }
 
+export * from "./remoteTypes";
+import type { PullData } from "./remoteTypes";
+
+export type GitPullData = PullData;
+
 export interface GitColocateData {
   schema: string;
   already_colocated: boolean;
   colocated: boolean;
-}
-
-export interface GitSyncRefUpdate {
-  action: string;
-  name: string;
-}
-
-export interface GitSyncData {
-  schema: string;
-  changed: boolean;
-  imported_commits: number;
-  parked_refs: string[];
-  exported_commits: number;
-  updated_refs: GitSyncRefUpdate[];
-}
-
-export interface GitFetchData {
-  schema: string;
-  prune: boolean;
-  all: boolean;
-  remote?: string | null;
-  refspecs: string[];
-  imported_commits: number;
-  parked_refs: string[];
-}
-
-export interface GitPullData {
-  schema: string;
-  action: string;
-  dry_run: boolean;
-  remote: string;
-  branch?: string | null;
-  upstream: string;
-  revision?: string | null;
-  stack_branches?: string[];
-  rebased_count?: number;
-  auto_resolved?: string[];
-  pruned_branches?: string[];
-  skipped_prune_branches?: string[];
-}
-
-export interface GitPushData {
-  schema: string;
-  dry_run: boolean;
-  up_to_date: boolean;
-  remote: string;
-  force_with_lease: boolean;
-  refspecs: string[];
-  exported_commits: number;
 }
 
 export interface MergeData {

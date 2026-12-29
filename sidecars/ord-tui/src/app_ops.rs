@@ -43,14 +43,14 @@ impl App {
 
     /// Dispatches `ord git sync --json` on the background worker pool.
     pub fn dispatch_git_sync(&mut self) {
-        let id = self.dispatch(RequestKind::GitSync);
+        let id = self.dispatch(RequestKind::GitSyncExt);
         self.latest_git_remote_req = Some(id);
         self.set_info("running `ord git sync` in background (Ctrl+x to cancel)...");
     }
 
     /// Dispatches `ord git fetch --json` on the background worker pool.
     pub fn dispatch_git_fetch(&mut self, remote: Option<String>, prune: bool) {
-        let id = self.dispatch(RequestKind::GitFetch { remote, prune });
+        let id = self.dispatch(RequestKind::GitFetchExt { remote, prune });
         self.latest_git_remote_req = Some(id);
         self.set_info("running `ord git fetch` in background (Ctrl+x to cancel)...");
     }
@@ -71,7 +71,7 @@ impl App {
     /// Dispatches `ord git push [--dry-run] --json` on the background worker pool.
     pub fn dispatch_git_push(&mut self, options: GitPushOptions) {
         let dry_run = options.dry_run;
-        let id = self.dispatch(RequestKind::GitPush { options });
+        let id = self.dispatch(RequestKind::GitPushOpts { options });
         self.latest_git_remote_req = Some(id);
         let label = if dry_run {
             "previewing `ord git push --dry-run` in background (Ctrl+x to cancel)..."
@@ -602,7 +602,7 @@ impl App {
                 options.dry_run = false;
                 self.dispatch_git_pull(options);
             }
-            ConfirmAction::GitPush { mut options } => {
+            ConfirmAction::GitPushOpts { mut options } => {
                 options.dry_run = false;
                 self.dispatch_git_push(options);
             }
