@@ -459,6 +459,7 @@ fn siem_https_keep_alive_1000_record_burst_reuses_single_tls_handshake_and_batch
     let handle = SiemPushForwarder::spawn(cfg).expect("spawn");
 
     // Observe checkpoint file replacements (inode changes on Unix) while delivering.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut observed_checkpoint_writes = 0usize;
     #[cfg(unix)]
     let mut last_ino: Option<u64> = None;
