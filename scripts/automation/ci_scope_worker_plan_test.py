@@ -256,6 +256,7 @@ class CiScopeWorkerPlanMixin:
         scoped_ci_config_paths = (
             ".config/windows-shard-weights.json",
             ".config/linux-shard-weights.json",
+            ".config/macos-shard-weights.json",
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",
@@ -352,7 +353,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 23)
+        self.assertEqual(len(expected_ci_only_paths), 24)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path, scoped in tracked_scopes.items():
@@ -367,7 +368,7 @@ class CiScopeWorkerPlanMixin:
             "must match NON_SECONDARY_CI_CONFIG_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
         )
 
-        # Verify standalone and mixed classification for all 23 CI-only files and .gitattributes.
+        # Verify standalone and mixed classification for all 24 CI-only files and .gitattributes.
         gitattr_out = self.run_classify_stdin(".gitattributes\n", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual(
             (gitattr_out["rust"], gitattr_out["local_rust"], gitattr_out["local_rust_workspace"]),
