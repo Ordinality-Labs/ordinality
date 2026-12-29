@@ -16,6 +16,7 @@ use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::super::log_export::{ExportFile, MAX_EXPORT_FILES_PER_REV};
 use super::super::rev_order::ensure_change_cached;
 use super::super::tree_path::{self, TreeEntry};
 use super::format::format_stat_bar;
@@ -442,17 +443,23 @@ pub(super) fn follow_revision_patch_lines(
     Ok(rendered.lines().map(str::to_owned).collect())
 }
 
-/// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
-/// comparing against its first parent (or an empty tree for root revisions).
-pub(super) fn revision_file_details(
+/// Structured per-file change entry collected against a revision's first parent.
+pub(super) struct StructuredChangedFile {
+    pub(super) path: String,
+    pub(super) status: ChangeStatus,
+    pub(super) counts: Option<StatCounts>,
+}
+
+/// Collects structured changed files (escaped path, status `A`/`M`/`D`/`C`, and
+/// optional diffstat counts when `include_stat` is true) for `change` compared
+/// against its first parent (or an empty tree for root revisions).
+pub(super) fn collect_revision_changed_files(
     repo: &Repo,
     change: &Change,
     changes: &mut HashMap<ObjectId, Change>,
     tree_cache: &mut TreeCache<'_>,
-    show_name_status: bool,
-    show_stat: bool,
-    style: Style,
-) -> Result<Vec<String>, CliError> {
+    include_stat: bool,
+) -> Result<Vec<StructuredChangedFile>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
             parent.tree.clone()
@@ -471,14 +478,7 @@ pub(super) fn revision_file_details(
         tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?
     };
 
-    struct ChangedFile<'a> {
-        path: &'a [u8],
-        status: ChangeStatus,
-        before: Option<&'a Entry>,
-        after: Option<&'a Entry>,
-    }
-
-    let mut changed: Vec<ChangedFile<'_>> = Vec::new();
+    let mut changed = Vec::new();
     for (path, entry) in &diff {
         let b = entry.old.as_ref();
         let a = entry.new.as_ref();
@@ -493,14 +493,71 @@ pub(super) fn revision_file_details(
             (Some(_), Some(_)) => ChangeStatus::Modified,
             (None, None) => continue,
         };
-        changed.push(ChangedFile {
-            path: path.as_slice(),
+        let counts = if include_stat {
+            Some(compute_stat_counts(repo, b, a)?)
+        } else {
+            None
+        };
+        changed.push(StructuredChangedFile {
+            path: escape(path),
             status,
-            before: b,
-            after: a,
+            counts,
         });
     }
+    Ok(changed)
+}
 
+/// Collects bounded, deterministic per-revision changed files for HTML export.
+pub(super) fn collect_export_files(
+    repo: &Repo,
+    ordered: &[ObjectId],
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    include_stat: bool,
+) -> Result<HashMap<ObjectId, (Vec<ExportFile>, usize)>, CliError> {
+    let mut out = HashMap::with_capacity(ordered.len());
+    for id in ordered {
+        let Some(change) = changes.get(id).cloned() else {
+            continue;
+        };
+        let collected =
+            collect_revision_changed_files(repo, &change, changes, tree_cache, include_stat)?;
+        let overflow = collected.len().saturating_sub(MAX_EXPORT_FILES_PER_REV);
+        let files = collected
+            .into_iter()
+            .take(MAX_EXPORT_FILES_PER_REV)
+            .map(|item| {
+                let stat = item.counts.map(|c| match c {
+                    StatCounts::Text {
+                        insertions,
+                        deletions,
+                    } => format!("+{insertions} -{deletions}"),
+                    StatCounts::Binary => "Bin".to_owned(),
+                });
+                ExportFile {
+                    path: item.path,
+                    status: item.status.code().to_string(),
+                    stat,
+                }
+            })
+            .collect();
+        out.insert(id.clone(), (files, overflow));
+    }
+    Ok(out)
+}
+
+/// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
+/// comparing against its first parent (or an empty tree for root revisions).
+pub(super) fn revision_file_details(
+    repo: &Repo,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    show_name_status: bool,
+    show_stat: bool,
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let changed = collect_revision_changed_files(repo, change, changes, tree_cache, show_stat)?;
     if changed.is_empty() {
         return Ok(Vec::new());
     }
@@ -508,35 +565,32 @@ pub(super) fn revision_file_details(
     let mut lines = Vec::new();
     if show_name_status {
         for item in &changed {
-            lines.push(format!("{} {}", item.status.code(), escape(item.path)));
+            lines.push(format!("{} {}", item.status.code(), item.path));
         }
     }
 
     if show_stat {
-        let mut entries_stat: Vec<(String, StatCounts)> = Vec::with_capacity(changed.len());
         let mut max_name_len = 0usize;
         let mut total_ins = 0usize;
         let mut total_del = 0usize;
         for item in &changed {
-            let escaped = escape(item.path);
-            max_name_len = max_name_len.max(escaped.len()).min(60);
-            let counts = compute_stat_counts(repo, item.before, item.after)?;
-            if let StatCounts::Text {
+            max_name_len = max_name_len.max(item.path.len()).min(60);
+            if let Some(StatCounts::Text {
                 insertions,
                 deletions,
-            } = counts
+            }) = item.counts
             {
                 total_ins = total_ins.saturating_add(insertions);
                 total_del = total_del.saturating_add(deletions);
             }
-            entries_stat.push((escaped, counts));
         }
-        for (escaped, counts) in entries_stat {
-            match counts {
-                StatCounts::Text {
+        for item in &changed {
+            let escaped = &item.path;
+            match item.counts {
+                Some(StatCounts::Text {
                     insertions,
                     deletions,
-                } => {
+                }) => {
                     let total = insertions.saturating_add(deletions);
                     let bar = format_stat_bar(insertions, deletions, style);
                     if bar.is_empty() {
@@ -545,9 +599,10 @@ pub(super) fn revision_file_details(
                         lines.push(format!("{escaped:<max_name_len$} | {total} {bar}"));
                     }
                 }
-                StatCounts::Binary => {
+                Some(StatCounts::Binary) => {
                     lines.push(format!("{escaped:<max_name_len$} | Bin"));
                 }
+                None => {}
             }
         }
         let file_count = changed.len();

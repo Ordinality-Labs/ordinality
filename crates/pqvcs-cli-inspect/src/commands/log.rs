@@ -76,7 +76,8 @@ pub(super) use format::{
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
 use format::{
-    normalize_op_type, render_local_operation, revision_patch_lines, ChangeStatus, ObservedIdentity,
+    collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
+    revision_patch_lines, ChangeStatus, LogRefMaps, ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -628,7 +629,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
         let folding = self.repo.config().name_folding();
-        if want_details {
+        if want_details && query.format == LogFormat::Text {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
@@ -711,28 +712,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             MIN_UNIQUE_PREFIX,
         );
         let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
-        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        if let Some(view) = view {
-            for (name, rev) in view.branches() {
-                branch_map
-                    .entry(rev.clone())
-                    .or_default()
-                    .push(escape(name));
-            }
-            for (name, rev) in view.tags() {
-                tag_map.entry(rev.clone()).or_default().push(escape(name));
-            }
-        }
-        if !query.no_graph || query.format != LogFormat::Text {
-            for (name, rev) in self.git_remote_branches()? {
-                remote_map.entry(rev).or_default().push(escape(&name));
-            }
-        }
+        let LogRefMaps {
+            branch_map,
+            tag_map,
+            remote_map,
+        } = collect_log_ref_maps(
+            self,
+            view,
+            !query.no_graph || query.format != LogFormat::Text,
+        )?;
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
+            let files_by_rev = collect_html_export_files(
+                query.format,
+                self.repo,
+                ordered,
+                changes,
+                &mut tree_cache,
+                query.stat,
+            )?;
             let input = ExportInput {
                 format: query.format,
                 ordered,
@@ -744,6 +743,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy,
+                files_by_rev: files_by_rev.as_ref(),
             };
             return Ok(render_export_format(&input, self));
         }
