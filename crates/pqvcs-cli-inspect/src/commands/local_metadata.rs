@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+use super::bridge_config::{
+    inspect_bridge_config, BridgeConfigInspection, RepairableBridgeConfig, UnrepairableBridgeConfig,
+};
 use crate::error::CliError;
 use crate::git::sync as git_sync;
 use crate::repo::Repo;
@@ -86,6 +89,7 @@ pub(crate) struct LocalMetadataReport {
     pub(crate) head_corrupt: Option<LocalMetadataFailure>,
     pub(crate) bisect_state_corrupt: Option<LocalMetadataFailure>,
     pub(crate) git_export_pending: MarkerStatus,
+    pub(crate) bridge_config: BridgeConfigInspection,
     pub(crate) workspace_roots_corrupt: Vec<CorruptWorkspaceRoot>,
 }
 
@@ -104,6 +108,7 @@ impl LocalMetadataReport {
             || self.head_corrupt.is_some()
             || self.bisect_state_corrupt.is_some()
             || self.git_export_pending.corrupt().is_some()
+            || self.bridge_config_repairable().is_some()
             || !self.workspace_roots_corrupt.is_empty()
     }
 
@@ -131,6 +136,26 @@ impl LocalMetadataReport {
         self.git_export_pending.corrupt()
     }
 
+    /// Returns details when `.ord/git/config` is corrupt and deterministically repairable.
+    pub(crate) fn bridge_config_repairable(&self) -> Option<&RepairableBridgeConfig> {
+        match &self.bridge_config {
+            BridgeConfigInspection::Repairable(info) => Some(info),
+            BridgeConfigInspection::Absent
+            | BridgeConfigInspection::Valid(_)
+            | BridgeConfigInspection::Unrepairable(_) => None,
+        }
+    }
+
+    /// Returns details when `.ord/git/config` is invalid and cannot be safely reconstructed.
+    pub(crate) fn bridge_config_unrepairable(&self) -> Option<&UnrepairableBridgeConfig> {
+        match &self.bridge_config {
+            BridgeConfigInspection::Unrepairable(info) => Some(info),
+            BridgeConfigInspection::Absent
+            | BridgeConfigInspection::Valid(_)
+            | BridgeConfigInspection::Repairable(_) => None,
+        }
+    }
+
     /// Human-readable descriptions of all repairable issues (including truncated journal tail).
     pub(crate) fn describe_items(&self) -> Vec<String> {
         let mut items = self.describe_corrupt_items();
@@ -156,6 +181,9 @@ impl LocalMetadataReport {
         }
         if let Some(fail) = self.git_export_pending.corrupt() {
             items.push(format!(".ord/git/export-pending ({})", fail.display));
+        }
+        if let Some(info) = self.bridge_config_repairable() {
+            items.push(format!(".ord/git/config ({})", info.reason));
         }
         for entry in &self.workspace_roots_corrupt {
             items.push(format!(
@@ -279,6 +307,8 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
             err,
         )),
     };
+
+    report.bridge_config = inspect_bridge_config(repo, None);
 
     if let Ok(scan) = pqvcs_cli_core::workspace_registry::inspect_workspace_roots(repo.dir()) {
         let pqvcs_cli_core::workspace_registry::WorkspaceRootScan { corrupt, .. } = scan;

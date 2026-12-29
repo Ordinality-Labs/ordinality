@@ -1,10 +1,10 @@
 //! Unit tests for `OrdClient` daily mutation argument construction and JSON envelope parsing.
 
-use crate::client::{
+use crate::client::{parse_envelope, read_bounded, SwitchOptions};
+use crate::client_args::{
     build_branch_create_args, build_branch_delete_args, build_describe_args, build_log_args,
     build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_take_args,
     build_restore_args, build_save_args, build_squash_args, build_switch_args, build_undo_args,
-    parse_envelope, read_bounded, SwitchOptions,
 };
 use crate::model::{
     BranchCreateData, BranchDeleteData, BranchListData, DescribeData, RebaseData, RedoOpData,

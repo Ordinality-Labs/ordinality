@@ -20,6 +20,7 @@ class CiScopeMacosContractsMixin:
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
@@ -108,6 +109,7 @@ class CiScopeMacosContractsMixin:
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
             ("README.md\n", "false"),
             ("", "true"),
@@ -273,11 +275,15 @@ class CiScopeMacosContractsMixin:
             'macos-pqvcs-sign-https-archive.tar.zst',
             "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
-            "--weights-file .config/linux-shard-weights.json",
+            "--weights-file .config/macos-shard-weights.json",
             "cargo-nextest nextest run",
             "--archive-file",
             "--config-file",
             "--profile ci-weighted-shard",
+            "Upload macOS shard JUnit XML (shard ${{ matrix.shard }})",
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "name: macos-shard-junit-${{ matrix.shard }}",
+            "path: target/nextest/ci-weighted-shard/junit.xml",
         ):
             self.assertIn(snippet, macos_shard_body)
         self.assertLess(
@@ -297,6 +303,7 @@ class CiScopeMacosContractsMixin:
             "rust-target-",
             "./actions/setup-rust-toolchain",
             '--partition "hash:${{ matrix.shard }}/4"',
+            "--weights-file .config/linux-shard-weights.json",
         ):
             self.assertNotIn(forbidden, macos_shard_body)
 
@@ -304,7 +311,7 @@ class CiScopeMacosContractsMixin:
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
             "needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]",
-            "if: always()",
+            "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
         self.assertNotIn("macos_extra_checks", macos_body)
