@@ -55,7 +55,7 @@ use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{CloneArgs, GitCommand, PullArgs};
+use crate::commands::git::{CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
@@ -94,7 +94,9 @@ use pqvcs_cli_mutate::commands::fix::FixArgs;
 pub(super) enum TopCommand {
     Init,
     Clone,
+    Fetch,
     Pull,
+    Push,
     Status,
     Diff,
     Show,
@@ -151,10 +153,12 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 55] = [
+    pub(super) const ALL: [Self; 57] = [
         Self::Init,
         Self::Clone,
+        Self::Fetch,
         Self::Pull,
+        Self::Push,
         Self::Status,
         Self::Diff,
         Self::Show,
@@ -213,7 +217,9 @@ impl TopCommand {
         match name {
             "init" => Some(Self::Init),
             "clone" => Some(Self::Clone),
+            "fetch" => Some(Self::Fetch),
             "pull" => Some(Self::Pull),
+            "push" => Some(Self::Push),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
@@ -274,7 +280,9 @@ impl TopCommand {
         match self {
             Self::Init => "init",
             Self::Clone => "clone",
+            Self::Fetch => "fetch",
             Self::Pull => "pull",
+            Self::Push => "push",
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
@@ -372,8 +380,14 @@ impl TopCommand {
         match self {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
+            Self::Fetch => {
+                "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality"
+            }
             Self::Pull => {
                 "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
+            }
+            Self::Push => {
+                "Export local changes, push to a Git remote, and sync updated remote-tracking refs"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
@@ -511,7 +525,9 @@ fn build_top_subcommand(
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
             TopCommand::Clone => CloneArgs::augment_args(base),
+            TopCommand::Fetch => FetchArgs::augment_args(base),
             TopCommand::Pull => PullArgs::augment_args(base),
+            TopCommand::Push => PushArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
@@ -665,7 +681,9 @@ fn extract_top_command(
     let command = match stage_one.top {
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Clone => Command::Clone(CloneArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Fetch => Command::Fetch(FetchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Push => Command::Push(PushArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),

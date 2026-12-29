@@ -46,12 +46,12 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
 pub use batch_pack::BatchPackConfig;
 use loose::read_object;
-#[doc(hidden)]
-pub use loose::read_object_from;
 pub use loose::{
     decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
     decode_loose_sha384_hex, materialize_decoded_sha384_dir,
 };
+#[doc(hidden)]
+pub use loose::{encode_loose_bytes_with_enabled, read_object_from};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
@@ -71,8 +71,8 @@ use pqvcs_kernel::object::check_object;
 #[doc(hidden)]
 pub use pqvcs_kernel::store::MAX_OBJECT_LEN;
 use pqvcs_kernel::store::{
-    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, ObjectWriteBatch,
-    PreparedObject,
+    check_object_len, object_too_large, try_map_parallel, try_map_parallel_with_bytes, verified,
+    ObjectStore, ObjectWriteBatch, PreparedObject, PARALLEL_MIN_BYTES,
 };
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
@@ -922,12 +922,25 @@ impl ObjectStore for FsStore {
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch_with_bytes(ids, 0)
+    }
+
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
+        let fetch = |id: &&ObjectId| self.get_with_snapshot(id, &pack_snapshot);
+        if total_bytes >= PARALLEL_MIN_BYTES {
+            try_map_parallel_with_bytes(ids, total_bytes, fetch)
+        } else {
+            try_map_parallel(ids, fetch)
+        }
     }
 }
