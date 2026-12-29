@@ -357,7 +357,7 @@ pub struct VerifiedOidcClaims {
     pub issuer: String,
     /// Verified `sub` claim (principal subject).
     pub subject: String,
-    /// Optional `email` claim.
+    /// Optional `email` claim (populated only when `email_verified` is `true`).
     pub email: Option<String>,
     /// Verified group memberships from `groups_claim`.
     pub groups: Vec<String>,
@@ -634,10 +634,15 @@ pub(super) fn verify_oidc_jwt_with_ca_root(
         Some(Value::String(single)) => vec![single.clone()],
         _ => Vec::new(),
     };
-    let email = obj
-        .get("email")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+    let email = if obj.get("email_verified").and_then(Value::as_bool) == Some(true) {
+        obj.get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
     let issued_at_secs = obj.get("iat").and_then(Value::as_u64);
 
     Ok(VerifiedOidcClaims {
