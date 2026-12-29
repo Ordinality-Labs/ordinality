@@ -141,6 +141,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "bookmark",
     "switch",
     "checkout",
+    "next",
+    "prev",
     "stash",
     "tag",
     "key",

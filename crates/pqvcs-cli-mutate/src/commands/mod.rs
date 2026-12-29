@@ -28,7 +28,9 @@ pub mod split;
 pub mod squash;
 pub mod stash;
 pub(crate) mod stash_ops;
+pub mod step;
 pub mod switch;
+pub(crate) mod switch_hooks;
 pub mod workspace;
 pub(crate) mod workspace_lifecycle;
 

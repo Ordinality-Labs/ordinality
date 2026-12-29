@@ -383,7 +383,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 54 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -391,7 +391,7 @@ Interactive terminal UI: run the opt-in `ord-tui` companion binary."
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 53 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 55 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -496,6 +496,8 @@ History editing and conflict resolution:
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
+  next         Step the working-copy parent forward to a child revision
+  prev         Step the working-copy parent backward to a parent revision
 
 Agent control, proofs, and verification:
   agent        Run a command (a coding agent) under its own key
@@ -680,6 +682,8 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
+  \x1b[1mnext\x1b[0m         Step the working-copy parent forward to a child revision
+  \x1b[1mprev\x1b[0m         Step the working-copy parent backward to a parent revision
 
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m
   \x1b[1magent\x1b[0m        Run a command (a coding agent) under its own key

@@ -77,6 +77,7 @@ use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::stash::StashArgs;
 use crate::commands::status::StatusArgs;
+use crate::commands::step::StepArgs;
 use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::TagCommand;
 use crate::commands::undo::UndoArgs;
@@ -99,6 +100,8 @@ pub(super) enum TopCommand {
     Save,
     Branch,
     Switch,
+    Next,
+    Prev,
     Stash,
     Describe,
     Squash,
@@ -147,7 +150,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 54] = [
+    pub(super) const ALL: [Self; 56] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -158,6 +161,8 @@ impl TopCommand {
         Self::Save,
         Self::Branch,
         Self::Switch,
+        Self::Next,
+        Self::Prev,
         Self::Stash,
         Self::Describe,
         Self::Squash,
@@ -216,6 +221,8 @@ impl TopCommand {
             "save" => Some(Self::Save),
             "branch" | "bookmark" => Some(Self::Branch),
             "switch" | "checkout" => Some(Self::Switch),
+            "next" => Some(Self::Next),
+            "prev" => Some(Self::Prev),
             "stash" => Some(Self::Stash),
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
@@ -276,6 +283,8 @@ impl TopCommand {
             Self::Save => "save",
             Self::Branch => "branch",
             Self::Switch => "switch",
+            Self::Next => "next",
+            Self::Prev => "prev",
             Self::Stash => "stash",
             Self::Describe => "describe",
             Self::Squash => "squash",
@@ -376,6 +385,8 @@ impl TopCommand {
             Self::Save => "Describe the current change and start a new one",
             Self::Branch => "List, create, move, or delete named branches",
             Self::Switch => "Switch the working copy onto a branch or revision",
+            Self::Next => "Step the working-copy parent forward to a child revision",
+            Self::Prev => "Step the working-copy parent backward to a parent revision",
             Self::Stash => "Stash, list, pop, or drop uncommitted working-copy edits",
             Self::Describe => "Update the description of a revision",
             Self::Squash => "Fold changes from one revision into another",
@@ -510,6 +521,8 @@ fn build_top_subcommand(
             TopCommand::Save => SaveArgs::augment_args(base),
             TopCommand::Branch => BranchArgs::augment_args(base),
             TopCommand::Switch => SwitchArgs::augment_args(base),
+            TopCommand::Next => StepArgs::augment_args(base),
+            TopCommand::Prev => StepArgs::augment_args(base),
             TopCommand::Stash => StashArgs::augment_args(base),
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
@@ -660,6 +673,8 @@ fn extract_top_command(
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Branch => Command::Branch(BranchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Next => Command::Next(StepArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Prev => Command::Prev(StepArgs::from_arg_matches(sub_matches)?),
         TopCommand::Stash => Command::Stash(StashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),

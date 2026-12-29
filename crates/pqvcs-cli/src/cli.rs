@@ -95,6 +95,7 @@ use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
 use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::step::{self, StepArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -236,6 +237,10 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Step the working-copy parent forward to a child revision.
+    Next(StepArgs),
+    /// Step the working-copy parent backward to a parent revision.
+    Prev(StepArgs),
     /// Stash, list, pop, or drop uncommitted working-copy edits.
     Stash(StashArgs),
     /// Update the description of a revision.
@@ -506,6 +511,8 @@ fn run_with_sinks(
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Next(a) => step::next(a, &ctx),
+        Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),

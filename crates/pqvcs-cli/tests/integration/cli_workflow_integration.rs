@@ -43,6 +43,7 @@ mod cli_restore;
 mod cli_revert;
 mod cli_shelve;
 mod cli_show_range_diff;
+mod cli_step_nav;
 mod cli_switch_coalesce;
 mod cli_switch_dirty;
 mod cli_tree_stats_cache;

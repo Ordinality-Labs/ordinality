@@ -179,6 +179,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(BranchCommand::Delete(_)) => "branch delete",
         },
         Command::Switch(_) => "switch",
+        Command::Next(_) => "next",
+        Command::Prev(_) => "prev",
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
