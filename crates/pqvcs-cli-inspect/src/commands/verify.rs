@@ -180,7 +180,7 @@ pub(crate) fn diagnose_repo_with_len(
     let keys = v.load_signers(&ops, corrupted)?;
     let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
-    v.check_bridge(&ops, &walk)?;
+    v.check_bridge(&ops, &walk, true)?;
 
     if let Some((position, reason)) = v.first {
         let last_op = ops.last().and_then(|last| {
@@ -276,7 +276,7 @@ pub fn verify_repo_with_progress(
     v.check_agent_scopes(&ops, &agent_delegations)?;
     let seen = to_u64(walk.seen.len());
     progress("verifying git bridge...", Some(seen));
-    v.check_bridge(&ops, &walk)?;
+    v.check_bridge(&ops, &walk, false)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
         return Err(CliError::Verify {
@@ -924,13 +924,13 @@ impl<'a> Verify<'a> {
         }
     }
 
-    /// The M3 bridge checks (Requirement 15). The mapping is replayed in
-    /// Operation_Log order, with each sync record's commits parents first, so
-    /// a commit is checked against exactly the mappings held when it was added.
-    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
+    /// The M3 bridge checks (Requirement 15), replaying the mapping in
+    /// Operation_Log order with each sync record's commits checked parents first.
+    fn check_bridge(&mut self, ops: &[Op], walk: &Walk, repair_mode: bool) -> Result<(), CliError> {
         let mut expected_format = match colocate::read_config(self.repo) {
             Ok(Some(bridge)) => Some(bridge.object_format),
             Ok(None) => None,
+            Err(CliError::GitData(_)) if repair_mode => None,
             Err(CliError::GitData(msg)) => {
                 self.fail(0, format!("bridge config is invalid: {msg}"));
                 return Ok(());

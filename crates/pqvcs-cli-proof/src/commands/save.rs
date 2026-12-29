@@ -36,9 +36,12 @@ use crate::wc::tree::TreeCache;
 mod amend;
 mod dry_run;
 mod format;
+mod hooks;
 mod patch;
 mod paths;
 mod template;
+
+use hooks::{maybe_compute_pre_save_changes, pre_save_changes_for_trees};
 
 #[cfg(test)]
 use format::format_save_confirmation;
@@ -214,6 +217,7 @@ fn save_with_terminal_and_input(
             config,
             colocated,
             signer_kind,
+            pre_save_changes,
             pre_scan,
             verified_key_store,
         ) = {
@@ -292,6 +296,15 @@ fn save_with_terminal_and_input(
             });
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
             let colocated = crate::git::colocate::is_colocated(&repo);
+            let pre_save_changes = pre_save_changes_for_trees(
+                &repo,
+                &overlay,
+                base_tree,
+                &saved_tree,
+                &empty_tree,
+                colocated,
+                args.no_verify,
+            )?;
             let pre_scan = PreEditorScan {
                 overlay: overlay.into_detached(),
                 scan,
@@ -308,6 +321,7 @@ fn save_with_terminal_and_input(
                 repo.config().clone(),
                 colocated,
                 signer_kind,
+                pre_save_changes,
                 pre_scan,
                 verified_key_store,
             )
@@ -332,7 +346,13 @@ fn save_with_terminal_and_input(
             let draft_guard = DraftRecoveryGuard::new(draft_path);
             let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
             if hooks_ran {
-                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                crate::hooks::run_pre_save_with_changes(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    pre_save_changes.as_ref(),
+                )?;
             } else {
                 crate::hooks::warn_skipped_tracked_hook(
                     &repo_root,
@@ -377,11 +397,24 @@ fn save_with_terminal_and_input(
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
+                let pre_save_changes = maybe_compute_pre_save_changes(
+                    &repo,
+                    ctx,
+                    args,
+                    hunk_selection.as_ref(),
+                    colocated,
+                )?;
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 // Drop `repo` and its write lock before running any hook subprocess.
                 drop(repo);
-                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                crate::hooks::run_pre_save_with_changes(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    pre_save_changes.as_ref(),
+                )?;
                 hooks_ran = true;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
