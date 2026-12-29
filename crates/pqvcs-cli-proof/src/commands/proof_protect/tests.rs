@@ -79,7 +79,7 @@ fn read_bounded_rejects_oversized_and_missing_files() {
     fs::write(&oversized, vec![b'a'; 17]).unwrap();
     let err = read_bounded_limit(&oversized, 16, "trust anchor file").unwrap_err();
     assert!(
-        matches!(err, CliError::Proof(ref msg) if msg == "trust anchor file exceeds the input byte limit"),
+        matches!(err, CliError::ProofProtect(ref msg) if msg == "trust anchor file exceeds the input byte limit"),
         "unexpected error: {err}"
     );
 }
@@ -224,7 +224,7 @@ fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
     let mut keys = Vec::new();
     let err = proof_trust::load_trust_anchor_path(&link, &mut keys).unwrap_err();
     assert!(
-        matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+        matches!(err, CliError::ProofProtect(ref msg) if msg.contains("must not be a symlink")),
         "unexpected error: {err}"
     );
 
@@ -234,7 +234,7 @@ fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
     symlink(&regular, anchor_dir.join("linked.pub")).unwrap();
     let err = proof_trust::load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
     assert!(
-        matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+        matches!(err, CliError::ProofProtect(ref msg) if msg.contains("must not be a symlink")),
         "unexpected error: {err}"
     );
     fs::remove_file(anchor_dir.join("linked.pub")).unwrap();
@@ -243,7 +243,7 @@ fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
     crate::mkfifo_for_test(&anchor_dir.join("entry.fifo"), "0600");
     let err = proof_trust::load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
     assert!(
-        matches!(err, CliError::Proof(ref msg) if msg.contains("not a regular file")),
+        matches!(err, CliError::ProofProtect(ref msg) if msg.contains("not a regular file")),
         "unexpected error: {err}"
     );
 
@@ -270,7 +270,7 @@ fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
         proof_trust::load_required_trust_anchors(&args.trust_anchors, args.repo.as_deref(), &ctx)
             .unwrap_err();
     assert!(
-        matches!(err, CliError::Proof(ref msg) if msg.contains("must not be a symlink")),
+        matches!(err, CliError::ProofProtect(ref msg) if msg.contains("must not be a symlink")),
         "unexpected error: {err}"
     );
 }
