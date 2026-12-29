@@ -14,7 +14,8 @@ assignees: ''
 > vulnerability. Report it privately through
 > [GitHub Security Advisories](https://github.com/Ordinality-Labs/ordinality/security/advisories/new)
 > as described in `SECURITY.md`. For general preview usage questions, see
-> `SUPPORT.md` or [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
+> [SUPPORT.md](https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md) or
+> [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
 
 ## Affected page or file
 
