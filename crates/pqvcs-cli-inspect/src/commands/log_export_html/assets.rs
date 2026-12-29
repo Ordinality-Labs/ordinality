@@ -106,10 +106,12 @@ body { display: flex; flex-direction: column; }
   min-height: 52px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
   flex-wrap: wrap; flex-shrink: 0;
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.brand-title { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .stats, .match-count {
   font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-subtle);
-  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm); white-space: nowrap;
+  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm);
+  max-width: 100%; overflow-wrap: anywhere;
 }
 .conflict-chip {
   display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min);
@@ -119,13 +121,13 @@ body { display: flex; flex-direction: column; }
 }
 .conflict-chip:hover { border-color: var(--text); }
 .conflict-chip[aria-pressed="true"] { border-width: 2px; border-color: var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
-.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 .controls select, .controls input, .controls button {
-  height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min);
+  height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%;
   border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface);
   color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans);
 }
-.controls input { width: 230px; }
+.controls input { width: min(230px, 100%); max-width: 100%; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .workspace { display: grid; grid-template-columns: 1fr 340px; flex: 1; min-height: 360px; overflow: hidden; }
@@ -197,7 +199,8 @@ body { display: flex; flex-direction: column; }
 }
 .dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend {
-  position: absolute; left: 14px; bottom: 14px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  position: absolute; left: 14px; bottom: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  max-width: calc(100% - 28px);
   background: var(--legend-bg); border: 1px solid var(--control-border); border-radius: var(--radius-md);
   padding: 5px 8px; font-size: 11.5px; color: var(--text);
 }
@@ -325,6 +328,8 @@ pub(super) const JS: &str = r#"
   var conflictBtn = document.getElementById('conflict-filter');
   var legendBtns = document.querySelectorAll('.legend-btn');
   var zoomLabel = document.getElementById('zoom-label');
+  var btnReset = document.getElementById('zoom-reset');
+  var shortcutsToggle = document.getElementById('shortcuts-toggle');
   var themeToggle = document.getElementById('theme-toggle');
   var detailBody = document.getElementById('detail-body');
   if (!svg || !canvas || !viewport) return;
@@ -367,9 +372,41 @@ pub(super) const JS: &str = r#"
     });
   }
 
+  var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled';
+  var shortcutsEnabled = true;
+  try {
+    var savedShortcuts = window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY);
+    if (savedShortcuts === 'false') shortcutsEnabled = false;
+  } catch (_err) {
+    // Ignore storage errors in restricted file:// or private contexts.
+  }
+
+  function applyShortcutsState() {
+    if (shortcutsToggle) {
+      shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false');
+      shortcutsToggle.textContent = shortcutsEnabled ? 'Keys: On' : 'Keys: Off';
+    }
+  }
+  applyShortcutsState();
+  if (shortcutsToggle) {
+    shortcutsToggle.addEventListener('click', function () {
+      shortcutsEnabled = !shortcutsEnabled;
+      applyShortcutsState();
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? 'true' : 'false');
+        }
+      } catch (_err) {
+        // Ignore storage errors in restricted file:// or private contexts.
+      }
+    });
+  }
+
   function applyTransform() {
     canvas.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + scale + ')');
-    if (zoomLabel) zoomLabel.textContent = Math.round(scale * 100) + '%';
+    var pct = Math.round(scale * 100) + '%';
+    if (zoomLabel) zoomLabel.textContent = pct;
+    if (btnReset) btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);
   }
 
   function computeFitScale(rect) {
@@ -410,9 +447,7 @@ pub(super) const JS: &str = r#"
     applyTransform();
   }
 
-  function zoomBy(factor) {
-    zoomAt(factor);
-  }
+  function zoomBy(factor) { zoomAt(factor); }
 
   function resetView() {
     var rect = viewport.getBoundingClientRect();
@@ -437,7 +472,6 @@ pub(super) const JS: &str = r#"
 
   var btnIn = document.getElementById('zoom-in');
   var btnOut = document.getElementById('zoom-out');
-  var btnReset = document.getElementById('zoom-reset');
   var btnFit = document.getElementById('zoom-fit');
   if (btnIn) btnIn.addEventListener('click', function () { zoomBy(1.2); });
   if (btnOut) btnOut.addEventListener('click', function () { zoomBy(1 / 1.2); });
@@ -450,51 +484,25 @@ pub(super) const JS: &str = r#"
     zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - rect.left, e.clientY - rect.top);
   }, { passive: false });
 
-  var dragging = false;
-  var startX = 0;
-  var startY = 0;
-  var startTx = 0;
-  var startTy = 0;
+  var dragging = false, startX = 0, startY = 0, startTx = 0, startTy = 0;
   viewport.addEventListener('mousedown', function (e) {
     if (e.button !== 0 || e.target.closest('.dag-node')) return;
-    dragging = true;
-    startX = e.clientX;
-    startY = e.clientY;
-    startTx = tx;
-    startTy = ty;
+    dragging = true; startX = e.clientX; startY = e.clientY; startTx = tx; startTy = ty;
     viewport.classList.add('dragging');
   });
   window.addEventListener('mousemove', function (e) {
     if (!dragging) return;
-    tx = startTx + (e.clientX - startX);
-    ty = startTy + (e.clientY - startY);
+    tx = startTx + (e.clientX - startX); ty = startTy + (e.clientY - startY);
     applyTransform();
   });
-  window.addEventListener('mouseup', function () {
-    dragging = false;
-    viewport.classList.remove('dragging');
-  });
+  window.addEventListener('mouseup', function () { dragging = false; viewport.classList.remove('dragging'); });
 
-  function clearEl(el) {
-    while (el.firstChild) el.removeChild(el.firstChild);
-  }
-
-  function makeBadge(text, cls) {
-    var s = document.createElement('span');
-    s.className = 'badge ' + cls;
-    s.textContent = text;
-    return s;
-  }
-
+  function clearEl(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+  function makeBadge(text, cls) { var s = document.createElement('span'); s.className = 'badge ' + cls; s.textContent = text; return s; }
   function addKv(parent, label, valueNode) {
-    var wrap = document.createElement('div');
-    wrap.className = 'kv';
-    var l = document.createElement('div');
-    l.className = 'kv-label';
-    l.textContent = label;
-    wrap.appendChild(l);
-    wrap.appendChild(valueNode);
-    parent.appendChild(wrap);
+    var wrap = document.createElement('div'); wrap.className = 'kv';
+    var l = document.createElement('div'); l.className = 'kv-label'; l.textContent = label;
+    wrap.appendChild(l); wrap.appendChild(valueNode); parent.appendChild(wrap);
   }
 
   function showCopied(btn) {
@@ -511,34 +519,18 @@ pub(super) const JS: &str = r#"
 
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    ta.style.top = '0';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    try {
-      document.execCommand('copy');
-    } catch (_err) {
-      // Ignore copy errors in restricted contexts.
-    }
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { document.execCommand('copy'); } catch (_err) { /* ignore */ }
     document.body.removeChild(ta);
   }
 
   function copyText(text, btn) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(function () {
-        showCopied(btn);
-      }).catch(function () {
-        fallbackCopy(text);
-        showCopied(btn);
-      });
+      navigator.clipboard.writeText(text).then(function () { showCopied(btn); }).catch(function () { fallbackCopy(text); showCopied(btn); });
     } else {
-      fallbackCopy(text);
-      showCopied(btn);
+      fallbackCopy(text); showCopied(btn);
     }
   }
 
@@ -623,10 +615,10 @@ pub(super) const JS: &str = r#"
     var allNodes = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < allNodes.length; i++) {
       var nIdx = Number(allNodes[i].getAttribute('data-idx'));
-      var isSel = nIdx === idx;
-      allNodes[i].classList.toggle('selected', isSel);
+      var isSelected = nIdx === idx;
+      allNodes[i].classList.toggle('selected', isSelected);
       allNodes[i].classList.toggle('compare', compareIdx !== -1 && nIdx === compareIdx);
-      allNodes[i].setAttribute('aria-pressed', isSel ? 'true' : 'false');
+      allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
@@ -887,16 +879,28 @@ pub(super) const JS: &str = r#"
 
     if (inInput) return;
 
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      stepSelection(1);
+      return;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      stepSelection(-1);
+      return;
+    }
+
+    if (!shortcutsEnabled) return;
+
     if (e.key === '/') {
       e.preventDefault();
       if (searchInput) {
         searchInput.focus();
         searchInput.select();
       }
-    } else if (e.key === 'j' || e.key === 'ArrowDown') {
+    } else if (e.key === 'j') {
       e.preventDefault();
       stepSelection(1);
-    } else if (e.key === 'k' || e.key === 'ArrowUp') {
+    } else if (e.key === 'k') {
       e.preventDefault();
       stepSelection(-1);
     } else if (e.key === '+' || e.key === '=') {

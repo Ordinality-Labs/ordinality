@@ -447,10 +447,24 @@ fn render_svg(
                 || format!("lane-color-{}", lane_color_index(col)),
                 |idx| format!("run-accent-{idx}"),
             );
-        let aria = escape_html(&format!(
-            "{} {} {}",
-            node.change_prefix, node.rev_prefix, node.description
-        ));
+        let refs_summary = truncate_chars(&format_refs_summary(node), MAX_SVG_REFS_CHARS);
+        let rendered_desc = if node.description.is_empty() {
+            "(no description)".to_owned()
+        } else {
+            truncate_chars(&node.description, MAX_SVG_DESC_CHARS)
+        };
+        let aria_raw = if refs_summary.is_empty() {
+            format!(
+                "{} {} {}",
+                node.change_prefix, node.rev_prefix, rendered_desc
+            )
+        } else {
+            format!(
+                "{} {} {} {}",
+                node.change_prefix, node.rev_prefix, refs_summary, rendered_desc
+            )
+        };
+        let aria = escape_html(&aria_raw);
 
         let _ = writeln!(
             svg,
@@ -475,7 +489,7 @@ fn render_svg(
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text class=\"glyph-text glyph-text-conflict\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
+                    "    <text class=\"glyph-text glyph-text-conflict\" aria-hidden=\"true\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
                     cy.saturating_add(4)
                 );
             }
@@ -486,7 +500,7 @@ fn render_svg(
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text class=\"glyph-text glyph-text-wc\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
+                    "    <text class=\"glyph-text glyph-text-wc\" aria-hidden=\"true\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
                     cy.saturating_add(4)
                 );
             }
@@ -497,7 +511,7 @@ fn render_svg(
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text class=\"glyph-text glyph-text-conflict\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">!</text>",
+                    "    <text class=\"glyph-text glyph-text-conflict\" aria-hidden=\"true\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">!</text>",
                     cy.saturating_add(5)
                 );
             }
@@ -542,7 +556,6 @@ fn render_svg(
             "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"4\" stroke-width=\"1.4\"/>"
         );
 
-        let refs_summary = truncate_chars(&format_refs_summary(node), MAX_SVG_REFS_CHARS);
         let text_x = card_x.saturating_add(14);
         let line1_y = card_y.saturating_add(21);
         let line2_y = card_y.saturating_add(40);
@@ -594,11 +607,10 @@ fn render_svg(
                 "    <text class=\"card-desc-empty\" x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12\" font-style=\"italic\" font-family=\"system-ui, -apple-system, sans-serif\">(no description)</text>"
             );
         } else {
-            let desc = truncate_chars(&node.description, MAX_SVG_DESC_CHARS);
             let _ = writeln!(
                 svg,
                 "    <text class=\"card-desc\" x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12.5\" font-family=\"system-ui, -apple-system, sans-serif\">{}</text>",
-                escape_html(&desc)
+                escape_html(&rendered_desc)
             );
         }
         svg.push_str("  </g>\n");
@@ -635,7 +647,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
 
     // Top bar.
     out.push_str("<header class=\"topbar\">\n");
-    out.push_str("  <div class=\"brand\"><span>Ordinality DAG Viewer</span>");
+    out.push_str("  <div class=\"brand\"><h1 class=\"brand-title\">Ordinality DAG Viewer</h1>");
     let _ = write!(
         out,
         "<span class=\"stats\">{} {rev_word} &middot; {} {run_word}</span>",
@@ -690,9 +702,10 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
         nodes.len()
     );
     out.push_str("    <button id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\">-</button>\n");
-    out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom\"><span id=\"zoom-label\">100%</span></button>\n");
+    out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\"><span id=\"zoom-label\">100%</span></button>\n");
     out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
     out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
+    out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
     out.push_str("  </div>\n");
     out.push_str("</header>\n");
