@@ -40,9 +40,9 @@ mod schema;
 mod types;
 
 pub use crate::change_proof_verify::{
-    evaluate_verified, evaluate_verified_with_objects, verify_envelope_cryptography,
-    DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
-    SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
+    evaluate_decoded_verified_with_objects, evaluate_verified, evaluate_verified_with_objects,
+    verify_envelope_cryptography, DefaultProofSignatureVerifier, ProofSignatureVerifier,
+    ProofTrustAnchors, SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
 };
 pub use pqvcs_wire::digest::{canonical_policy_digest, sha384, Digest384};
 
