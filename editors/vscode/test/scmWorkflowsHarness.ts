@@ -70,12 +70,16 @@ export function createVscodeHarness({
   isTrusted = true,
   inlineBlameEnabled = true,
   failMergeEditor = false,
+  disableConfigUpdate = false,
+  failConfigUpdate = false,
 }: {
   folders?: string[];
   executablePath?: string;
   isTrusted?: boolean;
   inlineBlameEnabled?: boolean;
   failMergeEditor?: boolean;
+  disableConfigUpdate?: boolean;
+  failConfigUpdate?: boolean;
 } = {}) {
   const registeredCommands = new Map<string, CommandHandler>();
   const executedCommands: Array<{ command: string; args: unknown[] }> = [];
@@ -96,6 +100,31 @@ export function createVscodeHarness({
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
+  const configListeners: Array<{
+    listener: (event: { affectsConfiguration: (section: string) => boolean }) => void;
+    disposed: boolean;
+  }> = [];
+  const configUpdates: Array<{
+    section: string;
+    key: string;
+    value: unknown;
+    target: unknown;
+  }> = [];
+  let currentInlineBlameEnabled = inlineBlameEnabled;
+
+  const emitConfigurationChange = (affectedKeys: string[]) => {
+    const event = {
+      affectsConfiguration: (section: string) =>
+        affectedKeys.some(
+          (k) => k === section || k.startsWith(`${section}.`) || section.startsWith(`${k}.`)
+        ),
+    };
+    for (const entry of [...configListeners]) {
+      if (!entry.disposed) {
+        entry.listener(event);
+      }
+    }
+  };
 
   class EventEmitter<T = unknown> {
     private _listeners: Array<(data: T) => void> = [];
@@ -182,6 +211,7 @@ export function createVscodeHarness({
     EventEmitter,
     TreeItem,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     ThemeIcon,
     ThemeColor,
     RelativePattern,
@@ -212,25 +242,47 @@ export function createVscodeHarness({
       isTrusted,
       workspaceFolders,
       textDocuments: [],
-      getConfiguration: () => ({
-        get: (key: string, defaultValue?: unknown) => {
-          if (key === "lockTimeout") {
-            return "5s";
-          }
-          if (key === "inlineBlame.enabled") {
-            return inlineBlameEnabled;
-          }
-          return defaultValue;
-        },
-        inspect: (key: string) =>
-          key === "executablePath"
-            ? {
-                key: "ordinality.executablePath",
-                defaultValue: "ord",
-                globalValue: executablePath,
-              }
-            : undefined,
-      }),
+      getConfiguration: (section = "") => {
+        const baseConfig: Record<string, unknown> = {
+          get: (key: string, defaultValue?: unknown) => {
+            if (key === "lockTimeout") {
+              return "5s";
+            }
+            if (key === "inlineBlame.enabled") {
+              return currentInlineBlameEnabled;
+            }
+            return defaultValue;
+          },
+          inspect: (key: string) =>
+            key === "executablePath"
+              ? {
+                  key: "ordinality.executablePath",
+                  defaultValue: "ord",
+                  globalValue: executablePath,
+                }
+              : undefined,
+        };
+        if (!disableConfigUpdate) {
+          baseConfig.update = async (
+            key: string,
+            value: unknown,
+            target?: unknown
+          ) => {
+            if (failConfigUpdate) {
+              throw new Error("configuration update failed");
+            }
+            configUpdates.push({ section, key, value, target });
+            if (
+              (section === "ordinality" && key === "inlineBlame.enabled") ||
+              key === "ordinality.inlineBlame.enabled"
+            ) {
+              currentInlineBlameEnabled = Boolean(value);
+              emitConfigurationChange(["ordinality.inlineBlame.enabled"]);
+            }
+          };
+        }
+        return baseConfig;
+      },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         contentProviders.set(scheme, provider);
         return { dispose() {} };
@@ -249,10 +301,22 @@ export function createVscodeHarness({
         closeListeners.push(listener);
         return { dispose() {} };
       },
+      onDidChangeConfiguration: (
+        listener: (event: { affectsConfiguration: (section: string) => boolean }) => void
+      ) => {
+        const entry = { listener, disposed: false };
+        configListeners.push(entry);
+        return {
+          dispose() {
+            entry.disposed = true;
+          },
+        };
+      },
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
     window: {
       activeTextEditor: undefined as unknown,
+      visibleTextEditors: [] as unknown[],
       createTextEditorDecorationType: (opts: unknown) => ({
         opts,
         disposed: false,
@@ -324,6 +388,8 @@ export function createVscodeHarness({
     warningPrompts,
     infoMessages,
     errorMessages,
+    configUpdates,
+    configListeners,
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
     },
@@ -343,5 +409,10 @@ export function createVscodeHarness({
         l(doc);
       }
     },
+    setInlineBlameSetting(enabled: boolean) {
+      currentInlineBlameEnabled = enabled;
+      emitConfigurationChange(["ordinality.inlineBlame.enabled"]);
+    },
+    emitConfigurationChange,
   };
 }
