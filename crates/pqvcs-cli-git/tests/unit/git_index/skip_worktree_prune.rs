@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    bridge_marked, commit_file, find_git, fs, git_ok, init_scratch, ls_files_t, mark_with, run_git,
+    HashAlgorithm, MarkOutcome, Profile, Repo, FAST,
+};
 
 #[test]
 fn unmark_prunes_deleted_path_from_state_and_preserves_later_sparse_mark() {

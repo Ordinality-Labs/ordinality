@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    config, detect_interference, empty_marker, fault, interrupt_export_at, op_type, record,
+    split_df_swap_deletions, store, BTreeMap, Change, ChangeId, Git, GitId, GitState,
+    GitSyncRecord, HeadState, ObjectFormat, ObjectId, RefUpdate, Scratch, Tree, View,
+};
 
 #[test]
 fn split_df_swap_deletions_splits_folded_renames_and_df_swaps_only_on_ignorecase_files() {
