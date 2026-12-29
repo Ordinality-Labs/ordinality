@@ -613,11 +613,11 @@ class StitchLoopSyncTest(unittest.TestCase):
             "live sync job must forward SPANNERCG_IGNORE_FILE",
         )
 
-        # Unified SPANNERCG_API_URL lookup (secrets || vars) and explicit skip diagnostics.
-        self.assertIn("secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != ''", text)
-        self.assertIn("secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", text)
-        self.assertIn("::warning::", text)
-        self.assertIn("$GITHUB_STEP_SUMMARY", text)
+        # Unified API URL lookups (secrets || vars), no default Stitch URL, and skip diagnostics.
+        for snippet in ("secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != ''", "secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", "secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != ''", "secrets.STITCH_API_URL || vars.STITCH_API_URL", "::warning::", "$GITHUB_STEP_SUMMARY"):
+            self.assertIn(snippet, text)
+        self.assertNotIn("https://stitch.googleapis.com/v1/snapshots", SCRIPT_PATH.read_text(encoding="utf-8"))
+        self.assertFalse(hasattr(SYNC, "DEFAULT_STITCH_API_URL"))
 
     def test_pulumi_esc_dev_env_satisfies_dry_run_required_env(self) -> None:
         esc_path = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
@@ -638,6 +638,7 @@ class StitchLoopSyncTest(unittest.TestCase):
                 env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
 
         self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
+        self.assertTrue(env_vars.get("STITCH_API_URL"), "ordinality-dev.yaml must define STITCH_API_URL")
         with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
             SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
         live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
