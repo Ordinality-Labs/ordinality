@@ -80,6 +80,8 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 # covered CLI families. Covered families with full UI parity (`key`, `hosted`,
 # `tag`) intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
+    "agent compare": "Side-by-side multi-run agent diff comparison; deferred from Agent Guardrails preview.",
+    "agent promote": "Winning agent run tree promotion and discard marking; deferred from Agent Guardrails preview.",
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
     "branch untrack": "Clear upstream tracking in colocated `.git/config`; terminal-first Git config utility.",
