@@ -47,7 +47,7 @@ pub(super) fn pre_stage_writes_linux(
         .collect();
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
-    let mut dir_cache = DirFdCache::new(repo.root(), dir_cache::DEFAULT_DIR_FD_CACHE_CAP)?;
+    let mut dir_cache = DirFdCache::new(repo.root(), dir_cache::DEFAULT_DIR_FD_CACHE_CAP, folding)?;
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
     let store = repo.store();
