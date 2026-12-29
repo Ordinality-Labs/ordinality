@@ -5,6 +5,7 @@
 use std::fs;
 
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -521,24 +522,6 @@ fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns(
         log_err.contains("PQVCS_KEY_DIR") || log_err.contains("key"),
         "expected keystore error details in warning: {log_err}"
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]
