@@ -65,6 +65,8 @@ param(
     [switch]$CiPrCore,
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
+    [string]$ScopeSignHttps = "true",
+    [string]$ScopeClippyPackages = "workspace",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
     [ValidateRange(0, [int]::MaxValue)]
@@ -106,9 +108,7 @@ if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLan
 if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) {
     throw "-Worker cannot be combined with other mode flags."
 }
-if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) {
-    throw "-ScopeFault and -ScopeNoDefault require -CiStatic."
-}
+if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic." }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
     exit 2
@@ -147,15 +147,9 @@ if ($FirewallGraphJson -ne "" -and $CiPrCore) { throw "-FirewallGraphJson cannot
 if ($FirewallGraphJson -ne "" -and -not [IO.Path]::IsPathRooted($FirewallGraphJson)) {
     $FirewallGraphJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $FirewallGraphJson))
 }
-if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) {
-    $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile))
-}
-if ($JunitOutput -ne "" -and $CiShard -eq 0) {
-    throw "-JunitOutput requires -CiShard <1-N>."
-}
-if ($JunitOutput -ne "" -and -not [IO.Path]::IsPathRooted($JunitOutput)) {
-    $JunitOutput = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $JunitOutput))
-}
+if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) { $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile)) }
+if ($JunitOutput -ne "" -and $CiShard -eq 0) { throw "-JunitOutput requires -CiShard <1-N>." }
+if ($JunitOutput -ne "" -and -not [IO.Path]::IsPathRooted($JunitOutput)) { $JunitOutput = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $JunitOutput)) }
 
 $workerChangedFilesFile = ""
 if (-not [string]::IsNullOrEmpty($env:ORD_WORKER_CHANGED_FILES_FILE)) {
@@ -1742,8 +1736,12 @@ try {
     if ($CiStatic) {
         $ciStaticClippyFault = ($ScopeFault -ne "false")
         $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
-
-        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
+        $ciStaticClippySignHttps = ($ScopeSignHttps -ne "false")
+        $ciStaticClippyPkgArgs = @("--workspace")
+        if ($ScopeClippyPackages -ne "workspace" -and $ScopeClippyPackages -cmatch '^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$') {
+            $ciStaticClippyPkgArgs = @(); foreach ($pkg in $ScopeClippyPackages.Split(",")) { $ciStaticClippyPkgArgs += @("-p", $pkg) }
+        }
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @ciStaticClippyPkgArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
         if ($ciStaticClippyFault) {
             Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } }
         } else {
@@ -1751,13 +1749,15 @@ try {
         }
         if ($ciStaticClippyNoDefault) {
             Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } }
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
-
+        if ($ciStaticClippySignHttps) {
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
+        } else {
+            Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
+        }
         Invoke-AdapterLibTests
-
         Write-Host "Windows CI static checks passed." -ForegroundColor Green
         exit 0
     }
