@@ -15,11 +15,11 @@ pub(super) mod security_handle_log {
         OPENS.with(|count| count.set(count.get() + 1));
     }
 
-    pub(super) fn reset() {
+    pub(in crate::repo) fn reset() {
         OPENS.with(|count| count.set(0));
     }
 
-    pub(super) fn count() -> usize {
+    pub(in crate::repo) fn count() -> usize {
         OPENS.with(Cell::get)
     }
 }
