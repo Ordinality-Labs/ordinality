@@ -1,12 +1,14 @@
 //! Integration tests for `ord clean`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
+use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness, TestDir};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::object::Blob;
@@ -202,6 +204,443 @@ fn clean_preserves_wc_state_unmaterialized_and_pending_paths() {
     assert!(!ord.work().join("disposable.log").exists());
     assert!(ord.work().join("protected.log").exists());
     assert!(ord.work().join("pending.log").exists());
+}
+
+fn init_colocated(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    let init = ord.run_in_process(["init"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+    ord
+}
+
+#[test]
+fn clean_colocated_preserves_git_tracked_ignored_files_and_supports_dirc_v4() {
+    let ord = init_colocated("clean-colocated-git-index");
+    fs::write(ord.work().join(".gitignore"), "build/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::create_dir_all(ord.work().join("build")).unwrap();
+    fs::write(ord.work().join("build/tracked.bin"), b"tracked-bytes").unwrap();
+    fs::write(ord.work().join("build/untracked.o"), b"disposable").unwrap();
+    git_ok(&ord, &["add", "-f", "build/tracked.bin"]);
+
+    // `--dry-run` omits `build/` and `build/tracked.bin`, listing only `build/untracked.o`.
+    let preview = ord.run_in_process(["clean", "--dry-run", "--json"]);
+    assert_eq!(preview.status.code(), Some(0), "{}", stderr(&preview));
+    let pj = stdout(&preview);
+    assert!(pj.contains("\"dry_run\":true"), "{pj}");
+    assert!(pj.contains("build/untracked.o"), "{pj}");
+    assert!(!pj.contains("build/tracked.bin"), "{pj}");
+    assert!(!pj.contains("\"path\":\"build\""), "{pj}");
+
+    // `--force` keeps `build/tracked.bin` intact and deletes `build/untracked.o`.
+    let force = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_eq!(force.status.code(), Some(0), "{}", stderr(&force));
+    let fj = stdout(&force);
+    assert!(fj.contains("\"removed\":1"), "{fj}");
+    assert!(fj.contains("build/untracked.o"), "{fj}");
+    assert!(!fj.contains("build/tracked.bin"), "{fj}");
+    assert_eq!(
+        fs::read(ord.work().join("build/tracked.bin")).unwrap(),
+        b"tracked-bytes"
+    );
+    assert!(!ord.work().join("build/untracked.o").exists());
+
+    // DIRC v4 index forces the `git ls-files -z` fallback and must still protect `build/tracked.bin`.
+    git_ok(&ord, &["update-index", "--index-version", "4"]);
+    fs::write(ord.work().join("build/untracked.o"), b"disposable-v4").unwrap();
+    let force_v4 = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_eq!(force_v4.status.code(), Some(0), "{}", stderr(&force_v4));
+    assert_eq!(
+        fs::read(ord.work().join("build/tracked.bin")).unwrap(),
+        b"tracked-bytes"
+    );
+    assert!(!ord.work().join("build/untracked.o").exists());
+}
+
+#[test]
+fn clean_colocated_honors_name_folding_for_git_index_paths() {
+    let ord = init_colocated("clean-colocated-folding");
+    set_case_insensitive(&ord, true);
+    fs::write(ord.work().join(".gitignore"), "build/\nBuild/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::create_dir_all(ord.work().join("build")).unwrap();
+    fs::write(ord.work().join("build/tracked.bin"), b"tracked").unwrap();
+    git_ok(&ord, &["add", "-f", "build/tracked.bin"]);
+
+    // On case-sensitive filesystems, also create a case-variant alias to verify NameFolding.
+    fs::create_dir_all(ord.work().join("Build")).unwrap();
+    fs::write(ord.work().join("Build/Tracked.bin"), b"tracked").unwrap();
+    fs::write(ord.work().join("Build/disposable.o"), b"drop").unwrap();
+
+    let clean = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    assert!(ord.work().join("build/tracked.bin").exists());
+    assert!(ord.work().join("Build/Tracked.bin").exists());
+    assert!(!ord.work().join("Build/disposable.o").exists());
+}
+
+#[test]
+fn clean_colocated_fails_closed_on_unreadable_git_index() {
+    let ord = init_colocated("clean-colocated-corrupt-index");
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::write(ord.work().join("disposable.log"), "keep on error\n").unwrap();
+    fs::write(ord.work().join(".git/index"), b"NOT_A_VALID_GIT_INDEX").unwrap();
+
+    let clean = ord.run_in_process(["clean", "--force"]);
+    assert_ne!(
+        clean.status.code(),
+        Some(0),
+        "expected clean --force to fail closed on corrupt .git/index"
+    );
+    assert!(
+        ord.work().join("disposable.log").exists(),
+        "must not delete files when .git/index cannot be read"
+    );
+}
+
+#[test]
+fn clean_force_refused_in_agent_run_while_dry_run_allowed() {
+    let ord = init_no_git("clean-agent-guard");
+    fs::write(ord.work().join(".gitignore"), "secret/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::create_dir_all(ord.work().join("secret")).unwrap();
+    fs::write(ord.work().join("secret/local.env"), "TOKEN=abc\n").unwrap();
+
+    // `ORD_AGENT_RUN` must block `ord clean --force` with `agent_clean_force`.
+    let by_run = ord.run_in_process_with_env(
+        &ord.work(),
+        ["clean", "--force", "--json"],
+        &[(
+            "ORD_AGENT_RUN",
+            Some(OsStr::new("0123456789abcdef0123456789abcdef")),
+        )],
+    );
+    assert_ne!(by_run.status.code(), Some(0));
+    let by_run_err = stderr(&by_run);
+    assert!(
+        by_run_err.contains("\"kind\":\"agent_clean_force\""),
+        "{by_run_err}"
+    );
+    assert!(ord.work().join("secret/local.env").exists());
+
+    // `ORD_AGENT_KEY` must also block `ord clean --force`.
+    let by_key = ord.run_in_process_with_env(
+        &ord.work(),
+        ["clean", "--force", "--json"],
+        &[("ORD_AGENT_KEY", Some(OsStr::new("some-agent-key-value")))],
+    );
+    assert_ne!(by_key.status.code(), Some(0));
+    let by_key_err = stderr(&by_key);
+    assert!(
+        by_key_err.contains("\"kind\":\"agent_clean_force\""),
+        "{by_key_err}"
+    );
+    assert!(ord.work().join("secret/local.env").exists());
+
+    // `ord clean --dry-run` remains available inside an agent run.
+    let dry = ord.run_in_process_with_env(
+        &ord.work(),
+        ["clean", "--dry-run", "--json"],
+        &[(
+            "ORD_AGENT_RUN",
+            Some(OsStr::new("0123456789abcdef0123456789abcdef")),
+        )],
+    );
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr(&dry));
+    assert!(ord.work().join("secret/local.env").exists());
+}
+
+#[test]
+fn clean_and_file_track_untrack_enforce_shared_git_and_bisect_guards() {
+    let ord = init_colocated("clean-track-untrack-guards");
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    fs::write(ord.work().join("keep.txt"), "v1\n").unwrap();
+    let save1 = ord.run_in_process(["save", "-m", "good"]);
+    assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
+
+    fs::write(ord.work().join("keep.txt"), "v2\n").unwrap();
+    let save2 = ord.run_in_process(["save", "-m", "bad"]);
+    assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
+
+    fs::write(ord.work().join("debug.log"), "ignored\n").unwrap();
+    fs::write(ord.work().join("extra.txt"), "untracked\n").unwrap();
+
+    // 1. Active Git merge must block `ord clean --force`, `ord file track`, and `ord file untrack`.
+    let head_sha = git_ok(&ord, &["rev-parse", "HEAD"]);
+    fs::write(ord.work().join(".git/MERGE_HEAD"), head_sha).unwrap();
+
+    let clean_merge = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_ne!(clean_merge.status.code(), Some(0));
+    assert!(
+        stderr(&clean_merge).contains("\"kind\":\"git_in_progress\""),
+        "{}",
+        stderr(&clean_merge)
+    );
+    assert!(ord.work().join("debug.log").exists());
+
+    let track_merge = ord.run_in_process(["file", "track", "--json", "extra.txt"]);
+    assert_ne!(track_merge.status.code(), Some(0));
+    assert!(
+        stderr(&track_merge).contains("\"kind\":\"git_in_progress\""),
+        "{}",
+        stderr(&track_merge)
+    );
+
+    let untrack_merge = ord.run_in_process(["file", "untrack", "--json", "keep.txt"]);
+    assert_ne!(untrack_merge.status.code(), Some(0));
+    assert!(
+        stderr(&untrack_merge).contains("\"kind\":\"git_in_progress\""),
+        "{}",
+        stderr(&untrack_merge)
+    );
+
+    fs::remove_file(ord.work().join(".git/MERGE_HEAD")).unwrap();
+    fs::remove_file(ord.work().join("extra.txt")).unwrap();
+
+    // 2. Active `ord bisect` must block `ord clean --force`, `ord file track`, and `ord file untrack`.
+    let bisect = ord.run_in_process(["bisect", "start", "--bad", "@-", "--good", "@--"]);
+    assert_eq!(bisect.status.code(), Some(0), "{}", stderr(&bisect));
+    fs::write(ord.work().join("extra.txt"), "untracked\n").unwrap();
+
+    let clean_bisect = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_ne!(clean_bisect.status.code(), Some(0));
+    assert!(
+        stderr(&clean_bisect).contains("\"kind\":\"bisect_in_progress\""),
+        "{}",
+        stderr(&clean_bisect)
+    );
+    assert!(ord.work().join("debug.log").exists());
+
+    let track_bisect = ord.run_in_process(["file", "track", "--json", "extra.txt"]);
+    assert_ne!(track_bisect.status.code(), Some(0));
+    assert!(
+        stderr(&track_bisect).contains("\"kind\":\"bisect_in_progress\""),
+        "{}",
+        stderr(&track_bisect)
+    );
+
+    let untrack_bisect = ord.run_in_process(["file", "untrack", "--json", "keep.txt"]);
+    assert_ne!(untrack_bisect.status.code(), Some(0));
+    assert!(
+        stderr(&untrack_bisect).contains("\"kind\":\"bisect_in_progress\""),
+        "{}",
+        stderr(&untrack_bisect)
+    );
+}
+
+#[test]
+fn clean_path_scoped_protects_tracked_files_with_synced_and_missing_wc_state() {
+    let ord = init_no_git("clean-scoped-wc-state");
+    fs::create_dir_all(ord.work().join("scope")).unwrap();
+    fs::create_dir_all(ord.work().join("other")).unwrap();
+    fs::write(ord.work().join("scope/tracked.log"), "keep scope\n").unwrap();
+    fs::write(ord.work().join("other/tracked.log"), "keep other\n").unwrap();
+    let save1 = ord.run_in_process(["save", "-m", "tracked logs"]);
+    assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
+
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    let save2 = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
+
+    let wc_state_path = ord.work().join(".ord/wc-state");
+    assert!(
+        wc_state_path.exists(),
+        "expected synchronized .ord/wc-state"
+    );
+
+    // Synchronized WcState fast path: clean only `scope/`.
+    fs::write(ord.work().join("scope/junk.log"), "delete me\n").unwrap();
+    fs::write(ord.work().join("other/junk.log"), "out of scope\n").unwrap();
+    let clean1 = ord.run_in_process(["clean", "--force", "--ignored", "scope"]);
+    assert_eq!(clean1.status.code(), Some(0), "{}", stderr(&clean1));
+    assert!(!ord.work().join("scope/junk.log").exists());
+    assert!(ord.work().join("scope/tracked.log").exists());
+    assert!(ord.work().join("other/junk.log").exists());
+    assert!(ord.work().join("other/tracked.log").exists());
+
+    // Missing WcState fallback path (`TreeCache::flatten_entries_scoped`).
+    fs::remove_file(&wc_state_path).unwrap();
+    let _ = fs::remove_file(ord.work().join(".ord/wc-state.journal"));
+    fs::write(ord.work().join("scope/junk.log"), "delete me again\n").unwrap();
+    let clean2 = ord.run_in_process(["clean", "--force", "--ignored", "scope"]);
+    assert_eq!(clean2.status.code(), Some(0), "{}", stderr(&clean2));
+    assert!(!ord.work().join("scope/junk.log").exists());
+    assert!(ord.work().join("scope/tracked.log").exists());
+    assert!(ord.work().join("other/junk.log").exists());
+    assert!(ord.work().join("other/tracked.log").exists());
+}
+
+#[test]
+fn clean_preserves_sparse_excluded_tracked_paths() {
+    let ord = OrdHarness::new("clean-sparse-excluded");
+    init_git_on_branch(&ord, "main");
+
+    fs::create_dir_all(ord.work().join("in")).unwrap();
+    fs::create_dir_all(ord.work().join("sparse")).unwrap();
+    fs::write(ord.work().join("in/keep.txt"), "keep\n").unwrap();
+    fs::write(ord.work().join("sparse/tracked.log"), "sparse tracked\n").unwrap();
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    git_ok(
+        &ord,
+        &[
+            "add",
+            "-f",
+            "in/keep.txt",
+            "sparse/tracked.log",
+            ".gitignore",
+        ],
+    );
+    git_ok(&ord, &["commit", "-m", "initial"]);
+
+    git_ok(&ord, &["sparse-checkout", "set", "--cone", "in"]);
+    assert!(
+        !ord.work().join("sparse/tracked.log").exists(),
+        "sparse-checkout should omit sparse/tracked.log from disk"
+    );
+
+    ok_ord_in_process(&ord, &["init"]);
+    ok_ord_in_process(&ord, &["status"]);
+
+    // Recreate a file at the sparse-excluded tracked path alongside an untracked ignored file.
+    fs::create_dir_all(ord.work().join("sparse")).unwrap();
+    fs::write(ord.work().join("sparse/tracked.log"), "local copy\n").unwrap();
+    fs::write(ord.work().join("sparse/untracked.log"), "junk\n").unwrap();
+
+    ok_ord_in_process(&ord, &["clean", "--force", "--ignored", "sparse"]);
+    assert!(
+        ord.work().join("sparse/tracked.log").exists(),
+        "sparse-excluded tracked path must remain protected"
+    );
+    assert!(!ord.work().join("sparse/untracked.log").exists());
+}
+
+#[test]
+fn clean_case_folded_path_scope_protects_tracked_files() {
+    let ord = init_no_git("clean-case-folded-scope");
+    fs::create_dir_all(ord.work().join("SubDir")).unwrap();
+    fs::create_dir_all(ord.work().join("Other")).unwrap();
+    fs::write(ord.work().join("SubDir/Tracked.log"), "keep\n").unwrap();
+    let save1 = ord.run_in_process(["save", "-m", "tracked"]);
+    assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
+
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    let save2 = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
+
+    set_case_insensitive(&ord, true);
+
+    // Synchronized WcState with case-folded filter.
+    fs::write(ord.work().join("SubDir/junk.log"), "delete\n").unwrap();
+    fs::write(ord.work().join("Other/junk.log"), "keep out of scope\n").unwrap();
+    let clean1 = ord.run_in_process(["clean", "--force", "--ignored", "subdir"]);
+    assert_eq!(clean1.status.code(), Some(0), "{}", stderr(&clean1));
+    assert!(!ord.work().join("SubDir/junk.log").exists());
+    assert!(ord.work().join("SubDir/Tracked.log").exists());
+    assert!(ord.work().join("Other/junk.log").exists());
+
+    // Missing WcState fallback with case-folded filter.
+    fs::remove_file(ord.work().join(".ord/wc-state")).unwrap();
+    let _ = fs::remove_file(ord.work().join(".ord/wc-state.journal"));
+    fs::write(ord.work().join("SubDir/junk.log"), "delete again\n").unwrap();
+    let clean2 = ord.run_in_process(["clean", "--force", "--ignored", "SUBDIR"]);
+    assert_eq!(clean2.status.code(), Some(0), "{}", stderr(&clean2));
+    assert!(!ord.work().join("SubDir/junk.log").exists());
+    assert!(ord.work().join("SubDir/Tracked.log").exists());
+    assert!(ord.work().join("Other/junk.log").exists());
+}
+
+#[test]
+fn clean_preserves_nested_git_and_ord_repos_inside_ignored_dirs() {
+    let ord = init_no_git("clean-ignored-nested-repos");
+    fs::write(ord.work().join(".gitignore"), "ignored_dir/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::create_dir_all(ord.work().join("ignored_dir/deep/sub_git/.git")).unwrap();
+    fs::write(
+        ord.work().join("ignored_dir/deep/sub_git/.git/HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .unwrap();
+    fs::write(
+        ord.work().join("ignored_dir/deep/sub_git/keep.txt"),
+        "git\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(ord.work().join("ignored_dir/deep/sub_ord/.ord")).unwrap();
+    fs::write(ord.work().join("ignored_dir/deep/sub_ord/.ord/config"), "").unwrap();
+    fs::write(
+        ord.work().join("ignored_dir/deep/sub_ord/keep.txt"),
+        "ord\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(ord.work().join("ignored_dir/clean_sub")).unwrap();
+    fs::write(ord.work().join("ignored_dir/clean_sub/junk.tmp"), "junk\n").unwrap();
+    fs::write(ord.work().join("ignored_dir/top.tmp"), "junk\n").unwrap();
+
+    let clean = ord.run_in_process(["clean", "--force", "--ignored"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+
+    assert!(!ord.work().join("ignored_dir/top.tmp").exists());
+    assert!(!ord.work().join("ignored_dir/clean_sub").exists());
+    assert!(ord
+        .work()
+        .join("ignored_dir/deep/sub_git/.git/HEAD")
+        .exists());
+    assert!(ord
+        .work()
+        .join("ignored_dir/deep/sub_git/keep.txt")
+        .exists());
+    assert!(ord
+        .work()
+        .join("ignored_dir/deep/sub_ord/.ord/config")
+        .exists());
+    assert!(ord
+        .work()
+        .join("ignored_dir/deep/sub_ord/keep.txt")
+        .exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_does_not_follow_dir_symlinks_inside_ignored_dirs() {
+    use std::os::unix::fs::symlink;
+
+    let ord = init_no_git("clean-ignored-dir-symlink");
+    fs::write(ord.work().join(".gitignore"), "ignored_dir/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Create an external directory containing a `.git` marker and point a
+    // symlink inside `ignored_dir/` to it. `contains_nested_repo` must not
+    // traverse the symlink, and cleaning `ignored_dir/` must leave the target
+    // directory intact.
+    let target = ord.work().join("external_repo");
+    fs::create_dir_all(target.join(".git")).unwrap();
+    fs::write(target.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(target.join("keep.txt"), "target\n").unwrap();
+
+    fs::create_dir_all(ord.work().join("ignored_dir")).unwrap();
+    fs::write(ord.work().join("ignored_dir/file.tmp"), "junk\n").unwrap();
+    symlink(&target, ord.work().join("ignored_dir/link_to_repo")).unwrap();
+
+    let clean = ord.run_in_process(["clean", "--force", "--ignored"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+
+    assert!(!ord.work().join("ignored_dir").exists());
+    assert!(target.join(".git/HEAD").exists());
+    assert!(target.join("keep.txt").exists());
 }
 
 #[cfg(unix)]

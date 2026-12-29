@@ -522,7 +522,7 @@ fn settled_prepass_checks_loose_objects_without_per_file_pack_dir_stats() {
     let stale_snapshot = f.repo.store().pack_index_snapshot().unwrap();
     assert!(!stale_snapshot.contains(&target_id).unwrap());
 
-    let external = pqvcs_kernel::store::FsStore::new(f.repo.dir(), f.repo.store().alg());
+    let external = pqvcs_kernel_store::FsStore::new(f.repo.dir(), f.repo.store().alg());
     external
         .pack_objects(std::slice::from_ref(&target_id))
         .unwrap();
@@ -760,4 +760,5 @@ fn stat_of_maps_fs_entry_kinds_including_reparse_point_to_other() {
     assert_eq!(super::Stat::of(&meta, FsEntryKind::Other).kind, 4);
 }
 
+mod budget_tests;
 mod left_base_tree_tests;

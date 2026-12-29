@@ -14,6 +14,8 @@ mod m6_cache;
 mod m6_cache_tests;
 mod m6_export;
 mod m6_journey;
+#[cfg(target_os = "linux")]
+mod m6_linux_isolation;
 mod m6_pilot;
 mod m6_policy;
 mod m6_review;

@@ -29,8 +29,9 @@ use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStoreBatch;
 
 use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
