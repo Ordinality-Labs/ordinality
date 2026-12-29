@@ -705,24 +705,26 @@ cat "{caches_file.as_posix()}"
         mod = _load_prune_gha_module()
         for key, expected in (
             ("cargo-registry-packed-Windows-X64-tc1-lock1", ("cargo-registry-packed", "cargo-registry-packed-Windows-X64")),
-            ("aws-lc-prefix-v1-Linux-X64-0.47.0-abc123", ("aws-lc-prefix", "aws-lc-prefix-Linux-X64")),
-            ("aws-lc-prefix-macOS-ARM64-0.47.0-def456", ("aws-lc-prefix", "aws-lc-prefix-macOS-ARM64")),
+            ("aws-lc-prefix-v1-Linux-X64-0.47.0-abc123", ("aws-lc-prefix", "aws-lc-prefix-Linux-X64-0.47.0")),
+            ("aws-lc-prefix-v1-Linux-X64-0.48.0-def456", ("aws-lc-prefix", "aws-lc-prefix-Linux-X64-0.48.0")),
+            ("aws-lc-prefix-macOS-ARM64-0.47.0-def456", ("aws-lc-prefix", "aws-lc-prefix-macOS-ARM64-0.47.0")),
         ):
             self.assertEqual(mod.classify_cache_key(key), expected)
-        for unmanaged in ("playwright-chromium-Linux-X64-1.65.2", "sccache-Linux-X64-0.21.0", "aws-lc-prefix-v1-Linux-X64", "cargo-registry-packed-Windows-X64"):
+        for unmanaged in ("playwright-chromium-Linux-X64-1.65.2", "sccache-Linux-X64-0.21.0", "aws-lc-prefix-v1-Linux-X64", "aws-lc-prefix-v1-Linux-X64-0.47.0", "aws-lc-prefix-v1-Linux-X64-0.47.0-", "cargo-registry-packed-Windows-X64"):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
-        caches = [
-            self._cache_entry(9021, "refs/heads/main", "cargo-registry-packed-Windows-X64-tc1-l1", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 70_000_000),
-            self._cache_entry(9022, "refs/heads/main", "cargo-registry-packed-Windows-X64-tc1-l2", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 70_000_000),
-            self._cache_entry(9031, "refs/heads/main", "aws-lc-prefix-v1-Linux-X64-0.46.0-aaa", "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", 4_000_000),
-            self._cache_entry(9032, "refs/heads/main", "aws-lc-prefix-v2-Linux-X64-0.47.0-bbb", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z", 4_000_000),
-            self._cache_entry(9041, "refs/heads/main", "aws-lc-prefix-v1-Windows-X64-0.47.0-stale", "2026-12-10T01:00:00Z", "2026-12-10T01:00:00Z", 4_000_000),
-            self._cache_entry(9101, "refs/heads/main", "playwright-chromium-Linux-X64-1.65.2", "2026-11-20T01:00:00Z", "2026-11-20T01:00:00Z", 150_000_000),
-        ]
+        caches = [self._cache_entry(cid, "refs/heads/main", k, ts, ts, sz) for cid, k, ts, sz in (
+            (9021, "cargo-registry-packed-Windows-X64-tc1-l1", "2026-12-22T01:00:00Z", 70_000_000), (9022, "cargo-registry-packed-Windows-X64-tc1-l2", "2026-12-23T01:00:00Z", 70_000_000),
+            (9031, "aws-lc-prefix-v1-Linux-X64-0.47.0-old", "2026-12-22T01:00:00Z", 4_000_000), (9032, "aws-lc-prefix-v2-Linux-X64-0.47.0-new", "2026-12-23T01:00:00Z", 4_000_000),
+            (9033, "aws-lc-prefix-v1-Linux-X64-0.48.0-sidecar", "2026-12-23T02:00:00Z", 4_000_000), (9034, "aws-lc-prefix-v1-Windows-X64-0.47.0-root", "2026-12-23T01:00:00Z", 4_000_000),
+            (9035, "aws-lc-prefix-v1-Windows-X64-0.48.0-sidecar", "2026-12-23T02:00:00Z", 4_000_000), (9041, "aws-lc-prefix-v1-Windows-X64-0.46.0-stale", "2026-12-10T01:00:00Z", 4_000_000),
+            (9101, "playwright-chromium-Linux-X64-1.65.2", "2026-11-20T01:00:00Z", 150_000_000))]
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp("2026-12-23T12:00:00Z"))
+        self.assertEqual({e["id"] for e in plan.kept}, {9022, 9032, 9033, 9034, 9035})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9021, 9031, 9041})
         env, deleted_log = self.make_gh_stub(caches)
         dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", "2026-12-23T12:00:00Z")
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        for expected in ("family=cargo-registry-packed:", "family=aws-lc-prefix:", "stale main cache in aws-lc-prefix-Windows-X64"):
+        for expected in ("family=cargo-registry-packed:", "family=aws-lc-prefix:", "superseded in aws-lc-prefix-Linux-X64-0.47.0", "stale main cache in aws-lc-prefix-Windows-X64-0.46.0"):
             self.assertIn(expected, dry.stdout)
         live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
@@ -762,12 +764,12 @@ cat "{caches_file.as_posix()}"
         ]
         env, deleted_log = self.make_gh_stub(caches, pr_states={1885: "closed", 1887: "open"})
         self.assertEqual(self.run_script(env, "--sccache-max-mib", "-1").returncode, 2)
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, 0)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9005", "9006"})
+        self.assertEqual((self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9005", "9006"}))
         deleted_log.write_text("", encoding="utf-8")
         proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9002", "9005", "9006"})
+        self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}), proc.stdout + proc.stderr)
+        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 300 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 300 * mib)])
+        self.assertEqual((self.run_script(default_env, "--now", "2026-12-23T12:00:00Z").returncode, set(default_deleted.read_text(encoding="utf-8").splitlines())), (0, {"9101"}))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
         mod = _load_prune_gha_module()

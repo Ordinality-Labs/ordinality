@@ -165,11 +165,11 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
         .tree
 }
 
-fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
+fn file_entry(f: &Fixture<'_>, store: &dyn ObjectStore, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
         target: store_file(
-            f.repo.store(),
+            store,
             f.repo.config().hash,
             bytes,
             &ChunkerParams::default(),
@@ -178,8 +178,14 @@ fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
     }
 }
 
-fn put_file(f: &Fixture<'_>, map: &mut BTreeMap<Vec<u8>, Entry>, path: &[u8], bytes: &[u8]) {
-    let entry = file_entry(f, bytes);
+fn put_file(
+    f: &Fixture<'_>,
+    store: &dyn ObjectStore,
+    map: &mut BTreeMap<Vec<u8>, Entry>,
+    path: &[u8],
+    bytes: &[u8],
+) {
+    let entry = file_entry(f, store, bytes);
     put_path(map, path.to_vec(), entry);
 }
 
@@ -477,19 +483,20 @@ fn run_case(case: u64, device: &Signer) {
     // The target tree: one guaranteed write at a.txt, random modifications,
     // removals and file/directory replacements elsewhere, plus new nested
     // paths. All objects are stored before the Operation, as the command would.
+    let batch = f.repo.store().batch();
     let mut target = source_flat.clone();
     let mut changed_existing = vec![b"a.txt".to_vec()];
     let mut modified = vec![b"a.txt".to_vec()];
     serial += 1;
     let bytes = unique_bytes(&mut rng, "target-a", serial);
-    put_file(&f, &mut target, b"a.txt", &bytes);
+    put_file(&f, &batch, &mut target, b"a.txt", &bytes);
 
     for path in paths.iter().skip(2) {
         match rng.below(10) {
             0..=2 => {
                 serial += 1;
                 let bytes = unique_bytes(&mut rng, "target-edit", serial);
-                put_file(&f, &mut target, path, &bytes);
+                put_file(&f, &batch, &mut target, path, &bytes);
                 changed_existing.push(path.clone());
                 modified.push(path.clone());
             }
@@ -502,7 +509,7 @@ fn run_case(case: u64, device: &Signer) {
                 let child = join(path, b"inside.txt");
                 serial += 1;
                 let bytes = unique_bytes(&mut rng, "target-child", serial);
-                put_file(&f, &mut target, &child, &bytes);
+                put_file(&f, &batch, &mut target, &child, &bytes);
                 changed_existing.push(path.clone());
             }
             _ => {}
@@ -513,7 +520,7 @@ fn run_case(case: u64, device: &Signer) {
     if pending_mode != PendingMode::None && !changed_existing.contains(&pending_path) {
         serial += 1;
         let bytes = unique_bytes(&mut rng, "target-b", serial);
-        put_file(&f, &mut target, &pending_path, &bytes);
+        put_file(&f, &batch, &mut target, &pending_path, &bytes);
         changed_existing.push(pending_path.clone());
         modified.push(pending_path.clone());
     }
@@ -524,7 +531,7 @@ fn run_case(case: u64, device: &Signer) {
         .to_vec();
     serial += 1;
     let bytes = unique_bytes(&mut rng, "target-add", serial);
-    put_file(&f, &mut target, &base_addition, &bytes);
+    put_file(&f, &batch, &mut target, &base_addition, &bytes);
     let mut additions = vec![base_addition.clone()];
 
     const ADD_POOL: &[&str] = &[
@@ -542,10 +549,11 @@ fn run_case(case: u64, device: &Signer) {
         }
         serial += 1;
         let bytes = unique_bytes(&mut rng, "target-extra", serial);
-        put_file(&f, &mut target, &path, &bytes);
+        put_file(&f, &batch, &mut target, &path, &bytes);
         additions.push(path);
     }
-    let target_tree = build_tree(f.repo.store(), &target).unwrap();
+    let target_tree = build_tree(&batch, &target).unwrap();
+    batch.finish().unwrap();
     assert_ne!(target_tree, source_tree);
 
     // Bytes that are on disk but not named by any Revision yet. Each one must

@@ -91,6 +91,29 @@ impl TreeCache<'_> {
         if path_scope.is_empty() || path_scope.iter().any(Vec::is_empty) {
             return self.flatten_entries(root_id, out, opaque, empty_dirs);
         }
+        let mut budget = TreeBudget::default();
+        self.flatten_entries_scoped_with_budget(
+            root_id,
+            path_scope,
+            folding,
+            out,
+            opaque,
+            empty_dirs,
+            &mut budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_entries_scoped_with_budget(
+        &mut self,
+        root_id: &ObjectId,
+        path_scope: &[Vec<u8>],
+        folding: NameFolding,
+        out: &mut FlatEntries,
+        opaque: Option<&mut Vec<Vec<u8>>>,
+        empty_dirs: EmptyDirs,
+        budget: &mut TreeBudget,
+    ) -> Result<(), CliError> {
         let scope_folded: Vec<Vec<u8>> = if folding.any() {
             path_scope
                 .iter()
@@ -101,7 +124,6 @@ impl TreeCache<'_> {
         };
         let root = self.load(root_id)?;
         let mut path_buf = Vec::new();
-        let mut budget = TreeBudget::default();
         self.flatten_entries_scoped_at(
             &root,
             &mut path_buf,
@@ -112,7 +134,7 @@ impl TreeCache<'_> {
             out,
             opaque,
             empty_dirs,
-            &mut budget,
+            budget,
         )?;
         out.finish_unsorted();
         Ok(())
@@ -232,6 +254,7 @@ impl TreeCache<'_> {
         match scope_match {
             ScopedPathMatch::Outside => Ok(()),
             ScopedPathMatch::AncestorOnly => {
+                budget.enter_raw(depth, 0, [path_buf.len()])?;
                 if entry.kind == EntryKind::Directory
                     && let Some(sub) = self.try_load(&entry.target)?
                     && (!matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty())
@@ -252,6 +275,7 @@ impl TreeCache<'_> {
                 Ok(())
             }
             ScopedPathMatch::InScope => {
+                budget.enter_raw(depth, 0, [path_buf.len()])?;
                 if entry.kind == EntryKind::Directory {
                     if let Some(sub) = self.try_load(&entry.target)? {
                         if !matches!(empty_dirs, EmptyDirs::Keep) || !sub.entries().is_empty() {
@@ -283,3 +307,6 @@ impl TreeCache<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

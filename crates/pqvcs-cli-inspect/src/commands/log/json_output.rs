@@ -6,8 +6,9 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStore;
 
 use crate::commands::file_diff;
 use crate::display::escape;

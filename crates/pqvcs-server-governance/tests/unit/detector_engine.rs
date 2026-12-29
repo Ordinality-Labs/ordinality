@@ -520,3 +520,217 @@ fn compiled_ruleset_debug_never_contains_rule_pattern_bytes() {
     assert!(!rendered.contains("PRIVATE KEY-----"));
     assert!(!rendered.contains("SECRET_PATTERN_SENTINEL"));
 }
+
+fn oracle_variable_span(input: &[u8]) -> Vec<(usize, usize)> {
+    // Matches `(?i)\b(?:tok|secret)[_-]?[a-f0-9]{2,6}\b` with longest match per start.
+    let mut out = Vec::new();
+    for start in 0..input.len() {
+        if !oracle_boundary(input, start) {
+            continue;
+        }
+        let mut best_end: Option<usize> = None;
+        for prefix in [b"tok".as_slice(), b"secret".as_slice()] {
+            if input.len().saturating_sub(start) < prefix.len() {
+                continue;
+            }
+            if !input[start..start + prefix.len()].eq_ignore_ascii_case(prefix) {
+                continue;
+            }
+            let after_prefix = start + prefix.len();
+            let mut sep_positions = vec![after_prefix];
+            if input
+                .get(after_prefix)
+                .is_some_and(|b| *b == b'_' || *b == b'-')
+            {
+                sep_positions.push(after_prefix + 1);
+            }
+            for hex_start in sep_positions {
+                for hex_len in 2..=6 {
+                    let end = hex_start + hex_len;
+                    if end > input.len() {
+                        break;
+                    }
+                    if !input[hex_start..end].iter().all(|b| b.is_ascii_hexdigit()) {
+                        break;
+                    }
+                    if oracle_boundary(input, end) {
+                        best_end = Some(best_end.map_or(end, |prev| prev.max(end)));
+                    }
+                }
+            }
+        }
+        if let Some(end) = best_end {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+#[test]
+fn variable_span_case_insensitive_matches_independent_oracle() {
+    let rule = br"(?i)\b(?:tok|secret)[_-]?[a-f0-9]{2,6}\b";
+    let rules = ruleset(&[(b"var-secret", RuleTier::Quarantine, rule)], 32);
+    let samples: &[&[u8]] = &[
+        b"TOK_deadbe secret-01aB tok99 xtok_abcd tok_1 tok_1234567 SECRET_CAFE00!",
+        b"secret_ab_tok-cd01 SECRET-ff00aa tok_deadbeef tok_12",
+        b"no_matches_here tok_g1 secret_1 xSECRET_aa00",
+    ];
+    for sample in samples {
+        let input = logical_input(sample).unwrap();
+        let report = engine(48, 1_000_000).scan(&rules, &input);
+        assert_ne!(report.status, EngineStatus::Unknown, "{report:?}");
+        assert!(report.unknowns.is_empty());
+        let spans: Vec<_> = report.matches.iter().map(|m| (m.start, m.end)).collect();
+        assert_eq!(spans, oracle_variable_span(sample), "sample: {sample:?}");
+    }
+}
+
+#[test]
+fn overlapping_variable_span_matches_recover_all_valid_starts() {
+    // Pattern `a[ab]{1,4}b` allows multiple valid starts sharing the same end offset
+    // as well as overlapping spans across adjacent windows.
+    let rule = br"a[ab]{1,4}b";
+    let rules = ruleset(&[(b"overlap-var", RuleTier::Quarantine, rule)], 16);
+    let sample = b"xxxaaaabbbbaaaabxxx";
+    let mut expected = Vec::new();
+    for start in 0..sample.len() {
+        if sample[start] != b'a' {
+            continue;
+        }
+        let mut best_end = None;
+        for middle_len in 1..=4 {
+            let end = start + 1 + middle_len + 1;
+            if end > sample.len() {
+                break;
+            }
+            if sample[start + 1..end - 1]
+                .iter()
+                .all(|b| *b == b'a' || *b == b'b')
+                && sample[end - 1] == b'b'
+            {
+                best_end = Some(end);
+            }
+        }
+        if let Some(end) = best_end {
+            expected.push((start, end));
+        }
+    }
+
+    let input = logical_input(sample).unwrap();
+    // Window width 20 with overlap 16 forces multiple overlapping windows.
+    let eng = engine(20, 1_000_000);
+    let compiled = eng.compile_rules(&rules);
+    let report = eng.scan_compiled(&compiled, &input);
+    assert_eq!(report.status, EngineStatus::Matched, "{report:?}");
+    let spans: Vec<_> = report.matches.iter().map(|m| (m.start, m.end)).collect();
+    assert_eq!(spans, expected);
+    assert_eq!(report, eng.scan(&rules, &input));
+}
+
+#[test]
+fn word_boundaries_across_window_edges_match_full_logical_input() {
+    // Use window_bytes=32, overlap=16 so window 0 is [0, 32) and window 1 is [16, 48).
+    // Place word characters immediately adjacent to window boundaries (16 and 32) to verify
+    // neither forward nor reverse NFA traversal treats window edges as synthetic boundaries.
+    let var_rule = br"\bkey_[a-z]{2,6}\b";
+    let non_boundary_rule = br"\Bmid_[0-9]{2,4}\B";
+    let rules = ruleset(
+        &[
+            (b"01-boundary", RuleTier::Quarantine, var_rule),
+            (b"02-non-boundary", RuleTier::Advisory, non_boundary_rule),
+        ],
+        16,
+    );
+
+    // Byte 15 is 'x' (word char), byte 16..24 is "key_abcd" -> NOT a \b match at 16!
+    // Byte 26..34 is "key_wxyz" surrounded by spaces -> IS a \b match spanning window edge 32!
+    // Byte 36..44 is "amid_123b" -> "mid_123" at 37..44 HAS \B on both sides!
+    // Byte 45..52 is " mid_99 " -> "mid_99" does NOT have \B!
+    let mut bytes = vec![b' '; 64];
+    bytes[15] = b'x';
+    bytes[16..24].copy_from_slice(b"key_abcd");
+    bytes[26..34].copy_from_slice(b"key_wxyz");
+    bytes[36..45].copy_from_slice(b"amid_123b");
+    bytes[46..52].copy_from_slice(b"mid_99");
+
+    let input = logical_input(&bytes).unwrap();
+    let eng = engine(32, 1_000_000);
+    let compiled = eng.compile_rules(&rules);
+    let report = eng.scan_compiled(&compiled, &input);
+    assert_eq!(report.status, EngineStatus::Matched, "{report:?}");
+    assert!(report.windows_planned > 1);
+    let found: Vec<_> = report
+        .matches
+        .iter()
+        .map(|m| (m.rule_id.as_slice(), m.start, m.end))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            (b"01-boundary".as_slice(), 26, 34),
+            (b"02-non-boundary".as_slice(), 37, 44),
+        ]
+    );
+    assert_eq!(report, eng.scan(&rules, &input));
+}
+
+#[test]
+fn negated_and_case_folded_byte_classes_match_exactly() {
+    let rule = br"(?i)[^a-z0-9\n]{2}Z[0-9]{2,3}";
+    let rules = ruleset(&[(b"negated-ci", RuleTier::Quarantine, rule)], 16);
+    let sample = b"ab--z12\n--Z345 !!Z9 ==z000";
+    let input = logical_input(sample).unwrap();
+    let report = engine(64, 1_000_000).scan(&rules, &input);
+    assert_eq!(report.status, EngineStatus::Matched, "{report:?}");
+    let spans: Vec<_> = report.matches.iter().map(|m| (m.start, m.end)).collect();
+    // "--z12" at 2..7, "--Z345" at 8..14, "==z000" at 20..26 ("!!Z9" has only 1 digit)
+    assert_eq!(spans, vec![(2, 7), (8, 14), (20, 26)]);
+}
+
+#[test]
+fn deterministic_timeout_under_low_work_meter_limits() {
+    let rules = ruleset(
+        &[(
+            b"var-slack",
+            RuleTier::Quarantine,
+            br"\bxoxb-[0-9]{2,8}-[a-z]{2,8}\b",
+        )],
+        32,
+    );
+    let sample = b"prefix xoxb-123456-abcdef middle xoxb-998877-ghijkl suffix";
+    let input = logical_input(sample).unwrap();
+
+    // Full budget succeeds.
+    let full = engine(64, 1_000_000).scan(&rules, &input);
+    assert_eq!(full.status, EngineStatus::Matched);
+    assert!(full.work_units > 1);
+
+    // Every strict sub-budget deterministically returns Unknown(Timeout), never Clean.
+    for budget in [
+        1,
+        full.work_units / 4,
+        full.work_units / 2,
+        full.work_units - 1,
+    ] {
+        let eng = engine(64, budget.max(1));
+        let compiled = eng.compile_rules(&rules);
+        let first = eng.scan_compiled(&compiled, &input);
+        let second = eng.scan_compiled(&compiled, &input);
+        assert_eq!(
+            first, second,
+            "timeout must be deterministic for budget {budget}"
+        );
+        assert_eq!(first, eng.scan(&rules, &input));
+        assert_eq!(first.status, EngineStatus::Unknown, "budget {budget}");
+        assert!(!first.is_clean());
+        assert_eq!(
+            first.unknowns,
+            vec![EngineUnknown {
+                kind: EngineUnknownKind::Timeout,
+                rule_index: Some(0),
+                position: 0,
+            }],
+            "budget {budget}"
+        );
+    }
+}

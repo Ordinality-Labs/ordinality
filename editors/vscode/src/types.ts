@@ -282,6 +282,12 @@ export interface SaveData {
   proof_path?: string | null;
 }
 
+export interface RevisionConflict {
+  revision?: string | null;
+  is_working_copy?: boolean;
+  paths: string[];
+}
+
 export interface DescribeData {
   schema: string;
   dry_run: boolean;
@@ -290,7 +296,7 @@ export interface DescribeData {
   revision_prefix: string;
   description: string;
   replayed_descendants: number;
-  conflicts: number;
+  conflicts: RevisionConflict[];
 }
 
 export interface BranchHead {
@@ -335,10 +341,11 @@ export interface SwitchData {
   op_id?: string | null;
   updated?: number;
   removed?: number;
+  paths?: DryRunWcChange[];
   carried_edits: boolean;
   orphaned_change_id?: string | null;
   orphaned_revision?: string | null;
-  conflicts: number;
+  conflicts: string[];
 }
 
 export interface SquashData {
@@ -348,7 +355,7 @@ export interface SquashData {
   source_change_prefix: string;
   dest_change_prefix: string;
   dest_revision_prefix: string;
-  conflicts: number;
+  conflicts: RevisionConflict[];
 }
 
 export interface RebaseData {
@@ -359,7 +366,10 @@ export interface RebaseData {
   rebased_count: number;
   working_copy?: string | null;
   created_revisions?: string[];
-  conflicts: number;
+  conflicts: RevisionConflict[];
+  auto_resolved?: string[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
 }
 
 export interface RestoreData {
@@ -439,10 +449,7 @@ export interface StashDropData {
   name?: string;
 }
 
-export interface AbandonConflict {
-  revision?: string | null;
-  paths: string[];
-}
+export type AbandonConflict = RevisionConflict;
 
 export interface AbandonData {
   schema: string;
