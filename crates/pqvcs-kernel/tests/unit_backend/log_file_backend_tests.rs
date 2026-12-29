@@ -13,8 +13,9 @@ fn log_path(dir: &TestDir) -> PathBuf {
     dir.path().join("log.bin")
 }
 
-/// Writes `n` entries and returns them with each frame's start offset.
-fn write_log(path: &Path, n: u8) -> (Vec<StoredEntry>, Vec<u64>) {
+/// Writes `n` entries and returns them with each frame's start offset and the
+/// logical end offset of the last frame.
+fn write_log(path: &Path, n: u8) -> (Vec<StoredEntry>, Vec<u64>, usize) {
     let (mut log, report) = FileLogStorage::open(path).unwrap();
     assert_eq!(report.discarded_tail_bytes, 0);
     let mut starts = Vec::new();
@@ -23,7 +24,8 @@ fn write_log(path: &Path, n: u8) -> (Vec<StoredEntry>, Vec<u64>) {
         starts.push(log.end);
         log.append(e).unwrap();
     }
-    (entries, starts)
+    let end = usize::try_from(log.end).unwrap();
+    (entries, starts, end)
 }
 
 fn read_all(log: &FileLogStorage) -> Vec<StoredEntry> {
@@ -74,10 +76,12 @@ fn check_clean(report: &OpenReport, len: usize) {
 fn reopen_returns_exactly_the_appended_entries() {
     let dir = TestDir::new("log-reopen");
     let path = log_path(&dir);
-    let (entries, _) = write_log(&path, 6);
-    let len = fs::metadata(&path).unwrap().len() as usize;
+    let (entries, _, end) = write_log(&path, 6);
+    let allocated = fs::metadata(&path).unwrap().len();
     let (log, report) = FileLogStorage::open(&path).unwrap();
-    check_clean(&report, len);
+    check_clean(&report, end);
+    assert_eq!(fs::metadata(&path).unwrap().len(), allocated);
+    assert_eq!(log.allocated_len(), allocated);
     assert!(sidecars(&dir).is_empty());
     assert_eq!(log.len(), 6);
     assert_eq!(read_all(&log), entries);
@@ -118,7 +122,7 @@ fn a_missing_directory_is_an_io_error() {
 fn frames_are_length_entry_bytes_and_crc32c() {
     let dir = TestDir::new("log-frame");
     let path = log_path(&dir);
-    let (entries, _) = write_log(&path, 2);
+    let (entries, _, end) = write_log(&path, 2);
     let mut expected = Vec::new();
     for e in &entries {
         let body = e.encode().unwrap();
@@ -126,7 +130,10 @@ fn frames_are_length_entry_bytes_and_crc32c() {
         expected.extend_from_slice(&body);
         expected.extend_from_slice(&crc32c::crc32c(&body).to_be_bytes());
     }
-    assert_eq!(fs::read(&path).unwrap(), expected);
+    let disk = fs::read(&path).unwrap();
+    assert_eq!(end, expected.len());
+    assert_eq!(&disk[..expected.len()], expected.as_slice());
+    assert!(disk[expected.len()..].iter().all(|&b| b == 0));
 }
 
 #[test]
@@ -135,12 +142,17 @@ fn appending_only_adds_bytes_at_the_end() {
     let path = log_path(&dir);
     let (mut log, _) = FileLogStorage::open(&path).unwrap();
     let mut before = Vec::new();
+    let mut prev_end = 0usize;
     for i in 0..5 {
         log.append(&entry(i)).unwrap();
+        let cur_end = usize::try_from(log.end).unwrap();
         let after = fs::read(&path).unwrap();
-        assert!(after.starts_with(&before));
-        assert!(after.len() > before.len());
+        assert!(cur_end > prev_end);
+        assert_eq!(&after[..prev_end], &before[..prev_end]);
+        assert!(after[cur_end..].iter().all(|&b| b == 0));
+        assert_eq!(after.len() as u64, log.allocated_len());
         before = after;
+        prev_end = cur_end;
     }
 }
 
@@ -148,33 +160,39 @@ fn appending_only_adds_bytes_at_the_end() {
 fn a_torn_final_frame_is_moved_to_a_sidecar_on_reopen() {
     let dir = TestDir::new("log-torn");
     let path = log_path(&dir);
-    let (entries, starts) = write_log(&path, 4);
-    let full = fs::read(&path).unwrap();
+    let (entries, starts, end) = write_log(&path, 4);
+    let full = fs::read(&path).unwrap()[..end].to_vec();
     let last_start = usize::try_from(*starts.last().unwrap()).unwrap();
     // Cut the last frame after every possible number of bytes.
     for kept in 0..full.len() - last_start {
+        let torn_slice = &full[last_start..last_start + kept];
         fs::write(&path, &full[..last_start + kept]).unwrap();
+        let expected_len = (last_start + kept) as u64;
         let (mut log, report) = FileLogStorage::open(&path).unwrap();
-        if kept == 0 {
+        let non_zero_len = torn_slice
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
+        if non_zero_len == 0 {
             check_clean(&report, last_start);
         } else {
-            let sidecar = check_discard(
-                &dir,
-                &report,
-                last_start,
-                &full[last_start..last_start + kept],
-            );
+            let sidecar = check_discard(&dir, &report, last_start, &torn_slice[..non_zero_len]);
             fs::remove_file(sidecar).unwrap();
         }
         assert_eq!(read_all(&log), entries[..3], "kept {kept}");
-        assert_eq!(fs::metadata(&path).unwrap().len(), last_start as u64);
+        assert_eq!(fs::metadata(&path).unwrap().len(), expected_len);
+        let disk = fs::read(&path).unwrap();
+        assert_eq!(&disk[..last_start], &full[..last_start]);
+        assert!(disk[last_start..].iter().all(|&b| b == 0));
         // The log accepts the entry again, and a reopen sees all four.
         log.append(&entries[3]).unwrap();
         drop(log);
         let (log, report) = FileLogStorage::open(&path).unwrap();
         check_clean(&report, full.len());
         assert_eq!(read_all(&log), entries);
-        assert_eq!(fs::read(&path).unwrap(), full);
+        let disk_after = fs::read(&path).unwrap();
+        assert_eq!(&disk_after[..full.len()], full.as_slice());
+        assert!(disk_after[full.len()..].iter().all(|&b| b == 0));
         assert!(sidecars(&dir).is_empty());
     }
 }
@@ -183,19 +201,31 @@ fn a_torn_final_frame_is_moved_to_a_sidecar_on_reopen() {
 fn a_final_frame_that_fails_its_crc_is_moved_to_a_sidecar() {
     let dir = TestDir::new("log-final-crc");
     let path = log_path(&dir);
-    let (entries, starts) = write_log(&path, 3);
-    let full = fs::read(&path).unwrap();
+    let (entries, starts, end) = write_log(&path, 3);
+    let full = fs::read(&path).unwrap()[..end].to_vec();
     let last_start = usize::try_from(*starts.last().unwrap()).unwrap();
     // Any flipped byte after the length prefix, including in the CRC.
     for at in last_start + 4..full.len() {
         let mut bad = full.clone();
         bad[at] ^= 0x40;
         fs::write(&path, &bad).unwrap();
+        let non_zero_len = bad[last_start..]
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
         let (log, report) = FileLogStorage::open(&path).unwrap();
-        let sidecar = check_discard(&dir, &report, last_start, &bad[last_start..]);
+        let sidecar = check_discard(
+            &dir,
+            &report,
+            last_start,
+            &bad[last_start..last_start + non_zero_len],
+        );
         fs::remove_file(sidecar).unwrap();
         assert_eq!(read_all(&log), entries[..2]);
-        assert_eq!(fs::read(&path).unwrap(), full[..last_start]);
+        let disk = fs::read(&path).unwrap();
+        assert_eq!(disk.len(), bad.len());
+        assert_eq!(&disk[..last_start], &full[..last_start]);
+        assert!(disk[last_start..].iter().all(|&b| b == 0));
     }
 }
 
@@ -203,8 +233,8 @@ fn a_final_frame_that_fails_its_crc_is_moved_to_a_sidecar() {
 fn a_corrupted_middle_frame_is_reported_and_nothing_is_changed() {
     let dir = TestDir::new("log-middle");
     let path = log_path(&dir);
-    let (_, starts) = write_log(&path, 3);
-    let full = fs::read(&path).unwrap();
+    let (_, starts, end) = write_log(&path, 3);
+    let full = fs::read(&path).unwrap()[..end].to_vec();
     let (start, next) = (
         usize::try_from(starts[1]).unwrap(),
         usize::try_from(starts[2]).unwrap(),
@@ -256,8 +286,8 @@ fn frame_around(body: &[u8]) -> Vec<u8> {
 fn a_frame_with_a_good_crc_that_does_not_decode_is_corrupt() {
     let dir = TestDir::new("log-undecodable");
     let path = log_path(&dir);
-    write_log(&path, 2);
-    let mut bytes = fs::read(&path).unwrap();
+    let (_, _, end) = write_log(&path, 2);
+    let mut bytes = fs::read(&path).unwrap()[..end].to_vec();
     bytes.extend_from_slice(&frame_around(b"not a stored entry"));
     fs::write(&path, &bytes).unwrap();
     assert!(matches!(
@@ -269,19 +299,21 @@ fn a_frame_with_a_good_crc_that_does_not_decode_is_corrupt() {
 }
 
 #[test]
-fn zero_filled_tails_are_moved_to_a_sidecar() {
+fn zero_filled_tails_are_preserved_cleanly_without_sidecar() {
     for zeros in [1usize, 3, 4, 7, 8, 9, 12, 4096, 10_000] {
         let dir = TestDir::new("log-zero-tail");
         let path = log_path(&dir);
-        let (entries, _) = write_log(&path, 3);
-        let clean = fs::read(&path).unwrap();
+        let (entries, _, end) = write_log(&path, 3);
+        let clean = fs::read(&path).unwrap()[..end].to_vec();
         let mut bytes = clean.clone();
         bytes.resize(clean.len() + zeros, 0);
         fs::write(&path, &bytes).unwrap();
         let (mut log, report) = FileLogStorage::open(&path).unwrap();
-        check_discard(&dir, &report, clean.len(), &vec![0; zeros]);
+        check_clean(&report, clean.len());
+        assert!(sidecars(&dir).is_empty());
         assert_eq!(read_all(&log), entries, "{zeros} zero bytes");
-        assert_eq!(fs::read(&path).unwrap(), clean);
+        assert_eq!(fs::metadata(&path).unwrap().len(), bytes.len() as u64);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         // The log works as before.
         log.append(&entry(9)).unwrap();
         drop(log);
@@ -292,22 +324,24 @@ fn zero_filled_tails_are_moved_to_a_sidecar() {
 }
 
 #[test]
-fn a_log_that_is_only_zeros_is_an_empty_log_with_a_sidecar() {
+fn a_log_that_is_only_zeros_is_an_empty_log_without_a_sidecar() {
     let dir = TestDir::new("log-all-zero");
     let path = log_path(&dir);
     fs::write(&path, [0u8; 64]).unwrap();
     let (log, report) = FileLogStorage::open(&path).unwrap();
-    check_discard(&dir, &report, 0, &[0; 64]);
+    check_clean(&report, 0);
+    assert!(sidecars(&dir).is_empty());
     assert!(log.is_empty());
-    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 64);
+    assert_eq!(log.allocated_len(), 64);
 }
 
 #[test]
 fn zeros_followed_by_data_are_corrupt_not_a_tail() {
     let dir = TestDir::new("log-zero-then-data");
     let path = log_path(&dir);
-    write_log(&path, 2);
-    let mut bytes = fs::read(&path).unwrap();
+    let (_, _, end) = write_log(&path, 2);
+    let mut bytes = fs::read(&path).unwrap()[..end].to_vec();
     bytes.extend_from_slice(&[0; 8]);
     bytes.extend_from_slice(&[0, 0, 0, 1, 0xff]);
     fs::write(&path, &bytes).unwrap();
@@ -329,8 +363,8 @@ fn a_damaged_middle_length_prefix_past_the_end_keeps_every_byte_in_the_sidecar()
     ] {
         let dir = TestDir::new("log-bad-prefix");
         let path = log_path(&dir);
-        let (entries, starts) = write_log(&path, 4);
-        let mut damaged = fs::read(&path).unwrap();
+        let (entries, starts, end) = write_log(&path, 4);
+        let mut damaged = fs::read(&path).unwrap()[..end].to_vec();
         let middle = usize::try_from(starts[1]).unwrap();
         damaged[middle..middle + 4].copy_from_slice(&prefix);
         assert!(
@@ -338,14 +372,27 @@ fn a_damaged_middle_length_prefix_past_the_end_keeps_every_byte_in_the_sidecar()
             "the prefix must point past the end"
         );
         fs::write(&path, &damaged).unwrap();
+        let non_zero_len = damaged[middle..]
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1);
         let (log, report) = FileLogStorage::open(&path).unwrap();
         // Acknowledged entries 1 to 3 are cut off from the log, not deleted:
-        // the sidecar holds the whole region, damaged prefix included.
-        let sidecar = check_discard(&dir, &report, middle, &damaged[middle..]);
+        // the sidecar holds the whole non-zero region, damaged prefix included.
+        let sidecar = check_discard(
+            &dir,
+            &report,
+            middle,
+            &damaged[middle..middle + non_zero_len],
+        );
         assert_eq!(read_all(&log), entries[..1]);
-        let mut rebuilt = fs::read(&path).unwrap();
+        let disk = fs::read(&path).unwrap();
+        assert_eq!(disk.len(), damaged.len());
+        assert_eq!(&disk[..middle], &damaged[..middle]);
+        assert!(disk[middle..].iter().all(|&b| b == 0));
+        let mut rebuilt = disk[..middle].to_vec();
         rebuilt.extend_from_slice(&fs::read(sidecar).unwrap());
-        assert_eq!(rebuilt, damaged, "log + sidecar are the original bytes");
+        assert_eq!(rebuilt, damaged[..middle + non_zero_len]);
     }
 }
 
@@ -353,8 +400,8 @@ fn a_damaged_middle_length_prefix_past_the_end_keeps_every_byte_in_the_sidecar()
 fn a_huge_length_prefix_is_a_torn_tail_and_allocates_nothing() {
     let dir = TestDir::new("log-huge");
     let path = log_path(&dir);
-    let (entries, _) = write_log(&path, 2);
-    let clean = fs::read(&path).unwrap();
+    let (entries, _, end) = write_log(&path, 2);
+    let clean = fs::read(&path).unwrap()[..end].to_vec();
     let mut tail = u32::MAX.to_be_bytes().to_vec();
     tail.extend_from_slice(&[0xab; 10]);
     let mut bytes = clean.clone();
@@ -363,15 +410,18 @@ fn a_huge_length_prefix_is_a_torn_tail_and_allocates_nothing() {
     let (log, report) = FileLogStorage::open(&path).unwrap();
     check_discard(&dir, &report, clean.len(), &tail);
     assert_eq!(read_all(&log), entries);
-    assert_eq!(fs::read(&path).unwrap(), clean);
+    let disk = fs::read(&path).unwrap();
+    assert_eq!(disk.len(), bytes.len());
+    assert_eq!(&disk[..clean.len()], clean.as_slice());
+    assert!(disk[clean.len()..].iter().all(|&b| b == 0));
 }
 
 #[test]
 fn a_partial_length_prefix_is_a_torn_tail() {
     let dir = TestDir::new("log-prefix");
     let path = log_path(&dir);
-    let (entries, _) = write_log(&path, 1);
-    let clean = fs::read(&path).unwrap();
+    let (entries, _, end) = write_log(&path, 1);
+    let clean = fs::read(&path).unwrap()[..end].to_vec();
     let mut bytes = clean.clone();
     bytes.extend_from_slice(&[0, 0, 1]);
     fs::write(&path, &bytes).unwrap();
@@ -384,8 +434,8 @@ fn a_partial_length_prefix_is_a_torn_tail() {
 fn a_taken_sidecar_name_moves_on_instead_of_overwriting() {
     let dir = TestDir::new("log-name-taken");
     let path = log_path(&dir);
-    write_log(&path, 1);
-    let clean = fs::read(&path).unwrap();
+    let (_, _, end) = write_log(&path, 1);
+    let clean = fs::read(&path).unwrap()[..end].to_vec();
     let mut sidecars_seen = Vec::new();
     // Repeated recoveries at the same offset, some within the same millisecond.
     for i in 0..20u8 {
@@ -394,13 +444,15 @@ fn a_taken_sidecar_name_moves_on_instead_of_overwriting() {
         fs::write(&path, &bytes).unwrap();
         let (_, report) = FileLogStorage::open(&path).unwrap();
         let sidecar = report.sidecar.unwrap();
-        assert_eq!(fs::read(&sidecar).unwrap(), [0xee, i]);
+        let expected: &[u8] = if i == 0 { &[0xee] } else { &[0xee, i] };
+        assert_eq!(fs::read(&sidecar).unwrap(), expected);
         assert!(!sidecars_seen.contains(&sidecar));
         sidecars_seen.push(sidecar);
     }
     // Every earlier sidecar still has its own bytes.
     for (i, sidecar) in sidecars_seen.iter().enumerate() {
-        assert_eq!(fs::read(sidecar).unwrap(), [0xee, i as u8]);
+        let expected: &[u8] = if i == 0 { &[0xee] } else { &[0xee, i as u8] };
+        assert_eq!(fs::read(sidecar).unwrap(), expected);
     }
 }
 
@@ -412,8 +464,8 @@ fn a_taken_sidecar_name_moves_on_instead_of_overwriting() {
 fn failing_to_write_the_sidecar_leaves_the_log_unchanged() {
     let dir = TestDir::new("log-sidecar-fails");
     let path = dir.path().join(format!("{}.bin", "a".repeat(240)));
-    write_log(&path, 3);
-    let mut bytes = fs::read(&path).unwrap();
+    let (_, _, end) = write_log(&path, 3);
+    let mut bytes = fs::read(&path).unwrap()[..end].to_vec();
     bytes.extend_from_slice(&[0xab; 20]);
     fs::write(&path, &bytes).unwrap();
     let before: Vec<_> = fs::read_dir(dir.path())
@@ -438,7 +490,7 @@ fn failing_to_write_the_sidecar_leaves_the_log_unchanged() {
 fn reading_a_frame_changed_after_open_is_corrupt() {
     let dir = TestDir::new("log-changed");
     let path = log_path(&dir);
-    let (_, starts) = write_log(&path, 3);
+    let (_, starts, _) = write_log(&path, 3);
     let (log, _) = FileLogStorage::open(&path).unwrap();
     let mut bytes = fs::read(&path).unwrap();
     bytes[usize::try_from(starts[1]).unwrap() + 8] ^= 1;
@@ -473,7 +525,7 @@ fn interleaved_append_and_get_reads_all_entries_accurately() {
 fn multi_entry_random_order_get_reads_match_appended_entries() {
     let dir = TestDir::new("log-random-get");
     let path = log_path(&dir);
-    let (entries, _) = write_log(&path, 10);
+    let (entries, _, _) = write_log(&path, 10);
     let (log, _) = FileLogStorage::open(&path).unwrap();
     for &idx in &[9usize, 0, 5, 2, 8, 1, 7, 3, 6, 4, 0, 9] {
         assert_eq!(log.get(idx as u64).unwrap(), entries[idx]);
@@ -484,9 +536,9 @@ fn multi_entry_random_order_get_reads_match_appended_entries() {
 fn get_detects_prefix_crc_and_truncation_corruption_after_open() {
     let dir = TestDir::new("log-get-corrupt");
     let path = log_path(&dir);
-    let (_, starts) = write_log(&path, 3);
+    let (_, starts, end) = write_log(&path, 3);
     let (log, _) = FileLogStorage::open(&path).unwrap();
-    let clean = fs::read(&path).unwrap();
+    let clean = fs::read(&path).unwrap()[..end].to_vec();
 
     // Corrupt length prefix of frame 1.
     let mut bad_prefix = clean.clone();
@@ -521,7 +573,9 @@ fn append_batch_writes_exact_length_entry_bytes_and_crc32c_frames() {
         expected.extend_from_slice(&body);
         expected.extend_from_slice(&crc32c::crc32c(&body).to_be_bytes());
     }
-    assert_eq!(fs::read(&path).unwrap(), expected);
+    let disk = fs::read(&path).unwrap();
+    assert_eq!(&disk[..expected.len()], expected.as_slice());
+    assert!(disk[expected.len()..].iter().all(|&b| b == 0));
 
     drop(log);
     let (reopened, report) = FileLogStorage::open(&path).unwrap();
@@ -537,12 +591,14 @@ fn append_batch_writes_exact_length_entry_bytes_and_crc32c_frames() {
 fn open_with_entries_matches_open_and_recovers_torn_tail_and_post_open_corruption() {
     let dir = TestDir::new("log-open-with-entries");
     let path = log_path(&dir);
-    let (expected, starts) = write_log(&path, 4);
-    let full = fs::read(&path).unwrap();
+    let (expected, starts, end) = write_log(&path, 4);
+    let full = fs::read(&path).unwrap()[..end].to_vec();
 
-    // Clean open returns all decoded entries in one pass.
+    // Clean open returns all decoded entries in one pass and preserves allocated length.
+    let allocated = fs::metadata(&path).unwrap().len();
     let (log, report, entries) = FileLogStorage::open_with_entries(&path).unwrap();
     check_clean(&report, full.len());
+    assert_eq!(fs::metadata(&path).unwrap().len(), allocated);
     assert_eq!(log.len(), 4);
     assert_eq!(entries, expected);
     assert_eq!(read_all(&log), expected);
@@ -577,4 +633,280 @@ fn open_with_entries_matches_open_and_recovers_torn_tail_and_post_open_corruptio
     ));
     assert_eq!(fs::read(&path).unwrap(), damaged);
     assert!(sidecars(&dir).is_empty());
+}
+
+#[test]
+fn preallocated_extent_growth_preserves_i_size_and_rolls_over_in_extents() {
+    let dir = TestDir::new("log-extent-rollover");
+    let path = log_path(&dir);
+
+    assert!(matches!(
+        FileLogStorage::open_with_extent_size(&path, 0),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    let extent_size = 4096u64;
+    let (mut log, report) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    check_clean(&report, 0);
+    assert_eq!(log.allocated_len(), 0);
+
+    // First append allocates one extent.
+    log.append(&entry(0)).unwrap();
+    assert_eq!(log.allocated_len(), extent_size);
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+
+    // Subsequent appends that fit in the extent do not change i_size.
+    for i in 1..5u8 {
+        log.append(&entry(i)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    }
+
+    // Appending enough entries to exceed one extent grows in whole extent multiples.
+    let big_batch: Vec<_> = (5..45u8).map(entry).collect();
+    log.append_batch(&big_batch).unwrap();
+    let allocated = log.allocated_len();
+    assert!(allocated > extent_size);
+    assert_eq!(allocated % extent_size, 0);
+    assert_eq!(fs::metadata(&path).unwrap().len(), allocated);
+    let end = log.end;
+    drop(log);
+
+    // Reopening preserves allocated length and resumes appending in place.
+    let (mut reopened, report) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    check_clean(&report, usize::try_from(end).unwrap());
+    assert_eq!(reopened.allocated_len(), allocated);
+    assert_eq!(fs::metadata(&path).unwrap().len(), allocated);
+    assert_eq!(reopened.len(), 45);
+    reopened.append(&entry(45)).unwrap();
+    assert_eq!(reopened.len(), 46);
+    assert!(reopened.allocated_len() >= allocated);
+}
+
+#[test]
+fn legacy_tightly_sized_file_reopens_cleanly_and_grows_in_extents() {
+    let dir = TestDir::new("log-legacy-tight");
+    let path = log_path(&dir);
+    let entries: Vec<_> = (0..3u8).map(entry).collect();
+    let mut tight = Vec::new();
+    for e in &entries {
+        tight.extend_from_slice(&frame_around(&e.encode().unwrap()));
+    }
+    fs::write(&path, &tight).unwrap();
+
+    let extent_size = 4096u64;
+    let (mut log, report) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    check_clean(&report, tight.len());
+    assert_eq!(log.allocated_len(), tight.len() as u64);
+    assert_eq!(read_all(&log), entries);
+
+    // Next append extends by one extent beyond the legacy length.
+    log.append(&entry(3)).unwrap();
+    let expected_alloc = tight.len() as u64 + extent_size;
+    assert_eq!(log.allocated_len(), expected_alloc);
+    assert_eq!(fs::metadata(&path).unwrap().len(), expected_alloc);
+}
+
+#[test]
+fn torn_frame_inside_prezeroed_extent_copies_only_nonzero_bytes_and_zeroes_in_place() {
+    let dir = TestDir::new("log-torn-prezeroed");
+    let path = log_path(&dir);
+    let extent_size = 8192u64;
+    let (mut log, _) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    let committed: Vec<_> = (0..3u8).map(entry).collect();
+    log.append_batch(&committed).unwrap();
+    let good_end = usize::try_from(log.end).unwrap();
+    assert_eq!(log.allocated_len(), extent_size);
+    drop(log);
+
+    // 1. Torn partial frame inside the pre-zeroed extent.
+    let frame3 = frame_around(&entry(3).encode().unwrap());
+    let torn_partial = &frame3[..frame3.len() / 2];
+    let mut disk = fs::read(&path).unwrap();
+    assert_eq!(disk.len(), extent_size as usize);
+    disk[good_end..good_end + torn_partial.len()].copy_from_slice(torn_partial);
+    fs::write(&path, &disk).unwrap();
+
+    let non_zero_len = torn_partial
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
+    let (recovered, report) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    let sidecar = check_discard(&dir, &report, good_end, &torn_partial[..non_zero_len]);
+    fs::remove_file(sidecar).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    assert_eq!(recovered.allocated_len(), extent_size);
+    assert_eq!(read_all(&recovered), committed);
+    let after = fs::read(&path).unwrap();
+    assert!(after[good_end..].iter().all(|&b| b == 0));
+    drop(recovered);
+
+    // 2. Complete final frame with bad CRC followed by thousands of zeros.
+    let mut bad_crc_frame = frame3.clone();
+    *bad_crc_frame.last_mut().unwrap() ^= 0xff;
+    let mut disk2 = fs::read(&path).unwrap();
+    disk2[good_end..good_end + bad_crc_frame.len()].copy_from_slice(&bad_crc_frame);
+    fs::write(&path, &disk2).unwrap();
+
+    let non_zero_len2 = bad_crc_frame
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
+    let (recovered2, report2) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    let sidecar2 = check_discard(&dir, &report2, good_end, &bad_crc_frame[..non_zero_len2]);
+    fs::remove_file(sidecar2).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    assert_eq!(read_all(&recovered2), committed);
+    drop(recovered2);
+
+    // 3. Clean reopen after recovery sees 0 discarded bytes and preserves extent.
+    let (clean, report3) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    check_clean(&report3, good_end);
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    assert_eq!(read_all(&clean), committed);
+}
+
+#[test]
+fn mid_log_corruption_inside_prezeroed_extent_returns_corrupt_without_modification() {
+    let dir = TestDir::new("log-corrupt-prezeroed");
+    let path = log_path(&dir);
+    let extent_size = 8192u64;
+    let (mut log, _) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    let mut starts = Vec::new();
+    for i in 0..3u8 {
+        starts.push(usize::try_from(log.end).unwrap());
+        log.append(&entry(i)).unwrap();
+    }
+    let good_end = usize::try_from(log.end).unwrap();
+    drop(log);
+
+    // Corrupt frame 1 while frame 2 and trailing zeros follow.
+    let mut bad_mid = fs::read(&path).unwrap();
+    bad_mid[starts[1] + 6] ^= 0x01;
+    fs::write(&path, &bad_mid).unwrap();
+    assert!(matches!(
+        FileLogStorage::open(&path),
+        Err(KernelError::Corrupt { index: 1 })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), bad_mid);
+    assert!(sidecars(&dir).is_empty());
+
+    // Restore and place non-zero garbage after a bad-CRC frame at index 3.
+    bad_mid[starts[1] + 6] ^= 0x01;
+    let mut bad_tail_with_trailing = bad_mid;
+    let mut bad_frame = frame_around(&entry(3).encode().unwrap());
+    *bad_frame.last_mut().unwrap() ^= 0xff;
+    bad_tail_with_trailing[good_end..good_end + bad_frame.len()].copy_from_slice(&bad_frame);
+    bad_tail_with_trailing[good_end + bad_frame.len() + 16] = 0x7f;
+    fs::write(&path, &bad_tail_with_trailing).unwrap();
+    assert!(matches!(
+        FileLogStorage::open(&path),
+        Err(KernelError::Corrupt { index: 3 })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), bad_tail_with_trailing);
+    assert!(sidecars(&dir).is_empty());
+}
+
+#[test]
+fn failed_append_rollback_zeroes_in_place_and_failed_rollback_poisons_state() {
+    use pqvcs_kernel::log::frames::AppendIo;
+    use std::io::{self, Seek, SeekFrom, Write};
+
+    struct FaultPreallocIo {
+        file: fs::File,
+        fail_write_after: Option<usize>,
+        fail_zero_range: bool,
+    }
+
+    impl AppendIo for FaultPreallocIo {
+        fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+            self.file.seek(SeekFrom::Start(offset)).map(|_| ())
+        }
+
+        fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
+            if let Some(keep) = self.fail_write_after.take() {
+                self.file.write_all(&frame[..keep.min(frame.len())])?;
+                return Err(io::Error::other("injected write failure"));
+            }
+            self.file.write_all(frame)
+        }
+
+        fn sync_data(&mut self) -> io::Result<()> {
+            self.file.sync_data()
+        }
+
+        fn truncate(&mut self, _len: u64) -> io::Result<()> {
+            panic!("preallocated rollback must not call truncate");
+        }
+
+        fn zero_range(&mut self, offset: u64, len: u64) -> io::Result<()> {
+            if self.fail_zero_range {
+                return Err(io::Error::other("injected rollback zero failure"));
+            }
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file
+                .write_all(&vec![0u8; usize::try_from(len).unwrap()])
+        }
+    }
+
+    let dir = TestDir::new("log-rollback-prezeroed");
+    let path = log_path(&dir);
+    let extent_size = 4096u64;
+    let (mut log, _) = FileLogStorage::open_with_extent_size(&path, extent_size).unwrap();
+    log.append(&entry(0)).unwrap();
+    let end_after_0 = usize::try_from(log.end).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+
+    // 1. Sync failure rolls back by zeroing in place without shrinking i_size.
+    let err = log
+        .append_batch_with_sync(&[entry(1)], |_| {
+            Err(io::Error::other("injected sync failure"))
+        })
+        .unwrap_err();
+    assert!(matches!(err, KernelError::Io(_)));
+    assert_eq!(log.len(), 1);
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    let disk = fs::read(&path).unwrap();
+    assert!(disk[end_after_0..].iter().all(|&b| b == 0));
+
+    // 2. Partial write failure rolls back by zeroing in place without shrinking i_size.
+    let raw = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut io = FaultPreallocIo {
+        file: raw,
+        fail_write_after: Some(12),
+        fail_zero_range: false,
+    };
+    let err = log.append_batch_with_io(&mut io, &[entry(1)]).unwrap_err();
+    assert!(matches!(err, KernelError::Io(_)));
+    assert_eq!(log.len(), 1);
+    assert_eq!(fs::metadata(&path).unwrap().len(), extent_size);
+    let disk = fs::read(&path).unwrap();
+    assert!(disk[end_after_0..].iter().all(|&b| b == 0));
+
+    // Retry succeeds cleanly.
+    log.append(&entry(1)).unwrap();
+    assert_eq!(log.len(), 2);
+
+    // 3. Rollback failure poisons AppendState.
+    let raw2 = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut bad_io = FaultPreallocIo {
+        file: raw2,
+        fail_write_after: Some(12),
+        fail_zero_range: true,
+    };
+    let err = log
+        .append_batch_with_io(&mut bad_io, &[entry(2)])
+        .unwrap_err();
+    assert!(matches!(err, KernelError::AppendRollbackUncertain { .. }));
+    assert!(matches!(
+        log.append(&entry(3)),
+        Err(KernelError::AppendStateUncertain)
+    ));
 }

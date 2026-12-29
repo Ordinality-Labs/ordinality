@@ -84,13 +84,13 @@ impl<S: HostedStateStore> Plane<S> {
         let replayed_audit = if let Some(audit_state) = self.operations_audit.as_ref() {
             let executor = self
                 .transaction_executor
-                .as_mut()
+                .as_ref()
                 .ok_or_else(|| rej("transactional control-plane executor absent"))?;
             Some(
                 reload_subject_audit_chains_incremental(
                     SUBJECT,
                     audit_state,
-                    &mut **executor,
+                    &**executor,
                     loaded.revision,
                 )
                 .map_err(|err| match err {
@@ -189,7 +189,7 @@ impl<S: HostedStateStore> Plane<S> {
         let request_id = request.request_id.clone();
         let resolution = self
             .transaction_executor
-            .as_mut()
+            .as_ref()
             .expect("executor presence checked")
             .resolve_operation(&operation, &request_id);
         let mut pending_fence = None;
@@ -223,7 +223,7 @@ impl<S: HostedStateStore> Plane<S> {
                 };
                 let success = match self
                     .transaction_executor
-                    .as_mut()
+                    .as_ref()
                     .expect("executor presence checked")
                     .execute(tx_request)
                 {
@@ -274,7 +274,7 @@ impl<S: HostedStateStore> Plane<S> {
                 if let Some(reservation_fence) = pending_fence
                     && let Err(failure) = self
                         .transaction_executor
-                        .as_mut()
+                        .as_ref()
                         .expect("executor presence checked")
                         .abort_pending_operation(&operation, &request_id, reservation_fence)
                 {
@@ -291,7 +291,7 @@ impl<S: HostedStateStore> Plane<S> {
                     if let Some(reservation_fence) = pending_fence
                         && let Err(failure) = self
                             .transaction_executor
-                            .as_mut()
+                            .as_ref()
                             .expect("executor presence checked")
                             .abort_pending_operation(&operation, &request_id, reservation_fence)
                     {
@@ -423,10 +423,10 @@ impl<S: HostedStateStore> Plane<S> {
         let commit_outcome = {
             let executor = self
                 .transaction_executor
-                .as_mut()
+                .as_ref()
                 .expect("executor presence checked");
             let mut committer = ControlPlaneAtomicCommitter {
-                executor: &mut **executor,
+                executor: &**executor,
                 intent,
                 expected_revision: self.revision,
                 expected_fence: FenceToken::new(self.fence),

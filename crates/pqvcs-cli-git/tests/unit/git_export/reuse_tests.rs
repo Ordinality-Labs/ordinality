@@ -634,6 +634,7 @@ fn packed_sibling_export_checks_packs_first_and_caches_verified_types() {
             verified_types: HashMap::new(),
         },
         attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
+        budget_cache: HashMap::new(),
         scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
         filter_state: FilterState::load(&scratch.fixture.repo),
         driver_fingerprints: convert::compute_driver_fingerprints(
