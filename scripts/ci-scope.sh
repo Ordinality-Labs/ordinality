@@ -262,10 +262,10 @@ classify_paths() {
             actions/sign/*|actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
         esac
         case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
-        case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; sidecars/ord-tui/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
+        case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; sidecars/ord-tui/*|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
         case "$path" in
             crates/pqvcs-cli-test-support/*) ;;
-            editors/vscode/*|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;;
+            editors/vscode/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
@@ -854,6 +854,7 @@ if [[ "$mode" == "check" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" "${graph_args[@]}" 2>/dev/null)"; then
                     parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
                     parsed_sign_action=""; parsed_verify_proof_action=""
+                    parsed_ord_tui=""; parsed_vscode_extension=""
                     parsed_appliance_container=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
@@ -864,6 +865,8 @@ if [[ "$mode" == "check" ]]; then
                             doctest) parsed_doctest="$v" ;;
                             sign_action) parsed_sign_action="$v" ;;
                             verify_proof_action) parsed_verify_proof_action="$v" ;;
+                            ord_tui) parsed_ord_tui="$v" ;;
+                            vscode_extension) parsed_vscode_extension="$v" ;;
                             appliance_container) parsed_appliance_container="$v" ;;
                         esac
                     done <<< "$graph_out"
@@ -873,11 +876,15 @@ if [[ "$mode" == "check" ]]; then
                           ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
                           ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
                           ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
+                          ( "$parsed_ord_tui" == "true" || "$parsed_ord_tui" == "false" ) &&
+                          ( "$parsed_vscode_extension" == "true" || "$parsed_vscode_extension" == "false" ) &&
                           ( "$parsed_appliance_container" == "true" || "$parsed_appliance_container" == "false" ) ]]; then
                         fault="$parsed_fault"; no_default="$parsed_no_default"
                         e5="$parsed_e5"; doctest="$parsed_doctest"
                         [[ "$parsed_sign_action" == "true" ]] && sign_action=true
                         [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
+                        [[ "$parsed_ord_tui" == "true" ]] && ord_tui=true
+                        [[ "$parsed_vscode_extension" == "true" ]] && vscode_extension=true
                         [[ "$parsed_appliance_container" == "true" ]] && appliance_container=true
                         graph_scoped=true
                     fi
@@ -885,7 +892,8 @@ if [[ "$mode" == "check" ]]; then
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true; appliance_container=true
+            sign_action=true; verify_proof_action=true; action_cold=true
+            ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
     [[ "$force_e5" == true ]] && e5=true

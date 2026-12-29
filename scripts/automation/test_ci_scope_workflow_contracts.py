@@ -388,6 +388,8 @@ class CiScopeWorkflowContractsTest(
                     "doctest": "false",
                     "sign_action": "false",
                     "verify_proof_action": "false",
+                    "ord_tui": "false",
+                    "vscode_extension": "false",
                     "appliance_container": "false",
                 },
             )
@@ -396,9 +398,7 @@ class CiScopeWorkflowContractsTest(
             graph_err = subprocess.run(
                 [sys.executable, str(GRAPH_HELPER), "--repo-root", str(self.tmp_root / "missing")],
                 input="crates/pqvcs-bench/src/lib.rs\n",
-                capture_output=True,
-                text=True,
-                check=False,
+                capture_output=True, text=True, check=False,
             )
             self.assertNotEqual(graph_err.returncode, 0)
 

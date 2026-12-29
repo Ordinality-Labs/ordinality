@@ -383,6 +383,10 @@ class CiScopeTestBase(unittest.TestCase):
         lanes = self._ci_scope_graph.classify_action_lanes_for_graph(self._workspace_graph, paths)
         return {k: ("true" if lanes[k] else "false") for k in ("sign_action", "verify_proof_action")}
 
+    def classify_visual_tool_graph_in_process(self, paths: list[str]) -> dict[str, str]:
+        lanes = self._ci_scope_graph.classify_visual_tool_lanes_for_graph(self._workspace_graph, paths)
+        return {k: ("true" if lanes[k] else "false") for k in ("ord_tui", "vscode_extension")}
+
     def classify_appliance_container_in_process(self, paths: list[str]) -> dict[str, str]:
         enabled = self._ci_scope_graph.classify_appliance_container_for_graph(self._workspace_graph, paths)
         return {"appliance_container": "true" if enabled else "false"}
