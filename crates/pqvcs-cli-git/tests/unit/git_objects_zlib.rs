@@ -582,3 +582,337 @@ fn cat_file_check_respects_replacement_refs_and_falls_back_to_git() {
         "replacement refs must disable loose shortcut and spawn git cat-file --batch-check"
     );
 }
+
+struct TestBitWriter {
+    bytes: Vec<u8>,
+    bit_buf: u64,
+    bit_count: u32,
+}
+
+impl TestBitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit_buf: 0,
+            bit_count: 0,
+        }
+    }
+
+    fn write_bits(&mut self, value: u32, count: u32) {
+        self.bit_buf |= u64::from(value) << self.bit_count;
+        self.bit_count += count;
+        while self.bit_count >= 8 {
+            self.bytes.push((self.bit_buf & 0xff) as u8);
+            self.bit_buf >>= 8;
+            self.bit_count -= 8;
+        }
+    }
+
+    fn write_huffman(&mut self, code: u32, len: u8) {
+        let rev = code.reverse_bits() >> (32 - u32::from(len));
+        self.write_bits(rev, u32::from(len));
+    }
+
+    fn align_byte(&mut self) {
+        if self.bit_count != 0 {
+            self.bytes.push((self.bit_buf & 0xff) as u8);
+            self.bit_buf = 0;
+            self.bit_count = 0;
+        }
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) {
+        self.align_byte();
+        self.bytes.extend_from_slice(data);
+    }
+
+    fn into_zlib(mut self, uncompressed: &[u8]) -> Vec<u8> {
+        self.align_byte();
+        let (first, second) = pqvcs_cli_git::git::objects::zlib::adler32_update(1, 0, uncompressed);
+        let adler = ((second << 16) | first).to_be_bytes();
+        let mut out = Vec::with_capacity(2 + self.bytes.len() + 4);
+        out.extend_from_slice(&[0x78, 0x9c]);
+        out.extend_from_slice(&self.bytes);
+        out.extend_from_slice(&adler);
+        out
+    }
+}
+
+fn canonical_huffman_codes(lengths: &[u8]) -> Vec<(u32, u8)> {
+    let mut counts = [0u32; 16];
+    for &len in lengths {
+        if len > 0 {
+            counts[usize::from(len)] += 1;
+        }
+    }
+    let mut next_code = [0u32; 16];
+    let mut code = 0u32;
+    for bits in 1..16 {
+        code = (code + counts[bits - 1]) << 1;
+        next_code[bits] = code;
+    }
+    lengths
+        .iter()
+        .map(|&len| {
+            if len == 0 {
+                (0, 0)
+            } else {
+                let c = next_code[usize::from(len)];
+                next_code[usize::from(len)] += 1;
+                (c, len)
+            }
+        })
+        .collect()
+}
+
+fn fixed_litlen_codes() -> Vec<(u32, u8)> {
+    let mut lengths = [0u8; 288];
+    lengths[..144].fill(8);
+    lengths[144..256].fill(9);
+    lengths[256..280].fill(7);
+    lengths[280..288].fill(8);
+    canonical_huffman_codes(&lengths)
+}
+
+#[test]
+fn pure_rust_zlib_decodes_fast_9bit_and_slow_10_to_15bit_huffman_codes() {
+    // Build a complete 16-symbol comb Huffman tree with code lengths 1..=15
+    // (1 symbol each of lengths 1..=14, 2 symbols of length 15).
+    let mut lit_lengths = vec![0u8; 257];
+    let assignments: [(usize, u8); 16] = [
+        (usize::from(b'b'), 1),
+        (usize::from(b'l'), 2),
+        (usize::from(b'o'), 3),
+        (usize::from(b' '), 4),
+        (usize::from(b'1'), 5),
+        (usize::from(b'0'), 6),
+        (0, 7),
+        (usize::from(b'A'), 8),
+        (usize::from(b'B'), 9),
+        // 10..=15 bit codes exercise the slow-path fallback beyond the 9-bit table.
+        (usize::from(b'C'), 10),
+        (usize::from(b'D'), 11),
+        (usize::from(b'E'), 12),
+        (usize::from(b'F'), 13),
+        (usize::from(b'G'), 14),
+        (usize::from(b'H'), 15),
+        (256, 15), // EOB
+    ];
+    for (sym, len) in assignments {
+        lit_lengths[sym] = len;
+    }
+    let lit_codes = canonical_huffman_codes(&lit_lengths);
+
+    // Code-length alphabet: assign uniform 5-bit codes to all 19 code-length symbols
+    // so every length 0..=15 can be emitted directly.
+    const CL_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    let cl_lengths = [5u8; 19];
+    let cl_codes = canonical_huffman_codes(&cl_lengths);
+
+    let mut bw = TestBitWriter::new();
+    bw.write_bits(1, 1); // bfinal = 1
+    bw.write_bits(2, 2); // btype = 2 (dynamic Huffman)
+    bw.write_bits(0, 5); // HLIT = 257 - 257 = 0
+    bw.write_bits(0, 5); // HDIST = 1 - 1 = 0
+    bw.write_bits(15, 4); // HCLEN = 19 - 4 = 15
+    for &slot in &CL_ORDER {
+        bw.write_bits(u32::from(cl_lengths[slot]), 3);
+    }
+    for &len in &lit_lengths {
+        let (c, l) = cl_codes[usize::from(len)];
+        bw.write_huffman(c, l);
+    }
+    // Single unused distance symbol (length 0).
+    let (c0, l0) = cl_codes[0];
+    bw.write_huffman(c0, l0);
+
+    let raw = b"blob 10\0ABCDEFGHAB";
+    for &b in raw {
+        let (c, l) = lit_codes[usize::from(b)];
+        bw.write_huffman(c, l);
+    }
+    let (eob_c, eob_l) = lit_codes[256];
+    bw.write_huffman(eob_c, eob_l);
+
+    let zlib = bw.into_zlib(raw);
+    let (ty, body) = decode_loose_zlib_bytes(&zlib, 1024).unwrap();
+    assert_eq!(ty, GitObjectType::Blob);
+    assert_eq!(body, b"ABCDEFGHAB");
+
+    // Truncating before the 15-bit symbols complete must fail cleanly.
+    assert!(decode_loose_zlib_bytes(&zlib[..zlib.len() - 6], 1024).is_err());
+}
+
+#[test]
+fn pure_rust_zlib_decodes_overlapping_and_non_overlapping_lz77_and_multiblock_alignment() {
+    let lit_codes = fixed_litlen_codes();
+    let dist_codes = canonical_huffman_codes(&[5u8; 32]);
+
+    let mut expected_raw = Vec::new();
+    expected_raw.extend_from_slice(b"blob 80\0");
+    // 1. Literal "ABCD" (4 bytes)
+    expected_raw.extend_from_slice(b"ABCD");
+    // 2. Non-overlapping copy: distance=4, length=4 -> "ABCD"
+    expected_raw.extend_from_slice(b"ABCD");
+    // 3. Overlapping RLE copy: literal 'Z', then distance=1, length=20 -> 21 'Z's
+    expected_raw.extend_from_slice(&[b'Z'; 21]);
+    // 4. Overlapping doubling copy: literal "xyz", then distance=3, length=25
+    expected_raw.extend_from_slice(b"xyz");
+    for i in 0..25 {
+        expected_raw.push(b"xyz"[i % 3]);
+    }
+    // 5. Non-overlapping copy from earlier window: distance=28, length=23
+    let start = expected_raw.len() - 28;
+    let tail_copy = expected_raw[start..start + 23].to_vec();
+    expected_raw.extend_from_slice(&tail_copy);
+    assert_eq!(expected_raw.len(), b"blob 80\0".len() + 80);
+
+    let mut bw = TestBitWriter::new();
+    // Block 1 (bfinal=0, btype=1): emit header + "ABCD" + non-overlapping copy + RLE copy
+    bw.write_bits(0, 1);
+    bw.write_bits(1, 2);
+    for &b in b"blob 80\0ABCD" {
+        let (c, l) = lit_codes[usize::from(b)];
+        bw.write_huffman(c, l);
+    }
+    // length=4 (sym 258, 0 extra), distance=4 (dist sym 3, 0 extra)
+    let (c, l) = lit_codes[258];
+    bw.write_huffman(c, l);
+    let (dc, dl) = dist_codes[3];
+    bw.write_huffman(dc, dl);
+    // literal 'Z'
+    let (c, l) = lit_codes[usize::from(b'Z')];
+    bw.write_huffman(c, l);
+    // length=20 (sym 269 => base 19, 2 extra bits = 1), distance=1 (dist sym 0, 0 extra)
+    let (c, l) = lit_codes[269];
+    bw.write_huffman(c, l);
+    bw.write_bits(1, 2);
+    let (dc, dl) = dist_codes[0];
+    bw.write_huffman(dc, dl);
+    // EOB for block 1
+    let (eob_c, eob_l) = lit_codes[256];
+    bw.write_huffman(eob_c, eob_l);
+
+    // Block 2 (bfinal=0, btype=0): stored block with "xyz" (tests align_byte rewinding buffered bytes)
+    bw.write_bits(0, 1);
+    bw.write_bits(0, 2);
+    bw.align_byte();
+    let stored_len: u16 = 3;
+    bw.write_bytes(&stored_len.to_le_bytes());
+    bw.write_bytes(&(!stored_len).to_le_bytes());
+    bw.write_bytes(b"xyz");
+
+    // Block 3 (bfinal=1, btype=1): overlapping distance=3 copy + non-overlapping distance=28 copy
+    bw.write_bits(1, 1);
+    bw.write_bits(1, 2);
+    // length=25 (sym 270 => base 23, 2 extra bits = 2), distance=3 (dist sym 2, 0 extra)
+    let (c, l) = lit_codes[270];
+    bw.write_huffman(c, l);
+    bw.write_bits(2, 2);
+    let (dc, dl) = dist_codes[2];
+    bw.write_huffman(dc, dl);
+    // length=23 (sym 270 => base 23, 2 extra bits = 0), distance=28 (dist sym 9 => base 25, 3 extra bits = 3)
+    let (c, l) = lit_codes[270];
+    bw.write_huffman(c, l);
+    bw.write_bits(0, 2);
+    let (dc, dl) = dist_codes[9];
+    bw.write_huffman(dc, dl);
+    bw.write_bits(3, 3);
+    // EOB for block 3
+    bw.write_huffman(eob_c, eob_l);
+
+    let zlib = bw.into_zlib(&expected_raw);
+    let (ty, body) = decode_loose_zlib_bytes(&zlib, 1024).unwrap();
+    assert_eq!(ty, GitObjectType::Blob);
+    assert_eq!(body, expected_raw[b"blob 80\0".len()..]);
+}
+
+#[test]
+fn pack_embedded_inflate_retries_on_unexpected_eof_and_decodes_large_objects() {
+    let scratch = Scratch::new();
+    let git = init_git_repo(&scratch.0);
+
+    // High-entropy 32 KiB blob: its compressed pack entry exceeds the 8 KiB
+    // initial pack read window, forcing PackStore::read_and_inflate_entry to
+    // observe UnexpectedEof from inflate_zlib_embedded and retry with more bytes.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let large_random: Vec<u8> = (0..32_768)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xff) as u8
+        })
+        .collect();
+    // Structured 64 KiB blob with repeated patterns (heavy LZ77 + dynamic Huffman).
+    let mut large_patterned = Vec::with_capacity(65_536);
+    for i in 0..1024u32 {
+        writeln!(
+            &mut large_patterned,
+            "record-{i:04}: AAAAAAAAAA xyzxyzxyzxyz {:08x}",
+            i.wrapping_mul(2_654_435_761)
+        )
+        .unwrap();
+    }
+
+    fs::write(scratch.0.join("random.bin"), &large_random).unwrap();
+    fs::write(scratch.0.join("patterned.txt"), &large_patterned).unwrap();
+    git.run(
+        &[
+            OsStr::new("add"),
+            OsStr::new("random.bin"),
+            OsStr::new("patterned.txt"),
+        ],
+        b"",
+    )
+    .unwrap();
+    git.run(
+        &[
+            OsStr::new("commit"),
+            OsStr::new("-q"),
+            OsStr::new("-m"),
+            OsStr::new("large packed blobs"),
+        ],
+        b"",
+    )
+    .unwrap();
+    git.run(
+        &[
+            OsStr::new("gc"),
+            OsStr::new("--quiet"),
+            OsStr::new("--prune=now"),
+        ],
+        b"",
+    )
+    .unwrap();
+
+    let random_id = parse_sha1_id(
+        &git.run(
+            &[OsStr::new("rev-parse"), OsStr::new("HEAD:random.bin")],
+            b"",
+        )
+        .unwrap(),
+    );
+    let patterned_id = parse_sha1_id(
+        &git.run(
+            &[OsStr::new("rev-parse"), OsStr::new("HEAD:patterned.txt")],
+            b"",
+        )
+        .unwrap(),
+    );
+
+    let _ = take_cat_file_starts();
+    let mut reader = CatFile::start(&git).unwrap();
+    for id in [random_id, patterned_id] {
+        let expected = batch_cat_file_direct(&git, &id);
+        let decoded = reader.read(&id).unwrap().unwrap();
+        assert_eq!(decoded, expected);
+    }
+    assert_eq!(
+        take_cat_file_starts(),
+        0,
+        "packed blobs exceeding the initial read window must decode in-process via UnexpectedEof retry"
+    );
+}
