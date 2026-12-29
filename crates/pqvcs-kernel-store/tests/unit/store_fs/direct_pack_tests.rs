@@ -420,12 +420,13 @@ fn direct_pack_parallel_migration_error_aborts_pack_and_cleans_remaining_temps()
     // Delete one staged non-preserved loose temp file so parallel migration fails.
     {
         let preserved_target = store.object_path(&preserved_id);
-        let state = batch.state.lock().unwrap();
+        let mut state = batch.state.lock().unwrap();
         let victim = state
             .staged
-            .iter()
+            .iter_mut()
             .find(|item| item.target != preserved_target)
             .expect("non-preserved staged write");
+        drop(victim.file.take());
         fs::remove_file(&victim.temp).unwrap();
     }
 
