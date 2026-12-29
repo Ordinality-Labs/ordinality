@@ -13,10 +13,12 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::diff::PatchRenderMode;
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
 use crate::commands::dry_run::{
-    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+    compute_wc_diff, render_dry_run_preview, render_tree_diff_preview, run_dry_run,
+    write_wc_diff_fields,
 };
 use crate::commands::{prepare_before_snapshot, prepare_before_snapshot_for_recovery, RunContext};
 use crate::display::escape;
@@ -32,6 +34,7 @@ use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
+use pqvcs_cli_engine::commands::undo_helpers::{diff_branches, write_branch_deltas, BranchDelta};
 pub use pqvcs_cli_engine::commands::undo_helpers::{
     refuse_git_in_progress, warn_dry_run_preflight, working_copy_tree, REDO_JSON_SCHEMA,
     UNDO_JSON_SCHEMA,
@@ -78,11 +81,11 @@ pub struct UndoArgs {
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Show per-file diffstat for the undo preview.
-    #[arg(long, requires = "run", conflicts_with = "op")]
+    /// Show per-file diffstat for the undo preview or summary.
+    #[arg(long)]
     pub stat: bool,
-    /// Show unified patches for the undo preview.
-    #[arg(long, requires = "run", conflicts_with = "op")]
+    /// Show unified patches for the undo preview or summary.
+    #[arg(short = 'p', long)]
     pub patch: bool,
     /// Exclude these file or directory paths when undoing an agent run or revision.
     #[arg(
@@ -156,13 +159,15 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(prefix) => UndoTargetKind::OpPrefix(prefix),
         None => UndoTargetKind::LatestUndo,
     };
-    apply_undo_operation(kind, args.force, ctx.is_json(), ctx)
+    apply_undo_operation(kind, args.force, args.stat, args.patch, ctx.is_json(), ctx)
 }
 
 /// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
 pub fn apply_undo_operation(
     kind: UndoTargetKind<'_>,
     force: bool,
+    stat: bool,
+    patch: bool,
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
@@ -208,7 +213,7 @@ pub fn apply_undo_operation(
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
-    let (target, view, from, to, head_transition) = (|| -> Result<_, CliError> {
+    let (target, current_view, view, from, to, head_transition) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
                 let target = resolve_op(&idx, prefix)?;
@@ -245,7 +250,7 @@ pub fn apply_undo_operation(
         let from = working_copy_tree(&repo, repo.store(), &current_view)?;
         let to = working_copy_tree(&repo, repo.store(), &view)?;
         let head_transition = plan_head_after_undo(&repo, &view, &target.op_id)?;
-        Ok((target, view, from, to, head_transition))
+        Ok((target, current_view, view, from, to, head_transition))
     })()
     .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
 
@@ -338,13 +343,32 @@ pub fn apply_undo_operation(
                 source: Box::new(source),
             })
     } else {
-        let text = render_undo_done(
+        let branches = diff_branches(Some(&current_view), &view);
+        let style = ctx.presentation().style();
+        let mut text = render_undo_done(
             action,
             &display_id,
             &display_type,
             &checkout_report,
-            ctx.presentation().style(),
+            &branches,
+            style,
         );
+        if stat || patch {
+            let extra = render_tree_diff_preview(
+                repo.store(),
+                &from,
+                &to,
+                stat,
+                patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+            text.push_str(&extra);
+        }
         ctx.print_human(&text)
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -418,13 +442,14 @@ pub(crate) fn write_checkout_notices(
     }
 }
 
-/// Renders the completion summary and checkout notices for live `ord undo` and
-/// `ord redo`.
+/// Renders the completion summary, changed paths, branch pointer deltas, and
+/// checkout notices for live `ord undo` and `ord redo`.
 fn render_undo_done(
     action: &str,
     target_id: &str,
     target_type: &str,
     report: &checkout::CheckoutReport,
+    branches: &[BranchDelta],
     style: Style,
 ) -> String {
     let mut out = String::new();
@@ -441,11 +466,22 @@ fn render_undo_done(
     if total == 0 {
         let _ = writeln!(out, "{}", style.dim("no working-copy path changes"));
     } else {
+        for path in &report.written {
+            let escaped = escape(path);
+            let _ = writeln!(out, "{} {escaped}", style.modified("written"));
+        }
+        for path in &report.removed {
+            let escaped = escape(path);
+            let _ = writeln!(out, "{} {escaped}", style.deleted("removed"));
+        }
         let _ = writeln!(
             out,
             "{total} {} changed: {written} written, {removed} removed",
             if total == 1 { "path" } else { "paths" },
         );
+    }
+    if !branches.is_empty() {
+        write_branch_deltas(&mut out, branches, style);
     }
     write_checkout_notices(&mut out, report, style);
     out
@@ -569,13 +605,19 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
             return write_stdout(ctx, &out);
         }
-        let out = render_dry_run_preview(
-            state.overlay,
-            &header,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?;
+        let style = ctx.presentation().style();
+        let mut out = render_dry_run_preview(state.overlay, &header, &from, &to, style)?;
+        if args.stat || args.patch {
+            out.push_str(&render_tree_diff_preview(
+                state.overlay,
+                &from,
+                &to,
+                args.stat,
+                args.patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )?);
+        }
         ctx.print_human(&out)
     })
 }
