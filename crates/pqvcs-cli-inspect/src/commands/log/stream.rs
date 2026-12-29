@@ -668,6 +668,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         remotes,
                         tags,
                         has_conflict,
+                        show_signature: query.show_signature,
                     },
                     change_u,
                     rev_u,
@@ -701,6 +702,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     &change,
                     RowDecorations {
                         has_conflict,
+                        show_signature: query.show_signature,
                         ..RowDecorations::default()
                     },
                     change_u,
