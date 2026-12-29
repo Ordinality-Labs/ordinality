@@ -128,7 +128,7 @@ fn pack_index_v2_fanout_binary_search_and_64bit_offsets_sha1_and_sha256() {
 
         // Empty pack index.
         let empty_raw = build_synthetic_idx_v2(format, &[]);
-        let empty_idx = PackIndex::parse(empty_raw, format).unwrap();
+        let mut empty_idx = PackIndex::parse(empty_raw, format).unwrap();
         let probe = GitId::new(format, &vec![0x11; len]).unwrap();
         assert_eq!(empty_idx.find_offset(&probe), None);
 
@@ -153,7 +153,7 @@ fn pack_index_v2_fanout_binary_search_and_64bit_offsets_sha1_and_sha256() {
             format,
             &[(&oid3, off3), (&oid1, off1), (&oid0, off0), (&oid2, off2)],
         );
-        let idx = PackIndex::parse(raw.clone(), format).unwrap();
+        let mut idx = PackIndex::parse(raw.clone(), format).unwrap();
         assert_eq!(
             idx.find_offset(&GitId::new(format, &oid0).unwrap()),
             Some(off0)

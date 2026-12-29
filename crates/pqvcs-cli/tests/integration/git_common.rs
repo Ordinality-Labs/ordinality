@@ -512,4 +512,88 @@ mod tests {
             "stale template cache must not be laundered into a valid case cache"
         );
     }
+
+    #[test]
+    fn rebase_config_cache_paths_supports_shared_home_directory() {
+        use pqvcs_cli::git::config::{
+            find_and_read, read_cache, read_cache_valid_at, FoundGitConfig,
+        };
+        use pqvcs_cli::repo::{LockMode, Repo};
+        use pqvcs_cli::test_env::EnvGuard;
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths};
+        use pqvcs_cli_test_support::{init_repo, TestDir};
+
+        let dir = TestDir::new("config-cache-shared-home");
+        let home = dir.path().join("home");
+        let base = dir.path().join("base");
+        let copied = dir.path().join("copied");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&base).unwrap();
+
+        let mut env = EnvGuard::new();
+        env.set("HOME", &home);
+        env.set("USERPROFILE", &home);
+        env.set("XDG_CONFIG_HOME", home.join(".config"));
+        env.set("GIT_CONFIG_NOSYSTEM", "1");
+        env.set("GIT_ATTR_NOSYSTEM", "1");
+        env.set("LC_ALL", "C");
+        env.remove("ORD_GIT");
+
+        let mut git_init = std::process::Command::new(git_executable());
+        pqvcs_cli::test_env::apply_to_command(&mut git_init);
+        let init_out = git_init
+            .current_dir(&base)
+            .args(["init", "--quiet", "--template=", "--initial-branch=main"])
+            .output()
+            .unwrap();
+        assert!(init_out.status.success(), "{init_out:?}");
+
+        let template_ord = OrdHarness::shared("config-cache-shared-home-ord");
+        init_repo(&template_ord);
+        copy_dir_linking_objects(&template_ord.work().join(".ord"), &base.join(".ord"));
+
+        {
+            let repo = Repo::open(&base, LockMode::Write).unwrap();
+            let found = find_and_read(&repo).unwrap();
+            assert!(matches!(found, FoundGitConfig::Ready(..)));
+        }
+
+        copy_dir_linking_objects(&base, &copied);
+        rebase_config_cache_paths(&base, &copied, &home, &home);
+
+        let cache = read_cache(&copied.join(".ord/git/config-cache"))
+            .expect("rebased copy should retain a valid config-cache");
+        assert_eq!(cache.git_dir, copied.join(".git"));
+        assert_eq!(
+            cache.home.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.userprofile.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.xdg_config_home.as_deref(),
+            Some(home.join(".config").as_os_str().as_encoded_bytes())
+        );
+
+        assert!(
+            read_cache_valid_at(&copied).unwrap().is_some(),
+            "rebased config-cache with shared home should validate as a warm hit"
+        );
+
+        // Missing rebased file must still abort safely and leave the copied cache untouched.
+        let broken = dir.path().join("broken");
+        copy_dir_linking_objects(&base, &broken);
+        fs::remove_file(broken.join(".git/config")).unwrap();
+        let broken_cache = broken.join(".ord/git/config-cache");
+        let before = fs::read(&broken_cache).unwrap();
+        rebase_config_cache_paths(&base, &broken, &home, &home);
+        assert_eq!(
+            fs::read(&broken_cache).unwrap(),
+            before,
+            "missing .git/config must abort rebase_config_cache_paths"
+        );
+    }
 }

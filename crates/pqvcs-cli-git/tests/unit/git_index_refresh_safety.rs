@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_kernel::git::ObjectFormat;
 
 use pqvcs_cli_git::git::binary::Git;
@@ -116,6 +117,7 @@ fn make_cfg() -> GitConfig {
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -270,7 +272,7 @@ fn windows_junction_ancestor_rejected_for_stat_refresh_and_attributes() {
     let entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"sub/a.txt")
+        .find(|e| e.path.as_ref() == b"sub/a.txt")
         .unwrap();
     assert_eq!(entry.stat, StatFields::default());
 

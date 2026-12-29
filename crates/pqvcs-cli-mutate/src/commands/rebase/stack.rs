@@ -54,6 +54,7 @@ fn compute_stack_rebase(
     let destinations = vec![destination.clone()];
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let dest_change = load_change(store, destination)?;
     ensure_no_existing_conflicts(
         &mut cache,
@@ -175,6 +176,7 @@ fn compute_stack_rebase(
             }
         });
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
+    cache.persist_local_stats(repo);
 
     Ok(Some((
         RebasePlan {
