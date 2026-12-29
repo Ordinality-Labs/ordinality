@@ -10,18 +10,18 @@ use pqvcs_kernel::record::{
     sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
     SignedRecord,
 };
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStoreBatch;
 
 use crate::error::CliError;
 use crate::proof;
 use crate::repo::Repo;
 
 /// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stages the signed warrant in `store`.
+/// agent save, then stages the signed warrant as a preserved loose object in `batch`.
 pub(super) fn create_agent_proof(
     repo: &Repo,
-    store: &dyn ObjectStore,
+    batch: &FsStoreBatch<'_>,
     signer: &crate::keys::Signer,
     key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
@@ -147,8 +147,9 @@ pub(super) fn create_agent_proof(
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Stage the validated device-signed ACW in the caller's store/batch before
-    // the save commits its reference in the agent authorization evidence.
-    store.put(&signed_warrant.payload)?;
+    // Stage the validated device-signed ACW as a preserved loose file in the
+    // caller's batch before the save commits its reference in the agent
+    // authorization evidence.
+    batch.put_loose(&signed_warrant.payload)?;
     Ok((repo.store().object_path(&warrant_object), warrant_object))
 }

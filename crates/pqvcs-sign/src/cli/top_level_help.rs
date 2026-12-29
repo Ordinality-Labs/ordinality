@@ -48,15 +48,32 @@ impl TopLevelHelp {
     }
 }
 
+fn is_pqvcs_sign_binary_name(arg: &OsStr) -> bool {
+    let Some(name) = Path::new(arg).file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case("pqvcs-sign") || name.eq_ignore_ascii_case("pqvcs-sign.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        name == "pqvcs-sign" || name.eq_ignore_ascii_case("pqvcs-sign.exe")
+    }
+}
+
 /// Classifies `raw_args` (including `argv[0]`) as a top-level help invocation
-/// when `argv[0]` is `pqvcs-sign` and all leading flags are valid,
-/// non-conflicting, non-duplicate [`GlobalArgs`](super::GlobalArgs) options.
+/// when `argv[0]` is `pqvcs-sign` (or `pqvcs-sign.exe`) and all leading flags
+/// are valid, non-conflicting, non-duplicate [`GlobalArgs`](super::GlobalArgs)
+/// options.
 ///
 /// Any unknown, invalid, duplicate, or conflicting flag returns `None` so
 /// execution falls through to `clap` error reporting.
 pub(super) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option<TopLevelHelpKind> {
-    let bin_name = raw_args.first().and_then(|arg| Path::new(arg).file_name());
-    if bin_name != Some(OsStr::new("pqvcs-sign")) {
+    if !raw_args
+        .first()
+        .is_some_and(|arg| is_pqvcs_sign_binary_name(arg))
+    {
         return None;
     }
     if raw_args.len() <= 1 {
@@ -134,12 +151,32 @@ pub(super) fn resolve_top_level_help(
         }
         TopLevelHelpKind::ShortStderr => (TopLevelHelpStream::Stderr, 2, true),
     };
+    #[cfg(windows)]
+    let (mut stdout_tty, mut stderr_tty) = (false, false);
     let use_ansi = should_emit_clap_ansi_with_tty(
         raw_args,
         use_stderr,
-        stdout_is_terminal,
-        stderr_is_terminal,
+        || {
+            let is_tty = stdout_is_terminal();
+            #[cfg(windows)]
+            {
+                stdout_tty = is_tty;
+            }
+            is_tty
+        },
+        || {
+            let is_tty = stderr_is_terminal();
+            #[cfg(windows)]
+            {
+                stderr_tty = is_tty;
+            }
+            is_tty
+        },
     );
+    #[cfg(windows)]
+    if stdout_tty || stderr_tty {
+        return None;
+    }
     let text = match (kind, use_ansi) {
         (TopLevelHelpKind::ShortStdout | TopLevelHelpKind::ShortStderr, false) => {
             TOP_LEVEL_SHORT_HELP_PLAIN

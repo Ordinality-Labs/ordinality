@@ -7,7 +7,6 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use std::io::ErrorKind;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::Profile;
@@ -159,6 +158,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::AgentGcForce => CliDiagnostic::with_hint(
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
             "run 'ord doctor' or re-run 'ord gc --force' outside the agent run",
+        ),
+        CliError::AgentCleanForce => CliDiagnostic::with_hint(
+            "refusing 'ord clean --force' inside an agent run; kept all working-copy files untouched",
+            "use 'ord clean --dry-run' to preview or re-run 'ord clean --force' outside the agent run",
         ),
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
@@ -337,6 +340,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord status' or 'ord log' to inspect repository state before retrying",
         ),
+        CliError::RebaseExecFailed { command, status } => {
+            let exit_status = status.map_or_else(|| "signal".to_owned(), |code| code.to_string());
+            CliDiagnostic::with_hint(
+                format!(
+                    "exec command failed (exit status {exit_status}): {}",
+                    escape(command.as_bytes())
+                ),
+                "fix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
+            )
+        }
         CliError::Apply(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
@@ -448,10 +461,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             paths,
             allow_patterns,
             deny_patterns,
-            reverted,
+            disposition,
         } => CliDiagnostic::with_hint(
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
-            format_agent_scope_hint(paths, *reverted),
+            format_agent_scope_hint(paths, *disposition),
         ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),
@@ -538,11 +551,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 escape_path(path),
                 escape_controls(reason)
             ),
-            if path.file_name().and_then(|name| name.to_str()) == Some("bisect-state.json") {
-                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly"
-            } else {
-                "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata"
-            },
+            metadata_hint::corrupt_local_metadata_hint(path),
         ),
         CliError::Io { path, source } => CliDiagnostic::with_hint(
             format!("{}: {}", escape_path(path), format_io_summary(source)),
@@ -925,69 +934,16 @@ fn untrusted_signer_hint(key_ids: &[String]) -> String {
     }
 }
 
-fn format_agent_scope_summary(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    format!("path(s) out of delegation scope: {rejected} ({details})")
-}
-
-fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
-    if reverted {
-        return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
-    }
-    match paths.first() {
-        Some(first) if paths.len() == 1 => {
-            format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
-        }
-        Some(first) => format!(
-            "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-        ),
-        None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
-    }
-}
-
-fn format_io_summary(source: &std::io::Error) -> String {
-    escape_controls(&source.to_string())
-}
-
-fn io_recovery_hint(source: &std::io::Error) -> &'static str {
-    match source.kind() {
-        ErrorKind::NotFound => "check that the file or directory exists and retry",
-        ErrorKind::PermissionDenied => "check file and directory permissions and retry",
-        ErrorKind::AlreadyExists => "remove or rename the existing path and retry",
-        ErrorKind::IsADirectory => "pass a file path instead of a directory and retry",
-        ErrorKind::NotADirectory => "check the parent directory path and retry",
-        ErrorKind::ReadOnlyFilesystem => {
-            "run on a writable filesystem or adjust mount permissions and retry"
-        }
-        ErrorKind::InvalidInput | ErrorKind::InvalidData => {
-            "check the path or file contents and retry"
-        }
-        _ => "check filesystem permissions, available disk space, and path validity, then retry",
-    }
-}
+use helpers::{
+    format_agent_scope_hint, format_agent_scope_summary, format_io_summary, io_recovery_hint,
+};
 
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
+mod helpers;
+mod metadata_hint;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

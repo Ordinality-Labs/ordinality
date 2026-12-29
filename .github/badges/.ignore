@@ -1,0 +1,3 @@
+# Exclude static SVG badges from scoped ripgrep searches under .github/.
+# These files remain tracked in Git; pass --no-ignore or read them directly when needed.
+*

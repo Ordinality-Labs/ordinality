@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'CODE_OF_CONDUCT.md'
+      - 'SUPPORT.md'
+      - 'deploy/appliance/README.md'
+      - 'LICENSE-COMMERCIAL'
       - '.github/ISSUE_TEMPLATE.md'
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'

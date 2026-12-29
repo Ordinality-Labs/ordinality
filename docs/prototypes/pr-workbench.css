@@ -56,7 +56,6 @@
   grid-template-columns: 1fr 1fr;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
-  overflow: hidden;
 }
 
 .pr-forge-btn {
@@ -72,6 +71,14 @@
   text-align: center;
 }
 
+.pr-forge-btn:first-child {
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+}
+
+.pr-forge-btn:last-child {
+  border-radius: 0 calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0;
+}
+
 .pr-forge-btn + .pr-forge-btn {
   border-left: 1px solid var(--control-border);
 }
@@ -79,6 +86,11 @@
 .pr-forge-btn:hover {
   background: var(--surface);
   color: var(--ink);
+}
+
+.pr-forge-btn:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .pr-forge-btn[aria-pressed="true"] {
@@ -514,6 +526,11 @@
   overflow-x: auto;
   max-height: 200px;
   overflow-y: auto;
+}
+
+.pr-output-pre:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
 }
 
 /* ── Working Copy Hunk Selection Bar & Checkboxes ─────────────────────── */

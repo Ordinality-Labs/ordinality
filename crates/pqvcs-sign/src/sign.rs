@@ -24,17 +24,11 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 
 use clap::{Args, ValueEnum};
-use pqvcs_kernel::artifact::{
-    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, ParsedVerifyKey,
-    SignatureFile, VerifyScratch,
-};
+use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, ParsedVerifyKey, SignatureFile};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_keystore::SignerBackend;
 
@@ -43,20 +37,24 @@ use crate::error::ToolError;
 use crate::json;
 use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
-    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
+    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg, KEY_URI_HELP,
+    SIGNER_BACKEND_HELP,
 };
-use crate::output::{BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
-use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
-use crate::verify::lpt_order;
+use crate::sign_plan::{
+    build_claims, io_error, plan, report_batch_failure, shell_quote, verify_options,
+};
+use crate::tlog::TlogSubmissionContext;
 
+mod staging;
 mod tlog_batch;
 
+use self::staging::{cleanup_remaining_staged, place_staged, stage_batch};
 use self::tlog_batch::{
-    join_pipelined_tlog_workers, publish_tlog_outcomes, resolve_tlog_url,
-    spawn_pipelined_tlog_workers, submit_and_publish_tlog_batch, PipelinedTlogJob, TlogItem,
-    TlogPipeline, TlogPublishTarget, TlogSubmissionOutcome,
+    publish_tlog_outcomes, resolve_tlog_url, submit_and_publish_tlog_batch, TlogItem, TlogPipeline,
+    TlogPublishTarget,
 };
 
 /// The Signature_File suffix (Requirement 7.3).
@@ -113,11 +111,11 @@ pub struct SignArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`; `PQVCS_KMS_ENDPOINT` requires `--features https-transport`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Submit signed statements to this HTTPS transparency log and write <FILE>.pqsig.tlog.json (or set PQVCS_TLOG_URL; requires `--features https-transport`).
     #[arg(long = "tlog-url", value_name = "URL")]
@@ -149,17 +147,9 @@ pub(crate) struct BatchPlan<'a> {
     pub(crate) size: u64,
 }
 
-/// A signed and verified temporary `.pqsig` file ready to be linked or renamed
-/// into its final output path.
-struct StagedSignature {
-    tmp: PathBuf,
-    digest: String,
-    sig_bytes: Option<Vec<u8>>,
-}
-
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
 pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
-    sign_with_mode(args, OutputMode::Human)
+    sign_with_mode(args, OutputMode::HUMAN)
 }
 
 /// Like [`sign`], formatting output according to `mode`.
@@ -201,7 +191,7 @@ pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
-    sign_with_env_and_mode(args, env, OutputMode::Human)
+    sign_with_env_and_mode(args, env, OutputMode::HUMAN)
 }
 
 /// Like [`sign_with_env`], formatting output according to `mode`.
@@ -332,17 +322,19 @@ fn sign_with_backend(
         }
         command
     });
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
             if let Some(command) = &upload_command {
+                let style = mode.stdout_style();
                 out.line(format_args!(
-                    "Attach the signatures to the release with:\n  {command}"
+                    "{}\n  {command}",
+                    style.dim("Attach the signatures to the release with:")
                 ));
             }
             out.finish()?;
         }
-        OutputMode::Quiet => {}
-        OutputMode::Json => {
+        OutputFormat::Quiet => {}
+        OutputFormat::Json => {
             let alg = escape(key.alg().id());
             let backend = key.kind().as_str();
             json::write_success_stream("sign", |w| {
@@ -384,44 +376,31 @@ fn emit_signed<'a>(
     digest: &str,
     key_id_hex: &str,
 ) {
-    match mode {
-        OutputMode::Human => {
-            out.line(format_args!("signed {}", p.input.display()));
-            out.line(format_args!("  digest {digest}"));
-            out.line(format_args!("  key {key_id_hex}"));
-            out.line(format_args!("  signature {}", p.out.display()));
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            out.line(format_args!("{} {}", style.ok("signed"), p.input.display()));
+            out.line(format_args!("  {} {digest}", style.label("digest")));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("key"),
+                style.key_id(key_id_hex)
+            ));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("signature"),
+                p.out.display()
+            ));
         }
-        OutputMode::Json => {
+        OutputFormat::Json => {
             json_files.push(SignedJsonEntry {
                 input: p.input,
                 out: p.out.as_path(),
                 digest: digest.to_owned(),
             });
         }
-        OutputMode::Quiet => {}
+        OutputFormat::Quiet => {}
     }
-}
-
-fn report_batch_failure(
-    mode: OutputMode,
-    failed: &Path,
-    err: ToolError,
-    signed: &[&Path],
-    uncertain: &[&Path],
-    not_signed: &[&Path],
-) -> ToolError {
-    if mode.is_json() {
-        return ToolError::BatchSign {
-            failed: failed.to_path_buf(),
-            source: Box::new(err),
-            signed: signed.iter().map(|p| p.to_path_buf()).collect(),
-            uncertain: uncertain.iter().map(|p| p.to_path_buf()).collect(),
-            not_signed: not_signed.iter().map(|p| p.to_path_buf()).collect(),
-        };
-    }
-    errln!("pqvcs-sign: could not sign {}", failed.display());
-    report_partial(signed, uncertain, not_signed);
-    err
 }
 
 /// Parallel staging (optionally pipelined with transparency log HTTP submission)
@@ -441,10 +420,14 @@ fn sign_batch<'a>(
     json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
-    let tlog_pipeline = tlog_url.map(|url| TlogPipeline {
-        url,
-        ca_bundle: args.ca_bundle.as_deref(),
-    });
+    let tlog_ctx = tlog_url.map(|_| TlogSubmissionContext::default());
+    let tlog_pipeline = tlog_url
+        .zip(tlog_ctx.as_ref())
+        .map(|(url, ctx)| TlogPipeline {
+            url,
+            ca_bundle: args.ca_bundle.as_deref(),
+            ctx,
+        });
     let (staged, tlog_outcomes) = stage_batch(plans, key, &parsed_key, args, tlog_pipeline);
 
     struct PublishedItem<'a> {
@@ -580,294 +563,6 @@ fn sign_batch<'a>(
     }
 
     Ok(())
-}
-
-fn cleanup_remaining_staged<'a>(
-    iter: impl Iterator<
-        Item = (
-            (usize, &'a BatchPlan<'a>),
-            Result<StagedSignature, ToolError>,
-        ),
-    >,
-) {
-    for (_, stage_result) in iter {
-        if let Ok(item) = stage_result {
-            let _ = fs::remove_file(&item.tmp);
-        }
-    }
-}
-
-type StageBatchOutput = (
-    Vec<Result<StagedSignature, ToolError>>,
-    Option<Vec<TlogSubmissionOutcome>>,
-);
-
-fn stage_batch(
-    plans: &[BatchPlan<'_>],
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    args: &SignArgs,
-    tlog: Option<TlogPipeline<'_>>,
-) -> StageBatchOutput {
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(plans.len());
-    stage_batch_with_workers(plans, key, parsed_key, args, tlog, workers)
-}
-
-fn stage_batch_with_workers(
-    plans: &[BatchPlan<'_>],
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    args: &SignArgs,
-    tlog: Option<TlogPipeline<'_>>,
-    workers: usize,
-) -> StageBatchOutput {
-    if plans.is_empty() {
-        return (Vec::new(), None);
-    }
-    let workers = workers.max(1).min(plans.len());
-    if workers <= 1 && tlog.is_none() {
-        let mut scratch = match VerifyScratch::new() {
-            Ok(s) => s,
-            Err(e) => {
-                return (
-                    plans
-                        .iter()
-                        .map(|_| Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))))
-                        .collect(),
-                    None,
-                );
-            }
-        };
-        let staged = plans
-            .iter()
-            .map(|bp| stage_one(&bp.plan, key, parsed_key, &mut scratch, args, false))
-            .collect();
-        return (staged, None);
-    }
-    let order = lpt_order(plans.iter().map(|bp| bp.size));
-    let next = AtomicUsize::new(0);
-    let (worker_results, tlog_outcomes) = std::thread::scope(|scope| {
-        let (tlog_tx, tlog_handles) = match tlog {
-            Some(pipeline) => {
-                let (tx, handles) = spawn_pipelined_tlog_workers(scope, pipeline, plans.len());
-                (Some(tx), Some(handles))
-            }
-            None => (None, None),
-        };
-        let handles: Vec<_> = (0..workers.saturating_sub(1))
-            .map(|_| {
-                let order = &order;
-                let next = &next;
-                let tx = tlog_tx.clone();
-                scope.spawn(move || stage_worker(plans, order, next, key, parsed_key, args, tx))
-            })
-            .collect();
-        let mut all = Vec::with_capacity(workers);
-        // Move the main thread's SyncSender into stage_worker so every sender
-        // clone is dropped once staging workers finish, closing the channel.
-        all.push(stage_worker(
-            plans, &order, &next, key, parsed_key, args, tlog_tx,
-        ));
-        for handle in handles {
-            match handle.join() {
-                Ok(res) => all.push(res),
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-        }
-        let outcomes =
-            tlog_handles.map(|handles| join_pipelined_tlog_workers(plans.len(), handles));
-        (all, outcomes)
-    });
-    let mut slots: Vec<Option<Result<StagedSignature, ToolError>>> =
-        std::iter::repeat_with(|| None).take(plans.len()).collect();
-    for batch in worker_results {
-        for (orig_idx, outcome) in batch {
-            if let Some(slot) = slots.get_mut(orig_idx) {
-                *slot = Some(outcome);
-            }
-        }
-    }
-    let staged = slots
-        .into_iter()
-        .map(|slot| {
-            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
-                SigError::Malformed,
-            ))))
-        })
-        .collect();
-    (staged, tlog_outcomes)
-}
-
-fn stage_worker(
-    plans: &[BatchPlan<'_>],
-    order: &[usize],
-    next: &AtomicUsize,
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    args: &SignArgs,
-    tlog_tx: Option<mpsc::SyncSender<PipelinedTlogJob>>,
-) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
-    let mut results = Vec::new();
-    let retain_sig_bytes = tlog_tx.is_some();
-    let mut scratch = match VerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&orig_idx) = order.get(pos) else {
-                    break;
-                };
-                results.push((
-                    orig_idx,
-                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
-                ));
-            }
-            return results;
-        }
-    };
-    loop {
-        let pos = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&orig_idx) = order.get(pos) else {
-            break;
-        };
-        let Some(bp) = plans.get(orig_idx) else {
-            continue;
-        };
-        let mut outcome = stage_one(
-            &bp.plan,
-            key,
-            parsed_key,
-            &mut scratch,
-            args,
-            retain_sig_bytes,
-        );
-        if let (Some(tx), Ok(staged)) = (&tlog_tx, &mut outcome)
-            && let Some(sig_bytes) = staged.sig_bytes.take()
-        {
-            let _ = tx.send(PipelinedTlogJob {
-                orig_idx,
-                sig_bytes,
-            });
-        }
-        results.push((orig_idx, outcome));
-    }
-    results
-}
-
-fn stage_one(
-    p: &Plan<'_>,
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    scratch: &mut VerifyScratch,
-    args: &SignArgs,
-    retain_sig_bytes: bool,
-) -> Result<StagedSignature, ToolError> {
-    let mut input_file = open_regular_file(p.input)?;
-    let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-            .map_err(|source| io_error(p.input, source))?;
-    let rendered = digest.render();
-    let claims = build_claims(p, args);
-    let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
-        key.sign(msg)
-    })?
-    .encode()?;
-
-    let mut prefix = OsString::from(".");
-    prefix.push(p.out.file_name().unwrap_or_default());
-    let (tmp, file) = create_temp(&p.dir, &prefix, |path| {
-        OpenOptions::new().write(true).create_new(true).open(path)
-    });
-    // Only a file this call created is ever removed below.
-    let file = file.map_err(|source| io_error(&tmp, source))?;
-    let sig_bytes = match write_and_verify_staged(
-        p,
-        key,
-        parsed_key,
-        scratch,
-        args,
-        &bytes,
-        &tmp,
-        file,
-        &mut input_file,
-        retain_sig_bytes,
-    ) {
-        Ok(retained) => retained,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-    Ok(StagedSignature {
-        tmp,
-        digest: rendered,
-        sig_bytes,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_and_verify_staged(
-    p: &Plan<'_>,
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    scratch: &mut VerifyScratch,
-    args: &SignArgs,
-    bytes: &[u8],
-    tmp: &Path,
-    mut file: File,
-    input: &mut File,
-    retain_sig_bytes: bool,
-) -> Result<Option<Vec<u8>>, ToolError> {
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error(tmp, source))?;
-    drop(file);
-
-    // Verify the bytes as written to disk against a fresh artifact read
-    // (Requirement 8.6), reusing the parsed key and worker scratch state.
-    let written = read_signature_regular_file(tmp)?;
-    let pins = [key.key_id()];
-    let opts = verify_options(p, args, &pins);
-    input.rewind().map_err(|source| io_error(p.input, source))?;
-    verify_artifact_with_parsed_key(
-        &written,
-        &mut BufReader::new(input),
-        &opts,
-        parsed_key,
-        scratch,
-    )?;
-    Ok(if retain_sig_bytes {
-        Some(written)
-    } else {
-        None
-    })
-}
-
-fn place_staged(p: &Plan<'_>, force: bool, tmp: &Path) -> Result<(), ToolError> {
-    if force {
-        if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(tmp, &p.out) {
-            let _ = fs::remove_file(tmp);
-            return Err(io_error(&p.out, source));
-        }
-        Ok(())
-    } else {
-        let result = match fs::hard_link(tmp, &p.out) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                Err(ToolError::OutputExists(p.out.clone()))
-            }
-            // shortcut: any other link failure after creating a file in the
-            // same directory is taken as "no hard links here"; add a
-            // reservation-file path if users hit it on real release dirs.
-            Err(_) => Err(ToolError::NoHardLinks(p.out.clone())),
-        };
-        // Gone after a hard link or removes what a link failure left.
-        let _ = fs::remove_file(tmp);
-        result
-    }
 }
 
 /// Signs one input; returns its rendered Artifact_Digest.

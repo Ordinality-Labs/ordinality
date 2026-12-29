@@ -9,6 +9,7 @@ use crate::commands::orphan;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::index::lock as git_index_lock;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::repo::{flush_dir, LockProbeStatus, Repo};
 
 pub(super) enum ApplyOutcome {
@@ -92,7 +93,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
         PlannedRepair::StaleGitLock {
             lock_name,
             lock_path,
-            dot_git,
+            parent_dir,
         } => {
             // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
             match Repo::open_read_only_nonblocking(repo.root()) {
@@ -162,7 +163,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
                 }
                 Err(source) => return Err(CliError::io(lock_path, source)),
             }
-            let _ = flush_dir(dot_git);
+            let _ = flush_dir(parent_dir);
             Ok(ApplyOutcome::Repaired)
         }
         PlannedRepair::MissingLinkedWorkspace {
@@ -187,7 +188,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
             }
             match fs::symlink_metadata(ws_dir) {
                 Ok(m) if m.file_type().is_dir() => {
-                    fs::remove_dir_all(ws_dir).map_err(|source| CliError::io(ws_dir, source))?;
+                    remove_dir_tree_no_follow(ws_dir)?;
                     if let Some(parent) = ws_dir.parent() {
                         let _ = flush_dir(parent);
                     }

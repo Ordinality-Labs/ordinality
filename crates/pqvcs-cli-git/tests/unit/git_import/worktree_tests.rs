@@ -81,6 +81,13 @@ fn linked_worktree_drift_and_import_if_needed_use_fast_files_without_git_spawns(
     wt_f.repo = Repo::init(&wt_root, cfg.hash, cfg.profile).unwrap();
     wt_f.idx = OpIndex::open(&wt_f.repo).unwrap().0;
     init(&mut wt_f);
+    // Install a logging git wrapper before initial import so config-cache is
+    // warmed with the same ORD_GIT used for zero-spawn drift checks below.
+    let bin_dir = TestDir::new_executable("import-wt-wrap");
+    let log_path = bin_dir.path().join("git-spawns.log");
+    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
+    env.set("ORD_GIT", &wrapper);
+
     colocate::colocate(&wt_f.repo).unwrap();
     import(&wt_f.repo, &mut wt_f.idx, &wt_f.device).unwrap();
 
@@ -91,24 +98,13 @@ fn linked_worktree_drift_and_import_if_needed_use_fast_files_without_git_spawns(
     // Verify fast_files_state_with_mapping returns FastFilesRead::State directly.
     assert!(
         matches!(
-            fast_files_state_with_mapping(
-                &wt_f.repo,
-                &dirs.git_dir,
-                &dirs.common_dir,
-                ObjectFormat::Sha1,
-                None,
-                None,
-            ),
-            FastFilesRead::State(_)
+            fast_files_state_with_mapping(&wt_f.repo, &dirs, ObjectFormat::Sha1, None, None, None,),
+            FastFilesRead::State { .. }
         ),
         "linked worktree on Files backend must return FastFilesRead::State"
     );
 
-    // Install a logging git wrapper and verify 0 spawns when synced.
-    let bin_dir = TestDir::new_executable("import-wt-wrap");
-    let log_path = bin_dir.path().join("git-spawns.log");
-    let wrapper = logging_git_wrapper(bin_dir.path(), &log_path);
-    env.set("ORD_GIT", &wrapper);
+    // Verify 0 git spawns when synced.
     fs::write(&log_path, "").unwrap();
 
     assert!(
@@ -210,14 +206,8 @@ fn reftable_linked_worktree_skips_fast_files_reader() {
     cfg_text.push_str("\n[extensions]\n\trefStorage = reftable\n");
     fs::write(&config_path, cfg_text).unwrap();
 
-    let result = fast_files_state_with_mapping(
-        &wt_repo,
-        &dirs.git_dir,
-        &dirs.common_dir,
-        ObjectFormat::Sha1,
-        None,
-        None,
-    );
+    let result =
+        fast_files_state_with_mapping(&wt_repo, &dirs, ObjectFormat::Sha1, None, None, None);
     assert!(
         matches!(result, FastFilesRead::Skipped),
         "linked worktree with Reftable in common_dir/config must return FastFilesRead::Skipped"

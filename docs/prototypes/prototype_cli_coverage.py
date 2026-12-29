@@ -76,6 +76,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
+    "git sparse": "Git sparse-checkout management; covered via ord sparse in prototype workbench controls.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
