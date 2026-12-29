@@ -524,6 +524,11 @@
           "default": true,
           "description": "Show inline blame annotations and hover details on the active line in editors inside trusted Ordinality repositories."
         },
+        "ordinality.inlineBlame.gutter": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show cryptographic provenance and trust badges in the editor gutter for attributed lines independently from active-line ghost text."
+        },
         "ordinality.fileDecorations.enabled": {
           "type": "boolean",
           "default": true,
@@ -536,7 +541,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

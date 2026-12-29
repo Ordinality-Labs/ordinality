@@ -78,6 +78,37 @@ export interface LogData {
   revisions: LogRevision[];
 }
 
+export type BlameSignerKind = "human" | "agent" | "working_copy" | "unknown";
+
+export type BlameTrustStatus = "trusted" | "untrusted" | "revoked" | "unsaved";
+
+export interface BlameDelegator {
+  key_id: string | null;
+  key_id_prefix: string | null;
+  label: string | null;
+  trusted: boolean;
+  revoked: boolean;
+  revocation_reason: string | null;
+  trust_status: "trusted" | "untrusted" | "revoked";
+}
+
+export interface BlameProvenance {
+  signer_kind: BlameSignerKind;
+  key_id: string | null;
+  key_id_prefix: string | null;
+  is_local_device: boolean;
+  label: string | null;
+  trusted: boolean;
+  revoked: boolean;
+  revocation_reason: string | null;
+  trust_status: BlameTrustStatus;
+  operation_tag: string | null;
+  run_id: string | null;
+  run_id_prefix: string | null;
+  workload: string | null;
+  delegator: BlameDelegator | null;
+}
+
 export interface BlameLine {
   line_number: number;
   change_id: string;
@@ -85,6 +116,8 @@ export interface BlameLine {
   time: number;
   timestamp: string;
   signer: string;
+  provenance?: BlameProvenance;
+  origin_path?: string;
   content: string;
 }
 
