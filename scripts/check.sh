@@ -571,12 +571,12 @@ run_after_bg_step() {
 }
 
 flush_bg_step() {
-    local name="$1" prefix="$2" rc=1
+    local name="$1" prefix="$2" rc=1 line=""
     printf '\033[36m==> %s\033[0m\n' "$name"
-    [[ -f "${prefix}.log" ]] && cat "${prefix}.log"
-    [[ -f "${prefix}.rc" ]] && rc="$(cat "${prefix}.rc")"
+    if [[ -s "${prefix}.log" ]]; then while IFS= read -r line; do printf '%s\n' "$line"; done < "${prefix}.log"
+        if [[ -n "$line" ]]; then printf '%s' "$line"; fi; fi
+    if [[ -f "${prefix}.rc" ]]; then IFS= read -r rc < "${prefix}.rc" || true; [[ "$rc" =~ ^[0-9]+$ ]] || rc=1; fi
     if [[ "$rc" -ne 0 ]]; then printf '\033[31mFAILED: %s\033[0m\n' "$name"; return "$rc"; fi
-    return 0
 }
 
 run_cargo_deny() {
