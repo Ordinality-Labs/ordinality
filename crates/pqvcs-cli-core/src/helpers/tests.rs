@@ -579,6 +579,172 @@ fn os_bytes_and_os_str_from_bytes_roundtrip_valid_utf8() {
 }
 
 #[test]
+fn remove_dir_tree_no_follow_deletes_readonly_files_and_single_readonly_root() {
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let tree = base.join("ro-tree");
+    let objects = tree.join(".git").join("objects").join("ab");
+    let build = tree.join("build");
+    fs::create_dir_all(&objects).unwrap();
+    fs::create_dir_all(&build).unwrap();
+
+    let git_obj = objects.join("cdef0123");
+    let artifact = build.join("out.bin");
+    fs::write(&git_obj, b"git-object-bytes").unwrap();
+    fs::write(&artifact, b"artifact").unwrap();
+    for path in [&git_obj, &artifact] {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 16 + 8);
+    assert!(!tree.exists());
+
+    let single = base.join("single-ro.txt");
+    fs::write(&single, b"12345").unwrap();
+    let mut perms = fs::metadata(&single).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&single, perms).unwrap();
+
+    assert_eq!(remove_dir_tree_no_follow(&single).unwrap(), 5);
+    assert!(!single.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_dir_tree_no_follow_preserves_readonly_external_symlink_targets() {
+    use std::os::unix::fs::symlink;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external_dir = base.join("external-ro-dir");
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_nested = external_dir.join("nested.txt");
+    fs::write(&external_nested, b"keep-nested").unwrap();
+    let external_file = base.join("external-ro.txt");
+    fs::write(&external_file, b"keep-file").unwrap();
+
+    for path in [&external_nested, &external_file] {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    let tree = base.join("tree-with-ro-links");
+    fs::create_dir_all(&tree).unwrap();
+    let local = tree.join("local-ro.txt");
+    fs::write(&local, b"local").unwrap();
+    let mut local_perms = fs::metadata(&local).unwrap().permissions();
+    local_perms.set_readonly(true);
+    fs::set_permissions(&local, local_perms).unwrap();
+
+    symlink(&external_dir, tree.join("dir-link")).unwrap();
+    symlink(&external_file, tree.join("file-link")).unwrap();
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 5);
+    assert!(!tree.exists());
+    assert_eq!(fs::read(&external_nested).unwrap(), b"keep-nested");
+    assert_eq!(fs::read(&external_file).unwrap(), b"keep-file");
+    assert!(fs::metadata(&external_nested)
+        .unwrap()
+        .permissions()
+        .readonly());
+    assert!(fs::metadata(&external_file)
+        .unwrap()
+        .permissions()
+        .readonly());
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_dir_tree_no_follow_clears_windows_readonly_and_preserves_link_targets() {
+    use std::process::Command;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+
+    let external_dir = base.join("external-ro-dir");
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_nested = external_dir.join("secret.txt");
+    fs::write(&external_nested, b"do-not-touch").unwrap();
+    let external_file = base.join("external-ro-file.txt");
+    fs::write(&external_file, b"stay-readonly").unwrap();
+    for path in [&external_nested, &external_file, &external_dir] {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    let tree = base.join("ro-win-tree");
+    let git_obj_dir = tree.join(".git").join("objects").join("aa");
+    let ro_sub = tree.join("readonly-sub");
+    fs::create_dir_all(&git_obj_dir).unwrap();
+    fs::create_dir_all(&ro_sub).unwrap();
+
+    let git_obj = git_obj_dir.join("bbccdd");
+    let inner = ro_sub.join("inner.txt");
+    fs::write(&git_obj, b"123456").unwrap();
+    fs::write(&inner, b"abcdefg").unwrap();
+
+    let junction = tree.join("ext-junction");
+    let mklink = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&external_dir)
+        .output()
+        .unwrap();
+    assert!(
+        mklink.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&mklink.stderr)
+    );
+
+    let file_link = tree.join("ext-file-link");
+    let _ = std::os::windows::fs::symlink_file(&external_file, &file_link);
+
+    for path in [&git_obj, &inner, &ro_sub, &tree] {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 6 + 7);
+    assert!(!tree.exists());
+
+    assert_eq!(fs::read(&external_nested).unwrap(), b"do-not-touch");
+    assert_eq!(fs::read(&external_file).unwrap(), b"stay-readonly");
+    assert!(
+        fs::metadata(&external_nested)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "external file behind junction must retain FILE_ATTRIBUTE_READONLY"
+    );
+    assert!(
+        fs::metadata(&external_dir)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "external directory behind junction must retain FILE_ATTRIBUTE_READONLY"
+    );
+    assert!(
+        fs::metadata(&external_file)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "external file behind symlink must retain FILE_ATTRIBUTE_READONLY"
+    );
+
+    // Clean up external read-only fixtures so Drop cleanup succeeds.
+    remove_dir_tree_no_follow(&external_dir).unwrap();
+    remove_dir_tree_no_follow(&external_file).unwrap();
+}
+
+#[test]
 fn remove_non_dir_no_follow_unlinks_files_and_refuses_real_directories() {
     let f = crate::ops::test_support::fixture();
     let base = f.repo.root();

@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 
-use super::delta::DeltaIndex;
 #[cfg(debug_assertions)]
 use super::publish_hook;
 use super::window::{
@@ -29,17 +28,27 @@ use pqvcs_kernel::store::MAX_OBJECT_LEN;
 
 /// Minimum number of unique objects required before spawning worker threads.
 const PARALLEL_PACK_MIN_OBJECTS: usize = 32;
-/// Maximum total raw payload bytes allowed in flight across producer, worker,
-/// and emitter queues (16 MiB, matching `MAX_WINDOW_TOTAL_BYTES`).
+/// Minimum cumulative uncompressed bytes required before upgrading an automatic
+/// pack write from inline execution to parallel workers (2 MiB).
+const PARALLEL_PACK_MIN_BYTES: u64 = 2 * 1024 * 1024;
+/// Upper bound on automatically spawned pack compression workers.
+const MAX_PACK_WORKERS: usize = 4;
+/// Maximum total payload bytes (raw + compressed) allowed in flight across
+/// producer, worker, and emitter queues (16 MiB, matching `MAX_WINDOW_TOTAL_BYTES`).
 const MAX_IN_FLIGHT_BYTES: usize = MAX_WINDOW_TOTAL_BYTES;
 
-fn default_worker_count(object_count: usize) -> usize {
+fn default_worker_count_for(object_count: usize, available_parallelism: usize) -> usize {
     if object_count < PARALLEL_PACK_MIN_OBJECTS {
         return 1;
     }
-    std::thread::available_parallelism()
+    available_parallelism.clamp(1, MAX_PACK_WORKERS)
+}
+
+fn default_worker_count(object_count: usize) -> usize {
+    let parallelism = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
+        .unwrap_or(1);
+    default_worker_count_for(object_count, parallelism)
 }
 
 struct BudgetState {
@@ -87,6 +96,14 @@ impl InFlightBudget {
         })
     }
 
+    fn charge_additional(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.in_flight = guard.in_flight.saturating_add(bytes);
+    }
+
     fn cancel(&self) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.cancelled = true;
@@ -98,11 +115,29 @@ impl InFlightBudget {
         guard.in_flight = guard.in_flight.saturating_sub(bytes);
         self.changed.notify_all();
     }
+
+    #[cfg(test)]
+    fn in_flight(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight
+    }
 }
 
 struct BudgetPermit {
     budget: Arc<InFlightBudget>,
     bytes: usize,
+}
+
+impl BudgetPermit {
+    fn charge_additional(&mut self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        self.budget.charge_additional(bytes);
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
 }
 
 impl Drop for BudgetPermit {
@@ -116,7 +151,7 @@ struct WorkItem {
     id: ObjectId,
     raw: Vec<u8>,
     uncompressed_len: u32,
-    _permit: BudgetPermit,
+    permit: BudgetPermit,
 }
 
 pub(crate) struct PreparedEntry {
@@ -126,7 +161,6 @@ pub(crate) struct PreparedEntry {
     uncompressed_len: u32,
     compressed: Option<Vec<u8>>,
     window_key: Option<WindowKey>,
-    prebuilt_index: Option<DeltaIndex>,
     _permit: Option<BudgetPermit>,
 }
 
@@ -265,7 +299,7 @@ impl PackEmitter {
             uncompressed_len,
             compressed,
             window_key,
-            prebuilt_index,
+            _permit,
             ..
         } = entry;
 
@@ -357,16 +391,8 @@ impl PackEmitter {
         });
 
         if let Some(key) = window_key {
-            match prebuilt_index {
-                Some(index) => {
-                    self.delta_window
-                        .insert_indexed(key, entry_offset, entry_depth, raw, index);
-                }
-                None => {
-                    self.delta_window
-                        .insert(key, entry_offset, entry_depth, raw);
-                }
-            }
+            self.delta_window
+                .insert(key, entry_offset, entry_depth, raw);
         }
         Ok(LookupHit {
             offset: entry_offset,
@@ -401,10 +427,30 @@ struct PackBuildOutput {
     pack_digest: aws_lc_rs::digest::Digest,
 }
 
+fn emit_inline_entry(
+    emitter: &mut PackEmitter,
+    seq: usize,
+    id: &ObjectId,
+    raw: Vec<u8>,
+    format: PackVersion,
+) -> Result<(), KernelError> {
+    let uncompressed_len = validate_raw_object(&raw)?;
+    let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
+    let window_key = build_window_key(&raw, format);
+    emitter.emit(PreparedEntry {
+        seq,
+        id: id.clone(),
+        raw,
+        uncompressed_len,
+        compressed,
+        window_key,
+        _permit: None,
+    })?;
+    Ok(())
+}
+
 fn build_pack_inline<F>(
-    pack_file: fs::File,
-    alg: HashAlgorithm,
-    pack_header: &[u8; HEADER_LEN],
+    mut emitter: PackEmitter,
     ids: &[ObjectId],
     load_object: &mut F,
     format: PackVersion,
@@ -412,30 +458,15 @@ fn build_pack_inline<F>(
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
-    let mut emitter = PackEmitter::new(pack_file, alg, pack_header, ids.len(), format)?;
     for (seq, id) in ids.iter().enumerate() {
         let raw = load_object(id)?;
-        let uncompressed_len = validate_raw_object(&raw)?;
-        let compressed = format.compress_base(&raw);
-        let window_key = build_window_key(&raw, format);
-        emitter.emit(PreparedEntry {
-            seq,
-            id: id.clone(),
-            raw,
-            uncompressed_len,
-            compressed,
-            window_key,
-            prebuilt_index: None,
-            _permit: None,
-        })?;
+        emit_inline_entry(&mut emitter, seq, id, raw, format)?;
     }
     emitter.finish()
 }
 
 fn build_pack_parallel<F>(
-    pack_file: fs::File,
-    alg: HashAlgorithm,
-    pack_header: &[u8; HEADER_LEN],
+    mut emitter: PackEmitter,
     ids: &[ObjectId],
     load_object: &mut F,
     format: PackVersion,
@@ -445,7 +476,7 @@ where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
     let workers = worker_count.max(1);
-    let queue_cap = workers.saturating_mul(2).clamp(4, 32);
+    let queue_cap = workers.saturating_mul(2).clamp(2, 8);
     let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(queue_cap);
     let (result_tx, result_rx) = mpsc::sync_channel::<PreparedEntry>(queue_cap);
     let shared_work_rx = Arc::new(Mutex::new(work_rx));
@@ -454,7 +485,7 @@ where
     let total_objects = ids.len();
 
     std::thread::scope(|scope| {
-        // Stage 2: Parallel worker threads performing base compression and DeltaIndex::new.
+        // Stage 2: Parallel worker threads performing base compression.
         for _ in 0..workers {
             let rx = Arc::clone(&shared_work_rx);
             let tx = result_tx.clone();
@@ -467,20 +498,19 @@ where
                     let guard = rx.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.recv()
                 };
-                let Ok(item) = next_item else {
+                let Ok(mut item) = next_item else {
                     break;
                 };
                 if cancel_w.load(Ordering::Acquire) {
                     break;
                 }
-                let compressed = format.compress_base(&item.raw);
+                let compressed = format
+                    .compress_base(&item.raw)
+                    .filter(|c| c.len() < item.raw.len());
+                if let Some(ref buf) = compressed {
+                    item.permit.charge_additional(buf.len());
+                }
                 let window_key = build_window_key(&item.raw, format);
-                let prebuilt_index =
-                    if window_key.is_some() && item.raw.len() <= MAX_WINDOW_TOTAL_BYTES {
-                        Some(DeltaIndex::new(&item.raw))
-                    } else {
-                        None
-                    };
                 let prepared = PreparedEntry {
                     seq: item.seq,
                     id: item.id,
@@ -488,8 +518,7 @@ where
                     uncompressed_len: item.uncompressed_len,
                     compressed,
                     window_key,
-                    prebuilt_index,
-                    _permit: Some(item._permit),
+                    _permit: Some(item.permit),
                 };
                 if tx.send(prepared).is_err() {
                     break;
@@ -503,15 +532,6 @@ where
         let cancel_e = Arc::clone(&cancel);
         let budget_e = Arc::clone(&budget);
         let emitter_handle = scope.spawn(move || -> Result<PackBuildOutput, KernelError> {
-            let mut emitter =
-                match PackEmitter::new(pack_file, alg, pack_header, total_objects, format) {
-                    Ok(em) => em,
-                    Err(e) => {
-                        cancel_e.store(true, Ordering::Release);
-                        budget_e.cancel();
-                        return Err(e);
-                    }
-                };
             let mut pending: BTreeMap<usize, PreparedEntry> = BTreeMap::new();
             let mut expected_seq: usize = 0;
 
@@ -577,7 +597,7 @@ where
                 id: id.clone(),
                 raw,
                 uncompressed_len,
-                _permit: permit,
+                permit,
             };
             if work_tx.send(item).is_err() {
                 break;
@@ -597,6 +617,37 @@ where
             emitter_res
         }
     })
+}
+
+fn build_pack_auto<F>(
+    mut emitter: PackEmitter,
+    ids: &[ObjectId],
+    load_object: &mut F,
+    format: PackVersion,
+    worker_count: usize,
+) -> Result<PackBuildOutput, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    let mut split_at = ids.len();
+    for (idx, id) in ids.iter().enumerate() {
+        let raw = load_object(id)?;
+        emit_inline_entry(&mut emitter, idx, id, raw, format)?;
+        let next_idx = idx.saturating_add(1);
+        let remaining = ids.len().saturating_sub(next_idx);
+        if emitter.total_uncompressed >= PARALLEL_PACK_MIN_BYTES
+            && remaining >= PARALLEL_PACK_MIN_OBJECTS
+        {
+            split_at = next_idx;
+            break;
+        }
+    }
+    if split_at < ids.len() {
+        let rest = ids.get(split_at..).unwrap_or(&[]);
+        build_pack_parallel(emitter, rest, load_object, format, worker_count)
+    } else {
+        emitter.finish()
+    }
 }
 
 fn write_pack_stream_with_options<F>(
@@ -642,20 +693,20 @@ where
         slot.copy_from_slice(&count_u32.to_be_bytes());
     }
 
-    let effective_workers = worker_count.unwrap_or_else(|| default_worker_count(ids.len()));
-    let build_result = if effective_workers <= 1 {
-        build_pack_inline(pack_file, alg, &pack_header, &ids, &mut load_object, format)
-    } else {
-        build_pack_parallel(
-            pack_file,
-            alg,
-            &pack_header,
-            &ids,
-            &mut load_object,
-            format,
-            effective_workers,
-        )
+    let (effective_workers, defer_parallel) = match worker_count {
+        Some(explicit) => (explicit.max(1), false),
+        None => (default_worker_count(ids.len()), true),
     };
+    let build_result =
+        PackEmitter::new(pack_file, alg, &pack_header, ids.len(), format).and_then(|emitter| {
+            if effective_workers <= 1 {
+                build_pack_inline(emitter, &ids, &mut load_object, format)
+            } else if defer_parallel {
+                build_pack_auto(emitter, &ids, &mut load_object, format, effective_workers)
+            } else {
+                build_pack_parallel(emitter, &ids, &mut load_object, format, effective_workers)
+            }
+        });
 
     let PackBuildOutput {
         mut index_entries,

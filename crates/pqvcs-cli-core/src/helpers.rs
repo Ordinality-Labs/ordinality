@@ -145,6 +145,22 @@ fn is_windows_dir_link_or_reparse(_meta: &fs::Metadata) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn retry_remove_after_clearing_readonly<F>(path: &Path, err: io::Error, retry: F) -> io::Result<()>
+where
+    F: FnOnce() -> io::Result<()>,
+{
+    if err.kind() != io::ErrorKind::PermissionDenied {
+        return Err(err);
+    }
+    match crate::windows_file_info::clear_readonly_no_follow(path) {
+        Ok(true) => retry(),
+        Ok(false) => Err(err),
+        Err(clear_err) if clear_err.kind() == io::ErrorKind::NotFound => Err(clear_err),
+        Err(_) => Err(err),
+    }
+}
+
 /// Unlinks one non-directory entry (regular file, symlink, Windows junction, or
 /// other special file) without descending into any link target, returning
 /// regular-file bytes removed.
@@ -154,10 +170,19 @@ fn remove_non_dir_entry(path: &Path, meta: &fs::Metadata) -> Result<u64, CliErro
     } else {
         0
     };
-    let res = if is_windows_dir_link_or_reparse(meta) {
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
+    let is_dir_link = is_windows_dir_link_or_reparse(meta);
+    let remove_once = || {
+        if is_dir_link {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
+    };
+    let res = remove_once();
+    #[cfg(windows)]
+    let res = match res {
+        Ok(()) => Ok(()),
+        Err(err) => retry_remove_after_clearing_readonly(path, err, remove_once),
     };
     match res {
         Ok(()) => Ok(len),
@@ -207,7 +232,15 @@ pub fn remove_dir_tree_no_follow(root: &Path) -> Result<u64, CliError> {
     let mut stack: Vec<(PathBuf, bool)> = vec![(root.to_path_buf(), false)];
     while let Some((dir, ready_to_remove)) = stack.pop() {
         if ready_to_remove {
-            match fs::remove_dir(&dir) {
+            let res = fs::remove_dir(&dir);
+            #[cfg(windows)]
+            let res = match res {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    retry_remove_after_clearing_readonly(&dir, err, || fs::remove_dir(&dir))
+                }
+            };
+            match res {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => return Err(CliError::io(dir.as_path(), source)),
