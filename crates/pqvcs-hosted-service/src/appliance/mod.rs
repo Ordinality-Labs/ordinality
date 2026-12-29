@@ -3,6 +3,8 @@
 
 mod admin_api;
 mod admin_client;
+#[cfg(test)]
+mod admin_client_tests;
 mod bootstrap;
 mod iam;
 mod iam_helpers;
@@ -11,6 +13,8 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod license_status_api;
+mod observability;
 mod oidc;
 mod oidc_server;
 #[cfg(test)]
@@ -47,7 +51,7 @@ pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
 pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
 pub use saml_cli::run_saml_configure_cli;
-pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
+pub use siem_forwarder::{SiemPayloadFormat, SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
 use std::net::SocketAddr;

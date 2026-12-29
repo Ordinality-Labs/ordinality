@@ -319,6 +319,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
+    "scripts/site_try_smoke.py",
     "scripts/tutorial-doc-smoke.sh",
     "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
@@ -708,26 +709,12 @@ def classify_secondary_lanes_for_graph(
     )
 
 
-def classify_secondary_lanes(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_secondary_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
-
-
 def classify_action_lanes_for_graph(
     graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     return _classify_lanes_for_graph(
         graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped
     )
-
-
-def classify_action_lanes(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_action_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_visual_tool_lanes_for_graph(
