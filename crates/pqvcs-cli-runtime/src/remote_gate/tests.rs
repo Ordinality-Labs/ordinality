@@ -3,7 +3,9 @@ use std::io::Cursor;
 use crate::env::EnvGuard;
 use crate::term::Presentation;
 
-use super::*;
+use super::require_remote_action_approval_with_io;
+use crate::run_context::RunContext;
+use pqvcs_cli_core::prefs::RemoteActionsPolicy;
 
 fn agent_ctx() -> RunContext {
     RunContext::without_directory(Presentation::plain()).with_agent_credentials(
