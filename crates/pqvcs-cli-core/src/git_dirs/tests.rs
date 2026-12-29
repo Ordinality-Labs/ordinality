@@ -182,7 +182,11 @@ fn windows_foreign_owned_worktree_handles_are_rejected_as_not_colocatable() {
     let (worktree, wt_admin, primary_git) = setup_linked_worktree(&dir.0);
     let dot_git = worktree.join(".git");
 
-    // Current process owns the freshly created worktree metadata and directories.
+    // Elevated Windows processes can create Administrators-owned entries.
+    crate::repo::set_metadata_entries_owner(&wt_admin, &["commondir", "gitdir"]).unwrap();
+    crate::repo::set_metadata_entries_owner(&worktree, &[".git"]).unwrap();
+    crate::repo::set_metadata_entry_owner(&primary_git).unwrap();
+
     let resolved = resolve_git_dirs(&worktree).unwrap();
     assert!(resolved.is_linked_worktree);
 
