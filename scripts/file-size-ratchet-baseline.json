@@ -172,7 +172,7 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1153,
     "crates/pqvcs-wire-proofs/src/protected_proof/tests.rs": 1178,
     "docs/m4/test_python_replay.py": 1125,
-    "scripts/automation/test_prune_target_cache.py": 1917,
+    "scripts/automation/test_prune_target_cache.py": 1850,
     "scripts/experiment-2/selftest.sh": 1164
   },
   "inline_test_allowlist": {
