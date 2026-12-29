@@ -777,7 +777,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail closed
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("workflow_dispatch")
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn("pages_enabled=false", out_text)
             self.assertIn("storefront_sync.py --apply", proc.stderr)
             self.assertIn("storefront_sync.py --apply", summary_text)

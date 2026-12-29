@@ -91,6 +91,7 @@ fn follow_query<'a>(
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: PatchRenderMode::Raw,
         reverse,
         follow: true,
@@ -98,6 +99,7 @@ fn follow_query<'a>(
         show_signature: false,
         json,
         paths,
+        line_ranges: &[],
     }
 }
 
@@ -334,6 +336,8 @@ fn log_follow_rejects_zero_paths_multiple_paths_and_ops() {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: true,
         find_renames: None,
