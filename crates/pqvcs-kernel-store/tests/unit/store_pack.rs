@@ -866,6 +866,7 @@ mod locality;
 mod parallel;
 mod raw_frame;
 mod rebuild;
+mod subset;
 mod v3_zstd_tests;
 
 #[test]

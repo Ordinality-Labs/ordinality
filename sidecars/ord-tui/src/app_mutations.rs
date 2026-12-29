@@ -308,20 +308,28 @@ impl App {
             return;
         };
         let path = conflict.path.clone();
+        let side_detail = |labels: &[&str], fallback_idx: usize| -> String {
+            conflict
+                .sides
+                .iter()
+                .find(|s| labels.iter().any(|l| s.label.eq_ignore_ascii_case(l)))
+                .or_else(|| conflict.sides.get(fallback_idx))
+                .map_or_else(|| "-".to_owned(), |s| s.display_summary())
+        };
         let items = vec![
             PickerItem {
                 label: "current (ours)".to_owned(),
-                detail: conflict.current.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["current", "ours"], 0),
                 value: "current".to_owned(),
             },
             PickerItem {
                 label: "after (base)".to_owned(),
-                detail: conflict.base.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["after", "base"], 1),
                 value: "after".to_owned(),
             },
             PickerItem {
                 label: "before (theirs)".to_owned(),
-                detail: conflict.other.clone().unwrap_or_else(|| "-".to_owned()),
+                detail: side_detail(&["before", "theirs"], 2),
                 value: "before".to_owned(),
             },
         ];

@@ -1344,7 +1344,6 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
             .ok()
             .and_then(|limit| limit.checked_add(1))
             .ok_or(UnpublishedWorkError::Internal)?;
-        let mut scratch = Vec::new();
 
         if let Some(paths) = ledger.storage.list_prefix(&ledger_dir, max_listed)? {
             let mut listed = BTreeMap::new();
@@ -1366,9 +1365,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 if sequence == max_events {
                     return Err(UnpublishedWorkError::LedgerFull);
                 }
-                let Some(bytes) =
-                    read_optional_object_with_scratch(&mut ledger.storage, &path, &mut scratch)?
-                else {
+                let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
                     return Err(UnpublishedWorkError::Storage(StorageFailure::NotFound));
                 };
                 let event = decode_event(&bytes)?;
@@ -1404,9 +1401,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 if sequence == max_events {
                     return Err(UnpublishedWorkError::LedgerFull);
                 }
-                let Some(bytes) =
-                    read_optional_object_with_scratch(&mut ledger.storage, &path, &mut scratch)?
-                else {
+                let Some(bytes) = read_optional_object(&mut ledger.storage, &path)? else {
                     return Err(UnpublishedWorkError::Storage(StorageFailure::NotFound));
                 };
                 let event = decode_event(&bytes)?;
@@ -2158,23 +2153,9 @@ fn read_optional_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Option<Vec<u8>>, UnpublishedWorkError> {
-    let mut scratch = Vec::new();
-    read_optional_object_with_scratch(storage, path, &mut scratch)
-}
-
-fn read_optional_object_with_scratch<S: StorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-    scratch: &mut Vec<u8>,
-) -> Result<Option<Vec<u8>>, UnpublishedWorkError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object_with_scratch, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options =
-        BoundedReadOptions::new(LEDGER_READ_CHUNK_BYTES, Some(MAX_LEDGER_EVENT_BYTES));
-    options.stop_on_short_read = true;
-    match read_bounded_object_with_scratch(storage, path, options, scratch) {
-        Ok(output) => Ok(Some(output.bytes)),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, MAX_LEDGER_EVENT_BYTES, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(UnpublishedWorkError::Storage(StorageFailure::NotFound))

@@ -52,12 +52,12 @@ fn schema_defines_composite_audit_scope_subject_id_index() {
 fn hosted_audit_replay_default_incremental_filters_by_cursor() {
     struct StubReplay(Vec<Vec<u8>>);
     impl HostedAuditReplay for StubReplay {
-        fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        fn read_audit_payloads(&self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
             Ok(self.0.clone())
         }
     }
 
-    let mut stub = StubReplay(vec![b"ev1".to_vec(), b"ev2".to_vec(), b"ev3".to_vec()]);
+    let stub = StubReplay(vec![b"ev1".to_vec(), b"ev2".to_vec(), b"ev3".to_vec()]);
     assert_eq!(
         stub.read_audit_payloads_after(b"sub", -1),
         Err(StorageFailure::BoundsExceeded)

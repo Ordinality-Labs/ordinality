@@ -126,7 +126,7 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         &objects,
         &trust_anchors,
     )
-    .map_err(CliError::Proof)?;
+    .map_err(CliError::ProofProtect)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
