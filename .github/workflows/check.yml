@@ -470,6 +470,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2949,6 +2951,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
@@ -4243,6 +4247,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
@@ -4745,6 +4751,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
@@ -4827,17 +4835,39 @@ jobs:
       - name: Build tested crates on Apple Silicon macOS
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
+          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
+          macos_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_bins"
+          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS archive binary" >&2
+            exit 1
+          fi
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
           else
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests
+            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           fi
       - name: Package macOS default-feature nextest archive
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 1 --locked "${macos_pkgs[@]}"
-          cargo nextest list --locked "${macos_pkgs[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" --zstd-level 1 --locked -p pqvcs-sign --features https-transport --lib --test integration
+          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
+          macos_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_bins"
+          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS archive binary" >&2
+            exit 1
+          fi
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" --zstd-level 6 --locked -p pqvcs-sign --features https-transport --lib --test integration
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
