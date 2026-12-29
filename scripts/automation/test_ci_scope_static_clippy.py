@@ -336,5 +336,19 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
                 self.assertEqual(bad_mode.returncode, 2, bad_mode.stdout + bad_mode.stderr)
 
 
+class StaticClippyWorkflowContractTest(unittest.TestCase):
+    def test_check_workflow_exposes_and_gates_static_clippy_scope_outputs(self) -> None:
+        workflow_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        for key in ("static_clippy_packages", "no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"):
+            self.assertIn(f"{key}: ${{{{ steps.scope.outputs.{key} }}}}", workflow_text)
+        for env_line in (
+            "SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}",
+            "SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}",
+            "SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}",
+            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
+        ):
+            self.assertIn(env_line, workflow_text)
+
+
 if __name__ == "__main__":
     unittest.main()

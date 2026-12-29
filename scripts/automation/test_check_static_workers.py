@@ -11,11 +11,13 @@ from pathlib import Path
 
 try:
     from scripts.automation.check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from scripts.automation.check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
     from check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
@@ -99,6 +101,7 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
 
 class CheckShCiStaticBehaviorTest(
     CheckShCiStaticAsyncMetadataMixin,
+    CheckShFlushBgStepMixin,
     CheckShCiStaticScriptOnlyMixin,
     unittest.TestCase,
 ):
@@ -426,18 +429,13 @@ class CheckShCiStaticBehaviorTest(
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("Windows CI static checks passed.", proc.stdout)
                 self.assertFalse(py_log.exists(), f"expected zero Python worker calls in -CiStatic: {proc.stdout}")
-                if expect_fault:
-                    self.assertIn("==> cargo clippy (fault-injection)\n", proc.stdout)
-                else:
-                    self.assertIn("==> cargo clippy (fault-injection) (skipped; outside fault closure)", proc.stdout)
-                if expect_no_default:
-                    self.assertIn("==> cargo clippy (no default features)\n", proc.stdout)
-                else:
-                    self.assertIn("==> cargo clippy (no default features) (skipped; outside no_default closure)", proc.stdout)
-                if expect_sign_https:
-                    self.assertIn("==> cargo clippy (pqvcs-sign https-transport)\n", proc.stdout)
-                else:
-                    self.assertIn("==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)", proc.stdout)
+                for flag, step_label, closure in (
+                    (expect_fault, "cargo clippy (fault-injection)", "fault"),
+                    (expect_no_default, "cargo clippy (no default features)", "no_default"),
+                    (expect_sign_https, "cargo clippy (pqvcs-sign https-transport)", "sign_https"),
+                ):
+                    expected = f"==> {step_label}\n" if flag else f"==> {step_label} (skipped; outside {closure} closure)"
+                    self.assertIn(expected, proc.stdout)
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
     def test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only(self) -> None:

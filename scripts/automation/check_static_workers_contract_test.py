@@ -238,7 +238,7 @@ class CheckStaticWorkersContractMixin:
             self.assertIn("scripts/ci-scope-graph.py --repo-root . --worker-plan", text)
             self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
-    def test_check_scripts_pin_ord_build_commit_for_clippy_invocations(self) -> None:
+    def test_check_scripts_do_not_inject_ord_build_commit_for_clippy_invocations(self) -> None:
         sh_lines = [
             line
             for line in CHECK_SH.read_text(encoding="utf-8").splitlines()
@@ -246,7 +246,8 @@ class CheckStaticWorkersContractMixin:
         ]
         self.assertEqual(len(sh_lines), 15, sh_lines)
         for line in sh_lines:
-            self.assertIn('ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}"', line)
+            self.assertNotIn("ORD_BUILD_COMMIT", line)
+            self.assertIn('env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy ', line)
 
         ps1_text = CHECK_PS1.read_text(encoding="utf-8")
         wrapper_block = _extract_block(
@@ -254,9 +255,8 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {",
             "    function Record-CargoJsonUnits(",
         )
-        self.assertIn("Test-Path Env:ORD_BUILD_COMMIT", wrapper_block)
-        self.assertIn('$env:ORD_BUILD_COMMIT = "static-check"', wrapper_block)
-        self.assertIn("Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue", wrapper_block)
+        self.assertNotIn("ORD_BUILD_COMMIT", wrapper_block)
+        self.assertIn('$env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""', wrapper_block)
 
     def test_local_full_modes_have_automation_and_static_guard_unit_test_parity(self) -> None:
         sh_text = CHECK_SH.read_text(encoding="utf-8")
