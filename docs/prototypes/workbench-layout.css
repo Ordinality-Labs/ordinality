@@ -63,7 +63,9 @@
 }
 
 main[tabindex="-1"]:focus,
-main[tabindex="-1"]:focus-visible {
+main[tabindex="-1"]:focus-visible,
+.view-panel[tabindex="-1"]:focus,
+.view-panel[tabindex="-1"]:focus-visible {
   outline-offset: -2px;
 }
 

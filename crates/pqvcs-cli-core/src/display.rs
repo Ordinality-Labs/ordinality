@@ -130,6 +130,53 @@ pub fn truncate_display_width(text: &str, max_width: usize) -> (&str, usize) {
     (slice, actual_width)
 }
 
+/// Splits `text` into contiguous slices whose terminal display widths each fit
+/// within `max_width` columns, returning `(chunk, display_width)` pairs.
+///
+/// Multi-byte UTF-8 characters, zero-width combining marks, and wide CJK or
+/// emoji glyphs are never split mid-character. Returns `[("", 0)]` when `text`
+/// is empty or `max_width == 0`. When `max_width > 0`, concatenating the
+/// returned chunk slices reproduces `text` verbatim.
+pub fn wrap_display_width(text: &str, max_width: usize) -> Vec<(&str, usize)> {
+    if text.is_empty() || max_width == 0 {
+        return vec![("", 0)];
+    }
+    let full_width = display_width(text);
+    if full_width <= max_width {
+        return vec![(text, full_width)];
+    }
+
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (chunk, width) = truncate_display_width(rest, max_width);
+        if !chunk.is_empty() {
+            chunks.push((chunk, width));
+            rest = rest.get(chunk.len()..).unwrap_or("");
+            continue;
+        }
+        // Progress fallback when a single wide glyph exceeds `max_width`
+        // (for example, a 2-column character at `max_width == 1`): consume
+        // that character plus any trailing zero-width combining marks.
+        let mut iter = rest.char_indices();
+        let Some((_, first_ch)) = iter.next() else {
+            break;
+        };
+        let mut end = first_ch.len_utf8();
+        for (idx, ch) in iter {
+            if UnicodeWidthChar::width(ch).unwrap_or(0) == 0 {
+                end = idx.saturating_add(ch.len_utf8());
+            } else {
+                break;
+            }
+        }
+        let forced = rest.get(..end).unwrap_or(rest);
+        chunks.push((forced, display_width(forced)));
+        rest = rest.get(forced.len()..).unwrap_or("");
+    }
+    chunks
+}
+
 /// Borrowing fast path for [`escape`]: returns [`Cow::Borrowed`] when `bytes`
 /// is valid UTF-8 containing no backslashes or unsafe display characters,
 /// avoiding per-path `String` allocations during JSON streaming.
