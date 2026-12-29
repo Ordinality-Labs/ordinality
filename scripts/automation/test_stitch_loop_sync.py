@@ -54,6 +54,7 @@ def _init_mini_git_repo(base: Path) -> Path:
     )
     (base / "crates" / "pqvcs-kernel").mkdir(parents=True, exist_ok=True)
     (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (base / "spannercg.json").write_text('{"exclude": ["Cargo.lock"]}\n', encoding="utf-8")
     ctx_dir = base / "docs" / "agent-context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
     (ctx_dir / "architecture.md").write_text(
