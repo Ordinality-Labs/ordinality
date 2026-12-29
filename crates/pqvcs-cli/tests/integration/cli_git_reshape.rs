@@ -5,7 +5,7 @@ use pqvcs_kernel::history::Change;
 
 use crate::cli_git_colocate::git_ok;
 use pqvcs_cli_test_support::git::{
-    colocated_repo, colocated_with_bare_remote, ok_ord_in_process as ok_ord,
+    colocated_repo, colocated_with_bare_origin, ok_ord_in_process as ok_ord,
 };
 use pqvcs_cli_test_support::{current_view, inspect_read_only, load_change, text, write_work};
 
@@ -74,7 +74,7 @@ fn colocated_git_stays_in_sync_across_partial_save_and_reshape_commands() {
 
 #[test]
 fn colocated_git_absorb_respects_remote_branch_boundary_into_override_and_undoes() {
-    let (ord, _bare, _peer) = colocated_with_bare_remote("colocated-absorb-remote");
+    let (ord, _bare) = colocated_with_bare_origin("colocated-absorb-remote");
 
     // Push a trunk commit so origin/main tracks it as an immutable remote boundary.
     pqvcs_cli_test_support::write_work(&ord, "stack.txt", b"trunk-1\ntrunk-2\ntrunk-3\n");
