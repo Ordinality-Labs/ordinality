@@ -432,6 +432,89 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
         Ok(bytes)
     }
 
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+
+        enum Slot {
+            Hit(Vec<u8>),
+            Miss(usize),
+        }
+
+        let mut slots: Vec<Slot> = Vec::with_capacity(ids.len());
+        let mut misses: Vec<&ObjectId> = Vec::new();
+        let mut miss_index: HashMap<&ObjectId, usize> = HashMap::new();
+        let mut miss_uses: Vec<usize> = Vec::new();
+
+        {
+            let cache = self.cache.borrow();
+            for &id in ids {
+                if let Some(bytes) = cache.get(id) {
+                    slots.push(Slot::Hit(bytes.clone()));
+                } else if let Some(&idx) = miss_index.get(id) {
+                    if let Some(count) = miss_uses.get_mut(idx) {
+                        *count = count.saturating_add(1);
+                    }
+                    slots.push(Slot::Miss(idx));
+                } else {
+                    let idx = misses.len();
+                    miss_index.insert(id, idx);
+                    misses.push(id);
+                    miss_uses.push(1);
+                    slots.push(Slot::Miss(idx));
+                }
+            }
+        }
+
+        let mut fetched: Vec<Option<Vec<u8>>> = if misses.is_empty() {
+            Vec::new()
+        } else {
+            let fetched = self.inner.get_batch(&misses)?;
+            if fetched.len() != misses.len() {
+                return Err(KernelError::Io(std::io::Error::other(
+                    "backing store get_batch returned mismatched payload count",
+                )));
+            }
+            {
+                let mut cache = self.cache.borrow_mut();
+                for (&id, bytes) in misses.iter().zip(&fetched) {
+                    cache.insert(id.clone(), bytes.clone());
+                }
+            }
+            fetched.into_iter().map(Some).collect()
+        };
+
+        let mut out = Vec::with_capacity(ids.len());
+        for slot in slots {
+            match slot {
+                Slot::Hit(bytes) => out.push(bytes),
+                Slot::Miss(idx) => {
+                    let remaining = miss_uses.get_mut(idx).ok_or_else(|| {
+                        KernelError::Io(std::io::Error::other("missing batch miss count"))
+                    })?;
+                    let entry = fetched.get_mut(idx).ok_or_else(|| {
+                        KernelError::Io(std::io::Error::other("missing batch payload"))
+                    })?;
+                    let bytes = if *remaining <= 1 {
+                        *remaining = 0;
+                        entry.take()
+                    } else {
+                        *remaining = remaining.saturating_sub(1);
+                        entry.clone()
+                    }
+                    .ok_or_else(|| {
+                        KernelError::Io(std::io::Error::other("missing batch payload"))
+                    })?;
+                    out.push(bytes);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         if self.cache.borrow().contains_key(id) {
             return Ok(true);

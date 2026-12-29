@@ -795,4 +795,5 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+pub(super) mod syncfs_tests;
 mod tlog_rollback_tests;

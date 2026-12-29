@@ -42,8 +42,11 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 export HOME="$TMP_ROOT/home"
 export XDG_CONFIG_HOME="$TMP_ROOT/xdg-config"
 export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
+export ORD_KEY_DIR="$TMP_ROOT/ord-keys"
+unset PQVCS_KEY_DIR ORD_CONFIG_HOME
 export ORD="$ORD_BIN"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMP_ROOT/repo"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$ORD_KEY_DIR" "$TMP_ROOT/repo"
+chmod 700 "$ORD_KEY_DIR"
 
 cd "$TMP_ROOT/repo"
 git init -q -b main

@@ -14,11 +14,11 @@ use crate::term::{ColorChoice, Style, Verbosity};
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 55 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 53 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 56 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -28,8 +28,8 @@ pub(super) struct HelpCategory {
 
 /// Core everyday commands shown in compact short help (`ord -h` and bare `ord`).
 pub(super) const CORE_COMMANDS: &[&str] = &[
-    "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "resolve", "log",
-    "undo", "redo", "verify", "proof", "doctor", "agent", "git", "pr",
+    "init", "clone", "fetch", "pull", "push", "status", "diff", "save", "branch", "switch",
+    "resolve", "log", "undo", "redo", "verify", "proof", "doctor", "agent", "git", "pr",
 ];
 
 /// Hidden and compatibility commands shown in `ord help --all`.
@@ -46,7 +46,9 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         commands: &[
             "init",
             "clone",
+            "fetch",
             "pull",
+            "push",
             "workspace",
             "status",
             "diff",
@@ -96,6 +98,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         commands: &[
             "agent",
             "proof",
+            "bundle",
             "verify",
             "provenance",
             "who",
@@ -151,8 +154,9 @@ fn styled_cli_after_help() -> StyledStr {
     let _ = write!(
         out,
         "{header}Additional help topics:{header:#}\n  \
-         {literal}ord help revsets{literal:#}     Complete revset syntax, operators, and all 24 functions\n  \
-         {literal}ord help templates{literal:#}   Complete log template placeholders, combinators, and styling rules\n\n\
+         {literal}ord help revsets{literal:#}        Complete revset syntax, operators, and all 24 functions\n  \
+         {literal}ord help templates{literal:#}      Complete log template placeholders, combinators, and styling rules\n  \
+         {literal}ord help git-migration{literal:#}  Git-to-ord command equivalence table and mental-model guide\n\n\
          {header}Interactive terminal UI:{header:#}\n  \
          {literal}ord-tui{literal:#}              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)"
     );
@@ -474,13 +478,13 @@ pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control
 #[cfg(not(feature = "hosted-client"))]
 macro_rules! cli_long_about {
     () => {
-        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). `ord hosted` manages local-only pins and policies offline in default builds (build with `--features hosted-client` for opt-in TLS appliance sync). Every change is recorded as a signed operation, and `ord undo` takes it back."
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord fetch`, `ord pull`, `ord push`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). `ord hosted` manages local-only pins and policies offline in default builds (build with `--features hosted-client` for opt-in TLS appliance sync). Every change is recorded as a signed operation, and `ord undo` takes it back."
     };
 }
 #[cfg(feature = "hosted-client")]
 macro_rules! cli_long_about {
     () => {
-        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync (`--features hosted-client`): runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back."
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync (`--features hosted-client`): runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord fetch`, `ord pull`, `ord push`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back."
     };
 }
 #[cfg(not(feature = "hosted-client"))]
@@ -507,8 +511,9 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed
 
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules
+  ord help revsets        Complete revset syntax, operators, and all 24 functions
+  ord help templates      Complete log template placeholders, combinators, and styling rules
+  ord help git-migration  Git-to-ord command equivalence table and mental-model guide
 
 Interactive terminal UI:
   ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)";
@@ -663,6 +668,7 @@ EXAMPLES
 pub(super) enum HelpTopic {
     Revsets,
     Templates,
+    GitMigration,
 }
 
 impl HelpTopic {
@@ -670,6 +676,7 @@ impl HelpTopic {
         match self {
             Self::Revsets => REVSETS_HELP,
             Self::Templates => TEMPLATES_HELP,
+            Self::GitMigration => git_migration::GIT_MIGRATION_HELP,
         }
     }
 }
@@ -707,6 +714,7 @@ pub(super) fn parse_help_topic(args: &[OsString]) -> Option<HelpTopicRequest> {
     let topic = match args.get(topic_idx)?.to_str()? {
         "revsets" => HelpTopic::Revsets,
         "templates" => HelpTopic::Templates,
+        "git-migration" => HelpTopic::GitMigration,
         _ => return None,
     };
     let end_idx = scanner.consume_all(args, topic_idx.saturating_add(1))?;
@@ -805,6 +813,7 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     parse_help_topic(args).map(|req| req.topic.raw_text())
 }
 
+mod git_migration;
 mod top_level;
 
 #[cfg(test)]

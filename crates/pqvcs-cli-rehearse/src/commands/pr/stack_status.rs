@@ -7,6 +7,10 @@ use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 
 use super::lifecycle::PrStatusArgs;
+use super::render::{
+    style_pr_id, style_refs_right, style_review_decision, style_stack_checks_summary,
+    style_state_badge,
+};
 use super::stack::{collect_ordered_stack, StackEntry};
 use super::sync::select_best_pr;
 use crate::display::escape;
@@ -140,7 +144,7 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
                 return Ok(None);
             };
             let view = adapter.view(&target, number)?;
-            let checks = adapter.checks(&target, number)?;
+            let checks = adapter.checks(&target, number, false)?;
             let reviews = adapter.reviews(&target, number)?;
             Ok(Some((view, checks, reviews)))
         })?;
@@ -230,19 +234,38 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
         ]);
         ctx.print_stdout(&json::success("pr status", data))
     } else {
+        let style = ctx.presentation().style();
         let label = target.kind.short_label();
+        let repo_escaped = escape(target.repo_arg().as_bytes());
+        let trunk_escaped = escape(trunk.as_bytes());
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Stack status for {} ({}, trunk: {trunk}):",
-            target.repo_arg(),
-            target.kind.as_str()
+            "{}",
+            style.header(&format!(
+                "Stack status for {repo_escaped} ({}, trunk: {trunk_escaped}):",
+                target.kind.as_str()
+            ))
         );
         if rows.is_empty() {
-            let _ = writeln!(out, "  No local stack branches ahead of {trunk}.");
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!(
+                    "  No local stack branches ahead of {trunk_escaped}."
+                ))
+            );
         } else {
+            let sep = style.dim("|");
+            let checks_label = style.dim("checks:");
+            let review_label = style.dim("review:");
             for row in &rows {
-                let marker = if row.is_current { "*" } else { " " };
+                let marker = if row.is_current {
+                    style.working_copy("*")
+                } else {
+                    " ".to_owned()
+                };
+                let refs = style_refs_right(style, &row.entry.head_ref, &row.entry.base_ref);
                 let pr_part = match &row.pr {
                     Some(view) => {
                         let state = if view.is_draft {
@@ -251,37 +274,38 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
                             view.state.as_str()
                         };
                         format!(
-                            "{label} #{} [{state}] {}",
-                            view.number,
+                            "{} {} {}",
+                            style_pr_id(style, label, view.number),
+                            style_state_badge(style, state, view.is_draft),
                             escape(view.title.as_bytes())
                         )
                     }
-                    None => "(no PR)".to_owned(),
+                    None => style.dim(&format!("(no {label})")),
                 };
-                let checks_part = if row.checks.total == 0 {
-                    "none".to_owned()
-                } else {
-                    format!(
-                        "{} (pass={} fail={} pending={})",
-                        row.checks.overall_status(),
-                        row.checks.pass,
-                        row.checks.fail,
-                        row.checks.pending
-                    )
-                };
-                let review_part = row.review_decision.as_deref().unwrap_or("none");
+                let checks_part = style_stack_checks_summary(
+                    style,
+                    row.checks.overall_status(),
+                    row.checks.total,
+                    row.checks.pass,
+                    row.checks.fail,
+                    row.checks.pending,
+                );
+                let review_part = style_review_decision(style, row.review_decision.as_deref());
                 let unresolved_part = if row.unresolved_threads > 0 {
-                    format!(" unresolved={}", row.unresolved_threads)
+                    format!(
+                        " {}",
+                        style.warning(&format!("unresolved={}", row.unresolved_threads))
+                    )
                 } else {
                     String::new()
                 };
                 let _ = writeln!(
                     out,
-                    " {marker}{}. {} -> {} | {pr_part} | checks: {checks_part} | review: {review_part}{unresolved_part}",
-                    row.position, row.entry.head_ref, row.entry.base_ref
+                    " {marker}{}. {refs} {sep} {pr_part} {sep} {checks_label} {checks_part} {sep} {review_label} {review_part}{unresolved_part}",
+                    row.position
                 );
             }
         }
-        ctx.print_human(&out)
+        ctx.print_paged(&out)
     }
 }

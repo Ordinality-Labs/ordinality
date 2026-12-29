@@ -196,6 +196,13 @@ regexes = [
   '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
 ]
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic stale keep-alive redaction test literal in commit 350cd533"
+condition = "AND"
+commits = ["350cd5335969fc869a43d5fec4d4346fac5c3674"]
+paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
+regexes = ['''^stale-keepalive-secret-98765$''']
+
 [[rules]]
 id = "private-key"
 

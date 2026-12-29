@@ -150,24 +150,59 @@ impl GitObjectType {
     }
 }
 
+/// Incrementally hashes a Git object (`<type> <decimal length>\0` followed by
+/// its body bytes) to compute its [`GitId`] without buffering the full body.
+pub struct GitObjectHasher {
+    format: ObjectFormat,
+    ctx: digest::Context,
+}
+
+impl std::fmt::Debug for GitObjectHasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitObjectHasher")
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitObjectHasher {
+    /// Creates a new incremental hasher for a Git object with the given format,
+    /// type, and exact byte length.
+    pub fn new(format: ObjectFormat, ty: GitObjectType, body_len: u64) -> Self {
+        // Requirement 1.3: SHA-1 is used only for Git_IDs of the sha1 Object_Format,
+        // never for any pqvcs Object_ID, Op_ID or signature.
+        let algorithm = match format {
+            ObjectFormat::Sha1 => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+            ObjectFormat::Sha256 => &digest::SHA256,
+        };
+        let mut ctx = digest::Context::new(algorithm);
+        let header = format!("{} {body_len}\0", ty.as_str());
+        ctx.update(header.as_bytes());
+        Self { format, ctx }
+    }
+
+    /// Feeds the next slice of object body bytes into the hasher.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.ctx.update(bytes);
+    }
+
+    /// Finalizes the digest and returns the resulting [`GitId`].
+    pub fn finish(self) -> GitId {
+        GitId {
+            format: self.format,
+            bytes: self.ctx.finish().as_ref().to_vec(),
+        }
+    }
+}
+
 /// Computes the Git_ID Git assigns to an object with this type and body.
 ///
 /// The hashed bytes are `<type> <decimal length>\0` followed by the body.
 pub fn git_object_id(format: ObjectFormat, ty: GitObjectType, body: &[u8]) -> GitId {
-    // Requirement 1.3: SHA-1 is used only for Git_IDs of the sha1 Object_Format,
-    // never for any pqvcs Object_ID, Op_ID or signature.
-    let algorithm = match format {
-        ObjectFormat::Sha1 => &digest::SHA1_FOR_LEGACY_USE_ONLY,
-        ObjectFormat::Sha256 => &digest::SHA256,
-    };
-    let header = format!("{} {}\0", ty.as_str(), body.len());
-    let mut input = Vec::with_capacity(header.len().saturating_add(body.len()));
-    input.extend_from_slice(header.as_bytes());
-    input.extend_from_slice(body);
-    GitId {
-        format,
-        bytes: digest::digest(algorithm, &input).as_ref().to_vec(),
-    }
+    let body_len = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    let mut hasher = GitObjectHasher::new(format, ty, body_len);
+    hasher.update(body);
+    hasher.finish()
 }
 
 /// Computes the trailing checksum of a Git index file for `format`.

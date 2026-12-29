@@ -878,7 +878,7 @@ name = "pqvcs-cli-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-cli-wc"
@@ -941,7 +941,7 @@ name = "pqvcs-hosted-store-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default"]
 
 [[package]]
 name = "pqvcs-kernel"
@@ -955,14 +955,14 @@ name = "pqvcs-kernel-store"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-kernel-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-keystore"
@@ -1186,7 +1186,7 @@ name = "pqvcs-server-sim-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-sign"

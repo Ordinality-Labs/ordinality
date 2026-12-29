@@ -21,6 +21,7 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
+use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
 
 /// Maximum recursion depth for virtual merge-base construction during
 /// criss-cross merges before falling back to deterministic LCA selection.
@@ -773,6 +774,66 @@ pub fn select_before_tree(
             Ok(load_change(store, parent_id)?.tree)
         }
     }
+}
+
+/// Replays `old_change` onto `new_parents` with conflict preservation.
+pub fn replay_revision(
+    cache: &mut TreeCache<'_>,
+    hash_alg: HashAlgorithm,
+    old_id: &ObjectId,
+    old_change: &Change,
+    new_parents: Vec<ObjectId>,
+    now: u64,
+) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    let (new_id, conflicts, _) =
+        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
+    Ok((new_id, conflicts))
+}
+
+/// Replays `old_change` onto `new_parents` with conflict preservation and an
+/// optional conflict resolution cache.
+#[allow(clippy::type_complexity)]
+pub fn replay_revision_with_cache(
+    cache: &mut TreeCache<'_>,
+    hash_alg: HashAlgorithm,
+    old_id: &ObjectId,
+    old_change: &Change,
+    new_parents: Vec<ObjectId>,
+    now: u64,
+    resolution_cache: Option<&ResolutionCache>,
+) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
+    let old_parent_tree =
+        parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
+    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
+    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
+        (
+            old_change.tree.clone(),
+            new_parent_res.conflicts,
+            Vec::new(),
+        )
+    } else {
+        let merged = tree_merge::merge_trees_with_resolution_cache(
+            cache,
+            hash_alg,
+            &old_parent_tree,
+            &new_parent_res.tree,
+            &old_change.tree,
+            ConflictOrigin::Rebase,
+            resolution_cache,
+        )?;
+        (merged.tree, merged.conflicts, merged.auto_resolved)
+    };
+
+    let new_change = Change {
+        id: old_change.id,
+        parents: new_parents,
+        predecessors: vec![old_id.clone()],
+        tree: new_tree,
+        description: old_change.description.clone(),
+        time: now,
+    };
+    let new_id = cache.store().put(&new_change.encode()?)?;
+    Ok((new_id, conflicts, auto_resolved))
 }
 
 #[cfg(test)]
