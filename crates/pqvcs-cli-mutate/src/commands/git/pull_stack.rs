@@ -33,6 +33,7 @@ use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::Repo;
 use crate::revset;
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::CliError;
 use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
@@ -383,14 +384,15 @@ pub(super) fn pull_stack(
                 "revisions"
             },
         ));
+        let style = ctx.presentation().style();
         for path in &outcome.auto_resolved_paths {
-            out.push_str(&format!("Auto-resolved {} from cache.\n", escape(path)));
+            out.push_str(&format_auto_resolved_cache_line(path, style));
         }
         if !outcome.conflicted_revs.is_empty() {
             out.push_str(&format_conflict_summary(
                 &outcome.conflicted_revs,
                 &outcome.active_working_copy,
-                ctx.presentation().style(),
+                style,
             ));
         }
     }
@@ -572,4 +574,13 @@ pub(super) fn pull_detached(
     }
 
     Ok(true)
+}
+
+pub(super) fn format_auto_resolved_cache_line(path: &[u8], style: Style) -> String {
+    format!(
+        "{} {} {}\n",
+        style.ok("Auto-resolved"),
+        style.path(&escape(path)),
+        style.dim("from cache."),
+    )
 }
