@@ -20,6 +20,7 @@ class CiScopeMacosContractsMixin:
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
@@ -108,6 +109,7 @@ class CiScopeMacosContractsMixin:
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
+            (".config/macos-shard-weights.json\n", "true"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
             ("README.md\n", "false"),
             ("", "true"),
@@ -145,7 +147,7 @@ class CiScopeMacosContractsMixin:
             "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
         for job_body, subcmd, targets_flags, suffix in (
-            (macos_build_body, "cargo build", "--lib --bins --tests", ""),
+            (macos_build_body, "cargo build", '"${macos_target_args[@]}"', ""),
             (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
@@ -161,6 +163,14 @@ class CiScopeMacosContractsMixin:
             for crate in macos_tested_crates:
                 self.assertIn(f"-p {crate}", job_body)
         self.assertNotIn("--examples", macos_build_body)
+        self.assertIn(
+            'macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_build_body,
@@ -265,11 +275,15 @@ class CiScopeMacosContractsMixin:
             'macos-pqvcs-sign-https-archive.tar.zst',
             "--profile ci",
             "scripts/automation/macos_weighted_shard.py",
-            "--weights-file .config/linux-shard-weights.json",
+            "--weights-file .config/macos-shard-weights.json",
             "cargo-nextest nextest run",
             "--archive-file",
             "--config-file",
             "--profile ci-weighted-shard",
+            "Upload macOS shard JUnit XML (shard ${{ matrix.shard }})",
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "name: macos-shard-junit-${{ matrix.shard }}",
+            "path: target/nextest/ci-weighted-shard/junit.xml",
         ):
             self.assertIn(snippet, macos_shard_body)
         self.assertLess(
@@ -289,6 +303,7 @@ class CiScopeMacosContractsMixin:
             "rust-target-",
             "./actions/setup-rust-toolchain",
             '--partition "hash:${{ matrix.shard }}/4"',
+            "--weights-file .config/linux-shard-weights.json",
         ):
             self.assertNotIn(forbidden, macos_shard_body)
 
@@ -296,7 +311,7 @@ class CiScopeMacosContractsMixin:
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
             "needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]",
-            "if: always()",
+            "if: always() && !cancelled()",
         ):
             self.assertIn(snippet, macos_body)
         self.assertNotIn("macos_extra_checks", macos_body)

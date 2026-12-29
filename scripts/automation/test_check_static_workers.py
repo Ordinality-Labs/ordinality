@@ -11,11 +11,13 @@ from pathlib import Path
 
 try:
     from scripts.automation.check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from scripts.automation.check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
     from check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
@@ -99,6 +101,7 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
 
 class CheckShCiStaticBehaviorTest(
     CheckShCiStaticAsyncMetadataMixin,
+    CheckShFlushBgStepMixin,
     CheckShCiStaticScriptOnlyMixin,
     unittest.TestCase,
 ):

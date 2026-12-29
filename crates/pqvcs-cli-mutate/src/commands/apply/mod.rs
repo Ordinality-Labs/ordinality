@@ -15,6 +15,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -25,7 +26,7 @@ use pqvcs_kernel::KernelError;
 
 use super::agent::enforce_agent_scope;
 use crate::commands::dry_run::run_dry_run;
-use crate::commands::integrate::after_snapshot;
+use crate::commands::integrate::{after_snapshot, empty_tree_id};
 use crate::commands::save::{
     id_prefix, print_snapshot_warnings, stage_save_objects_in_batch, write_stdout,
 };
@@ -161,10 +162,24 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
+                let pre_save_changes =
+                    if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+                        Some(compute_apply_pre_save_changes(
+                            &repo, args, &patches, colocated,
+                        )?)
+                    } else {
+                        None
+                    };
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 drop(repo);
-                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                crate::hooks::run_pre_save_with_changes(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    pre_save_changes.as_ref(),
+                )?;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
                 let prepared = crate::hooks::run_prepare_commit_msg(
@@ -658,6 +673,47 @@ fn write_apply_json<S: JsonSink>(
             arr.str(&escape_cow(path));
         }
     });
+}
+
+fn compute_apply_pre_save_changes(
+    repo: &crate::repo::Repo,
+    args: &ApplyArgs,
+    patches: &[FilePatch],
+    colocated: bool,
+) -> Result<crate::hooks::PreSaveChanges, CliError> {
+    let idx = super::open_index_read_only(repo)?;
+    let view_id = idx.current_view().cloned();
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = crate::wc::scan::scan_revision_with_store(repo, &idx, &[], &overlay)?;
+    let active_wc = match &scan.changed {
+        Some((_, snap_rev)) => snap_rev.clone(),
+        None => {
+            let view_id = view_id.ok_or(KernelError::InvalidParams(
+                "apply needs the init operation first",
+            ))?;
+            let view = load_view(&overlay, &view_id)?;
+            repo.workspace_working_copy(&view)?.clone()
+        }
+    };
+    let plan = plan_apply(
+        Some(repo),
+        &overlay,
+        repo.config().hash,
+        &active_wc,
+        patches,
+        args.three_way,
+        repo.config().name_folding(),
+        None,
+    )?;
+    let empty_tree = empty_tree_id(&overlay)?;
+    let need_staged = colocated && repo.config().git_pre_commit_enabled();
+    crate::hooks::PreSaveChanges::from_tree_diff(
+        &overlay,
+        Some(&plan.current.tree),
+        &plan.target_tree,
+        &empty_tree,
+        need_staged,
+    )
 }
 
 fn render_apply_json(
