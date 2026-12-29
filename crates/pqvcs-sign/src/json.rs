@@ -30,6 +30,85 @@ pub(crate) fn parse_json(input: &str) -> Result<JsonValue, String> {
     parse_with_options(input, SIGN_JSON_OPTIONS).map_err(|err| err.to_string())
 }
 
+/// Streams a parsed [`JsonValue`] into a [`JsonWriter`].
+pub(crate) fn write_json_value<S: JsonSink>(w: &mut JsonWriter<S>, value: &JsonValue) {
+    match value {
+        JsonValue::Null => w.null(),
+        JsonValue::Bool(b) => w.bool(*b),
+        JsonValue::U64(n) => w.u64(*n),
+        JsonValue::I64(n) => w.i64(*n),
+        JsonValue::RawNumber(s) => w.str(s),
+        JsonValue::String(s) => w.str(s),
+        JsonValue::Array(items) => w.array(|arr| {
+            for item in items {
+                write_json_array_item(arr, item);
+            }
+        }),
+        JsonValue::Object(map) => w.object(|obj| {
+            for (k, v) in map {
+                write_json_object_field(obj, k, v);
+            }
+        }),
+    }
+}
+
+fn write_json_array_item<S: JsonSink>(
+    arr: &mut pqvcs_kernel::json::JsonArray<'_, S>,
+    value: &JsonValue,
+) {
+    match value {
+        JsonValue::Null => arr.null(),
+        JsonValue::Bool(b) => arr.bool(*b),
+        JsonValue::U64(n) => arr.u64(*n),
+        JsonValue::I64(n) => arr.i64(*n),
+        JsonValue::RawNumber(s) => arr.str(s),
+        JsonValue::String(s) => arr.str(s),
+        JsonValue::Array(items) => arr.array(|inner| {
+            for item in items {
+                write_json_array_item(inner, item);
+            }
+        }),
+        JsonValue::Object(map) => arr.object(|obj| {
+            for (k, v) in map {
+                write_json_object_field(obj, k, v);
+            }
+        }),
+    }
+}
+
+/// Writes a named [`JsonValue`] field into a [`JsonObject`].
+pub(crate) fn write_json_object_field<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    key: &str,
+    value: &JsonValue,
+) {
+    match value {
+        JsonValue::Null => obj.field_null(key),
+        JsonValue::Bool(b) => obj.field_bool(key, *b),
+        JsonValue::U64(n) => obj.field_u64(key, *n),
+        JsonValue::I64(n) => obj.field_i64(key, *n),
+        JsonValue::RawNumber(s) => obj.field_str(key, s),
+        JsonValue::String(s) => obj.field_str(key, s),
+        JsonValue::Array(items) => obj.field_array(key, |arr| {
+            for item in items {
+                write_json_array_item(arr, item);
+            }
+        }),
+        JsonValue::Object(map) => obj.field_object(key, |inner| {
+            for (k, v) in map {
+                write_json_object_field(inner, k, v);
+            }
+        }),
+    }
+}
+
+/// Renders a parsed [`JsonValue`] back to minified JSON text.
+pub(crate) fn render_json_value(value: &JsonValue) -> String {
+    let mut writer = JsonWriter::new();
+    write_json_value(&mut writer, value);
+    writer.into_string()
+}
+
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
 pub const SCHEMA: &str = "ordinality.sign.v1";
@@ -158,7 +237,7 @@ pub fn write_error_stream(command: &str, error: &ToolError) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{error, success, Json, PathBuf, ToolError, SCHEMA};
     use pqvcs_kernel::ArtifactError;
 
     #[test]

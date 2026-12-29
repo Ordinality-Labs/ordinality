@@ -105,6 +105,13 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#wc-tag-name-input").fill("v0.2.0-rc1")
             page.locator("#wc-tag-set-form button[type='submit']").click()
             assert "v0.2.0-rc1" in (page.locator("#wc-tag-list").text_content() or "")
+            page.locator('#wc-tag-list button[data-tag-show="v0.2.0-rc1"]').click()
+            tag_output = page.locator("#command-output-pre").text_content() or ""
+            assert "tag v0.2.0-rc1\ntype: lightweight\ntarget: " in tag_output
+            page.locator('#wc-tag-list button[data-tag-verify="v0.2.0-rc1"]').click()
+            assert 'Tag "v0.2.0-rc1" is lightweight and has no signature.' in (
+                page.locator("#command-output-pre").text_content() or ""
+            )
 
             page.locator("#wc-verify-btn").click()
             assert "Verified repository integrity" in (page.locator("#command-output-pre").text_content() or "")

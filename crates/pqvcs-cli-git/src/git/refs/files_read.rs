@@ -497,5 +497,6 @@ pub(super) fn read_files_state_with_limits(
         head_commit: None,
         refs,
         raw_tag_oids,
+        skipped_non_commit_tags: Vec::new(),
     }))
 }

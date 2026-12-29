@@ -973,7 +973,7 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -991,7 +991,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
-        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; fi
+        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; bg_pool_launch "$worker_b_jobs" "$static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -1057,7 +1057,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "archive binary allowlist" "$static_tmp/archive_bin_allowlist" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
-    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; fi
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; flush_bg_step "third-party NOTICE freshness" "$static_tmp/third_party_notice" || bg_rc=$?; fi
     flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
     flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "conformance suites (docs/m4)" "$static_tmp/conformance_m4" || bg_rc=$?; fi
@@ -1256,9 +1256,9 @@ if (( ${#worker_tests[@]} )); then
     worker_existing_files=()
     worker_wildcard_files=()
     worker_clippy_pkg_args=()
-
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
-        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+        worker_wf_args=(); [[ "${ORD_WORKER_CHECK_WORKFLOW_SCOPED:-0}" == "1" ]] && worker_wf_args=(--check-workflow-scoped)
+        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan ${worker_wf_args[@]+"${worker_wf_args[@]}"} < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
             scope_fault=""; scope_no_default=""; worker_fail_closed=1
             plan_run_clippy=""; plan_clippy_fault=""; plan_clippy_no_default=""
             while IFS= read -r plan_line; do
@@ -1355,7 +1355,7 @@ if (( ${#worker_tests[@]} )); then
                 fi
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/fmt" "$python" scripts/check_fmt.py ${worker_static_args[@]+"${worker_static_args[@]}"}
-                [[ "$worker_run_wildcard" -eq 1 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py ${worker_wildcard_args[@]+"${worker_wildcard_args[@]}"}
+                [[ "$worker_run_wildcard" -eq 1 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack ${worker_wildcard_args[@]+"${worker_wildcard_args[@]}"}
                 [[ "$worker_skip_naming_guard" -eq 0 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py ${worker_static_args[@]+"${worker_static_args[@]}"}
@@ -1508,7 +1508,7 @@ local_static_jobs="$(bg_job_limit)"
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json" --verify-parity --parity-receipt "$local_static_fmt_receipt"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"
-    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack

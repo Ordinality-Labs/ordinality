@@ -28,8 +28,7 @@ use super::{
     valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
 };
 use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
-use pqvcs_cli_core::wc::portable::NameFolding;
-use pqvcs_cli_core::CliError;
+use pqvcs_cli_core::{wc::portable::NameFolding, CliError};
 
 mod packed;
 mod reflog;

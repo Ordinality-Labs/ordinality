@@ -1,14 +1,16 @@
 //! Batch-staging and coalesced flush helpers for Git export.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::tag::Tag;
 
 use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
@@ -19,8 +21,11 @@ use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
+use super::super::tag as git_tag;
 use super::super::tree_summary_cache::TreeSummaryCache;
-use super::{load_from, plan_refs, planned, ExportReport, ExportStatHints, Exporter, Objects};
+use super::{
+    load_from, plan_refs_with_tags, planned, ExportReport, ExportStatHints, Exporter, Objects,
+};
 use crate::bridge_context::DesiredHead;
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -61,6 +66,7 @@ pub(crate) fn export_with_config_and_head(
         return Ok(ExportReport {
             observed,
             updates: Vec::new(),
+            peeled_targets: BTreeMap::new(),
             head: None,
             head_commit: None,
             commits: Vec::new(),
@@ -111,6 +117,7 @@ pub(crate) fn stage_export_with_batch(
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
+        peeled_targets: BTreeMap::new(),
         head: None,
         head_commit: None,
         commits: Vec::new(),
@@ -196,7 +203,45 @@ pub(crate) fn stage_export_with_batch(
             .entry(revision.clone())
             .or_insert_with(|| Ok(git.clone()));
     }
-    plan_refs(
+    let mut tag_git_oids: BTreeMap<Vec<u8>, GitId> = BTreeMap::new();
+    for (tag_name, tag_obj_id) in view.tag_objects() {
+        let Some(target_rev) = view.tag(tag_name) else {
+            continue;
+        };
+        if working_copies.contains(target_rev) {
+            continue;
+        }
+        let Ok(commit_git_id) = planned(&exporter.resolved, target_rev)? else {
+            continue;
+        };
+        let tag_obj: Tag = load_from(batch, tag_obj_id)?;
+        let raw_body = match tag_obj.git_tag_body.as_deref() {
+            Some(body)
+                if git_tag::parse_git_tag_body(cfg.object_format, body)
+                    .is_ok_and(|parsed| parsed.object == *commit_git_id) =>
+            {
+                body.to_vec()
+            }
+            _ => git_tag::build_unsigned_git_tag_body(
+                commit_git_id,
+                tag_name,
+                &tag_obj.tagger,
+                tag_obj.time,
+                &tag_obj.message,
+            ),
+        };
+        let tag_git_id =
+            pqvcs_kernel::git::git_object_id(cfg.object_format, GitObjectType::Tag, &raw_body);
+        let ref_name = ref_for_tag(tag_name);
+        if report.observed.raw_tag_oids.get(&ref_name) != Some(&tag_git_id) {
+            exporter
+                .objects
+                .writer
+                .write(GitObjectType::Tag, &raw_body)?;
+        }
+        tag_git_oids.insert(ref_name, tag_git_id);
+    }
+    plan_refs_with_tags(
         repo,
         idx,
         mapping,
@@ -204,6 +249,7 @@ pub(crate) fn stage_export_with_batch(
         view,
         wc.parents.first(),
         &exporter.resolved,
+        &tag_git_oids,
         desired_head,
         &mut report,
     )?;
@@ -249,15 +295,22 @@ pub(crate) fn flush_export_batch_and_writer(
 }
 
 /// Like [`flush_export_batch_and_writer`], optionally running `publish_hook`
-/// (such as writing `.ord/git/export-pending` with `WriteDurability::NONE`)
-/// inside the same-mount publish step before the single Linux `syncfs(2)`
-/// barrier.
+/// (such as renaming a pre-staged `.ord/git/export-pending` temporary file and
+/// flushing `.ord/git`) after Phase 2 `syncfs(2)` on Linux same-mount
+/// repositories.
 ///
-/// Returns `Ok(true)` if the single Linux `syncfs(2)` barrier succeeded (so
-/// `publish_hook`'s writes are now durable on stable storage), or `Ok(false)`
-/// if the non-Linux, cross-mount, or `ENOSYS`/`EPERM` targeted path ran (in
-/// which case `publish_hook` was either not run or its writes still need an
-/// explicit durability barrier by the caller).
+/// On Linux same-mount repositories, runs a two-barrier sequence:
+/// 1. Phase 1 `syncfs(2)` persists all staged Ordinality and Git loose object
+///    payloads (plus any pre-staged marker temp payload) before any rename.
+/// 2. Publishes staged Ordinality and Git loose objects into their shard dirs.
+/// 3. Phase 2 `syncfs(2)` persists loose object directory entries and created
+///    parent directories before running `publish_hook`.
+///
+/// Returns `Ok(true)` if the Linux same-mount `syncfs(2)` barriers succeeded
+/// (and `publish_hook`, if enabled, ran afterward), or `Ok(false)` if the
+/// non-Linux, cross-mount, or `ENOSYS`/`EPERM` targeted path ran (in which
+/// case `publish_hook` was not run and the caller must write/flush its marker
+/// with full durability).
 pub(crate) fn flush_export_batch_and_writer_with_hook<F>(
     repo: &Repo,
     git: &Git,
@@ -275,23 +328,28 @@ where
             && (!has_hook || super::super::sync::same_filesystem(repo.dir(), repo.workspace_dir()))
         {
             let has_git_objects = writer.as_ref().is_some_and(LooseWriter::has_pending_work);
-            let has_extra = has_git_objects || has_hook;
-            let used_syncfs = batch.finish_with_same_mount_publish(has_extra, || {
-                if let Some(writer) = &writer
-                    && has_git_objects
-                {
-                    writer.publish_without_sync()?;
-                }
-                if has_hook {
-                    publish_hook()?;
-                }
-                Ok::<_, CliError>(())
-            })?;
+            let mut git_objects_published = false;
+            let used_syncfs = batch.finish_two_phase_with_same_mount_publish(
+                has_git_objects,
+                || {
+                    if let Some(writer) = &writer
+                        && has_git_objects
+                    {
+                        writer.publish_without_sync()?;
+                        git_objects_published = true;
+                    }
+                    Ok::<_, CliError>(())
+                },
+                has_hook,
+                publish_hook,
+            )?;
             if let Some(writer) = writer {
                 if used_syncfs {
                     writer.mark_published_durable();
-                } else if has_git_objects {
+                } else if git_objects_published {
                     writer.sync_published_fallback()?;
+                } else {
+                    writer.flush()?;
                 }
             }
             return Ok(used_syncfs);

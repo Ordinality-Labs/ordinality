@@ -531,10 +531,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_preview_release",
                     "test_required_checks",
+                    "test_site_try_smoke",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -546,12 +548,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
                 [".github/workflows/bencher.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_bencher_paths",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_gha_sccache_and_scoped_caches",
@@ -577,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -603,7 +608,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
+                ],
             ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
@@ -736,12 +745,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_bencher_paths",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
+                    "test_stitch_loop_sync_hardening",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
                 ],

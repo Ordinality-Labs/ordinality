@@ -293,7 +293,19 @@ fn set_tree_writable(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn set_tree_readonly(root: &Path, private_keys: bool) -> io::Result<()> {
+fn set_dir_readonly(dir: &Path, private_keys: bool) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = if private_keys { 0o500 } else { 0o555 };
+        fs::set_permissions(dir, fs::Permissions::from_mode(dir_mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, private_keys);
+    Ok(())
+}
+
+fn set_tree_readonly_contents(root: &Path, private_keys: bool) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -301,7 +313,8 @@ fn set_tree_readonly(root: &Path, private_keys: bool) -> io::Result<()> {
         let ft = entry.file_type()?;
         let is_key_subtree = private_keys || name == "device-keys" || name == "sign-keys";
         if ft.is_dir() {
-            set_tree_readonly(&path, is_key_subtree)?;
+            set_tree_readonly_contents(&path, is_key_subtree)?;
+            set_dir_readonly(&path, is_key_subtree)?;
         } else if ft.is_file() {
             #[cfg(unix)]
             {
@@ -321,12 +334,6 @@ fn set_tree_readonly(root: &Path, private_keys: bool) -> io::Result<()> {
                 fs::set_permissions(&path, perms)?;
             }
         }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let dir_mode = if private_keys { 0o500 } else { 0o555 };
-        fs::set_permissions(root, fs::Permissions::from_mode(dir_mode))?;
     }
     Ok(())
 }
@@ -407,9 +414,13 @@ pub(crate) fn cached_repo_template(
             staging_dir.display()
         )
     });
-    set_tree_readonly(&staging_dir, false).unwrap_or_else(|err| {
+    // Mark all files and subdirectories read-only before atomic publication,
+    // keeping `staging_dir` itself writable until after `rename_with_retry`:
+    // on macOS (BSD/APFS), `rename(2)` on a directory without write permission
+    // (`0o555`) fails with `EACCES`.
+    set_tree_readonly_contents(&staging_dir, false).unwrap_or_else(|err| {
         panic!(
-            "mark template staging dir read-only {}: {err}",
+            "mark template staging contents read-only {}: {err}",
             staging_dir.display()
         )
     });
@@ -417,6 +428,12 @@ pub(crate) fn cached_repo_template(
     match rename_with_retry(&staging_dir, &final_dir) {
         Ok(()) => {
             staging_guard.disarm();
+            set_dir_readonly(&final_dir, false).unwrap_or_else(|err| {
+                panic!(
+                    "mark published template dir read-only {}: {err}",
+                    final_dir.display()
+                )
+            });
             RepoTemplate::from_persistent_dir(final_dir)
         }
         Err(err) => {

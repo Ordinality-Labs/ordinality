@@ -5,9 +5,15 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::op_type;
 
-use super::*;
+use super::{
+    hex_prefix, log, Change, DiffFilter, GitSyncRecord, GraphStyleArg, Listing, LogArgs, LogFormat,
+    LogTemplate, ObjectId, OpsQuery, RenderOptions, Repo, RevisionQuery, RowDecorations,
+    RunContext, View, HEX_PREFIX, MIN_UNIQUE_PREFIX,
+};
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init, revision, view, Fixture};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -66,6 +72,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         json: false,
         paths: &[],
     }
@@ -906,6 +913,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
     mapping::reset_cache_read_counts();

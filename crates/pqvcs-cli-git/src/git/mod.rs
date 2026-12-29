@@ -19,6 +19,7 @@ pub mod refs;
 pub mod remotes;
 pub mod submodule;
 pub mod sync;
+pub mod tag;
 pub(crate) mod tree_summary_cache;
 pub mod validate;
 pub(crate) mod worktree_resolver;

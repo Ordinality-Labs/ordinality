@@ -129,6 +129,23 @@ export interface MockedExtensionModules {
   readonly ordClient: typeof OrdClientModule;
 }
 
+export async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 5000,
+  intervalMs = 20,
+  description = "condition"
+): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${description}`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
 export function withMockedVscode<T>(
   vscodeMock: unknown,
   fn: (modules: MockedExtensionModules) => T | Promise<T>
