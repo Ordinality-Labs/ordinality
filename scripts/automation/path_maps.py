@@ -66,6 +66,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
         "test_workflow_concurrency",
     ),
     ".github/workflows/spannercg-scip-index.yml": (
@@ -395,6 +396,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
     ),
     "scripts/automation/stitch_loop_sync_http.py": (
         "test_stitch_loop_sync",
