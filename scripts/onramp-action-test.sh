@@ -537,6 +537,30 @@ group_validate_only() {
         exit 1
     fi
     check "verify-proof validate-only rejects missing jq on PATH" grep -q "required tool 'jq' is not executable on PATH" "$log"
+
+    for valid_profile in "" "release" "release-dist"; do
+        use_readonly_workspace "$ro_ws" "validate-only-sign-build-profile-${valid_profile:-default}"
+        run_validate_only INPUT_BUILD_PROFILE="$valid_profile" > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "sign validate-only accepts build-profile='${valid_profile:-<empty>}'" test ! -e "$ws/dist/random.bin.pqsig"
+
+        env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="$valid_profile" \
+            "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "verify-proof validate-only accepts build-profile='${valid_profile:-<empty>}'" test -f "$ws/dist/random.bin"
+    done
+
+    use_readonly_workspace "$ro_ws" validate-only-sign-invalid-build-profile
+    if run_validate_only INPUT_BUILD_PROFILE="dev" > "$log" 2>&1; then
+        echo "FAILED: sign validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "sign validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'dev'" "$log"
+
+    if env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="release-debug" \
+        "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
+        echo "FAILED: verify-proof validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "verify-proof validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'release-debug'" "$log"
 }
 
 # 10. Failures.
@@ -862,13 +886,10 @@ group_prebuilt_binary() {
 }
 
 group_bundle_and_tlog() {
-    # Validate-only rejects invalid bundle value and non-HTTPS tlog-url, accepts https:// tlog-url.
     use_readonly_workspace "$template_ws" bundle-validate
     check "validate-only rejects invalid bundle value" bash -c '! "$@" > "$2" 2>&1' _ run_validate_only "$log" INPUT_BUNDLE=maybe
     check "validate-only rejects non-HTTPS tlog-url" bash -c '! "$@" > "$2" 2>&1' _ run_validate_only "$log" INPUT_TLOG_URL=http://rekor.example
     check "validate-only accepts https tlog-url and bundle=true" run_validate_only INPUT_BUNDLE=true INPUT_TLOG_URL=https://rekor.sigstore.dev
-
-    # bundle=true signs, self-verifies, emits bundles output, and uploads .pqbundle assets.
     new_workspace bundle-upload
     run_action INPUT_BUNDLE=true > "$log" 2>&1
     check "bundle=true uploads 4 .pqbundle assets" unique_uploaded_assets 4
@@ -878,8 +899,7 @@ group_bundle_and_tlog() {
     check "bundle=true key never reaches gh env" no_key_in_gh_env
     local b
     while IFS= read -r b; do
-        [ -n "$b" ] || continue
-        check "bundle $b verifies offline" "$bin" verify --quiet --offline --key "$key_id" --bundle "$ws/$b" -- "$ws/${b%.pqbundle}"
+        [ -z "$b" ] || check "bundle $b verifies offline" "$bin" verify --quiet --offline --key "$key_id" --bundle "$ws/$b" -- "$ws/${b%.pqbundle}"
     done < <(output_lines bundles)
 }
 
