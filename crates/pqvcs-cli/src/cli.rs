@@ -16,6 +16,8 @@ mod color_tests;
 mod command_name;
 mod complete;
 #[cfg(test)]
+mod complete_coverage_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
