@@ -236,6 +236,10 @@ struct PositiveShortRead<'a> {
 }
 
 impl StorageFs for PositiveShortRead<'_> {
+    fn max_read_bytes(&self) -> usize {
+        1
+    }
+
     fn read_at(
         &mut self,
         path: &StoragePath,
