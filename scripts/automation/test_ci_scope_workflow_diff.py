@@ -312,7 +312,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
 
         # macos_build and macos_clippy edits enable macos_rust and macos_specific without Linux/Windows.
         for mac_job in ("macos_build", "macos_clippy"):
-            with self.subTest(macos_job=mac_job):
+            with self.subTest(mac_job=mac_job):
                 mac_head = self._commit_workflow_edit(
                     repo, base_sha, f"pr-{mac_job}", self._inject_comment_in_job(workflow_text, mac_job)
                 )
