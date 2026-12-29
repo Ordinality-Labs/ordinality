@@ -167,6 +167,29 @@ pub(super) fn merge_stack(
         ));
     }
 
+    let approval = if args.dry_run {
+        None
+    } else {
+        let repo_dir = ctx.discover_repo_dir()?;
+        let branch_list = stack
+            .iter()
+            .map(|entry| entry.head_ref.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let upto_note = args
+            .upto
+            .as_deref()
+            .map(|u| format!(", upto: {u}"))
+            .unwrap_or_default();
+        let summary = format!(
+            "stack {} merge in {} (method: {}, base: {trunk}{upto_note}, branches: {branch_list})",
+            target.kind.short_label(),
+            target.repo_arg(),
+            method.as_str(),
+        );
+        Some(ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge --stack", &summary)?)
+    };
+
     // Phase 2: resolve linked PRs across the stack and slice `--upto`.
     let adapter = adapter_for(target.kind);
     let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
@@ -364,6 +387,10 @@ pub(super) fn merge_stack(
         return render_merge_stack_dry_run(ctx, &target, &trunk, args, method, &steps);
     }
 
+    let Some(approval) = approval else {
+        return Ok(());
+    };
+
     // Phase 4: execute bottom-to-top merges, retargeting each immediate child
     // to trunk and stopping immediately on any failure.
     let mut merged: Vec<MergedRecord> = Vec::new();
@@ -383,7 +410,7 @@ pub(super) fn merge_stack(
             delete_branch: args.delete_branch,
             auto: args.auto,
         };
-        if let Err(err) = adapter.merge(&target, &opts) {
+        if let Err(err) = adapter.merge(&target, &opts, &approval) {
             let label = target.kind.short_label();
             let merged_summary = if merged.is_empty() {
                 "none".to_owned()
@@ -426,7 +453,7 @@ pub(super) fn merge_stack(
                 base_ref: Some(trunk.clone()),
                 ..EditChangeRequest::default()
             };
-            let _ = adapter.edit(&target, &retarget_req)?;
+            let _ = adapter.edit(&target, &retarget_req, &approval)?;
             retargeted.push(RetargetRecord {
                 number: child_view.number,
                 head_ref: child.head_ref.clone(),
@@ -440,7 +467,7 @@ pub(super) fn merge_stack(
         if let Some(edit_req) = build_surviving_edit(rel_idx, node) {
             let did_retarget = edit_req.base_ref.is_some();
             let did_refresh = edit_req.body.is_some();
-            let _ = adapter.edit(&target, &edit_req)?;
+            let _ = adapter.edit(&target, &edit_req, &approval)?;
             if did_retarget {
                 retargeted.push(RetargetRecord {
                     number: edit_req.number,
