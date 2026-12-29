@@ -593,16 +593,18 @@ fn unsorted_or_duplicate_bases_are_refused() {
 fn unsupported_engine_version_is_refused() {
     let policy = text_policy();
     let tree = TreeSnapshot::empty();
-    let error = merge_base_set(MergeInput {
-        bases: &[],
-        main: &tree,
-        source: &tree,
-        policy: &policy,
-        engine_version: 2,
-        limits: MergeLimits::interface_default(),
-    })
-    .unwrap_err();
-    assert_eq!(error.kind(), MergeErrorKind::UnsupportedEngineVersion);
+    for version in [0, 3] {
+        let error = merge_base_set(MergeInput {
+            bases: &[],
+            main: &tree,
+            source: &tree,
+            policy: &policy,
+            engine_version: version,
+            limits: MergeLimits::interface_default(),
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), MergeErrorKind::UnsupportedEngineVersion);
+    }
 }
 
 #[test]
