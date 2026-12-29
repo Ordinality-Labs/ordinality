@@ -17,6 +17,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX_WEIGHTS_FILE = ROOT / ".config" / "linux-shard-weights.json"
+MACOS_WEIGHTS_FILE = ROOT / ".config" / "macos-shard-weights.json"
 BASE_NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
 CLI_SHIM = ROOT / "scripts" / "automation" / "macos_weighted_shard.py"
 
@@ -333,6 +334,182 @@ class MacosWeightedShardTest(unittest.TestCase):
                     [t1, t2],
                     mws.PartitionPlan(buckets=((t1,), (t1, t2)), shard_loads_ms=(50, 100)),
                 )
+
+    def test_checked_in_macos_manifest_loads_and_reduces_shard_4_test_weight(self) -> None:
+        self.assertTrue(MACOS_WEIGHTS_FILE.is_file(), f"Missing {MACOS_WEIGHTS_FILE}")
+        weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+        self.assertGreater(len(weights.module_weights_ms), 50)
+        self.assertGreater(len(weights.test_weights_ms), 100)
+        self.assertIn(4, weights.shard_overhead_ms)
+        self.assertGreater(weights.shard_overhead_ms[4], 0)
+
+        # Linux manifest without shard_overhead_secs remains schema_version=1 compatible.
+        linux_weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
+        self.assertEqual(linux_weights.shard_overhead_ms, {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            list_path = Path(tmp) / "list.json"
+            list_path.write_text(
+                json.dumps(_make_test_list_payload(self._sample_suites())),
+                encoding="utf-8",
+            )
+            tests = mws.load_nextest_list(list_path)
+
+        plan_with_overhead = mws.partition_tests_lpt(tests, 4, weights)
+        plan_zero_overhead = mws.partition_tests_lpt(tests, 4, weights, shard_overhead_ms={4: 0})
+
+        def _assigned_test_weight_ms(plan: mws.PartitionPlan, shard_idx: int) -> int:
+            total = 0
+            for test in plan.buckets[shard_idx - 1]:
+                if test.ignored:
+                    continue
+                w = weights.lookup_weight_ms(test)
+                total += w if w is not None else weights.default_weight_ms
+            return total
+
+        shard4_with_overhead = _assigned_test_weight_ms(plan_with_overhead, 4)
+        shard4_without_overhead = _assigned_test_weight_ms(plan_zero_overhead, 4)
+        self.assertLess(
+            shard4_with_overhead,
+            shard4_without_overhead,
+            "positive shard_overhead_secs['4'] must assign strictly less nextest test weight to shard 4",
+        )
+        # Shards 1..3 should carry more nextest test weight than shard 4.
+        for other in (1, 2, 3):
+            self.assertGreater(_assigned_test_weight_ms(plan_with_overhead, other), shard4_with_overhead)
+
+        # Deterministic across input ordering and 100% test coverage.
+        plan_reversed = mws.partition_tests_lpt(list(reversed(tests)), 4, weights)
+        self.assertEqual(plan_with_overhead, plan_reversed)
+        all_assigned = [t.test_id for bucket in plan_with_overhead.buckets for t in bucket]
+        self.assertEqual(len(all_assigned), len(tests))
+        self.assertEqual(set(all_assigned), {t.test_id for t in tests})
+
+    def test_cli_shard_overhead_override_and_fail_closed_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            list_path = tmp_path / "list.json"
+            list_path.write_text(
+                json.dumps(_make_test_list_payload(self._sample_suites())),
+                encoding="utf-8",
+            )
+            tests = mws.load_nextest_list(list_path)
+
+            # Valid CLI repeatable --shard-overhead-secs overrides manifest overhead.
+            out_cfg = tmp_path / "shard-4.toml"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SHIM),
+                    "--test-list-json",
+                    str(list_path),
+                    "--weights-file",
+                    str(MACOS_WEIGHTS_FILE),
+                    "--shard",
+                    "4",
+                    "--shard-count",
+                    "4",
+                    "--shard-overhead-secs",
+                    "4=15.0",
+                    "--shard-overhead-secs",
+                    "2=0",
+                    "--base-config",
+                    str(BASE_NEXTEST_CONFIG),
+                    "--output-config",
+                    str(out_cfg),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("macos weighted shard 4/4:", res.stdout)
+
+            # Fail-closed manifest shard_overhead_secs cases.
+            bad_manifest_overheads: list[object] = [
+                "not-a-dict",
+                {"4": -1.0},
+                {"4": True},
+                {"4": "12.0"},
+                {"0": 5.0},
+                {"04": 5.0},
+                {"abc": 5.0},
+            ]
+            for idx, bad_val in enumerate(bad_manifest_overheads):
+                bad_path = tmp_path / f"bad-overhead-{idx}.json"
+                bad_path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "default_weight_secs": 0.05,
+                            "shard_overhead_secs": bad_val,
+                            "module_weights_secs": {"pqvcs-cli::prop_undo": 1.0},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.subTest(bad_manifest_overhead=bad_val):
+                    with self.assertRaises(mws.ShardSelectionError):
+                        mws.load_shard_weights(bad_path)
+
+            # Non-finite JSON values (NaN / Infinity) fail closed.
+            for idx, raw_num in enumerate(("NaN", "Infinity", "-Infinity")):
+                bad_path = tmp_path / f"nonfinite-{idx}.json"
+                bad_path.write_text(
+                    '{"schema_version": 1, "default_weight_secs": 0.05, '
+                    f'"shard_overhead_secs": {{"4": {raw_num}}}, '
+                    '"module_weights_secs": {"pqvcs-cli::prop_undo": 1.0}}',
+                    encoding="utf-8",
+                )
+                with self.subTest(nonfinite_manifest_overhead=raw_num):
+                    with self.assertRaises(mws.ShardSelectionError):
+                        mws.load_shard_weights(bad_path)
+
+            # Out-of-range shard index in manifest fails closed during partitioning.
+            oob_path = tmp_path / "oob-overhead.json"
+            oob_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "default_weight_secs": 0.05,
+                        "shard_overhead_secs": {"5": 10.0},
+                        "module_weights_secs": {"pqvcs-cli::prop_undo": 1.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            oob_weights = mws.load_shard_weights(oob_path)
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(tests, 4, oob_weights)
+
+            # Fail-closed CLI --shard-overhead-secs cases (negative, non-finite, malformed, out-of-range).
+            for bad_arg in ("4=-1.0", "4=nan", "4=inf", "4=-inf", "0=5.0", "5=5.0", "4", "abc=1.0", "4=abc"):
+                with self.subTest(bad_cli_overhead=bad_arg):
+                    bad_res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(CLI_SHIM),
+                            "--test-list-json",
+                            str(list_path),
+                            "--weights-file",
+                            str(MACOS_WEIGHTS_FILE),
+                            "--shard",
+                            "4",
+                            "--shard-count",
+                            "4",
+                            "--shard-overhead-secs",
+                            bad_arg,
+                            "--base-config",
+                            str(BASE_NEXTEST_CONFIG),
+                            "--output-config",
+                            str(tmp_path / "bad-out.toml"),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
+                    self.assertIn("error:", bad_res.stderr)
 
 
 if __name__ == "__main__":
