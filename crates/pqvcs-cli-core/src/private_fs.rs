@@ -32,7 +32,7 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 ///
 /// Fails with [`io::ErrorKind::AlreadyExists`] if `path` already exists.
 #[cfg(unix)]
-pub fn open_private_file(path: &Path) -> io::Result<fs::File> {
+fn open_private_file(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     OpenOptions::new()
         .write(true)
@@ -45,7 +45,7 @@ pub fn open_private_file(path: &Path) -> io::Result<fs::File> {
 ///
 /// Fails with [`io::ErrorKind::AlreadyExists`] if `path` already exists.
 #[cfg(not(unix))]
-pub fn open_private_file(path: &Path) -> io::Result<fs::File> {
+fn open_private_file(path: &Path) -> io::Result<fs::File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
