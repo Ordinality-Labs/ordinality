@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14413,
-      "sha384": "sha384:e520519a80af90aac30c4c718fd6fd49abfb923b07dfc5d31000791a34dc443a506bb2e4f867520a7a401f831842ec55",
+      "bytes": 14634,
+      "sha384": "sha384:5f271a69f048971687bcf16b1e9db080b5a6f2ec40df763b27e11452550c154a025b1a001cfb12d72135bc0af1ddef7a",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -2091,7 +2091,7 @@
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 17,
+      "enabled-local": 18,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2840,6 +2840,18 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/onramp/format.md",
         "notes": "signed key revocation/rotation entry payload (raw tagged bytes signed directly without SignedHeader)"
+      },
+      {
+        "id": "onramp-rekor-key-id/v1",
+        "wireTag": "pqvcs/rekor-key-id/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "Rekor checkpoint key ID derivation input (hashed with SHA-384 to derive --tlog-key)"
       },
       {
         "id": "m3-gitcommit/v1",
