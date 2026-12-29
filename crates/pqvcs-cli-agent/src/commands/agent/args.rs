@@ -42,7 +42,7 @@ fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, `watch`, or `review`).
+    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, or `promote`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// Named guardrail profile defined in user-global or repository-local preferences.

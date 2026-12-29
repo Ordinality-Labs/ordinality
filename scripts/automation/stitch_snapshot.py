@@ -670,10 +670,6 @@ def _import_support() -> Any:
     return mod
 
 
-def _parse_yaml_scalar(raw: str) -> str:
-    return _import_support().parse_yaml_scalar(raw)
-
-
 def check_pulumi_esc_spannercg_repo(
     repo_root: str | os.PathLike[str],
     *,
