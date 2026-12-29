@@ -8,7 +8,10 @@ use crate::hash::ObjectId;
 use crate::object::{check_object, has_tag, Blob, Chunk, FileManifest, ObjectKind};
 use crate::store::ObjectStore;
 
-use super::{content_bounds, next_window_len, non_file_object_error, validate_manifest_for_read};
+use super::{
+    content_bounds, next_window_len, non_file_object_error, validate_manifest_for_read,
+    window_total_bytes,
+};
 
 enum FileReaderState<'a> {
     Blob {
@@ -110,7 +113,10 @@ impl FileReader<'_> {
                 };
                 let encoded = if let Some(cached) = prefetched.pop_front() {
                     cached
-                } else if *next_chunk == 0 {
+                } else if *next_chunk == 0
+                    && (manifest.chunks.len() == 1
+                        || prefix_limit.is_some_and(|limit| *expected_len >= limit))
+                {
                     store.get(chunk_id)?
                 } else {
                     let remaining = manifest.chunks.get(*next_chunk..).unwrap_or_default();
@@ -135,7 +141,8 @@ impl FileReader<'_> {
                         return Err(bad());
                     };
                     let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                    let fetched = store.get_batch(&ids)?;
+                    let window_bytes = window_total_bytes(window);
+                    let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                     if fetched.len() != window.len() {
                         return Err(bad());
                     }
