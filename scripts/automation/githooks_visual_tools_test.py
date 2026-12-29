@@ -267,7 +267,6 @@ class PrePushVisualToolsHooksMixin:
             [
                 "build --locked -p pqvcs-cli --bin ord",
                 "fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/ord-tui/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
                 "nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml",
             ],
@@ -293,7 +292,6 @@ class PrePushVisualToolsHooksMixin:
             [
                 "build --locked -p pqvcs-cli --bin ord",
                 "fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/ord-tui/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
                 "test --locked --manifest-path sidecars/ord-tui/Cargo.toml",
             ],
@@ -394,7 +392,8 @@ class PrePushVisualToolsHooksMixin:
         check_log = self.tmp_root / "visual_matrix_pre_push_check.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log)
 
-        # 1. pqvcs-cli edit triggers BOTH ord_tui and vscode_extension, sharing one `ord` build.
+        # 1. pqvcs-cli edit triggers BOTH ord_tui and vscode_extension, sharing one `ord` build,
+        # and skips VSIX packaging/verification when editors/vscode/* did not change.
         write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 9; }\n")
         git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
         git(self.repo, "commit", "-m", "cli edit triggering visual tools")
@@ -406,10 +405,12 @@ class PrePushVisualToolsHooksMixin:
         self.assertEqual(cargo_lines.count("build --locked -p pqvcs-cli --bin ord"), 1, cargo_lines)
         self.assertIn("nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", cargo_lines)
         npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(npm_lines), 2, npm_lines)
+        self.assertEqual(len(npm_lines), 1, npm_lines)
+        self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/editors/vscode|test"), npm_lines)
+        self.assertEqual(list((self.repo / "editors" / "vscode").glob("*.vsix")), [])
         self.assertIn("--package pqvcs-cli", check_log.read_text(encoding="utf-8"))
 
-        # 2. Docs-only push with ORD_FULL_PREPUSH=1 runs both ord-tui and editors/vscode.
+        # 2. Docs-only push with ORD_FULL_PREPUSH=1 runs both ord-tui and full editors/vscode (including VSIX).
         cargo_log.unlink()
         npm_log.unlink()
         check_log.unlink()
@@ -431,7 +432,7 @@ class PrePushVisualToolsHooksMixin:
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 2)
         self.assertFalse(check_log.exists())
 
-        # 3. Fail-open (empty stdin) runs both ord-tui and editors/vscode with a single ord build.
+        # 3. Fail-open (empty stdin) runs both ord-tui and full editors/vscode (including VSIX) with a single ord build.
         cargo_log.unlink()
         npm_log.unlink()
         res_fail_open = self.run_hook(".githooks/pre-push", env, "", "origin")
@@ -441,3 +442,70 @@ class PrePushVisualToolsHooksMixin:
         self.assertIn("nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml", cargo_lines)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 2)
         self.assertTrue(check_log.exists())
+
+    def test_pre_push_cli_only_skips_vscode_when_node_deps_missing_but_strict_modes_fail_closed(self):
+        self.init_hook_repo(real_m8_lab=True)
+        setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
+        write_text(
+            self.repo / "crates" / "pqvcs-cli-mutate" / "Cargo.toml",
+            '[package]\nname = "pqvcs-cli-mutate"\nversion = "0.1.0"\nedition.workspace = true\n',
+        )
+        write_text(self.repo / "crates" / "pqvcs-cli-mutate" / "src" / "lib.rs", "pub fn mutate() {}\n")
+        git(self.repo, "add", "crates/pqvcs-cli-mutate")
+        git(self.repo, "commit", "-m", "add cli subcrate")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(self.repo / "crates" / "pqvcs-cli-mutate" / "src" / "lib.rs", "pub fn mutate() -> u32 { 1 }\n")
+        git(self.repo, "add", "crates/pqvcs-cli-mutate/src/lib.rs")
+        git(self.repo, "commit", "-m", "edit cli subcrate")
+        subcrate_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.make_cargo_stubs()
+        write_sidecar_cargo_stub(bin_dir)
+        write_visual_tools_npm_stub(bin_dir)
+        write_executable(bin_dir / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+
+        cargo_log = self.tmp_root / "cli_missing_deps_cargo.log"
+        npm_log = self.tmp_root / "cli_missing_deps_npm.log"
+        check_log = self.tmp_root / "cli_missing_deps_check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log, HOOK_TEST_CHECK_LOG=check_log)
+        push_stdin = f"refs/heads/main {subcrate_sha} refs/heads/main {base_sha}\n"
+
+        # 1. Missing node_modules on CLI subcrate push logs a skip notice and exits 0 without building ord.
+        shutil.rmtree(self.repo / "editors" / "vscode" / "node_modules")
+        res_missing_nm = self.run_hook(".githooks/pre-push", env, push_stdin, "origin")
+        self.assertEqual(res_missing_nm.returncode, 0, res_missing_nm.stdout + res_missing_nm.stderr)
+        self.assertIn("skipping VS Code extension tests locally", res_missing_nm.stdout)
+        self.assertIn("enforced in CI", res_missing_nm.stdout)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(npm_log.exists())
+        self.assertIn("--package pqvcs-cli-mutate", check_log.read_text(encoding="utf-8"))
+
+        # 2. ORD_FULL_PREPUSH=1 and fail-open still fail closed when node_modules is missing.
+        res_full_missing = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), push_stdin, "origin")
+        self.assertNotEqual(res_full_missing.returncode, 0)
+        self.assertIn("editors/vscode/node_modules is missing", res_full_missing.stderr)
+
+        res_fail_open_missing = self.run_hook(".githooks/pre-push", env, "", "origin")
+        self.assertNotEqual(res_fail_open_missing.returncode, 0)
+        self.assertIn("editors/vscode/node_modules is missing", res_fail_open_missing.stderr)
+
+        # 3. Missing npm on PATH on CLI subcrate push logs a skip notice and exits 0.
+        write_text(self.repo / "editors" / "vscode" / "node_modules" / ".keep", "")
+        check_log.unlink()
+        no_npm_bin = make_standalone_minimal_path(self.tmp_root, "pre_push_cli_no_npm", include_npm=False, include_cargo=True)
+        write_executable(no_npm_bin / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        env_no_npm = dict(
+            os.environ,
+            PATH=str(no_npm_bin),
+            HOOK_TEST_CARGO_LOG=shell_path(cargo_log),
+            HOOK_TEST_CHECK_LOG=shell_path(check_log),
+        )
+        env_no_npm.pop("OS", None)
+        if os.name == "nt":
+            env_no_npm["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        res_no_npm = self.run_hook(".githooks/pre-push", env_no_npm, push_stdin, "origin")
+        self.assertEqual(res_no_npm.returncode, 0, res_no_npm.stdout + res_no_npm.stderr)
+        self.assertIn("skipping VS Code extension tests locally", res_no_npm.stdout)
+        self.assertIn("npm was not found on PATH", res_no_npm.stdout)
+        self.assertIn("--package pqvcs-cli-mutate", check_log.read_text(encoding="utf-8"))

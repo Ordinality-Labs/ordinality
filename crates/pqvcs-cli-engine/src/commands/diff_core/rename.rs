@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -18,7 +17,9 @@ use crate::error::CliError;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
-use super::{is_regular_file, MAX_FUZZY_CANDIDATES, MAX_SIMILARITY_BLOB_BYTES};
+use super::{
+    is_regular_file, read_file_if_within_limit, MAX_FUZZY_CANDIDATES, MAX_SIMILARITY_BLOB_BYTES,
+};
 
 /// Default similarity threshold percentage (`50%`), matching `ord diff -M`.
 pub const DEFAULT_RENAME_THRESHOLD: u8 = 50;
@@ -97,20 +98,20 @@ pub(crate) fn match_rename_pairs(
     if !rem_del.is_empty() && !rem_add.is_empty() {
         let mut del_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         for &di in &rem_del {
-            if let Some((_, entry)) = deleted.get(di) {
-                let bytes = read_file(store, &entry.target)?;
-                if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                    del_blobs.insert(di, bytes);
-                }
+            if let Some((_, entry)) = deleted.get(di)
+                && let Some(bytes) =
+                    read_file_if_within_limit(store, &entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+            {
+                del_blobs.insert(di, bytes);
             }
         }
         let mut add_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         for &ai in &rem_add {
-            if let Some((_, entry)) = added.get(ai) {
-                let bytes = read_file(store, &entry.target)?;
-                if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                    add_blobs.insert(ai, bytes);
-                }
+            if let Some((_, entry)) = added.get(ai)
+                && let Some(bytes) =
+                    read_file_if_within_limit(store, &entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+            {
+                add_blobs.insert(ai, bytes);
             }
         }
 
@@ -194,17 +195,19 @@ pub fn resolve_rename_source(
     }
 
     // Pass 2: bounded fuzzy similarity scoring.
-    let new_bytes = read_file(store, &new_entry.target)?;
-    if new_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
+    let Some(new_bytes) =
+        read_file_if_within_limit(store, &new_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+    else {
         return Ok(None);
-    }
+    };
 
     let mut best: Option<(u8, usize)> = None;
     for (di, (_, del_entry)) in deleted.iter().enumerate().take(MAX_FUZZY_CANDIDATES) {
-        let del_bytes = read_file(store, &del_entry.target)?;
-        if del_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
+        let Some(del_bytes) =
+            read_file_if_within_limit(store, &del_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+        else {
             continue;
-        }
+        };
         let sim = compute_similarity(&del_bytes, &new_bytes);
         if sim >= threshold {
             // Strictly greater similarity wins; equal similarity keeps earlier

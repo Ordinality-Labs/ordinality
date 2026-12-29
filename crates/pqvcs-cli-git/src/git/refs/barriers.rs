@@ -259,13 +259,23 @@ fn sync_file_if_present_raw(path: &Path) -> Result<bool, CliError> {
     match fs::metadata(path) {
         // Windows' FlushFileBuffers needs a write handle; opening for write
         // does not itself modify the already committed ref file.
-        Ok(metadata) if metadata.is_file() => OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map(|()| true)
-            .map_err(|error| CliError::io(path, error)),
+        Ok(metadata) if metadata.is_file() => {
+            match OpenOptions::new().read(true).write(true).open(path) {
+                Ok(file) => file
+                    .sync_all()
+                    .map(|()| true)
+                    .map_err(|error| CliError::io(path, error)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(CliError::io(path, error)),
+            }
+        }
         Ok(_) => Ok(false),
         Err(error)
             if matches!(
@@ -276,6 +286,21 @@ fn sync_file_if_present_raw(path: &Path) -> Result<bool, CliError> {
             Ok(false)
         }
         Err(error) => Err(CliError::io(path, error)),
+    }
+}
+
+fn flush_dir_if_present_raw(dir: &Path) -> Result<(), CliError> {
+    match flush_dir_raw(dir) {
+        Ok(()) => Ok(()),
+        Err(CliError::Io { source, .. })
+            if matches!(
+                source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -379,7 +404,19 @@ fn try_syncfs_barriers(
     }
 
     for target in &targets {
-        let handle = File::open(target).map_err(|error| CliError::io(target.as_path(), error))?;
+        let handle = match File::open(target) {
+            Ok(handle) => handle,
+            Err(error)
+                if target != git_dir
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(CliError::io(target.as_path(), error)),
+        };
         if let Err(err) = syncfs_dir(&handle) {
             if is_syncfs_unsupported(&err) {
                 return Ok(SyncFsOutcome::Unsupported);
@@ -483,7 +520,7 @@ fn flush_barriers_two_phase(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(BarrierEvent::DirFlush(dir.clone()));
-            flush_dir_raw(&dir)
+            flush_dir_if_present_raw(&dir)
         });
         barrier_event_log::extend(
             events
@@ -494,7 +531,7 @@ fn flush_barriers_two_phase(
         res
     };
     #[cfg(not(debug_assertions))]
-    let phase2_res = run_sync_batch(surviving_dirs, |dir| flush_dir_raw(&dir));
+    let phase2_res = run_sync_batch(surviving_dirs, |dir| flush_dir_if_present_raw(&dir));
 
     phase2_res
 }

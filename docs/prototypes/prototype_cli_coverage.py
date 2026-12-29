@@ -33,6 +33,7 @@ except ModuleNotFoundError:
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
     "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
+    "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
     "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
@@ -52,6 +53,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
     "describe": "Revision description editor; terminal-first commit message update command.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
+    "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; deferred alongside cherry-pick.",

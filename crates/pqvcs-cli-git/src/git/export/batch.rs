@@ -14,6 +14,7 @@ use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, FilterState};
+use super::super::drift::{ref_for_branch, ref_for_tag};
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
@@ -161,13 +162,35 @@ pub(crate) fn stage_export_with_batch(
         verified_stats_by_commit: HashMap::new(),
     };
     let working_copies: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
-    for revision in wc
-        .parents
-        .iter()
-        .chain(view.branches().iter().map(|(_, id)| id))
-        .chain(view.tags().iter().map(|(_, id)| id))
-    {
+    for revision in &wc.parents {
         exporter.resolve(revision, &working_copies)?;
+    }
+    let mut deferred_unchanged = Vec::new();
+    for (ref_name, revision) in view
+        .branches()
+        .iter()
+        .map(|(branch, revision)| (ref_for_branch(branch), revision))
+        .chain(
+            view.tags()
+                .iter()
+                .map(|(tag, revision)| (ref_for_tag(tag), revision)),
+        )
+    {
+        if !working_copies.contains(revision)
+            && let Some(git) = mapping.git_for_revision(revision)
+            && git.format() == cfg.object_format
+            && report.observed.refs.get(&ref_name) == Some(git)
+        {
+            deferred_unchanged.push((revision, git));
+        } else {
+            exporter.resolve(revision, &working_copies)?;
+        }
+    }
+    for (revision, git) in deferred_unchanged {
+        exporter
+            .resolved
+            .entry(revision.clone())
+            .or_insert_with(|| Ok(git.clone()));
     }
     plan_refs(
         repo,

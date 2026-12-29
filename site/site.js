@@ -68,7 +68,10 @@ if (byId('commands')) {
       snippet.hidden = snippet.dataset.system !== system;
     }
   }
-  selectSystem(systems[0].value);
+  const defaultSystem = /Windows/i.test(navigator.userAgent) && [...systems].some(b => b.value === 'windows')
+    ? 'windows'
+    : systems[0].value;
+  selectSystem(defaultSystem);
   for (const button of systems) {
     button.closest('.system-picker').hidden = false;
     button.addEventListener('click', () => selectSystem(button.value));

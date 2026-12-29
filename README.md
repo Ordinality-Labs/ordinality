@@ -152,13 +152,13 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 53 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
-| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
-| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
+| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord bundle`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
@@ -181,7 +181,7 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 - **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
 - **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
-- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
+- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [`actions/verify-provenance`](actions/verify-provenance/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 ## Repository layout
 
@@ -190,7 +190,7 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 - `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension).
 - `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
-- `actions/` — Source-available composite GitHub Actions (`actions/sign` and `actions/verify-proof`).
+- `actions/` — Source-available composite GitHub Actions (`actions/sign`, `actions/verify-proof`, and `actions/verify-provenance`).
 - `scripts/` — Build, validation, installer, and automation scripts.
 
 - `deploy/` — Opt-in self-hosted single-tenant governance appliance packaging ([`deploy/appliance/README.md`](deploy/appliance/README.md)).

@@ -3,6 +3,7 @@
 use crate::commands::agent::AgentCommand;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchCommand;
+use crate::commands::bundle::BundleCommand;
 use crate::commands::config::ConfigCommand;
 use crate::commands::file::FileCommand;
 use crate::commands::git::GitCommand;
@@ -33,6 +34,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
         Command::Absorb(_) => "absorb",
+        Command::Fix(_) => "fix",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
@@ -80,6 +82,11 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             ProofCommand::Verify(_) => "proof verify",
             ProofCommand::Protect(_) => "proof protect",
             ProofCommand::Show(_) => "proof show",
+        },
+        Command::Bundle(cmd) => match cmd {
+            BundleCommand::Create(_) => "bundle create",
+            BundleCommand::Verify(_) => "bundle verify",
+            BundleCommand::Import(_) => "bundle import",
         },
         Command::Version(_) => "version",
         Command::Agent(args) => match &args.subcommand {

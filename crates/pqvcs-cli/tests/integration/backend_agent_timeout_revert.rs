@@ -7,7 +7,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pqvcs_cli::prefs::AGENT_MIN_DURATION_ENV;
+use pqvcs_cli::prefs::{AGENT_FINALIZATION_RESERVE_ENV, AGENT_MIN_DURATION_ENV};
 use pqvcs_cli_test_support::{binary, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
@@ -211,15 +211,15 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "4s"])
-        .env(AGENT_MIN_DURATION_ENV, "100")
+    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "2s"])
+        .env(AGENT_FINALIZATION_RESERVE_ENV, "1800")
         .output()
         .unwrap();
     let elapsed = start.elapsed();
 
     assert!(
         elapsed < Duration::from_secs(15),
-        "expected agent to terminate before 4s delegation expiry, took {elapsed:?}"
+        "expected agent to terminate before 2s delegation expiry, took {elapsed:?}"
     );
     assert_ne!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);

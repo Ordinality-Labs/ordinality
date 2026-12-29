@@ -6,17 +6,15 @@ import contextlib
 import io
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from scripts import check_file_size_ratchet as _check_file_size_ratchet
+from scripts import rust_lexer as _rust_lexer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT_PATH = REPO_ROOT / "scripts" / "check-file-size-ratchet.py"
 
 
 def load_ratchet_module():
@@ -79,21 +77,15 @@ class FileSizeRatchetTests(unittest.TestCase):
         return returncode, stdout_buf.getvalue(), stderr_buf.getvalue()
 
     def test_repo_tree_passes_ratchet_with_check_slack(self) -> None:
-        result = subprocess.run(
-            [sys.executable, "-S", str(SCRIPT_PATH), "--check-slack"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        rc, stdout, stderr = self._run_cli(["--check-slack"])
         self.assertEqual(
-            result.returncode,
+            rc,
             0,
-            f"ratchet failed on repo tree:\nstdout={result.stdout}\nstderr={result.stderr}",
+            f"ratchet failed on repo tree:\nstdout={stdout}\nstderr={stderr}",
         )
-        self.assertIn("File-size ratchet passed", result.stdout)
-        self.assertIn("production files", result.stdout)
-        self.assertIn("test files", result.stdout)
+        self.assertIn("File-size ratchet passed", stdout)
+        self.assertIn("production files", stdout)
+        self.assertIn("test files", stdout)
 
     def test_classify_source_categories(self) -> None:
         self.assertEqual(self.mod.classify_source("crates/demo/src/lib.rs"), "production")
@@ -700,16 +692,122 @@ class FileSizeRatchetTests(unittest.TestCase):
 
         with mock.patch.object(
             self.mod,
-            "_tokenize_rust",
-            wraps=self.mod._tokenize_rust,
-        ) as tokenize_spy:
+            "_find_inline_test_module_spans",
+            wraps=self.mod._find_inline_test_module_spans,
+        ) as scanner_spy:
             self.assertEqual(self.mod.count_inline_test_lines(fn_only), 0)
             self.assertEqual(self.mod.count_inline_test_lines(external_mod), 0)
-            self.assertEqual(tokenize_spy.call_count, 0)
+            self.assertEqual(scanner_spy.call_count, 0)
 
             self.assertEqual(self.mod.count_inline_test_lines(inline_mod), 5)
             self.assertEqual(self.mod.count_inline_test_lines(pub_crate_inline_mod), 5)
-            self.assertEqual(tokenize_spy.call_count, 2)
+            self.assertEqual(scanner_spy.call_count, 2)
+
+    def test_inline_test_scanner_matches_full_lexer_parity(self) -> None:
+        def legacy_count(source: str) -> int:
+            tokens = _rust_lexer.tokenize_rust(
+                source,
+                skip_inner_attrs=True,
+                emit_attrs=True,
+                emit_strings=False,
+                coalesce_double_colon=True,
+            )
+            return sum(
+                end - start + 1
+                for start, end in _rust_lexer._find_inline_test_module_spans_from_tokens(
+                    tokens, self.mod.TEST_CFG_RE
+                )
+            )
+
+        samples = {
+            "nested_block_comments": (
+                "/* outer /* inner */ #[cfg(test)] mod fake { fn a() {} } */\n"
+                "#[cfg(test)]\n"
+                "mod real {\n"
+                "    /* /* nested inside */ */\n"
+                "    fn ok() {}\n"
+                "}\n"
+            ),
+            "multiline_raw_strings": (
+                'const FAKE: &str = r#"\n#[cfg(test)]\nmod fake {\n    fn a() {}\n}\n"#;\n'
+                "#[cfg(test)]\n"
+                "mod real {\n"
+                '    const S: &str = r##"}"##;\n'
+                "    const C: char = '}';\n"
+                "}\n"
+            ),
+            "pub_crate_and_pub_in": (
+                "#[cfg(all(unix, test))]\n"
+                "pub(crate) mod unix_tests {\n"
+                "    fn a() {}\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "pub(in crate::foo) mod scoped_tests {\n"
+                "    fn b() {}\n"
+                "}\n"
+            ),
+            "stacked_and_bracketed_attrs": (
+                "#[allow(dead_code)]\n"
+                "#[cfg(test)]\n"
+                '#[cfg_attr(all(), doc = "a[b]")]\n'
+                "#[allow(clippy::all)]\n"
+                "mod stacked {\n"
+                "    fn a() {}\n"
+                "}\n"
+            ),
+            "unclosed_brace_and_attr": (
+                "#[cfg(test)]\n"
+                "mod unclosed {\n"
+                "    fn a() {\n"
+            ),
+            "unclosed_attr": (
+                "#[cfg(test)\n"
+                "mod not_closed {\n"
+                "    fn a() {}\n"
+                "}\n"
+            ),
+        }
+        for name, src in samples.items():
+            with self.subTest(sample=name):
+                self.assertEqual(
+                    self.mod.count_inline_test_lines(src),
+                    legacy_count(src),
+                )
+
+        # Normal inline-test sources (including raw strings and pub(crate)) must not fall back.
+        for fast_name in ("multiline_raw_strings", "pub_crate_and_pub_in"):
+            with self.subTest(fast_path=fast_name):
+                with mock.patch.object(
+                    _rust_lexer,
+                    "_tokenize_rust_fallback",
+                    side_effect=AssertionError("lightweight scanner should not fall back"),
+                ):
+                    self.assertEqual(
+                        self.mod.count_inline_test_lines(samples[fast_name]),
+                        legacy_count(samples[fast_name]),
+                    )
+
+        # Verify parity on a sample of real repo .rs files (including allowlisted inline-test files).
+        _, _, _, inline_allowlist = self.mod.load_baseline(self.mod.DEFAULT_BASELINE)
+        real_paths = [
+            REPO_ROOT / rel
+            for rel in sorted(inline_allowlist)[:10]
+            if (REPO_ROOT / rel).is_file()
+        ]
+        if len(real_paths) < 5:
+            for rel, full, category in self.mod.iter_source_files(REPO_ROOT):
+                if category == "production" and rel.endswith(".rs") and full not in real_paths:
+                    real_paths.append(full)
+                    if len(real_paths) >= 10:
+                        break
+        self.assertTrue(real_paths, "expected real repo .rs files for parity check")
+        for full in real_paths:
+            src = full.read_bytes().decode("utf-8", errors="surrogateescape")
+            with self.subTest(path=full.relative_to(REPO_ROOT).as_posix()):
+                self.assertEqual(
+                    self.mod.count_inline_test_lines(src),
+                    legacy_count(src),
+                )
 
     def test_iter_source_files_matches_pathlib_relative_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
