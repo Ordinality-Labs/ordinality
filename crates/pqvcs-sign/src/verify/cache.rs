@@ -1,13 +1,12 @@
 //! Batch-scoped, thread-safe, verified-only caches for `VerifyContext`.
 //!
 //! Coordinates concurrent misses on the same transparency log checkpoint or
-//! OIDC attestation path using single-flight synchronization over `std::sync`
-//! primitives (`RwLock`, `Mutex`, `Condvar`, `Arc`) with zero external
-//! dependencies. Failed verifications are never cached.
+//! OIDC attestation content + policy digest using single-flight synchronization
+//! over `std::sync` primitives (`RwLock`, `Mutex`, `Condvar`, `Arc`) with zero
+//! external dependencies. Failed verifications are never cached.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
@@ -15,12 +14,15 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use pqvcs_kernel::crypto::{KeyId, SigAlgorithm};
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use crate::oidc::VerifiedOidcAttestation;
+use crate::oidc::{JwksResolver, VerifiedOidcAttestation};
+use crate::rfc3161::TrustedTsaKeys;
 
 /// Domain tag for canonical transparency log checkpoint cache keys.
 const CHECKPOINT_CACHE_KEY_TAG: &[u8] = b"pqvcs/tlog-checkpoint-cache-key/v1\0";
 /// Domain tag for canonical Rekor checkpoint cache keys.
 const REKOR_CHECKPOINT_CACHE_KEY_TAG: &[u8] = b"pqvcs/rekor-checkpoint-cache-key/v1\0";
+/// Domain tag for canonical OIDC attestation cache keys.
+const OIDC_ATTESTATION_CACHE_KEY_TAG: &[u8] = b"pqvcs/oidc-attestation-cache-key/v1\0";
 
 /// Canonical SHA-384 digest identifying a signed transparency log checkpoint.
 ///
@@ -144,8 +146,78 @@ impl RekorCheckpointCacheKey {
     }
 }
 
+/// Canonical SHA-384 digest identifying raw OIDC attestation bytes and all
+/// verification policy inputs under which they are verified.
+///
+/// Commits to the exact raw UTF-8 attestation bytes, normalized
+/// `expected_issuer`, optional `expected_repo`, `JwksResolver` trust-root and
+/// mode inputs (normalized issuer, offline/explicit-only flags, CA bundle
+/// identity, cache path, and canonical loaded JWKS material), and optional
+/// `TrustedTsaKeys` presence and canonical key material using length-prefixed
+/// framing under a distinct domain tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct OidcAttestationCacheKey([u8; 48]);
+
+impl OidcAttestationCacheKey {
+    /// Computes the canonical SHA-384 cache key for an OIDC attestation payload
+    /// and its verification policy inputs.
+    pub(super) fn compute(
+        raw_attestation: &[u8],
+        expected_issuer: &str,
+        expected_repo: Option<&str>,
+        resolver: &JwksResolver,
+        tsa_keys: Option<&TrustedTsaKeys>,
+    ) -> Self {
+        let normalized_issuer = expected_issuer.trim_end_matches('/').as_bytes();
+        let raw_len = len_be(raw_attestation);
+        let mut policy_buf = Vec::with_capacity(
+            normalized_issuer
+                .len()
+                .saturating_add(expected_repo.map_or(0, str::len))
+                .saturating_add(256),
+        );
+        push_len_prefixed(&mut policy_buf, normalized_issuer);
+        push_opt_len_prefixed(&mut policy_buf, expected_repo.map(str::as_bytes));
+        resolver.append_policy_key_bytes(&mut policy_buf);
+        match tsa_keys {
+            Some(keys) => {
+                policy_buf.push(1);
+                keys.append_policy_key_bytes(&mut policy_buf);
+            }
+            None => policy_buf.push(0),
+        }
+
+        let digest = HashAlgorithm::Sha384.digest_slices(&[
+            OIDC_ATTESTATION_CACHE_KEY_TAG,
+            &raw_len,
+            raw_attestation,
+            &policy_buf,
+        ]);
+        let mut out = [0u8; 48];
+        if let Some(src) = digest.get(..48) {
+            out.copy_from_slice(src);
+        }
+        Self(out)
+    }
+}
+
 fn len_be(bytes: &[u8]) -> [u8; 8] {
     (bytes.len() as u64).to_be_bytes()
+}
+
+pub(crate) fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&len_be(bytes));
+    out.extend_from_slice(bytes);
+}
+
+pub(crate) fn push_opt_len_prefixed(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        Some(b) => {
+            out.push(1);
+            push_len_prefixed(out, b);
+        }
+        None => out.push(0),
+    }
 }
 
 /// Thread-safe, verified-only cache with single-flight miss coordination.
@@ -255,7 +327,7 @@ where
 pub(crate) struct BatchVerifyCache {
     checkpoints: SingleFlightCache<CheckpointCacheKey, ()>,
     rekor_checkpoints: SingleFlightCache<RekorCheckpointCacheKey, ()>,
-    oidc_attestations: SingleFlightCache<PathBuf, Arc<VerifiedOidcAttestation>>,
+    oidc_attestations: SingleFlightCache<OidcAttestationCacheKey, Arc<VerifiedOidcAttestation>>,
     #[cfg(test)]
     tlog_checkpoint_verifications: AtomicUsize,
     #[cfg(test)]
@@ -319,27 +391,33 @@ impl BatchVerifyCache {
         })
     }
 
-    /// Coordinates single-flight verification of an OIDC attestation file keyed
-    /// by its resolved path within this batch invocation.
+    /// Returns `true` if `key` has already been cryptographically verified in
+    /// this batch.
+    #[cfg(test)]
+    pub(super) fn contains_oidc_attestation(&self, key: &OidcAttestationCacheKey) -> bool {
+        self.oidc_attestations.get_verified(key).is_some()
+    }
+
+    /// Coordinates single-flight verification of an OIDC attestation keyed by
+    /// its canonical content and policy digest within this batch invocation.
     ///
     /// `verify` is invoked only on a cache miss and only by one leader thread
-    /// per unique `path`. The resulting attestation is cached only when
+    /// per unique `key`. The resulting attestation is cached only when
     /// `verify` returns `Ok(...)`.
-    pub(crate) fn get_or_verify_oidc<E, F>(
+    pub(super) fn get_or_verify_oidc<E, F>(
         &self,
-        path: &Path,
+        key: OidcAttestationCacheKey,
         verify: F,
     ) -> Result<Arc<VerifiedOidcAttestation>, E>
     where
         F: FnOnce() -> Result<VerifiedOidcAttestation, E>,
     {
-        self.oidc_attestations
-            .get_or_verify(path.to_path_buf(), || {
-                #[cfg(test)]
-                self.oidc_attestation_verifications
-                    .fetch_add(1, Ordering::Relaxed);
-                verify().map(Arc::new)
-            })
+        self.oidc_attestations.get_or_verify(key, || {
+            #[cfg(test)]
+            self.oidc_attestation_verifications
+                .fetch_add(1, Ordering::Relaxed);
+            verify().map(Arc::new)
+        })
     }
 
     /// Number of times transparency log checkpoint signature verification ran

@@ -544,29 +544,38 @@ bg_pool_cleanup() {
 }
 
 run_bg_step() {
-    local prefix="$1" rc=0
-    shift
-    if "$@" >"${prefix}.log" 2>&1; then
-        rc=0
-    else
-        rc=$?
-    fi
-    printf '%s\n' "$rc" > "${prefix}.rc"
+    local prefix="$1" rc=0 rc_tmp; shift
+    if "$@" >"${prefix}.log" 2>&1; then rc=0; else rc=$?; fi
+    rc_tmp="${prefix}.rc.tmp.${BASHPID:-$$}"
+    printf '%s\n' "$rc" > "$rc_tmp" && mv "$rc_tmp" "${prefix}.rc"
+}
+
+wait_bg_step_rc() {
+    local rc_path="$1" owner_pid="${2:-}" timeout_secs="${3:-180}" polls=0 max_polls dep_rc=""
+    max_polls=$(( timeout_secs * 20 ))
+    while [[ ! -f "$rc_path" ]]; do
+        if [[ -n "$owner_pid" ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+            [[ -f "$rc_path" ]] && break
+            printf 'background dependency aborted before writing %s\n' "$rc_path" >&2; return 1
+        fi
+        if (( polls >= max_polls )); then printf 'timed out waiting for %s after %ss\n' "$rc_path" "$timeout_secs" >&2; return 1; fi
+        sleep 0.05; polls=$(( polls + 1 ))
+    done
+    dep_rc="$(cat "$rc_path")"
+    if [[ ! "$dep_rc" =~ ^[0-9]+$ || "$dep_rc" -ne 0 ]]; then printf 'background dependency failed (%s exited %s)\n' "$rc_path" "${dep_rc:-unknown}" >&2; return "${dep_rc:-1}"; fi
+}
+run_after_bg_step() {
+    local rc_path="$1" owner_pid="$2"; shift 2
+    wait_bg_step_rc "$rc_path" "$owner_pid" || return $?
+    "$@"
 }
 
 flush_bg_step() {
     local name="$1" prefix="$2" rc=1
     printf '\033[36m==> %s\033[0m\n' "$name"
-    if [[ -f "${prefix}.log" ]]; then
-        cat "${prefix}.log"
-    fi
-    if [[ -f "${prefix}.rc" ]]; then
-        rc="$(cat "${prefix}.rc")"
-    fi
-    if [[ "$rc" -ne 0 ]]; then
-        printf '\033[31mFAILED: %s\033[0m\n' "$name"
-        return "$rc"
-    fi
+    [[ -f "${prefix}.log" ]] && cat "${prefix}.log"
+    [[ -f "${prefix}.rc" ]] && rc="$(cat "${prefix}.rc")"
+    if [[ "$rc" -ne 0 ]]; then printf '\033[31mFAILED: %s\033[0m\n' "$name"; return "$rc"; fi
     return 0
 }
 
@@ -594,19 +603,14 @@ run_cargo_deny() {
 }
 
 generate_static_cargo_metadata() {
-    local out_path="$1"
-    local tmp_path="${out_path}.tmp.$$"
+    local out_path="$1" tmp_path="${1}.tmp.$$"
     if cargo metadata --locked --format-version 1 --all-features --offline > "$tmp_path" 2>/dev/null; then
         mv "$tmp_path" "$out_path"
         return 0
     fi
     rm -f "$tmp_path"
-    if cargo metadata --locked --format-version 1 --all-features > "$tmp_path"; then
-        mv "$tmp_path" "$out_path"
-        return 0
-    fi
-    rm -f "$tmp_path"
-    return 1
+    if cargo metadata --locked --format-version 1 --all-features > "$tmp_path"; then mv "$tmp_path" "$out_path"; return 0; fi
+    rm -f "$tmp_path"; return 1
 }
 
 run_qualification_adapter() {
@@ -923,10 +927,10 @@ fi
 if [[ -n "$ci_static" ]]; then
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
-    pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
+    pid_metadata=""; pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
     cleanup_ci_static() {
         local pid
-        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
+        for pid in "${pid_metadata:-}" "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
             [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
         [[ -n "${static_tmp:-}" ]] && rm -rf "$static_tmp"
@@ -941,7 +945,7 @@ if [[ -n "$ci_static" ]]; then
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
         firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/aws_lc_primitive_boundary"
-        step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
+        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" & pid_metadata=$!
         prebuild_args=(-p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary)
         if onramp_bash="$(resolve_onramp_bash)"; then
             if [[ -z "$sign_bin" ]]; then prebuild_args+=(-p pqvcs-sign --bin pqvcs-sign); sign_bin="${target_dir%/}/debug/pqvcs-sign"; fi
@@ -957,16 +961,14 @@ if [[ -n "$ci_static" ]]; then
         # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
         # (do not lock target/ or package cache).
         (
-            run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json" --verify-parity --parity-receipt "$static_fmt_receipt"
-            run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
+            run_bg_step "$static_tmp/fmt" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json" --verify-parity --parity-receipt "$static_fmt_receipt"
+            run_bg_step "$static_tmp/deny" run_after_bg_step "$static_tmp/metadata.rc" "$$" run_cargo_deny "$static_metadata_json"
         ) &
         pid_a=$!
 
         if [[ -n "$onramp_bash" ]]; then
-            (run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default) &
-            pid_onramp_default=$!
-            (run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict) &
-            pid_onramp_strict=$!
+            (run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default) & pid_onramp_default=$!
+            (run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict) & pid_onramp_strict=$!
             onramp_launched=1
         fi
     else
@@ -991,7 +993,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
-        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py; fi
+        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
@@ -1000,7 +1002,7 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" env PQVCS_PRIMITIVE_BOUNDARY="${PQVCS_PRIMITIVE_BOUNDARY:-$boundary_bin}" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
             bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
-            bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
+            bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_after_bg_step "$static_tmp/metadata.rc" "$$" run_m8_static_conformance_suites
         fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
@@ -1012,7 +1014,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
-        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .; fi
+        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -1060,16 +1062,16 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; fi
     fi
 
+    if [[ -n "$pid_metadata" ]]; then wait "$pid_metadata" || true; pid_metadata=""; fi
     if [[ -n "$pid_a" ]]; then wait "$pid_a" || true; pid_a=""; fi
-    wait "$pid_b" || true
-    pid_b=""
-    if [[ "$onramp_launched" -eq 1 ]]; then
-        wait "$pid_onramp_default" || true; pid_onramp_default=""
-        wait "$pid_onramp_strict" || true; pid_onramp_strict=""
-    fi
+    wait "$pid_b" || true; pid_b=""
+    if [[ "$onramp_launched" -eq 1 ]]; then wait "$pid_onramp_default" || true; wait "$pid_onramp_strict" || true; pid_onramp_default=""; pid_onramp_strict=""; fi
 
     bg_rc=0
-    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?; fi
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
+        flush_bg_step "cargo metadata (shared static graph)" "$static_tmp/metadata" || bg_rc=$?
+        flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?
+    fi
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
     flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
@@ -1104,9 +1106,7 @@ if [[ -n "$ci_static" ]]; then
     fi
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "cargo deny check" "$static_tmp/deny" || bg_rc=$?; fi
 
-    if [[ "$fg_rc" -ne 0 ]]; then
-        exit "$fg_rc"
-    fi
+    if [[ "$fg_rc" -ne 0 ]]; then exit "$fg_rc"; fi
     if [[ "$bg_rc" -ne 0 ]]; then exit "$bg_rc"; fi
     printf '\033[32mLinux CI static checks passed.\033[0m\n'
     exit 0

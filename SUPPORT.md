@@ -44,11 +44,16 @@ after commercial license expiration.
 ### Local Evaluation vs. Offline Trial Request Checklist
 
 1. **Try locally without contacting sales (non-production only):**
-   Run `pqvcs-appliance bootstrap --local-evaluation-pilot` to self-mint a local
-   30-day evaluation license for local testing. Production
-   `self-hosted-single-tenant` admission in `pqvcs-m8-production-service`
-   verifies licenses strictly against the compiled-in Ordinality Labs ML-DSA-87
-   vendor root key set and rejects self-signed local keys.
+   Run `pqvcs-appliance bootstrap --local-evaluation-pilot` (or set
+   `APPLIANCE_LOCAL_EVALUATION_PILOT=true` with Docker Compose /
+   `--set license.localEvaluationPilot=true` with Helm) to self-mint a local
+   30-day evaluation license in explicit `self-hosted-local-evaluation` mode
+   with enterprise writes unlocked and non-production banners in startup logs,
+   `license-status`, and SIEM audit metadata. Production
+   `self-hosted-single-tenant` mode across `pqvcs-m8-production-service`,
+   enterprise daemons, IAM, and `license-status` verifies licenses strictly
+   against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
+   rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
 2. **Request a vendor-signed offline Pilot, Team, or Enterprise license:**
    Email **`enterprise@ordinality-labs.org`** with the following checklist:
    - [ ] **Organization name** and primary technical contact

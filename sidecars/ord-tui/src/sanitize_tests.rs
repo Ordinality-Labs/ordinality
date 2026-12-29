@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{is_unsafe_display_char, sanitize_code_line, sanitize_display};
+use crate::sanitize::{is_unsafe_display_char, sanitize_code_line, sanitize_display};
 
 #[test]
 fn clean_ascii_and_utf8_borrow_without_allocation() {
