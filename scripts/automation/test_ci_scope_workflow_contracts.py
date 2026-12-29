@@ -103,9 +103,12 @@ class CiScopeWorkflowContractsTest(
         ):
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
-                pr_clause = (
-                    "(github.event_name == 'pull_request' && "
-                    "needs.scope.outputs.cache_pruning == 'true')"
+                pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
+                static_full_scope_main_clause = (
+                    "(github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                    " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
+                    " && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true')"
+                    f" || {pr_clause}"
                 )
 
                 prep_match = re.search(
@@ -116,6 +119,8 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
+                if job_name in ("linux_static", "windows_static"):
+                    self.assertIn(static_full_scope_main_clause, prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
                 self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
                 self.assertIn("--skip-atime-rewind", prep_match.group(1))
@@ -132,6 +137,8 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
                 assert prune_match is not None
                 self.assertIn(pr_clause, prune_match.group(1))
+                if job_name in ("linux_static", "windows_static"):
+                    self.assertIn(static_full_scope_main_clause, prune_match.group(1))
                 self.assertIn("--active-units", prune_match.group(1))
                 self.assertIn("--dry-run", prune_match.group(1))
 
@@ -142,21 +149,12 @@ class CiScopeWorkflowContractsTest(
                 )
                 self.assertIsNotNone(save_match, f"{job_name} missing Save target cache")
                 assert save_match is not None
-                save_if = next(
-                    (
-                        line.strip()
-                        for line in save_match.group(1).splitlines()
-                        if line.strip().startswith("if:")
-                    ),
-                    "",
-                )
-                expected_save_if = (
-                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
-                )
+                save_if = next((line.strip() for line in save_match.group(1).splitlines() if line.strip().startswith("if:")), "")
+                expected_save_if = "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
                 if job_name == "linux_static":
-                    expected_save_if = (
-                        "if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
-                    )
+                    expected_save_if = "if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
+                if job_name in ("linux_static", "windows_static"):
+                    expected_save_if += " && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
                 if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
@@ -676,6 +674,7 @@ class CiScopeWorkflowContractsTest(
         expected_ci_config_paths = (
             ".config/windows-shard-weights.json",
             ".config/linux-shard-weights.json",
+            ".config/macos-shard-weights.json",
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",
