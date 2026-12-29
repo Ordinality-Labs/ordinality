@@ -17,6 +17,8 @@ class CiScopeToolchainContractsMixin:
             "linux_build",
             "linux_static",
             "linux_secondary",
+            "linux_ord_tui",
+            "linux_vscode_extension",
             "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
@@ -53,7 +55,10 @@ class CiScopeToolchainContractsMixin:
                 if job_name in (
                     "linux_build",
                     "linux_secondary",
+                    "linux_ord_tui",
+                    "linux_vscode_extension",
                     "windows_build",
+                    "windows_e5",
                     "windows_pr_core_build",
                     "windows_secondary_fault_build",
                     "windows_secondary_no_default_build",
@@ -67,8 +72,8 @@ class CiScopeToolchainContractsMixin:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         awslc_expr = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
         toolchain_expr = "${{ hashFiles('rust-toolchain.toml') }}"
-        expected_state_seg = f"-{awslc_expr}-stripsym-{toolchain_expr}"
-        expected_fallback_seg = f"-awslc1-stripsym-{toolchain_expr}"
+        expected_state_seg = f"-{awslc_expr}-strip1-{toolchain_expr}"
+        expected_fallback_seg = f"-awslc1-strip1-{toolchain_expr}"
 
         for job_name in (
             "linux_secondary",

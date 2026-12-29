@@ -321,16 +321,12 @@ fn resolve_entry_step<'a>(
     ctx.budget
         .enter_raw(depth, prefix.len(), std::iter::once(name.len()))?;
 
-    // O(1) subtree short-circuits: never load child trees when all three sides
-    // match. When a single side differs from `b`, collect any pre-existing
-    // conflicts carried by the winning entry.
+    // O(1) subtree short-circuits: reuse identical subtrees without recursing
+    // into 3-way merge, while still verifying conflicts and charging full
+    // `TreeBudget` (in O(1) on warm `TreeCache` hits) via `collect_entry_conflicts`.
     if o == t {
-        if o != b {
-            if let Some(entry) = o {
-                collect_entry_conflicts(ctx, prefix, depth, entry)?;
-            }
-        } else if let Some(entry) = o.filter(|e| e.kind == EntryKind::Conflict) {
-            ctx.conflicts.push(join(prefix, &entry.name));
+        if let Some(entry) = o {
+            collect_entry_conflicts(ctx, prefix, depth, entry)?;
         }
         return Ok(EntryStep::Done(o.cloned()));
     }
@@ -522,8 +518,7 @@ fn prefetch_merge_dir_children(
         next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
     {
         if o == t {
-            if o != b
-                && let Some(entry) = o
+            if let Some(entry) = o
                 && entry.kind == EntryKind::Directory
                 && !cache.is_clean_conflict_summary(&entry.target)
             {
