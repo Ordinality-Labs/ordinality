@@ -613,12 +613,17 @@ export class AgentsTreeProvider
   }
 }
 
+interface CachedVerifyEntry {
+  verify: VerifyData;
+  stale: boolean;
+}
+
 export class ProofTreeProvider
   implements vscode.TreeDataProvider<vscode.TreeItem>
 {
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
-  private readonly verifyCache = new Map<string, VerifyData>();
+  private readonly verifyCache = new Map<string, CachedVerifyEntry>();
 
   constructor(
     private readonly getClient: () => OrdClient | undefined,
@@ -639,12 +644,33 @@ export class ProofTreeProvider
   }
 
   public setVerifyData(repoRoot: string, verify: VerifyData): void {
-    this.verifyCache.set(path.resolve(repoRoot), verify);
+    this.verifyCache.set(path.resolve(repoRoot), { verify, stale: false });
     this.onDidChangeEmitter.fire();
   }
 
   public getCachedVerifyData(repoRoot: string): VerifyData | undefined {
-    return this.verifyCache.get(path.resolve(repoRoot));
+    return this.verifyCache.get(path.resolve(repoRoot))?.verify;
+  }
+
+  public markStale(repoRoot?: string): void {
+    let changed = false;
+    if (repoRoot) {
+      const entry = this.verifyCache.get(path.resolve(repoRoot));
+      if (entry && !entry.stale) {
+        entry.stale = true;
+        changed = true;
+      }
+    } else {
+      for (const entry of this.verifyCache.values()) {
+        if (!entry.stale) {
+          entry.stale = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.onDidChangeEmitter.fire();
+    }
   }
 
   public refresh(): void {
@@ -662,19 +688,45 @@ export class ProofTreeProvider
     }
     const repoKey = this.resolveRepoKey(client);
     try {
-      let verify = repoKey ? this.verifyCache.get(repoKey) : undefined;
-      if (!verify) {
-        verify = await client.verify();
+      let entry = repoKey ? this.verifyCache.get(repoKey) : undefined;
+      if (!entry) {
+        const verify = await client.verify();
+        entry = { verify, stale: false };
         if (repoKey) {
-          this.verifyCache.set(repoKey, verify);
+          this.verifyCache.set(repoKey, entry);
         }
       }
+      const { verify, stale } = entry;
       const items: vscode.TreeItem[] = [];
 
-      const pass = new vscode.TreeItem("Offline Verification: PASS");
-      pass.description = `${verify.operations} ops · ${verify.objects} objects`;
-      pass.iconPath = new vscode.ThemeIcon("verified");
-      items.push(pass);
+      if (stale) {
+        const staleItem = new vscode.TreeItem(
+          "Offline Verification: STALE (last PASS)"
+        );
+        staleItem.description = `${verify.operations} ops · ${verify.objects} objects`;
+        staleItem.iconPath = new vscode.ThemeIcon("warning");
+        staleItem.tooltip =
+          "Repository changed since last offline verification. Run Verify Repository Offline to refresh.";
+        staleItem.command = {
+          command: "ordinality.verifyRepo",
+          title: "Verify Repository Offline",
+        };
+        items.push(staleItem);
+
+        const rerunItem = new vscode.TreeItem("Re-run Offline Verification");
+        rerunItem.description = "Click to run ord verify";
+        rerunItem.iconPath = new vscode.ThemeIcon("shield");
+        rerunItem.command = {
+          command: "ordinality.verifyRepo",
+          title: "Verify Repository Offline",
+        };
+        items.push(rerunItem);
+      } else {
+        const pass = new vscode.TreeItem("Offline Verification: PASS");
+        pass.description = `${verify.operations} ops · ${verify.objects} objects`;
+        pass.iconPath = new vscode.ThemeIcon("verified");
+        items.push(pass);
+      }
 
       for (const signer of verify.signers) {
         const s = new vscode.TreeItem(

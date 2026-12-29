@@ -177,6 +177,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshHistoryViews();
     contentProvider.refresh(repoRoot);
     inlineBlame.invalidateAll();
+    proofProvider.markStale(repoRoot);
   };
 
   refreshActiveRepo = (): void => {
@@ -196,6 +197,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshHistoryViews();
     contentProvider.refresh(repoRoot);
     inlineBlame.invalidateAll();
+    proofProvider.markStale(repoRoot);
     void workspaceManager.refreshScm(repoRoot);
   };
 
@@ -204,6 +206,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshHistoryViews();
     contentProvider.refresh();
     inlineBlame.invalidateAll();
+    proofProvider.markStale();
     void workspaceManager.refreshAllScm();
   };
 
