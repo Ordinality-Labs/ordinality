@@ -9,19 +9,19 @@ mod unix_pr_presentation_tests {
     use std::path::PathBuf;
 
     use pqvcs_cli::term::strip_ansi;
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
-    use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{
+        colocated_with_remote, ok_ord_in_process, run_ord_in_process_with_env,
+    };
+    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
     use crate::unix_pty::run_ord_in_pty_with_env;
 
-    fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(&ord, &["remote", "add", "origin", remote_url]);
-        ord
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
     }
 
     fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
@@ -72,48 +72,162 @@ esac
 
     #[test]
     fn cli_pr_all_14_subcommands_color_parity_and_suppression() {
-        let ord = make_colocated_with_remote("pr-14-parity", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-14-parity", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-14-parity-tools");
         let gh = standard_fake_gh(&tools);
 
         // Create a local branch ahead of main so `pr create` and `pr sync` have a valid branch.
-        let sw = ord_command(&ord, &["switch", "-c", "feat/style"])
-            .output()
-            .unwrap();
-        assert!(sw.status.success(), "{sw:?}");
+        ok_ord_in_process(&ord, &["switch", "-c", "feat/style"]);
         fs::write(ord.work().join("style.txt"), "styled\n").unwrap();
-        let sv = ord_command(&ord, &["save", "-m", "Add styling"])
-            .output()
-            .unwrap();
-        assert!(sv.status.success(), "{sv:?}");
+        ok_ord_in_process(&ord, &["save", "-m", "Add styling"]);
 
         let cases: &[&[&str]] = &[
-            &["pr", "list"],
-            &["pr", "view", "42"],
-            &["pr", "create", "--dry-run", "--title", "Add styling"],
-            &["pr", "sync", "--dry-run"],
-            &["pr", "checkout", "42", "--dry-run"],
-            &["pr", "checks", "42"],
-            &["pr", "edit", "42", "--title", "New title", "--dry-run"],
-            &["pr", "close", "42", "--dry-run"],
-            &["pr", "reopen", "42", "--dry-run"],
-            &["pr", "ready", "42", "--dry-run"],
-            &["pr", "diff", "42"],
-            &["pr", "status"],
-            &["pr", "review", "42", "--approve", "--dry-run"],
-            &["pr", "merge", "42", "--squash", "--dry-run"],
+            &["pr", "list", "--forge", "github", "--repo", "acme/widgets"],
+            &[
+                "pr",
+                "view",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "create",
+                "--dry-run",
+                "--title",
+                "Add styling",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "sync",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "checkout",
+                "42",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "checks",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "edit",
+                "42",
+                "--title",
+                "New title",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "close",
+                "42",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "reopen",
+                "42",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "ready",
+                "42",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "diff",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "status",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "review",
+                "42",
+                "--approve",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                "pr",
+                "merge",
+                "42",
+                "--squash",
+                "--dry-run",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
         ];
         assert_eq!(cases.len(), 14);
 
         for args in cases {
             let mut colored_args = vec!["--color=always"];
             colored_args.extend_from_slice(args);
-            let colored = ord_command(&ord, &colored_args)
-                .env("ORD_GH", &gh)
-                .env_remove("NO_COLOR")
-                .env("TERM", "xterm-256color")
-                .output()
-                .unwrap();
+            let colored = run_ord_with_env(
+                &ord,
+                &colored_args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("NO_COLOR", None),
+                    ("CLICOLOR_FORCE", None),
+                    ("TERM", Some(OsStr::new("xterm-256color"))),
+                ],
+            );
             assert!(
                 colored.status.success(),
                 "{args:?} colored failed: {}",
@@ -127,10 +241,16 @@ esac
 
             let mut plain_args = vec!["--color=never"];
             plain_args.extend_from_slice(args);
-            let plain = ord_command(&ord, &plain_args)
-                .env("ORD_GH", &gh)
-                .output()
-                .unwrap();
+            let plain = run_ord_with_env(
+                &ord,
+                &plain_args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("NO_COLOR", None),
+                    ("CLICOLOR_FORCE", None),
+                    ("TERM", Some(OsStr::new("xterm-256color"))),
+                ],
+            );
             assert!(
                 plain.status.success(),
                 "{args:?} plain failed: {}",
@@ -148,12 +268,16 @@ esac
             );
 
             // NO_COLOR=1 must suppress all ANSI bytes.
-            let no_color = ord_command(&ord, args)
-                .env("ORD_GH", &gh)
-                .env("NO_COLOR", "1")
-                .env("CLICOLOR_FORCE", "1")
-                .output()
-                .unwrap();
+            let no_color = run_ord_with_env(
+                &ord,
+                args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("NO_COLOR", Some(OsStr::new("1"))),
+                    ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                    ("TERM", Some(OsStr::new("xterm-256color"))),
+                ],
+            );
             assert!(no_color.status.success(), "{args:?} NO_COLOR failed");
             assert!(
                 !no_color.stdout.contains(&0x1b),
@@ -161,12 +285,16 @@ esac
             );
 
             // TERM=dumb must suppress all ANSI bytes.
-            let dumb = ord_command(&ord, args)
-                .env("ORD_GH", &gh)
-                .env("TERM", "dumb")
-                .env_remove("NO_COLOR")
-                .output()
-                .unwrap();
+            let dumb = run_ord_with_env(
+                &ord,
+                args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("NO_COLOR", None),
+                    ("CLICOLOR_FORCE", None),
+                    ("TERM", Some(OsStr::new("dumb"))),
+                ],
+            );
             assert!(dumb.status.success(), "{args:?} TERM=dumb failed");
             assert!(
                 !dumb.stdout.contains(&0x1b),
@@ -176,11 +304,16 @@ esac
             // --json must emit zero ANSI bytes even if --color=always is set.
             let mut json_args = vec!["--color=always", "--json"];
             json_args.extend_from_slice(args);
-            let json_out = ord_command(&ord, &json_args)
-                .env("ORD_GH", &gh)
-                .env("CLICOLOR_FORCE", "1")
-                .output()
-                .unwrap();
+            let json_out = run_ord_with_env(
+                &ord,
+                &json_args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("NO_COLOR", None),
+                    ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                    ("TERM", Some(OsStr::new("xterm-256color"))),
+                ],
+            );
             assert!(
                 json_out.status.success(),
                 "{args:?} --json failed: {}",
@@ -195,23 +328,51 @@ esac
 
     #[test]
     fn cli_pr_checks_styles_four_buckets_distinctly() {
-        let ord =
-            make_colocated_with_remote("pr-checks-buckets", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-checks-buckets", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-checks-buckets-tools");
         let gh = standard_fake_gh(&tools);
 
-        let colored = ord_command(&ord, &["--color=always", "pr", "checks", "42"])
-            .env("ORD_GH", &gh)
-            .env_remove("NO_COLOR")
-            .output()
-            .unwrap();
+        let colored = run_ord_with_env(
+            &ord,
+            &[
+                "--color=always",
+                "pr",
+                "checks",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("NO_COLOR", None),
+                ("CLICOLOR_FORCE", None),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert!(colored.status.success(), "{}", stderr(&colored));
         let colored_text = stdout(&colored);
 
-        let plain = ord_command(&ord, &["--color=never", "pr", "checks", "42"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let plain = run_ord_with_env(
+            &ord,
+            &[
+                "--color=never",
+                "pr",
+                "checks",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("NO_COLOR", None),
+                ("CLICOLOR_FORCE", None),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert!(plain.status.success(), "{}", stderr(&plain));
         let plain_text = stdout(&plain);
 
@@ -236,7 +397,7 @@ esac
 
     #[test]
     fn cli_pr_view_and_diff_sanitize_hostile_text_and_preserve_raw_diff_pipe() {
-        let ord = make_colocated_with_remote("pr-hostile", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-hostile", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-hostile-tools");
         let gh = write_executable(
             &tools,
@@ -256,11 +417,25 @@ exit 1
         );
 
         // Colored (TerminalSanitized) `pr view` escapes title, refs, head, body, and patch.
-        let view_colored = ord_command(&ord, &["--color=always", "pr", "view", "42"])
-            .env("ORD_GH", &gh)
-            .env_remove("NO_COLOR")
-            .output()
-            .unwrap();
+        let view_colored = run_ord_with_env(
+            &ord,
+            &[
+                "--color=always",
+                "pr",
+                "view",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("NO_COLOR", None),
+                ("CLICOLOR_FORCE", None),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert!(view_colored.status.success(), "{}", stderr(&view_colored));
         let view_stripped = strip_ansi(&stdout(&view_colored));
         assert!(
@@ -288,11 +463,25 @@ exit 1
         assert!(!view_stripped.contains('\x07'), "{view_stripped}");
 
         // Colored (TerminalSanitized) `pr diff` escapes hostile bytes in patch.
-        let diff_colored = ord_command(&ord, &["--color=always", "pr", "diff", "42"])
-            .env("ORD_GH", &gh)
-            .env_remove("NO_COLOR")
-            .output()
-            .unwrap();
+        let diff_colored = run_ord_with_env(
+            &ord,
+            &[
+                "--color=always",
+                "pr",
+                "diff",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("NO_COLOR", None),
+                ("CLICOLOR_FORCE", None),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert!(diff_colored.status.success(), "{}", stderr(&diff_colored));
         let diff_stripped = strip_ansi(&stdout(&diff_colored));
         assert!(
@@ -307,10 +496,24 @@ exit 1
         assert!(!diff_stripped.contains('\x07'), "{diff_stripped}");
 
         // Piped (Raw) `pr diff` preserves raw bytes verbatim so `git apply` / `ord apply` works.
-        let diff_raw = ord_command(&ord, &["pr", "diff", "42"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let diff_raw = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "diff",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("NO_COLOR", None),
+                ("CLICOLOR_FORCE", None),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert!(diff_raw.status.success(), "{}", stderr(&diff_raw));
         assert!(
             diff_raw.stdout.windows(7).any(|w| w == b"-\x1b[31mo"),
@@ -328,7 +531,7 @@ exit 1
 
     #[test]
     fn cli_pr_list_view_and_diff_honor_pager_no_pager_and_quiet() {
-        let ord = make_colocated_with_remote("pr-pager", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-pager", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-pager-tools");
         let gh = standard_fake_gh(&tools);
         let pager_log = tools.path().join("pager.log");
@@ -343,7 +546,7 @@ exit 1
 
         let config_home = tools.path().join("config-home");
         fs::create_dir_all(&config_home).unwrap();
-        let cfg = ord_command(
+        let cfg = run_ord_with_env(
             &ord,
             &[
                 "config",
@@ -352,10 +555,8 @@ exit 1
                 "ui.pager",
                 fake_pager.to_str().unwrap(),
             ],
-        )
-        .env("ORD_CONFIG_HOME", &config_home)
-        .output()
-        .unwrap();
+            &[("ORD_CONFIG_HOME", Some(config_home.as_os_str()))],
+        );
         assert!(cfg.status.success(), "{}", stderr(&cfg));
 
         let env_pairs: Vec<(&str, &OsStr)> = vec![
@@ -365,9 +566,25 @@ exit 1
         ];
 
         for args in [
-            &["pr", "list"][..],
-            &["pr", "view", "42"][..],
-            &["pr", "diff", "42"][..],
+            &["pr", "list", "--forge", "github", "--repo", "acme/widgets"][..],
+            &[
+                "pr",
+                "view",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ][..],
+            &[
+                "pr",
+                "diff",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ][..],
         ] {
             let _ = fs::remove_file(&pager_log);
             let paged = run_ord_in_pty_with_env(&ord, args, &env_pairs, b"");
@@ -401,11 +618,14 @@ exit 1
             // --quiet must suppress human output and skip the pager.
             let mut quiet_args = vec!["--quiet"];
             quiet_args.extend_from_slice(args);
-            let quiet = ord_command(&ord, &quiet_args)
-                .env("ORD_GH", &gh)
-                .env("ORD_CONFIG_HOME", &config_home)
-                .output()
-                .unwrap();
+            let quiet = run_ord_with_env(
+                &ord,
+                &quiet_args,
+                &[
+                    ("ORD_GH", Some(gh.as_os_str())),
+                    ("ORD_CONFIG_HOME", Some(config_home.as_os_str())),
+                ],
+            );
             assert!(quiet.status.success(), "{args:?} --quiet failed");
             assert!(
                 quiet.stdout.is_empty(),
@@ -417,14 +637,16 @@ exit 1
 
     #[test]
     fn cli_pr_forge_errors_preserve_multiline_stderr_exit_status_and_hints() {
-        let ord = make_colocated_with_remote("pr-forge-diag", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-forge-diag", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-forge-diag-tools");
 
         // 1. Missing binary hint.
-        let missing = ord_command(&ord, &["pr", "list"])
-            .env("ORD_GH", tools.path().join("does-not-exist-gh"))
-            .output()
-            .unwrap();
+        let missing_gh = tools.path().join("does-not-exist-gh");
+        let missing = run_ord_with_env(
+            &ord,
+            &["pr", "list", "--forge", "github", "--repo", "acme/widgets"],
+            &[("ORD_GH", Some(missing_gh.as_os_str()))],
+        );
         assert!(!missing.status.success());
         let missing_err = stderr(&missing);
         assert!(
@@ -445,10 +667,11 @@ printf 'line 1: \033[31mTo get started\nline 2: please run gh auth login\n' >&2
 exit 4
 "#,
         );
-        let auth = ord_command(&ord, &["pr", "list"])
-            .env("ORD_GH", &gh_auth)
-            .output()
-            .unwrap();
+        let auth = run_ord_with_env(
+            &ord,
+            &["pr", "list", "--forge", "github", "--repo", "acme/widgets"],
+            &[("ORD_GH", Some(gh_auth.as_os_str()))],
+        );
         assert!(!auth.status.success());
         let auth_err = stderr(&auth);
         assert!(auth_err.contains("exit status 4"), "{auth_err}");
@@ -471,13 +694,11 @@ exit 4
             "glab-rate.sh",
             "#!/bin/sh\nprintf 'HTTP 429 Too Many Requests\\nAPI rate limit exceeded\\n' >&2\nexit 7\n",
         );
-        let rate = ord_command(
+        let rate = run_ord_with_env(
             &ord,
             &["pr", "list", "--forge", "gitlab", "--repo", "org/proj"],
-        )
-        .env("ORD_GLAB", &glab_rate)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(glab_rate.as_os_str()))],
+        );
         assert!(!rate.status.success());
         let rate_err = stderr(&rate);
         assert!(rate_err.contains("exit status 7"), "{rate_err}");
@@ -494,10 +715,19 @@ exit 4
             "gh-conflict.sh",
             "#!/bin/sh\nprintf 'GraphQL: Pull request #42 is not mergeable\\nmerge conflict in src/lib.rs\\n' >&2\nexit 1\n",
         );
-        let conflict = ord_command(&ord, &["pr", "merge", "42"])
-            .env("ORD_GH", &gh_conflict)
-            .output()
-            .unwrap();
+        let conflict = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "merge",
+                "42",
+                "--forge",
+                "github",
+                "--repo",
+                "acme/widgets",
+            ],
+            &[("ORD_GH", Some(gh_conflict.as_os_str()))],
+        );
         assert!(!conflict.status.success());
         let conflict_err = stderr(&conflict);
         assert!(conflict_err.contains("exit status 1"), "{conflict_err}");
