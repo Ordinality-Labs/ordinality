@@ -84,8 +84,9 @@ verify completely offline.
 
 | Jujutsu (`jj`) | Ordinality (`ord`) | Notes |
 | --- | --- | --- |
-| `jj bookmark list/create/set/delete` | `ord branch <list\|create\|set\|delete>` | Synced with colocated Git `refs/heads/*`; `ord bookmark` is a built-in alias. |
-| `jj edit <rev>` / `jj new <branch>` | `ord switch <branch-or-rev>` | Switches working copy, `.ord/head`, and colocated Git `HEAD`. |
+| `jj bookmark list/create/set/rename/delete` | `ord branch <list\|create\|set\|rename\|delete>` | Synced with colocated Git `refs/heads/*`; `ord bookmark` is a built-in alias. `ord branch create --track <upstream>` configures upstream tracking on creation, and `ord branch rename` migrates colocated `.git/config` tracking (`ord undo` restores the signed branch name and `.ord/head`, but does not revert `.git/config` tracking edits). |
+| `jj bookmark track/untrack` | `ord branch track <upstream> [<branch>]` / `ord branch untrack [<branch>]` | Configures or clears `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` (outside the signed oplog; not reverted by `ord undo`). |
+| `jj edit <rev>` / `jj new <branch>` | `ord switch <branch-or-rev>` / `ord switch -c <name> --track <upstream>` | Switches working copy, `.ord/head`, and colocated Git `HEAD` (optionally configuring upstream tracking when creating a branch). |
 | `jj squash` | `ord squash` | Folds changes from one revision into another. |
 | `jj absorb` | `ord absorb` | Conservatively folds unambiguous hunks into originating ancestor revisions. |
 | `jj fix` | `ord fix` | Formats matching files across mutable revisions in one signed operation. |
