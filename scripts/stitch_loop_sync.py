@@ -419,7 +419,9 @@ def fetch_spannercg_status(
             ) from None
         if not isinstance(data, dict):
             raise SyncError(f"SpannerCG status file must contain a JSON object: {spannercg_json_path}")
-        return data
+        return _import_support().normalize_spannercg_cli_status(
+            data, env=env, canonical_repo=stitch_snapshot.CANONICAL_SPANNERCG_REPO
+        )
 
     ignore_spec = load_spannercg_ignore_file(repo_root, env)
     api_url = env["SPANNERCG_API_URL"].strip()
