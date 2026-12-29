@@ -921,7 +921,7 @@ mod checkpoint_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{encode_standard, rfc6962_leaf_hash, rfc6962_node_hash, verify_rfc6962_inclusion};
 
     #[test]
     fn rfc6962_single_and_two_leaf_inclusion_proofs() {
@@ -943,7 +943,7 @@ mod tests {
         let note = format!(
             "rekor.sigstore.dev - 12345\n42\n{root_b64}\n\n\u{2014} rekor.sigstore.dev {sig_b64}\n"
         );
-        let parsed = parse_sigstore_checkpoint(&note).unwrap();
+        let parsed = super::parse_sigstore_checkpoint(&note).unwrap();
         assert_eq!(parsed.origin, "rekor.sigstore.dev - 12345");
         assert_eq!(parsed.tree_size, 42);
         assert_eq!(parsed.root_hash, root);

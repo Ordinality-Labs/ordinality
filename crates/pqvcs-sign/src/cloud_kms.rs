@@ -867,7 +867,7 @@ impl SignerBackend for AzureKmsSigner {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{aws_region_from_key_id, compute_aws_sigv4_auth, format_sigv4_timestamps};
 
     #[test]
     fn aws_sigv4_formats_valid_authorization_header() {

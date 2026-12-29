@@ -1,7 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::*;
+#[cfg(windows)]
+use super::system_config_file;
+#[cfg(unix)]
+use super::ExcludesSetting;
+use super::{
+    configured_excludes_file, default_excludes_file, git_excludes, strip_comment, unquote,
+    user_excludes_file, ExcludeSource, IgnoreRules, MAX_GIT_CONFIG_BYTES,
+};
 use crate::env::EnvGuard;
 use crate::ops::test_support::TestDir as OpsTestDir;
 
