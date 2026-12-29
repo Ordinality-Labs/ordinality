@@ -4,7 +4,7 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
@@ -22,6 +22,7 @@
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
+#   --scope-e5       whether to build pqvcs-e5-test-adapter in --ci-build (default: true; fails closed on omitted/invalid values)
 #   --scope-linux-rust whether to run Rust static checks in --ci-static (default: true; exits non-zero on omitted/invalid values)
 #   --scope-fault    whether to run cargo clippy (fault-injection) in --ci-static (default: true; fails closed on omitted/invalid values)
 #   --scope-no-default whether to run cargo clippy (no default features) in --ci-static (default: true; fails closed on omitted/invalid values)
@@ -52,6 +53,8 @@ firewall_graph_json=
 evidence_dir=
 active_units_file=
 active_units_file_set=0
+ci_build_scope_e5="true"
+ci_build_scope_e5_set=0
 ci_static_scope_linux_rust="true"
 ci_static_scope_linux_rust_set=0
 ci_static_scope_fault="true"
@@ -113,34 +116,16 @@ else
                 shift
                 ;;
             --ci-shard)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--ci-shard requires a shard index from 1 to 2." >&2
-                    exit 2
-                fi
-                ci_shard="$2"
-                shift 2
-                ;;
-            --ci-shard=*)
-                ci_shard="${1#--ci-shard=}"
-                shift
-                ;;
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--ci-shard requires a shard index from 1 to 2." >&2; exit 2; fi
+                ci_shard="$2"; shift 2 ;;
+            --ci-shard=*) ci_shard="${1#--ci-shard=}"; shift ;;
             --archive-file)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$2")"
-                shift 2
-                ;;
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$2")"; shift 2 ;;
             --archive-file=*)
                 val="${1#--archive-file=}"
-                if [[ -z "$val" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$val")"
-                shift
-                ;;
+                if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$val")"; shift ;;
             --test-list-json)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--test-list-json requires a path." >&2
@@ -192,6 +177,11 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
+            --scope-e5)
+                if [[ $# -lt 2 ]]; then echo "--scope-e5 requires a value argument." >&2; exit 2; fi
+                ci_build_scope_e5_set=1; ci_build_scope_e5="${2:-}"; shift 2 ;;
+            --scope-e5=*)
+                ci_build_scope_e5_set=1; ci_build_scope_e5="${1#--scope-e5=}"; shift ;;
             --scope-linux-rust)
                 if [[ $# -lt 2 ]]; then echo "--scope-linux-rust requires true or false." >&2; exit 2; fi
                 ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
@@ -290,6 +280,7 @@ if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
     exit 2
 fi
+if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
 if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 ) && -z "$ci_static" ]]; then
     echo "--scope-linux-rust, --scope-fault, and --scope-no-default require --ci-static." >&2
     exit 2
@@ -889,10 +880,16 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
+    adapter_build_args=(-p pqvcs-feature-qualification-adapter)
+    adapter_build_label="pqvcs-feature-qualification-adapter"
+    if [[ "$ci_build_scope_e5" != "false" ]]; then
+        adapter_build_args+=(-p pqvcs-e5-test-adapter)
+        adapter_build_label+=", pqvcs-e5-test-adapter"
+    fi
     if [[ -n "$active_units_file" ]]; then
-        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        record_cargo_json_units "cargo build ($adapter_build_label)" cargo build --locked --message-format=json-render-diagnostics "${adapter_build_args[@]}"
     else
-        step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        step "cargo build ($adapter_build_label)" cargo build --locked "${adapter_build_args[@]}"
     fi
     if [[ -n "$firewall_graph_json" ]]; then
         step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
