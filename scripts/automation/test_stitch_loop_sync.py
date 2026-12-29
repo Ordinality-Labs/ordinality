@@ -606,9 +606,13 @@ class StitchLoopSyncTest(unittest.TestCase):
             "live sync job must forward SPANNERCG_IGNORE_FILE",
         )
 
-        # Unified SPANNERCG_API_URL lookup (secrets || vars) and explicit skip diagnostics.
+        # Unified SPANNERCG_API_URL & STITCH_API_URL lookup (secrets || vars) and no hardcoded default URL.
         self.assertIn("secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != ''", text)
         self.assertIn("secrets.SPANNERCG_API_URL || vars.SPANNERCG_API_URL", text)
+        self.assertIn("secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != ''", text)
+        self.assertIn("secrets.STITCH_API_URL || vars.STITCH_API_URL", text)
+        self.assertNotIn("https://stitch.googleapis.com/v1/snapshots", SCRIPT_PATH.read_text(encoding="utf-8"))
+        self.assertFalse(hasattr(SYNC, "DEFAULT_STITCH_API_URL"))
         self.assertIn("::warning::", text)
         self.assertIn("$GITHUB_STEP_SUMMARY", text)
 
@@ -631,11 +635,14 @@ class StitchLoopSyncTest(unittest.TestCase):
                 env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
 
         self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
+        self.assertTrue(env_vars.get("STITCH_API_URL"), "ordinality-dev.yaml must define STITCH_API_URL")
         with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
             SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
         live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
         config = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
         self.assertEqual((config["SPANNERCG_PROJECT"], config["SPANNERCG_INSTANCE"], config["SPANNERCG_REPO_ID"]), ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality"))
+        with self.assertRaisesRegex(SYNC.SyncError, "STITCH_API_URL.*placeholder"):
+            SYNC.validate_required_env({**live_env, "STITCH_API_KEY": "real-key"}, dry_run=False, using_spannercg_file=False)
 
     def test_run_sync_overlaps_spannercg_fetch_and_local_build_then_merges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
