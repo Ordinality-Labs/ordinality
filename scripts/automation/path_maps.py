@@ -358,6 +358,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/stitch_loop_sync_support.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
+    "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
+    "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),

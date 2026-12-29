@@ -392,8 +392,12 @@ closes it when drift returns to zero. The audit covers:
 - `has_pages: true` and HTTP 200 reachability of the hosted walkthrough URL in `README.md`
 - `has_discussions: true` and `delete_branch_on_merge: true`
 - Community profile health (`health_percentage: 100` with `CODE_OF_CONDUCT.md`)
-- Latest completed `main` workflow conclusions for `check.yml`, `codeql.yml`,
-  and `repro.yml`
+- Latest deciding `main` workflow conclusions for `check.yml`, `codeql.yml`,
+  and `repro.yml`: a `cancelled` run that a newer run on `main` superseded (the
+  `check.yml` concurrency group cancels the older run on a newer push) is
+  skipped in favour of the most recent run that actually decided, while
+  `failure`, `timed_out`, and a `cancelled` run with nothing newer still
+  flag drift
 - Remote branch count against the configurable threshold (default `50`),
   uploading a read-only dry-run branch candidate summary artifact when the
   threshold is exceeded

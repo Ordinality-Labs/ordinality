@@ -17,6 +17,7 @@ use pqvcs_kernel::json::{
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::error::CliError;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::json::JsonWriter;
 use crate::repo::{flush_dir, Repo};
 
@@ -189,7 +190,7 @@ impl BisectState {
         let path = Self::path(repo);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => {
-                fs::remove_dir_all(&path).map_err(|source| CliError::Io { path, source })?;
+                remove_dir_tree_no_follow(&path)?;
             }
             Ok(_) => {
                 fs::remove_file(&path).map_err(|source| CliError::Io { path, source })?;
