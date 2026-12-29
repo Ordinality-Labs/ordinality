@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use pqvcs_cli_core::ops::test_support::{fixture, init};
 
-use super::*;
+use super::{
+    config, copy_state, fast_files_state_with_mapping, resolve_fast_state,
+    state_is_ignorecase_invariant, FastFilesRead, GitState, HeadState, ObjectFormat, RefStorage,
+};
 use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use crate::git::colocate;
 use crate::git::config::FoundGitConfig;
