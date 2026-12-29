@@ -223,27 +223,13 @@ def validate_required_env(
 
     spannercg_url = env.get("SPANNERCG_API_URL", "").strip()
     if not using_spannercg_file:
-        if not spannercg_url:
-            raise SyncError(
-                "missing SPANNERCG_API_URL for live SpannerCG status query. "
-                "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
-            )
-        if _import_support().is_placeholder_url(
-            spannercg_url, hosts=PLACEHOLDER_URL_HOSTS, suffixes=PLACEHOLDER_URL_HOST_SUFFIXES
-        ):
-            raise SyncError(
-                f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
-                "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
-                "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
-            )
-        if not _import_support().has_live_spannercg_auth(env):
-            raise SyncError(
-                "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
-                "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
-                "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
-                "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
-                "or pass --spannercg-json <path> for offline verification."
-            )
+        _import_support().validate_live_spannercg_env(
+            env,
+            spannercg_url,
+            hosts=PLACEHOLDER_URL_HOSTS,
+            suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+            error_cls=SyncError,
+        )
 
     stitch_url = env.get("STITCH_API_URL", "").strip()
     if (
@@ -275,6 +261,8 @@ def _http_json_request(
     retry_max_delay: float = DEFAULT_RETRY_MAX_DELAY_S,
     on_retry: Callable[[], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
+    pool: Any = None,
+    ssl_context: Any = None,
 ) -> dict[str, Any]:
     return _import_support().http_json_request(
         url,
@@ -293,6 +281,8 @@ def _http_json_request(
         sync_error_cls=SyncError,
         redact_fn=redact_secrets,
         snapshot_secrets_fn=_snapshot_secrets,
+        pool=pool,
+        ssl_context=ssl_context,
     )
 
 
@@ -301,29 +291,7 @@ def load_spannercg_ignore_file(
     env: Mapping[str, str],
 ) -> tuple[str, list[str]] | None:
     """Validate and load `SPANNERCG_IGNORE_FILE` from `repo_root` when configured."""
-    raw_path = env.get("SPANNERCG_IGNORE_FILE", "").strip()
-    if not raw_path:
-        return None
-    resolved_root = os.path.realpath(os.fspath(repo_root))
-    candidate = os.path.realpath(os.path.join(resolved_root, raw_path))
-    try:
-        inside = os.path.commonpath([candidate, resolved_root]) == resolved_root
-    except ValueError:
-        inside = False
-    if not inside:
-        raise SyncError(
-            f"SPANNERCG_IGNORE_FILE must stay inside repository root ({resolved_root}): {raw_path!r}"
-        ) from None
-    if candidate == resolved_root or not os.path.isfile(candidate):
-        raise SyncError(f"SPANNERCG_IGNORE_FILE not found: {raw_path!r}")
-    rel_path = os.path.relpath(candidate, resolved_root).replace("\\", "/")
-    with open(candidate, encoding="utf-8") as handle:
-        patterns = [
-            line.strip()
-            for line in handle.read().splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
-    return rel_path, patterns
+    return _import_support().load_spannercg_ignore_file(repo_root, env, sync_error_cls=SyncError)
 
 
 def fetch_spannercg_status(
@@ -340,9 +308,11 @@ def fetch_spannercg_status(
     on_retry: Callable[[], None] | None = None,
     wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    initial_poll_interval_seconds: float | None = None,
     poll_stats: dict[str, Any] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     monotonic_fn: Callable[[], float] | None = None,
+    ssl_context: Any = None,
 ) -> dict[str, Any]:
     """Load SpannerCG status from a local file or query the live SpannerCG endpoint."""
     import json
@@ -410,6 +380,11 @@ def fetch_spannercg_status(
     sleeper = sleep_fn if sleep_fn is not None else time.sleep
     wait_budget = max(0.0, wait_for_index_seconds)
     poll_interval = max(0.0, poll_interval_seconds)
+    current_poll_interval = (
+        poll_interval
+        if initial_poll_interval_seconds is None
+        else min(max(0.0, initial_poll_interval_seconds), poll_interval)
+    )
     poll_start = clock()
     deadline = poll_start + wait_budget
     attempts = 0
@@ -429,6 +404,7 @@ def fetch_spannercg_status(
             max_retries=max_retries,
             on_retry=on_retry,
             sleep_fn=sleep_fn,
+            ssl_context=ssl_context,
         )
         data = response["spannercg"] if isinstance(response.get("spannercg"), dict) else response
         if poll_stats is not None:
@@ -444,7 +420,7 @@ def fetch_spannercg_status(
         remaining = deadline - clock()
         if remaining <= 0.0:
             return data
-        sleep_s = min(poll_interval, remaining)
+        sleep_s = min(current_poll_interval, remaining)
         sys.stderr.write(
             redact_secrets(
                 f"info: waiting for SpannerCG index readiness (attempt {attempts}, "
@@ -453,6 +429,7 @@ def fetch_spannercg_status(
             )
         )
         sleeper(sleep_s)
+        current_poll_interval = min(poll_interval, current_poll_interval * 2.0)
 
 
 def run_sync(
@@ -472,6 +449,7 @@ def run_sync(
     max_retries: int = DEFAULT_MAX_RETRIES,
     wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    initial_poll_interval_seconds: float | None = None,
     skip_doc_drift_check: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     t_total_start = time.monotonic()
@@ -518,6 +496,10 @@ def run_sync(
             raise SyncError("--wait-for-index-seconds must be a finite non-negative number")
         if not (poll_interval_seconds >= 0.0 and poll_interval_seconds != float("inf")):
             raise SyncError("--poll-interval-seconds must be a finite non-negative number")
+        if initial_poll_interval_seconds is not None and not (
+            initial_poll_interval_seconds >= 0.0 and initial_poll_interval_seconds != float("inf")
+        ):
+            raise SyncError("--initial-poll-interval-seconds must be a finite non-negative number")
         config = validate_required_env(
             env,
             dry_run=dry_run,
@@ -549,6 +531,7 @@ def run_sync(
                 on_retry=record_retry,
                 wait_for_index_seconds=wait_for_index_seconds,
                 poll_interval_seconds=poll_interval_seconds,
+                initial_poll_interval_seconds=initial_poll_interval_seconds,
                 poll_stats=poll_stats,
             )
             return data, round(time.monotonic() - t0, 4)
@@ -732,6 +715,9 @@ def run_sync(
             redact_fn=redact_secrets,
         )
         return 1, telemetry
+    finally:
+        if _SUPPORT_MODULE is not None:
+            _SUPPORT_MODULE.close_http_pool()
 
 
 def _fast_parse_args(argv: list[str]) -> Any:
@@ -777,6 +763,7 @@ def main(argv: list[str] | None = None) -> int:
         max_retries=args.max_retries,
         wait_for_index_seconds=args.wait_for_index_seconds,
         poll_interval_seconds=args.poll_interval_seconds,
+        initial_poll_interval_seconds=args.initial_poll_interval_seconds,
         skip_doc_drift_check=args.skip_doc_drift_check,
     )
     return rc

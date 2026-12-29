@@ -972,6 +972,7 @@ class StitchLoopSyncTest(unittest.TestCase):
         self.assertGreaterEqual(len(snapshot_modules), 3)
         targets = [
             SCRIPT_PATH,
+            automation_dir / "stitch_loop_sync_http.py",
             automation_dir / "stitch_loop_sync_support.py",
             *snapshot_modules,
         ]

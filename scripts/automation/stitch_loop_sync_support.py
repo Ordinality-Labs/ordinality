@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -13,9 +12,101 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
+if not __package__:
+    try:
+        from automation.stitch_loop_sync_http import (
+            KeepAliveConnectionPool,
+            _should_use_urllib_fallback,
+            close_http_pool,
+            compute_retry_delay,
+            get_http_pool,
+            http_json_request,
+            is_retryable_http_status,
+            parse_retry_after,
+        )
+    except ModuleNotFoundError:
+        try:
+            from scripts.automation.stitch_loop_sync_http import (
+                KeepAliveConnectionPool,
+                _should_use_urllib_fallback,
+                close_http_pool,
+                compute_retry_delay,
+                get_http_pool,
+                http_json_request,
+                is_retryable_http_status,
+                parse_retry_after,
+            )
+        except ModuleNotFoundError:
+            from stitch_loop_sync_http import (
+                KeepAliveConnectionPool,
+                _should_use_urllib_fallback,
+                close_http_pool,
+                compute_retry_delay,
+                get_http_pool,
+                http_json_request,
+                is_retryable_http_status,
+                parse_retry_after,
+            )
+else:
+    try:
+        from scripts.automation.stitch_loop_sync_http import (
+            KeepAliveConnectionPool,
+            _should_use_urllib_fallback,
+            close_http_pool,
+            compute_retry_delay,
+            get_http_pool,
+            http_json_request,
+            is_retryable_http_status,
+            parse_retry_after,
+        )
+    except ModuleNotFoundError:
+        try:
+            from automation.stitch_loop_sync_http import (
+                KeepAliveConnectionPool,
+                _should_use_urllib_fallback,
+                close_http_pool,
+                compute_retry_delay,
+                get_http_pool,
+                http_json_request,
+                is_retryable_http_status,
+                parse_retry_after,
+            )
+        except ModuleNotFoundError:
+            from stitch_loop_sync_http import (
+                KeepAliveConnectionPool,
+                _should_use_urllib_fallback,
+                close_http_pool,
+                compute_retry_delay,
+                get_http_pool,
+                http_json_request,
+                is_retryable_http_status,
+                parse_retry_after,
+            )
+
 
 def _is_commit_hex(value: str) -> bool:
     return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _read_text_stripped(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def _read_packed_ref(packed_refs_path: str, ref_name: str) -> str | None:
+    text = _read_text_stripped(packed_refs_path)
+    if not text:
+        return None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and stripped[0] not in ("#", "^"):
+            parts = stripped.split(None, 1)
+            if len(parts) == 2 and parts[1] == ref_name and _is_commit_hex(parts[0]):
+                return parts[0]
+    return None
 
 
 def resolve_commit_sha_fast(repo_root: str) -> str | None:
@@ -23,14 +114,8 @@ def resolve_commit_sha_fast(repo_root: str) -> str | None:
     if os.path.isdir(git_entry):
         git_dir = git_entry
     elif os.path.isfile(git_entry):
-        try:
-            with open(git_entry, encoding="utf-8") as handle:
-                pointer = handle.read().strip()
-        except OSError:
-            return None
-        if not pointer.startswith("gitdir:"):
-            return None
-        raw_dir = pointer[7:].strip()
+        pointer = _read_text_stripped(git_entry) or ""
+        raw_dir = pointer[7:].strip() if pointer.startswith("gitdir:") else ""
         if not raw_dir:
             return None
         git_dir = raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_root, raw_dir)
@@ -38,22 +123,41 @@ def resolve_commit_sha_fast(repo_root: str) -> str | None:
             return None
     else:
         return None
-    try:
-        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8") as handle:
-            head_text = handle.read().strip()
-    except OSError:
+
+    common_dir = git_dir
+    raw_common = _read_text_stripped(os.path.join(git_dir, "commondir"))
+    if raw_common:
+        cand = raw_common if os.path.isabs(raw_common) else os.path.normpath(os.path.join(git_dir, raw_common))
+        if os.path.isdir(cand):
+            common_dir = cand
+
+    current = _read_text_stripped(os.path.join(git_dir, "HEAD"))
+    if current is None:
         return None
-    if head_text.startswith("ref:"):
-        ref_name = head_text[4:].strip()
-        if not ref_name or ".." in ref_name.split("/"):
+    search_dirs = (git_dir,) if common_dir == git_dir else (git_dir, common_dir)
+    packed_dirs = (common_dir,) if common_dir == git_dir else (common_dir, git_dir)
+    for _ in range(6):
+        if _is_commit_hex(current):
+            return current
+        if not current.startswith("ref:"):
             return None
-        try:
-            with open(os.path.join(git_dir, *ref_name.split("/")), encoding="utf-8") as handle:
-                ref_val = handle.read().strip()
-        except OSError:
+        ref_name = current[4:].strip()
+        ref_parts = ref_name.split("/")
+        if not ref_name or any(part in ("", ".", "..") for part in ref_parts):
             return None
-        return ref_val if _is_commit_hex(ref_val) else None
-    return head_text if _is_commit_hex(head_text) else None
+        resolved_next = next(
+            (val for d in search_dirs if (val := _read_text_stripped(os.path.join(d, *ref_parts))) is not None),
+            None,
+        )
+        if resolved_next is not None:
+            current = resolved_next
+            continue
+        for base_dir in packed_dirs:
+            packed_sha = _read_packed_ref(os.path.join(base_dir, "packed-refs"), ref_name)
+            if packed_sha is not None:
+                return packed_sha
+        return None
+    return None
 
 
 def extract_references_resolved_pct(spannercg: Mapping[str, Any]) -> float | int | None:
@@ -127,41 +231,34 @@ def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
     )
 
 
-def is_retryable_http_status(code: int, *, retryable_statuses: frozenset[int]) -> bool:
-    return code in retryable_statuses or 500 <= code < 600
-
-
-def parse_retry_after(headers: Any, max_delay: float) -> float | None:
-    if headers is None:
-        return None
-    raw = headers.get("Retry-After")
-    if raw is None:
-        return None
-    try:
-        parsed = float(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-    import math
-
-    if not math.isfinite(parsed) or parsed < 0:
-        return None
-    return min(parsed, max_delay)
-
-
-def compute_retry_delay(
-    attempt: int,
+def validate_live_spannercg_env(
+    env: Mapping[str, str],
+    spannercg_url: str,
     *,
-    base_delay: float,
-    max_delay: float,
-    headers: Any = None,
-) -> float:
-    retry_after = parse_retry_after(headers, max_delay)
-    if retry_after is not None:
-        return retry_after
-    import random
-
-    capped = min(base_delay * (2**attempt), max_delay)
-    return min(max_delay, capped * (0.5 + 0.5 * random.random()))
+    hosts: frozenset[str],
+    suffixes: tuple[str, ...],
+    error_cls: type[Exception],
+) -> None:
+    """Validate live SpannerCG endpoint URL and authentication credentials."""
+    if not spannercg_url:
+        raise error_cls(
+            "missing SPANNERCG_API_URL for live SpannerCG status query. "
+            "Set SPANNERCG_API_URL or pass --spannercg-json <path> for offline verification."
+        )
+    if is_placeholder_url(spannercg_url, hosts=hosts, suffixes=suffixes):
+        raise error_cls(
+            f"SPANNERCG_API_URL is still set to a placeholder host ({spannercg_url}); "
+            "configure a real endpoint in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) "
+            "or GitHub Actions secrets/variables, or pass --spannercg-json <path> for offline verification."
+        )
+    if not has_live_spannercg_auth(env):
+        raise error_cls(
+            "missing live SpannerCG authentication credentials for SPANNERCG_API_URL: "
+            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC "
+            "credentials (GCP_WIF_PROVIDER, GCP_WIF_SERVICE_ACCOUNT, "
+            "ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN), "
+            "or pass --spannercg-json <path> for offline verification."
+        )
 
 
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
@@ -185,99 +282,6 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
         or err.startswith("spannercg.commit_sha mismatch")
         for err in errors
     )
-
-
-def http_json_request(
-    url: str,
-    *,
-    payload: bytes | None = None,
-    headers: Mapping[str, str] | None = None,
-    method: str = "POST",
-    timeout: float,
-    secrets: Sequence[str] | None = None,
-    secrets_lock: threading.Lock | None = None,
-    max_retries: int,
-    retry_base_delay: float,
-    retry_max_delay: float,
-    retryable_statuses: frozenset[int],
-    on_retry: Callable[[], None] | None = None,
-    sleep_fn: Callable[[float], None] | None = None,
-    sync_error_cls: type[RuntimeError],
-    redact_fn: Callable[[str, Sequence[str]], str],
-    snapshot_secrets_fn: Callable[[Sequence[str] | None, threading.Lock | None], tuple[str, ...]],
-) -> dict[str, Any]:
-    import http.client
-    import json
-    import urllib.error
-    import urllib.request
-
-    req_headers = {"Accept": "application/json", "User-Agent": "ordinality-stitch-loop-sync/1"}
-    if payload is not None:
-        req_headers["Content-Type"] = "application/json"
-    if headers:
-        req_headers.update(headers)
-    retries = max(0, max_retries)
-    sleeper = sleep_fn if sleep_fn is not None else time.sleep
-    raw = ""
-
-    for attempt in range(retries + 1):
-        req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
-        retry_headers: Any = None
-        retryable = False
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8")
-            break
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", errors="replace").strip()
-            except Exception:
-                body = ""
-            detail = f" ({body[:240]})" if body else ""
-            secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-            err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
-            retryable = is_retryable_http_status(
-                exc.code, retryable_statuses=retryable_statuses
-            )
-            retry_headers = getattr(exc, "headers", None)
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-            secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-            detail = exc.reason if isinstance(exc, urllib.error.URLError) else (str(exc) or type(exc).__name__)
-            err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
-            retryable = True
-
-        if attempt < retries and retryable:
-            delay = compute_retry_delay(
-                attempt,
-                base_delay=retry_base_delay,
-                max_delay=retry_max_delay,
-                headers=retry_headers,
-            )
-            if on_retry is not None:
-                on_retry()
-            sys.stderr.write(
-                redact_fn(
-                    f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                    secret_snapshot,
-                )
-            )
-            sleeper(delay)
-            continue
-        raise sync_error_cls(err_msg) from None
-
-    if not raw.strip():
-        return {}
-    secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise sync_error_cls(
-            redact_fn(f"invalid JSON response from {url}: {exc.msg}", secret_snapshot)
-        ) from None
-    if not isinstance(parsed, dict):
-        raise sync_error_cls(redact_fn(f"expected JSON object response from {url}", secret_snapshot))
-    return parsed
 
 
 def exchange_github_oidc_for_gcp_token(
@@ -454,7 +458,14 @@ _CLI_FLAG_SPECS: tuple[tuple[str, str, str, Any, str], ...] = (
     ("--timeout", "timeout", "float", "default_timeout", "HTTP timeout in seconds for SpannerCG and Stitch requests."),
     ("--max-retries", "max_retries", "int", "default_max_retries", "Maximum retry attempts for transient HTTP 429/5xx and network errors."),
     ("--wait-for-index-seconds", "wait_for_index_seconds", "float", "default_wait_for_index_seconds", "Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast)."),
-    ("--poll-interval-seconds", "poll_interval_seconds", "float", "default_poll_interval_seconds", "Seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0."),
+    ("--poll-interval-seconds", "poll_interval_seconds", "float", "default_poll_interval_seconds", "Maximum seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0."),
+    (
+        "--initial-poll-interval-seconds",
+        "initial_poll_interval_seconds",
+        "float",
+        "default_initial_poll_interval_seconds",
+        "Optional initial seconds before doubling up to --poll-interval-seconds (defaults to --poll-interval-seconds for fixed-interval polling).",
+    ),
     ("--skip-doc-drift-check", "skip_doc_drift_check", "bool", False, "Skip context doc-drift checks during snapshot build (when preflight already ran)."),
 )
 
@@ -473,6 +484,7 @@ def fast_parse_args(
     default_max_retries: int,
     default_wait_for_index_seconds: float,
     default_poll_interval_seconds: float,
+    default_initial_poll_interval_seconds: float | None = None,
 ) -> _ParsedArgs | None:
     if any(tok in ("-h", "--help", "--") for tok in argv):
         return None
@@ -482,6 +494,7 @@ def fast_parse_args(
         "default_max_retries": default_max_retries,
         "default_wait_for_index_seconds": default_wait_for_index_seconds,
         "default_poll_interval_seconds": default_poll_interval_seconds,
+        "default_initial_poll_interval_seconds": default_initial_poll_interval_seconds,
     }
     converters: dict[str, Any] = {"path": str, "str": str, "float": float, "int": int}
     ns: dict[str, Any] = {}
@@ -532,6 +545,7 @@ def build_parser(
     default_max_retries: int,
     default_wait_for_index_seconds: float,
     default_poll_interval_seconds: float,
+    default_initial_poll_interval_seconds: float | None = None,
 ) -> argparse.ArgumentParser:
     import argparse
     from pathlib import Path
@@ -542,6 +556,7 @@ def build_parser(
         "default_max_retries": default_max_retries,
         "default_wait_for_index_seconds": default_wait_for_index_seconds,
         "default_poll_interval_seconds": default_poll_interval_seconds,
+        "default_initial_poll_interval_seconds": default_initial_poll_interval_seconds,
     }
     type_map: dict[str, Any] = {"path": Path, "str": str, "float": float, "int": int}
     parser = argparse.ArgumentParser(
@@ -566,6 +581,38 @@ def build_parser(
                 flag, type=type_map[kind], default=default_val, help=help_text
             )
     return parser
+
+
+def load_spannercg_ignore_file(
+    repo_root: str | os.PathLike[str],
+    env: Mapping[str, str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]] | None:
+    """Validate and load `SPANNERCG_IGNORE_FILE` from `repo_root` when configured."""
+    raw_path = env.get("SPANNERCG_IGNORE_FILE", "").strip()
+    if not raw_path:
+        return None
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    candidate = os.path.realpath(os.path.join(resolved_root, raw_path))
+    try:
+        inside = os.path.commonpath([candidate, resolved_root]) == resolved_root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise sync_error_cls(
+            f"SPANNERCG_IGNORE_FILE must stay inside repository root ({resolved_root}): {raw_path!r}"
+        ) from None
+    if candidate == resolved_root or not os.path.isfile(candidate):
+        raise sync_error_cls(f"SPANNERCG_IGNORE_FILE not found: {raw_path!r}")
+    rel_path = os.path.relpath(candidate, resolved_root).replace("\\", "/")
+    with open(candidate, encoding="utf-8") as handle:
+        patterns = [
+            line.strip()
+            for line in handle.read().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+    return rel_path, patterns
 
 
 def normalize_spannercg_cli_status(
