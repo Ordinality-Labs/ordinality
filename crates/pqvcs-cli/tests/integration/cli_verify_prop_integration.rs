@@ -3,6 +3,7 @@
 mod cli_proof_warrant;
 mod cli_provenance;
 mod cli_undo;
+mod cli_undo_preview;
 mod cli_verify;
 mod cli_verify_batch;
 mod cli_verify_scope;

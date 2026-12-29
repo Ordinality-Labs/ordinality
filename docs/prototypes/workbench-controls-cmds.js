@@ -366,6 +366,9 @@
     if (family === 'sparse') return handleSparse(host, ui, args);
     if (family === 'stash' || family === 'shelve') return handleStashOrShelve(host, ui, family, args);
     if (family === 'bisect') return handleBisect(host, ui, args);
+    if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.handleCommand === 'function') {
+      return global.OrdBranchesHistory.handleCommand(host, cleaned, family, args);
+    }
     return false;
   }
 

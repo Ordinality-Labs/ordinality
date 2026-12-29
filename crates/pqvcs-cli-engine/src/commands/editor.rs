@@ -354,83 +354,15 @@ fn parse_editor_command(raw: &str, source_label: &str) -> Result<EditorCommand, 
     })
 }
 
-/// Splits an editor command string into tokens without invoking a shell.
-/// Supports single quotes, double quotes, and backslash escapes before quotes,
-/// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
+/// Splits an editor command string into tokens without invoking a shell,
+/// delegating to the platform-aware shared tokenizer in `pqvcs-cli-core`.
 fn tokenize_command(input: &str, var_name: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
+    pqvcs_cli_core::command_tokens::tokenize_command(input).map_err(|err| match err {
+        pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedSingleQuote
+        | pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedDoubleQuote => {
+            CliError::Editor(format!("unterminated quote in {var_name}"))
         }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(CliError::Editor(format!(
-            "unterminated quote in {var_name}"
-        )));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    Ok(tokens)
+    })
 }
 
 /// Truncates at [`SCISSOR_LINE`], strips `#` comment lines, and trims

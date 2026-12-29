@@ -90,7 +90,7 @@ pub(crate) enum AuditReplayError {
 }
 
 pub(crate) struct ControlPlaneAtomicCommitter<'a> {
-    pub(crate) executor: &'a mut dyn FencedOperationExecutor,
+    pub(crate) executor: &'a dyn FencedOperationExecutor,
     pub(crate) intent: OperationIntent,
     pub(crate) expected_revision: u64,
     pub(crate) expected_fence: FenceToken,
@@ -398,7 +398,7 @@ fn try_incremental_audit_reload(
 pub(crate) fn reload_subject_audit_chains_incremental(
     subject: &[u8],
     audit_state: &ControlPlaneAuditState,
-    executor: &mut dyn FencedOperationExecutor,
+    executor: &dyn FencedOperationExecutor,
     expected_revision: u64,
 ) -> Result<ReplayedAuditState, AuditReplayError> {
     if expected_revision >= audit_state.applied_revision {
