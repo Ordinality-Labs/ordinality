@@ -640,85 +640,77 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             r"(?m)^    if: needs\.build\.outputs\.pages_enabled == 'true'$",
         )
 
-    def test_pages_workflow_checks_availability_before_audit_and_mdbook_build(self) -> None:
+    def test_pages_workflow_validates_docs_before_pages_availability_check(self) -> None:
         text = PAGES_WORKFLOW.read_text(encoding="utf-8")
-        checkout_pos = text.find("- name: Checkout repository")
-        check_pos = text.find("- name: Check GitHub Pages availability")
-        audit_pos = text.find("- name: Run prototype audit and unit tests")
-        build_pos = text.find("- name: Build mdBook documentation and stage prototypes")
-        self.assertGreater(checkout_pos, 0, "missing Checkout repository step in pages.yml")
-        self.assertGreater(check_pos, checkout_pos, "Pages check must run after Checkout repository")
-        self.assertGreater(audit_pos, check_pos, "Pages check must run before prototype audit and unit tests")
-        self.assertGreater(build_pos, audit_pos, "prototype audit must run before mdBook build")
-
+        expected_steps = [
+            "Checkout repository",
+            "Run prototype audit and unit tests",
+            "Build mdBook documentation and stage prototypes",
+            "Verify built book local links",
+            "Check GitHub Pages availability",
+            "Configure GitHub Pages",
+            "Upload prototype artifact",
+        ]
         step_names = re.findall(r"^      - name: (.+)$", text, flags=re.MULTILINE)
-        self.assertGreaterEqual(len(step_names), 4)
-        self.assertEqual(step_names[0], "Checkout repository")
-        self.assertEqual(step_names[1], "Check GitHub Pages availability")
-        self.assertEqual(step_names[2], "Run prototype audit and unit tests")
-        self.assertEqual(step_names[3], "Build mdBook documentation and stage prototypes")
+        self.assertEqual(step_names[:7], expected_steps)
+
+        build_match = re.search(r"^  build:\n(.*?)(?=^  deploy:\n)", text, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(build_match, "missing build job in pages.yml")
+        assert build_match is not None
+        build_block = build_match.group(1)
+        for step_name in expected_steps[1:4]:
+            with self.subTest(unconditional_step=step_name):
+                match = re.search(
+                    rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - name: |\Z)",
+                    build_block,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(match, f"missing step {step_name} in pages.yml")
+                assert match is not None
+                self.assertNotRegex(match.group(1), r"(?m)^        if:", f"{step_name} must remain unconditional")
 
     def test_check_pages_enabled_is_strictly_read_only_and_handles_disabled_pages(self) -> None:
-        source = (ROOT / "scripts" / "automation" / "check_pages_enabled.py").read_text(
-            encoding="utf-8"
-        )
+        source = (ROOT / "scripts" / "automation" / "check_pages_enabled.py").read_text(encoding="utf-8")
         for forbidden_method in ('method="DELETE"', 'method="PATCH"', 'method="PUT"', 'method="POST"'):
             self.assertNotIn(forbidden_method, source)
 
         with tempfile.TemporaryDirectory() as tmp:
-            gh_output = Path(tmp) / "github_output.txt"
-            summary = Path(tmp) / "summary.md"
-            stdout_buf = io.StringIO()
-            stderr_buf = io.StringIO()
-            with (
-                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-tok"}, clear=False),
-                mock.patch.object(
-                    storefront_audit,
-                    "github_api_get_json",
-                    return_value=({"has_pages": False}, {}),
-                ),
-                redirect_stdout(stdout_buf),
-                redirect_stderr(stderr_buf),
-            ):
-                rc = check_pages_enabled.main(
-                    [
-                        "--github-output",
-                        str(gh_output),
-                        "--step-summary",
-                        str(summary),
-                    ]
-                )
-            self.assertNotEqual(rc, 0)
-            self.assertEqual(gh_output.read_text(encoding="utf-8").strip(), "pages_enabled=false")
-            self.assertIn("GitHub Pages deployment blocked", summary.read_text(encoding="utf-8"))
-            self.assertIn("ERROR: GitHub Pages is disabled", stderr_buf.getvalue())
-            self.assertIn("storefront_sync.py --apply", stderr_buf.getvalue())
+            def invoke(name: str, event_name: str, has_pages: bool) -> tuple[int, Path, Path, str, str]:
+                gh_out, summary = Path(tmp) / f"out_{name}.txt", Path(tmp) / f"sum_{name}.md"
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-tok"}, clear=False),
+                    mock.patch.object(storefront_audit, "github_api_get_json", return_value=({"has_pages": has_pages}, {})),
+                    redirect_stdout(out_buf),
+                    redirect_stderr(err_buf),
+                ):
+                    rc = check_pages_enabled.main(
+                        ["--event-name", event_name, "--github-output", str(gh_out), "--step-summary", str(summary)]
+                    )
+                return rc, gh_out, summary, out_buf.getvalue(), err_buf.getvalue()
 
-            gh_output_enabled = Path(tmp) / "github_output_enabled.txt"
-            summary_enabled = Path(tmp) / "summary_enabled.md"
-            stdout_buf = io.StringIO()
-            with (
-                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-tok"}, clear=False),
-                mock.patch.object(
-                    storefront_audit,
-                    "github_api_get_json",
-                    return_value=({"has_pages": True}, {}),
-                ),
-                redirect_stdout(stdout_buf),
-            ):
-                rc_enabled = check_pages_enabled.main(
-                    [
-                        "--github-output",
-                        str(gh_output_enabled),
-                        "--step-summary",
-                        str(summary_enabled),
-                    ]
-                )
-            self.assertEqual(rc_enabled, 0)
-            self.assertEqual(
-                gh_output_enabled.read_text(encoding="utf-8").strip(), "pages_enabled=true"
-            )
-            self.assertFalse(summary_enabled.exists())
+            # Disabled on push -> warn, write pages_enabled=false & summary, exit 0
+            rc, gh_out, summary, stdout, stderr = invoke("push", "push", False)
+            self.assertEqual(rc, 0, stderr)
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "pages_enabled=false")
+            self.assertIn("GitHub Pages deployment skipped", summary.read_text(encoding="utf-8"))
+            self.assertIn("::warning::", stdout)
+            self.assertIn("storefront_sync.py --apply", stdout)
+            self.assertEqual(stderr, "")
+
+            # Disabled on workflow_dispatch -> fail closed (exit 1)
+            rc, gh_out, summary, _, stderr = invoke("dispatch", "workflow_dispatch", False)
+            self.assertEqual(rc, 1)
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "pages_enabled=false")
+            self.assertIn("GitHub Pages deployment blocked", summary.read_text(encoding="utf-8"))
+            self.assertIn("ERROR: GitHub Pages is disabled", stderr)
+            self.assertIn("storefront_sync.py --apply", stderr)
+
+            # Enabled -> pages_enabled=true, exit 0, no summary
+            rc, gh_out, summary, _, _ = invoke("enabled", "push", True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "pages_enabled=true")
+            self.assertFalse(summary.exists())
 
     def test_pages_workflow_preflight_script_handles_enabled_disabled_and_errors(self) -> None:
         script_path = ROOT / "scripts" / "automation" / "check_pages_enabled.py"
@@ -748,8 +740,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
 
             def run_preflight(event_name: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
                 with tempfile.TemporaryDirectory() as tmpdir:
-                    out_file = Path(tmpdir) / "github_output"
-                    summary_file = Path(tmpdir) / "step_summary"
+                    out_file, summary_file = Path(tmpdir) / "github_output", Path(tmpdir) / "step_summary"
                     env = {
                         **os.environ,
                         "GITHUB_API_URL": api_url,
@@ -759,21 +750,10 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
                     }
                     proc = subprocess.run(
                         [
-                            sys.executable,
-                            str(script_path),
-                            "--repo",
-                            "Ordinality-Labs/ordinality",
-                            "--event-name",
-                            event_name,
-                            "--github-output",
-                            str(out_file),
-                            "--step-summary",
-                            str(summary_file),
+                            sys.executable, str(script_path), "--repo", "Ordinality-Labs/ordinality",
+                            "--event-name", event_name, "--github-output", str(out_file), "--step-summary", str(summary_file),
                         ],
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
+                        env=env, capture_output=True, text=True, check=False,
                     )
                     output_text = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
                     summary_text = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
@@ -785,27 +765,29 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("pages_enabled=true", out_text)
 
-            # 2. Pages disabled on push -> pages_enabled=false, summary with remediation, fail fast
+            # 2. Pages disabled on push -> pages_enabled=false, warning + summary remediation, exit 0
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("push")
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("pages_enabled=false", out_text)
-            self.assertIn("storefront_sync.py --apply", proc.stderr)
+            self.assertIn("::warning::", proc.stdout)
+            self.assertIn("storefront_sync.py --apply", proc.stdout)
             self.assertIn("storefront_sync.py --apply", summary_text)
 
-            # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail fast
+            # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail closed
             response_state.update({"status": 200, "body": {"has_pages": False}})
             proc, out_text, summary_text = run_preflight("workflow_dispatch")
-            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.returncode, 1)
             self.assertIn("pages_enabled=false", out_text)
             self.assertIn("storefront_sync.py --apply", proc.stderr)
             self.assertIn("storefront_sync.py --apply", summary_text)
 
-            # 4. API error (e.g., 500 or 403) -> fail preflight rather than silently skipping
-            response_state.update({"status": 500, "body": {"message": "internal error"}})
-            proc, out_text, _ = run_preflight("push")
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertEqual(out_text, "")
+            # 4. API error (500) and invalid payload -> fail closed even on push
+            for bad_resp in ({"status": 500, "body": {"message": "internal error"}}, {"status": 200, "body": {"has_pages": "false"}}):
+                response_state.update(bad_resp)
+                proc, out_text, _ = run_preflight("push")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(out_text, "")
 
 
 if __name__ == "__main__":
