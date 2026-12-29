@@ -752,8 +752,8 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("Ordinality-Labs/ordinality/security/advisories/new", root_md_text)
         self.assertIn("Ordinality-Labs/ordinality/issues/new/choose", root_md_text)
         self.assertNotIn("Ordinality-Labs/ordinality/discussions", root_md_text)
-        self.assertNotIn("ordinality-labs.github.io/ordinality", (ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertNotIn("Ordinality-Labs/ordinality/discussions", (ROOT / "SUPPORT.md").read_text(encoding="utf-8"))
+        self.assertNotIn("ordinality-labs.github.io/ordinality", storefront_audit.DEFAULT_README_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("Ordinality-Labs/ordinality/discussions", next(p for p in storefront_audit.DEFAULT_CONTACT_DOC_PATHS if p.name == "SUPPORT.md").read_text(encoding="utf-8"))
 
         md_templates = sorted(template_dir.glob("*.md"))
         self.assertTrue(
