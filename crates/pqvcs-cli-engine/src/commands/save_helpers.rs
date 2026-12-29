@@ -332,11 +332,12 @@ pub fn stage_saved_revision_with_next_tree(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_workspaces(
+    let next_view = View::new_with_tag_objects(
         view.default_working_copy().clone(),
         branches,
         view.tags().to_vec(),
         view.workspaces().to_vec(),
+        view.tag_objects().to_vec(),
     )?
     .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;

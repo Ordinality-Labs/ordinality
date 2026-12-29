@@ -17,7 +17,7 @@ use strategies::{change_for, conflict_for, hash_algorithm, tree_for, view_for};
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
 /// Requirement 2.11, M3 Requirement 2.9 and M5 R17/R18), from the spec.
-const OBJECT_TAGS: [&str; 15] = [
+const OBJECT_TAGS: [&str; 17] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
@@ -26,6 +26,8 @@ const OBJECT_TAGS: [&str; 15] = [
     "pqvcs/view/v1",
     "pqvcs/view/v2",
     "pqvcs/view/v3",
+    "pqvcs/view/v4",
+    "pqvcs/tag/v1",
     "pqvcs/conflict/v1",
     "pqvcs/conflict/v2",
     "pqvcs/gitcommit/v1",
