@@ -61,7 +61,7 @@ fn chain_summary(chains: &BTreeMap<[u8; 48], AuditChain>) -> BTreeMap<[u8; 48], 
 struct AlwaysCovered;
 
 impl TransactionCoverage for AlwaysCovered {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         Ok(true)
     }
 }
@@ -144,7 +144,7 @@ impl CursorTrackingStore {
 }
 
 impl HostedAuditReplay for CursorTrackingStore {
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         let mut inner = self.inner.lock().map_err(|_| unavailable())?;
         inner.full_calls += 1;
         Ok(inner
@@ -156,7 +156,7 @@ impl HostedAuditReplay for CursorTrackingStore {
     }
 
     fn read_audit_payloads_after(
-        &mut self,
+        &self,
         subject: &[u8],
         after_audit_id: i64,
     ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
@@ -426,7 +426,7 @@ impl HostedArchiveStore for CursorTrackingStore {
 
 impl FencedTransactionStore for CursorTrackingStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
@@ -448,7 +448,7 @@ impl FencedTransactionStore for CursorTrackingStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
@@ -481,7 +481,7 @@ impl FencedTransactionStore for CursorTrackingStore {
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         _reservation_fence: u64,
@@ -495,7 +495,7 @@ impl FencedTransactionStore for CursorTrackingStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -503,7 +503,7 @@ impl FencedTransactionStore for CursorTrackingStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
@@ -512,7 +512,7 @@ impl FencedTransactionStore for CursorTrackingStore {
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _objects: &[ImmutableObject],
         commit: &CommitInput,

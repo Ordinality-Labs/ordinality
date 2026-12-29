@@ -27,10 +27,13 @@ use std::fmt;
 
 use crate::dag_bases::compare_entry_ids;
 use crate::merge_conflict::{ConflictMode, ConflictSide, ConflictTerm};
+use crate::merge_text::{merge_text_entries, WorkMeter};
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_wire::policy::{Policy, Rule};
 
-pub use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
+pub use pqvcs_wire::merge::{
+    is_supported_merge_engine_version, MERGE_ENGINE_ID, MERGE_ENGINE_VERSION,
+};
 /// Largest raw object digest carried as merge evidence.
 pub const MAX_OBJECT_DIGEST_BYTES: usize = 64;
 
@@ -247,7 +250,7 @@ pub struct MergeInput<'a> {
     pub source: &'a TreeSnapshot,
     /// Exact decoded body of the signed policy under which the merge is run.
     pub policy: &'a Policy,
-    /// Requested merge engine version. Only version 1 is accepted.
+    /// Requested merge engine version. Supported versions are 1 and 2.
     pub engine_version: u32,
     /// Deterministic work-unit limits.
     pub limits: MergeLimits,
@@ -408,7 +411,7 @@ pub enum MergeOutcome {
 pub enum MergeErrorKind {
     /// A configured dimension was zero or internally inconsistent.
     InvalidLimits,
-    /// The caller requested a merge engine version other than version 1.
+    /// The caller requested an unsupported merge engine version.
     UnsupportedEngineVersion,
     /// A raw path is malformed and was refused rather than normalized.
     InvalidPath,
@@ -446,11 +449,11 @@ pub struct MergeError {
 }
 
 impl MergeError {
-    fn new(kind: MergeErrorKind) -> Self {
+    pub(crate) fn new(kind: MergeErrorKind) -> Self {
         Self { kind, path: None }
     }
 
-    fn with_path(kind: MergeErrorKind, path: &[u8]) -> Self {
+    pub(crate) fn with_path(kind: MergeErrorKind, path: &[u8]) -> Self {
         Self {
             kind,
             path: Some(path.to_vec()),
@@ -560,7 +563,7 @@ pub fn merge_mode_for_path(policy: &Policy, path: &[u8]) -> Result<PolicyMergeMo
         .ok_or_else(|| MergeError::with_path(MergeErrorKind::MissingMergeMode, path))
 }
 
-/// Merges a single-base snapshot using engine version 1.
+/// Merges a single-base snapshot using the default merge engine version.
 pub fn merge3(
     base: &TreeSnapshot,
     main: &TreeSnapshot,
@@ -585,7 +588,7 @@ pub fn merge3(
 /// Executes one deterministic bounded base-set merge.
 pub fn merge_base_set(input: MergeInput<'_>) -> Result<MergeOutcome, MergeError> {
     input.limits.validate()?;
-    if input.engine_version != MERGE_ENGINE_VERSION {
+    if !is_supported_merge_engine_version(input.engine_version) {
         return Err(MergeError::new(MergeErrorKind::UnsupportedEngineVersion));
     }
     validate_bases(input.bases, input.limits)?;
@@ -626,6 +629,7 @@ pub fn merge_base_set(input: MergeInput<'_>) -> Result<MergeOutcome, MergeError>
             &base_states,
             main_state,
             source_state,
+            input.engine_version,
             input.limits,
             &mut meter,
         )?;
@@ -806,7 +810,7 @@ fn uniform_base_state<'a>(base_states: &[Option<&'a TreeEntry>]) -> Option<Optio
     }
 }
 
-enum PathDecision {
+pub(crate) enum PathDecision {
     Absent,
     Present(MergedEntry),
     Conflict(MergeConflictReason),
@@ -832,12 +836,14 @@ fn selected_decision(state: Option<&TreeEntry>) -> PathDecision {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decide_path(
     path: &[u8],
     mode: PolicyMergeMode,
     base_states: &[Option<&TreeEntry>],
     main_state: Option<&TreeEntry>,
     source_state: Option<&TreeEntry>,
+    engine_version: u32,
     limits: MergeLimits,
     meter: &mut WorkMeter,
 ) -> Result<PathDecision, MergeError> {
@@ -895,17 +901,20 @@ fn decide_path(
         uniform_base,
         main_state,
         source_state,
+        engine_version,
         limits,
         meter,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_divergent_states(
     path: &[u8],
     policy_mode: PolicyMergeMode,
     base_state: Option<&TreeEntry>,
     main_state: Option<&TreeEntry>,
     source_state: Option<&TreeEntry>,
+    engine_version: u32,
     limits: MergeLimits,
     meter: &mut WorkMeter,
 ) -> Result<PathDecision, MergeError> {
@@ -945,385 +954,10 @@ fn merge_divergent_states(
                 Ok(PathDecision::Conflict(MergeConflictReason::ForcedByPolicy))
             }
             PolicyMergeMode::TextUtf8 => {
-                merge_text_entries(path, base, main, source, limits, meter)
+                merge_text_entries(path, base, main, source, engine_version, limits, meter)
             }
         },
     }
-}
-
-fn merge_text_entries(
-    path: &[u8],
-    base: &TreeEntry,
-    main: &TreeEntry,
-    source: &TreeEntry,
-    limits: MergeLimits,
-    meter: &mut WorkMeter,
-) -> Result<PathDecision, MergeError> {
-    let base_text = exact_text_mergeable(path, &base.bytes, meter)?;
-    let main_text = exact_text_mergeable(path, &main.bytes, meter)?;
-    let source_text = exact_text_mergeable(path, &source.bytes, meter)?;
-    if !(base_text && main_text && source_text) {
-        return Ok(PathDecision::Conflict(MergeConflictReason::TextIneligible));
-    }
-    let base_lines = split_lines(&base.bytes);
-    let main_lines = split_lines(&main.bytes);
-    let source_lines = split_lines(&source.bytes);
-    if base_lines.len() > limits.max_lines_per_file
-        || main_lines.len() > limits.max_lines_per_file
-        || source_lines.len() > limits.max_lines_per_file
-    {
-        return Err(MergeError::with_path(
-            MergeErrorKind::DiffBudgetExceeded,
-            path,
-        ));
-    }
-    match merge_line_sequences(path, &base_lines, &main_lines, &source_lines, limits, meter)? {
-        TextMergeResult::Clean(bytes) => Ok(PathDecision::Present(MergedEntry {
-            mode: main.mode,
-            bytes,
-        })),
-        TextMergeResult::Conflicted => {
-            Ok(PathDecision::Conflict(MergeConflictReason::TextConflict))
-        }
-    }
-}
-
-fn exact_text_mergeable(
-    path: &[u8],
-    bytes: &[u8],
-    meter: &mut WorkMeter,
-) -> Result<bool, MergeError> {
-    meter.charge_len(bytes.len(), Some(path))?;
-    Ok(std::str::from_utf8(bytes).is_ok() && !bytes.contains(&0))
-}
-
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
-    let mut rest = bytes;
-    while let Some(position) = rest
-        .iter()
-        .position(|byte| *byte == b'\n' || *byte == b'\r')
-    {
-        let mut consume = position.saturating_add(1);
-        if rest.get(position) == Some(&b'\r') && rest.get(consume) == Some(&b'\n') {
-            consume = consume.saturating_add(1);
-        }
-        let (line, tail) = rest.split_at(consume);
-        lines.push(line);
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        lines.push(rest);
-    }
-    lines
-}
-
-enum TextMergeResult {
-    Clean(Vec<u8>),
-    Conflicted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LineChange {
-    start: usize,
-    end: usize,
-    lines: Vec<Vec<u8>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LineSpan {
-    base_start: usize,
-    base_end: usize,
-    side_start: usize,
-    side_end: usize,
-}
-
-fn merge_line_sequences(
-    path: &[u8],
-    base: &[&[u8]],
-    main: &[&[u8]],
-    source: &[&[u8]],
-    limits: MergeLimits,
-    meter: &mut WorkMeter,
-) -> Result<TextMergeResult, MergeError> {
-    let main_matches = lcs_matches(path, base, main, limits, meter)?;
-    let source_matches = lcs_matches(path, base, source, limits, meter)?;
-    let main_changes = extract_line_changes(path, base, main, &main_matches, meter)?;
-    let source_changes = extract_line_changes(path, base, source, &source_matches, meter)?;
-    let Some(changes) = merge_line_changes(main_changes, source_changes) else {
-        return Ok(TextMergeResult::Conflicted);
-    };
-    let output = apply_line_changes(path, base, &changes, limits, meter)?;
-    Ok(TextMergeResult::Clean(output))
-}
-
-fn extract_line_changes(
-    path: &[u8],
-    base: &[&[u8]],
-    side: &[&[u8]],
-    matches: &BTreeMap<usize, usize>,
-    meter: &mut WorkMeter,
-) -> Result<Vec<LineChange>, MergeError> {
-    let mut changes = Vec::new();
-    let mut base_position = 0usize;
-    let mut side_position = 0usize;
-    for (base_index, side_index) in matches {
-        push_line_change(
-            path,
-            &mut changes,
-            base,
-            side,
-            LineSpan {
-                base_start: base_position,
-                base_end: *base_index,
-                side_start: side_position,
-                side_end: *side_index,
-            },
-            meter,
-        )?;
-        base_position = increment(*base_index)?;
-        side_position = increment(*side_index)?;
-    }
-    push_line_change(
-        path,
-        &mut changes,
-        base,
-        side,
-        LineSpan {
-            base_start: base_position,
-            base_end: base.len(),
-            side_start: side_position,
-            side_end: side.len(),
-        },
-        meter,
-    )?;
-    Ok(changes)
-}
-
-fn push_line_change(
-    path: &[u8],
-    changes: &mut Vec<LineChange>,
-    base: &[&[u8]],
-    side: &[&[u8]],
-    span: LineSpan,
-    meter: &mut WorkMeter,
-) -> Result<(), MergeError> {
-    let base_region = line_slice(base, span.base_start, span.base_end)?;
-    let side_region = line_slice(side, span.side_start, span.side_end)?;
-    if base_region == side_region {
-        return Ok(());
-    }
-    let mut lines = Vec::new();
-    for line in side_region {
-        meter.charge_len(line.len(), Some(path))?;
-        lines.push((*line).to_vec());
-    }
-    changes.push(LineChange {
-        start: span.base_start,
-        end: span.base_end,
-        lines,
-    });
-    Ok(())
-}
-
-fn merge_line_changes(
-    main_changes: Vec<LineChange>,
-    source_changes: Vec<LineChange>,
-) -> Option<Vec<LineChange>> {
-    let mut combined = Vec::new();
-    for change in main_changes {
-        combined.push(change);
-    }
-    for change in source_changes {
-        let mut identical = false;
-        for existing in &combined {
-            if line_changes_overlap(existing, &change) {
-                if existing == &change {
-                    identical = true;
-                } else {
-                    return None;
-                }
-            }
-        }
-        if !identical {
-            combined.push(change);
-        }
-    }
-    combined.sort_by(|left, right| {
-        left.start
-            .cmp(&right.start)
-            .then_with(|| left.end.cmp(&right.end))
-    });
-    Some(combined)
-}
-
-fn line_changes_overlap(left: &LineChange, right: &LineChange) -> bool {
-    let left_insert = left.start == left.end;
-    let right_insert = right.start == right.end;
-    match (left_insert, right_insert) {
-        (true, true) => left.start == right.start,
-        (true, false) => insertion_overlaps_change(left.start, right),
-        (false, true) => insertion_overlaps_change(right.start, left),
-        (false, false) => left.start < right.end && right.start < left.end,
-    }
-}
-
-fn insertion_overlaps_change(position: usize, change: &LineChange) -> bool {
-    if change.start == change.end {
-        position == change.start
-    } else {
-        change.start <= position && position <= change.end
-    }
-}
-
-fn apply_line_changes(
-    path: &[u8],
-    base: &[&[u8]],
-    changes: &[LineChange],
-    limits: MergeLimits,
-    meter: &mut WorkMeter,
-) -> Result<Vec<u8>, MergeError> {
-    let mut output = Vec::new();
-    let mut base_position = 0usize;
-    for change in changes {
-        if change.start < base_position {
-            return Err(MergeError::new(MergeErrorKind::Internal));
-        }
-        for line in line_slice(base, base_position, change.start)? {
-            append_exact_line(path, &mut output, line, limits, meter)?;
-        }
-        for line in &change.lines {
-            append_exact_line(path, &mut output, line, limits, meter)?;
-        }
-        base_position = change.end;
-    }
-    for line in line_slice(base, base_position, base.len())? {
-        append_exact_line(path, &mut output, line, limits, meter)?;
-    }
-    Ok(output)
-}
-
-fn append_exact_line(
-    path: &[u8],
-    output: &mut Vec<u8>,
-    line: &[u8],
-    limits: MergeLimits,
-    meter: &mut WorkMeter,
-) -> Result<(), MergeError> {
-    meter.charge_len(line.len(), Some(path))?;
-    let new_len = output.len().saturating_add(line.len());
-    if new_len > limits.max_file_bytes {
-        return Err(MergeError::with_path(
-            MergeErrorKind::ByteBudgetExceeded,
-            path,
-        ));
-    }
-    output.extend_from_slice(line);
-    Ok(())
-}
-
-fn line_slice<'a, 'b>(
-    lines: &'b [&'a [u8]],
-    start: usize,
-    end: usize,
-) -> Result<&'b [&'a [u8]], MergeError> {
-    lines
-        .get(start..end)
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))
-}
-
-fn lcs_matches(
-    path: &[u8],
-    left: &[&[u8]],
-    right: &[&[u8]],
-    limits: MergeLimits,
-    meter: &mut WorkMeter,
-) -> Result<BTreeMap<usize, usize>, MergeError> {
-    let width = right
-        .len()
-        .checked_add(1)
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))?;
-    let height = left
-        .len()
-        .checked_add(1)
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))?;
-    let cells = width
-        .checked_mul(height)
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))?;
-    if cells > limits.max_diff_cells {
-        return Err(MergeError::with_path(
-            MergeErrorKind::DiffBudgetExceeded,
-            path,
-        ));
-    }
-    meter.charge_len(cells, Some(path))?;
-    let mut table = vec![0usize; cells];
-    for row in (0..left.len()).rev() {
-        for column in (0..right.len()).rev() {
-            let index = flat_index(row, column, width)?;
-            let next_row = increment(row)?;
-            let next_column = increment(column)?;
-            let diagonal = table_get(&table, flat_index(next_row, next_column, width)?)?;
-            let value = if left.get(row).copied() == right.get(column).copied() {
-                diagonal.saturating_add(1)
-            } else {
-                let down = table_get(&table, flat_index(next_row, column, width)?)?;
-                let sideways = table_get(&table, flat_index(row, next_column, width)?)?;
-                down.max(sideways)
-            };
-            table_set(&mut table, index, value)?;
-        }
-    }
-
-    let mut matches = BTreeMap::new();
-    let mut row = 0usize;
-    let mut column = 0usize;
-    while row < left.len() && column < right.len() {
-        meter.charge(1, Some(path))?;
-        if left.get(row).copied() == right.get(column).copied() {
-            matches.insert(row, column);
-            row = increment(row)?;
-            column = increment(column)?;
-            continue;
-        }
-        let next_row = increment(row)?;
-        let next_column = increment(column)?;
-        let down = table_get(&table, flat_index(next_row, column, width)?)?;
-        let sideways = table_get(&table, flat_index(row, next_column, width)?)?;
-        if down >= sideways {
-            row = next_row;
-        } else {
-            column = next_column;
-        }
-    }
-    Ok(matches)
-}
-
-fn flat_index(row: usize, column: usize, width: usize) -> Result<usize, MergeError> {
-    row.checked_mul(width)
-        .and_then(|value| value.checked_add(column))
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))
-}
-
-fn table_get(table: &[usize], index: usize) -> Result<usize, MergeError> {
-    table
-        .get(index)
-        .copied()
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))
-}
-
-fn table_set(table: &mut [usize], index: usize, value: usize) -> Result<(), MergeError> {
-    let Some(cell) = table.get_mut(index) else {
-        return Err(MergeError::new(MergeErrorKind::Internal));
-    };
-    *cell = value;
-    Ok(())
-}
-
-fn increment(value: usize) -> Result<usize, MergeError> {
-    value
-        .checked_add(1)
-        .ok_or_else(|| MergeError::new(MergeErrorKind::Internal))
 }
 
 fn conflict_terms(
@@ -1355,33 +989,5 @@ fn conflict_term(side: ConflictSide, base_ordinal: u64, state: Option<&TreeEntry
             mode: entry.mode.conflict_mode(),
             object_digest: entry.object_digest.clone(),
         },
-    }
-}
-
-struct WorkMeter {
-    used: u64,
-    maximum: u64,
-}
-
-impl WorkMeter {
-    const fn new(maximum: u64) -> Self {
-        Self { used: 0, maximum }
-    }
-
-    fn charge(&mut self, units: u64, path: Option<&[u8]>) -> Result<(), MergeError> {
-        self.used = self.used.saturating_add(units.max(1));
-        if self.used > self.maximum {
-            Err(match path {
-                Some(path) => MergeError::with_path(MergeErrorKind::WorkBudgetExceeded, path),
-                None => MergeError::new(MergeErrorKind::WorkBudgetExceeded),
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    fn charge_len(&mut self, len: usize, path: Option<&[u8]>) -> Result<(), MergeError> {
-        let units = u64::try_from(len).unwrap_or(u64::MAX);
-        self.charge(units, path)
     }
 }

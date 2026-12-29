@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 
-use pqvcs_kernel::git::{ForeignEntry, GitId, HeadState};
+use pqvcs_cli_core::wc::tree::TreeStats;
+use pqvcs_cli_core::CliError;
+use pqvcs_kernel::git::{ForeignEntry, GitId, GitObjectType, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::history::{check_entry_name, EntryKind, TreeEntry};
 use pqvcs_kernel::KernelError;
 
+use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::index::dirc::StatFields;
 use super::super::index::ResetTarget;
 use super::super::objects::GitTreeEntry;
 use super::super::refs::{GitState, RefUpdate};
-use pqvcs_cli_core::CliError;
 
 #[derive(Debug)]
 #[doc(hidden)]
@@ -118,6 +120,71 @@ pub(super) fn mode(kind: EntryKind) -> u64 {
         EntryKind::Symlink => 0o120000,
         EntryKind::Directory => 0o040000,
         EntryKind::Submodule => 0o160000,
+    }
+}
+
+pub(super) fn expect_type(actual: GitObjectType, expected: GitObjectType) -> Result<(), CliError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(CliError::GitData(
+            "unexpected Git object type during export",
+        ))
+    }
+}
+
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ParentDir {
+    pub(super) ord: Option<ObjectId>,
+    pub(super) git: GitId,
+}
+
+pub(super) fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
+    let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
+    Some(ParentDir {
+        ord: ord
+            .filter(|entry| entry.kind == EntryKind::Directory)
+            .map(|entry| entry.target.clone()),
+        git: git.id.clone(),
+    })
+}
+
+/// Computes and records bottom-up Git [`TreeStats`] for `id` in `budget_cache`
+/// for both `skip_invalid_names = true` and `false` whenever every child
+/// directory's stats are already known. Fails closed (skips insertion) if any
+/// child directory is missing from `budget_cache` or if limits are exceeded.
+pub(super) fn record_tree_budget_stats(
+    budget_cache: &mut TreeBudgetCache,
+    id: &GitId,
+    entries: &[GitTreeEntry],
+) {
+    for skip_invalid_names in [true, false] {
+        if budget_cache.contains_key(&(id.clone(), skip_invalid_names)) {
+            continue;
+        }
+        let mut stats = TreeStats::default();
+        let mut complete = true;
+        for entry in entries {
+            let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
+            let child = if entry.mode == 0o040000 && valid {
+                let Some(&child_stats) = budget_cache.get(&(entry.id.clone(), skip_invalid_names))
+                else {
+                    complete = false;
+                    break;
+                };
+                Some(child_stats)
+            } else {
+                None
+            };
+            if stats.add_entry(entry.name.len(), child).is_err() {
+                complete = false;
+                break;
+            }
+        }
+        if complete && stats.check_at(0, 0).is_ok() {
+            budget_cache.insert((id.clone(), skip_invalid_names), stats);
+        }
     }
 }
 
