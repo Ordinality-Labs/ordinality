@@ -18,7 +18,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::{
-    advapi32, check_private_file_for_sid, create_private_file, current_process_sid, LocalBuf, Sid,
+    advapi32, check_private_file_for_owners, create_private_file, current_process_sid, LocalBuf,
+    Sid,
 };
 use crate::error::KeyStoreError;
 use std::fs::OpenOptions;
@@ -101,6 +102,22 @@ fn create_private_applies_protected_owner_only_dacl_and_passes_check() {
     );
 }
 
+/// A key file written by another tool (`std::fs::write`, `ssh-keygen`) carries
+/// the ACL of the directory holding it: its owner is the token default owner
+/// (`BUILTIN\\Administrators` for an elevated token) and its DACL holds the
+/// inherited `SYSTEM`/`Administrators`/user ACEs. Such a file is as protected
+/// as the user profile allows, so it must pass.
+#[test]
+fn check_private_accepts_file_with_inherited_profile_acl() {
+    let dir = TestDir::new("inherited");
+    let path = dir.0.join("external.key");
+    fs::write(&path, b"pqvcs-secret-key-v1:external\n").unwrap();
+
+    let meta = fs::metadata(&path).unwrap();
+    crate::file::check_private(&path, &meta)
+        .expect("a file inheriting the user-profile ACL passes check_private");
+}
+
 #[test]
 fn check_private_rejects_wrong_owner_sid() {
     let dir = TestDir::new("wrong-owner");
@@ -108,7 +125,7 @@ fn check_private_rejects_wrong_owner_sid() {
     drop(create_private_file(&path).expect("create_private_file"));
 
     let everyone = parse_sid("S-1-1-0");
-    let err = check_private_file_for_sid(&path, &everyone).unwrap_err();
+    let err = check_private_file_for_owners(&path, &[&everyone]).unwrap_err();
     assert!(
         matches!(err, KeyStoreError::WrongOwner { path: ref p } if *p == path),
         "expected WrongOwner, got {err:?}"

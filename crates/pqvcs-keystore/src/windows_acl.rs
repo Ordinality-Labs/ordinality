@@ -32,11 +32,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
-    AclSizeInformation, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_INFORMATION_CLASS,
-    ACL_REVISION, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL, SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED,
-    TOKEN_ACCESS_MASK, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
+    AclSizeInformation, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_INFORMATION_CLASS, ACL_REVISION, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL, SECURITY_MAX_SID_SIZE,
+    SE_DACL_PROTECTED, TOKEN_ACCESS_MASK, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -50,6 +51,9 @@ const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 const SECURITY_DESCRIPTOR_REVISION_1: u32 = 1;
 // Standard Win32 ACE_HEADER.AceType values (from `winnt.h`).
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+// ACE_HEADER.AceFlags bit set on every ACE copied in by inheritance from the
+// containing directory rather than written on this object itself.
+const INHERITED_ACE: u8 = 0x10;
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const ACCESS_DENIED_OBJECT_ACE_TYPE: u8 = 6;
 
@@ -409,40 +413,14 @@ impl PartialEq for Sid {
 
 impl Eq for Sid {}
 
-fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
-    let buf_bytes_usize = buf.len().checked_mul(size_of::<u64>()).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow")
-    })?;
-    if buf_bytes_usize < size_of::<TOKEN_USER>() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "GetTokenInformation returned a buffer smaller than TOKEN_USER",
-        ));
-    }
-    // SAFETY: `GetTokenInformation` succeeded with `TokenUser`, initializing a
-    // `TOKEN_USER` at the start of `buf` (8-byte aligned).
-    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
-    Sid::copy_from_raw(user.User.Sid)
-}
-
-static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
-static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
-
-fn current_process_sid() -> io::Result<&'static Sid> {
-    if let Some(sid) = CURRENT_PROCESS_SID.get() {
-        return Ok(sid);
-    }
-    let _guard = CURRENT_PROCESS_SID_INIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(sid) = CURRENT_PROCESS_SID.get() {
-        return Ok(sid);
-    }
-    let sid = query_current_process_sid()?;
-    Ok(CURRENT_PROCESS_SID.get_or_init(|| sid))
-}
-
-fn query_current_process_sid() -> io::Result<Sid> {
+/// Extracts the SID `GetTokenInformation` wrote at the start of `buf` for
+/// `class`, whose record layout is described by `read_sid`.
+fn token_information_sid(
+    class: TOKEN_INFORMATION_CLASS,
+    record_size: usize,
+    record_name: &str,
+    read_sid: fn(&[u64]) -> PSID,
+) -> io::Result<Sid> {
     let api = advapi32()?;
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     let mut stack_buf = [0u64; 16];
@@ -455,14 +433,14 @@ fn query_current_process_sid() -> io::Result<Sid> {
     let ok = unsafe {
         (api.get_token_information)(
             token.as_raw(),
-            TokenUser,
+            class,
             stack_buf.as_mut_ptr().cast(),
             stack_bytes,
             &mut needed,
         )
     };
     if ok != 0 {
-        return token_user_sid_from_buf(&stack_buf);
+        return sid_from_token_buf(&stack_buf, record_size, record_name, read_sid);
     }
 
     let err = io::Error::last_os_error();
@@ -488,14 +466,14 @@ fn query_current_process_sid() -> io::Result<Sid> {
         let ok = unsafe {
             (api.get_token_information)(
                 token.as_raw(),
-                TokenUser,
+                class,
                 buf.as_mut_ptr().cast(),
                 buf_bytes,
                 &mut needed,
             )
         };
         if ok != 0 {
-            return token_user_sid_from_buf(&buf);
+            return sid_from_token_buf(&buf, record_size, record_name, read_sid);
         }
 
         let err = io::Error::last_os_error();
@@ -504,6 +482,85 @@ fn query_current_process_sid() -> io::Result<Sid> {
         }
         return Err(err);
     }
+}
+
+/// Validates that `buf` is large enough for the `record_name` record and
+/// copies out the SID `read_sid` locates inside it.
+fn sid_from_token_buf(
+    buf: &[u64],
+    record_size: usize,
+    record_name: &str,
+    read_sid: fn(&[u64]) -> PSID,
+) -> io::Result<Sid> {
+    let buf_bytes_usize = buf.len().checked_mul(size_of::<u64>()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "token buffer length overflow")
+    })?;
+    if buf_bytes_usize < record_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("GetTokenInformation returned a buffer smaller than {record_name}"),
+        ));
+    }
+    Sid::copy_from_raw(read_sid(buf))
+}
+
+static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
+static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
+static CURRENT_TOKEN_OWNER_SID: OnceLock<Sid> = OnceLock::new();
+static CURRENT_TOKEN_OWNER_SID_INIT: Mutex<()> = Mutex::new(());
+
+/// The SID of the user this process runs as (`TokenUser`).
+fn current_process_sid() -> io::Result<&'static Sid> {
+    if let Some(sid) = CURRENT_PROCESS_SID.get() {
+        return Ok(sid);
+    }
+    let _guard = CURRENT_PROCESS_SID_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = CURRENT_PROCESS_SID.get() {
+        return Ok(sid);
+    }
+    let sid = query_current_process_sid()?;
+    Ok(CURRENT_PROCESS_SID.get_or_init(|| sid))
+}
+
+/// The SID Windows assigns as the owner of an object this process creates
+/// (`TokenOwner`).
+///
+/// For an ordinary user token this equals [`current_process_sid`]. For a token
+/// whose owner defaults to a group, such as an elevated administrator token
+/// (whose default owner is `BUILTIN\Administrators`), Windows ignores the owner
+/// in a creation-time security descriptor and stores the token default owner
+/// instead, so both SIDs name the process's own identity and both must be
+/// accepted when verifying ownership of an existing file.
+fn current_token_owner_sid() -> io::Result<&'static Sid> {
+    if let Some(sid) = CURRENT_TOKEN_OWNER_SID.get() {
+        return Ok(sid);
+    }
+    let _guard = CURRENT_TOKEN_OWNER_SID_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = CURRENT_TOKEN_OWNER_SID.get() {
+        return Ok(sid);
+    }
+    let sid = query_current_token_owner_sid()?;
+    Ok(CURRENT_TOKEN_OWNER_SID.get_or_init(|| sid))
+}
+
+fn query_current_process_sid() -> io::Result<Sid> {
+    token_information_sid(TokenUser, size_of::<TOKEN_USER>(), "TOKEN_USER", |buf| {
+        // SAFETY: `GetTokenInformation` succeeded with `TokenUser`, initializing
+        // a `TOKEN_USER` at the start of `buf` (8-byte aligned).
+        unsafe { (&*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    })
+}
+
+fn query_current_token_owner_sid() -> io::Result<Sid> {
+    token_information_sid(TokenOwner, size_of::<TOKEN_OWNER>(), "TOKEN_OWNER", |buf| {
+        // SAFETY: `GetTokenInformation` succeeded with `TokenOwner`,
+        // initializing a `TOKEN_OWNER` at the start of `buf` (8-byte aligned).
+        unsafe { (&*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner }
+    })
 }
 
 fn encode_wide_nul(path: &Path) -> io::Result<Vec<u16>> {
@@ -652,19 +709,30 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Verifies that the file at `path` is owned by the current process user SID
-/// and that its DACL grants access to no other non-owner principal.
+/// Verifies that the file at `path` is owned by the current process identity
+/// and that no ACE written on the file itself grants access to any other
+/// principal.
+///
+/// Both SIDs the process's own identity can appear under are accepted as the
+/// owner ([`current_process_sid`] and the token default owner,
+/// [`current_token_owner_sid`]), because Windows stores the latter when it
+/// creates an object for a token whose owner defaults to a group.
 pub(crate) fn check_private_file(path: &Path) -> Result<(), KeyStoreError> {
     let user_sid = current_process_sid().map_err(|source| KeyStoreError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    check_private_file_for_sid(path, user_sid)
+    let token_owner_sid = current_token_owner_sid().map_err(|source| KeyStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    check_private_file_for_owners(path, &[user_sid, token_owner_sid])
 }
 
-/// [`check_private_file`] with `expected_owner` passed explicitly so tests can
-/// verify owner mismatch rejection without changing process credentials.
-fn check_private_file_for_sid(path: &Path, expected_owner: &Sid) -> Result<(), KeyStoreError> {
+/// [`check_private_file`] with the accepted owner SIDs passed explicitly so
+/// tests can verify owner mismatch rejection without changing process
+/// credentials.
+fn check_private_file_for_owners(path: &Path, owners: &[&Sid]) -> Result<(), KeyStoreError> {
     let api = advapi32().map_err(|source| KeyStoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -728,7 +796,7 @@ fn check_private_file_for_sid(path: &Path, expected_owner: &Sid) -> Result<(), K
         path: path.to_path_buf(),
         source,
     })?;
-    if owner != *expected_owner {
+    if !owners.iter().any(|expected| owner == **expected) {
         return Err(KeyStoreError::WrongOwner {
             path: path.to_path_buf(),
         });
@@ -821,7 +889,17 @@ fn check_private_file_for_sid(path: &Path, expected_owner: &Sid) -> Result<(), K
                             path: path.to_path_buf(),
                             source,
                         })?;
-                    if ace_sid != *expected_owner {
+                    if !owners.iter().any(|expected| ace_sid == **expected) {
+                        // An ACE copied in by inheritance expresses the
+                        // containing directory's policy, which this file's
+                        // own ACL does not control: `%LOCALAPPDATA%` and
+                        // `%TEMP%` carry `SYSTEM` and `Administrators` ACEs
+                        // that any file created there inherits. Only an ACE
+                        // written on the file itself can widen this file's
+                        // access beyond what the user profile already grants.
+                        if header.AceFlags & INHERITED_ACE != 0 {
+                            continue;
+                        }
                         return Err(KeyStoreError::Permissions {
                             path: path.to_path_buf(),
                         });
