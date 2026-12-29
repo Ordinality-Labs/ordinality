@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pqvcs_cli_engine::commands::apply_core::parser::HunkLineKind;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -21,6 +22,7 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 use super::follow::{follow_planned_diff_entry, FollowRevInfo};
+use super::line_range::LineRangeRevInfo;
 use super::{
     collect_conflicts, format_time, normalize_op_type, type_name, ChangeStatus, Listing, OpsQuery,
     RevisionQuery, LOG_JSON_SCHEMA, MAX_STAT_BLOB_BYTES,
@@ -92,6 +94,7 @@ impl<'a> Listing<'a, FsStore> {
 }
 
 impl<'a, S: ObjectStore> Listing<'a, S> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_revisions_json(
         &mut self,
         ordered: &[ObjectId],
@@ -100,6 +103,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
+        line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
         let mut tree_cache = TreeCache::new(self.store);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
@@ -279,6 +283,108 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                             } else {
                                 item.field_null("files");
                                 item.field_null("stat");
+                            }
+                            if let Some(lr_info) = line_range_info.and_then(|map| map.get(id)) {
+                                item.field_array("line_ranges", |lrs| {
+                                    for file in &lr_info.files {
+                                        lrs.object(|fo| {
+                                            fo.field_str("path", &escape(&file.path));
+                                            if let Some(ref old_path) = file.old_path {
+                                                fo.field_str("old_path", &escape(old_path));
+                                            }
+                                            if let Some(sim) = file.similarity {
+                                                fo.field_u64("similarity", u64::from(sim));
+                                            }
+                                            fo.field_array("ranges", |rs| {
+                                                for coord in &file.ranges {
+                                                    rs.object(|ro| {
+                                                        ro.field_u64(
+                                                            "start_line",
+                                                            u64::try_from(coord.start_line)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        ro.field_u64(
+                                                            "end_line",
+                                                            u64::try_from(coord.end_line)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        if let Some(os) = coord.old_start_line {
+                                                            ro.field_u64(
+                                                                "old_start_line",
+                                                                u64::try_from(os)
+                                                                    .unwrap_or(u64::MAX),
+                                                            );
+                                                        } else {
+                                                            ro.field_null("old_start_line");
+                                                        }
+                                                        if let Some(oe) = coord.old_end_line {
+                                                            ro.field_u64(
+                                                                "old_end_line",
+                                                                u64::try_from(oe)
+                                                                    .unwrap_or(u64::MAX),
+                                                            );
+                                                        } else {
+                                                            ro.field_null("old_end_line");
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                            fo.field_array("hunks", |hs| {
+                                                for hunk in &file.hunks {
+                                                    hs.object(|ho| {
+                                                        ho.field_str("header", &hunk.header);
+                                                        ho.field_u64(
+                                                            "old_start",
+                                                            u64::try_from(hunk.old_start)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        ho.field_u64(
+                                                            "old_count",
+                                                            u64::try_from(hunk.old_count)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        ho.field_u64(
+                                                            "new_start",
+                                                            u64::try_from(hunk.new_start)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        ho.field_u64(
+                                                            "new_count",
+                                                            u64::try_from(hunk.new_count)
+                                                                .unwrap_or(u64::MAX),
+                                                        );
+                                                        ho.field_array("lines", |ls| {
+                                                            for line in &hunk.lines {
+                                                                ls.object(|lo| {
+                                                                    let kind = match line.kind {
+                                                                        HunkLineKind::Context => {
+                                                                            "context"
+                                                                        }
+                                                                        HunkLineKind::Delete => {
+                                                                            "delete"
+                                                                        }
+                                                                        HunkLineKind::Add => "add",
+                                                                    };
+                                                                    lo.field_str("kind", kind);
+                                                                    lo.field_str(
+                                                                        "content",
+                                                                        &String::from_utf8_lossy(
+                                                                            &line.content,
+                                                                        ),
+                                                                    );
+                                                                    lo.field_bool(
+                                                                        "has_newline",
+                                                                        line.has_newline,
+                                                                    );
+                                                                });
+                                                            }
+                                                        });
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
                             }
                         });
                     }

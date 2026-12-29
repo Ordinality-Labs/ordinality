@@ -153,7 +153,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
-        for ro_job in ("windows_pr_core_build", "windows_e5"):
+        for ro_job in ("windows_pr_core_build", "windows_e5", "macos_pr_core_build"):
             with self.subTest(read_only_prune_job=ro_job):
                 ro_body = self._extract_check_workflow_job_body(workflow_text, ro_job)
                 for needle in (
