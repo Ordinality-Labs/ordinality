@@ -298,6 +298,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/fetch-preview-binary.sh",
     "actions/sign/*",
     "actions/verify-proof/*",
+    "actions/verify-provenance/*",
     "deploy/appliance/*",
     "deploy/helm/*",
     "editors/vscode/*",
@@ -317,6 +318,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
+    "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )
@@ -328,6 +330,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
 NON_SECONDARY_CI_CONFIG_PATTERNS = (
     ".config/windows-shard-weights.json",
     ".config/linux-shard-weights.json",
+    ".config/macos-shard-weights.json",
     ".config/nextest.toml",
     ".config/nextest-archive-bins.txt",
     "actions/configure-windows-lld-link/action.yml",
