@@ -707,10 +707,7 @@ class StitchSnapshotTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cg_file = Path(tmp) / "spannercg.json"
             cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
-            cmd = [
-                sys.executable, str(ROOT / "scripts" / "automation" / "stitch_snapshot.py"),
-                "build", "--compact", "--allow-dirty", "--spannercg-json", str(cg_file),
-            ]
+            cmd = [sys.executable, str(ROOT / "scripts/automation/stitch_snapshot.py"), "build", "--compact", "--allow-dirty", "--spannercg-json", str(cg_file)]
             warm = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual(warm.returncode, 0, warm.stderr)
             samples_ms: list[float] = []
@@ -721,10 +718,7 @@ class StitchSnapshotTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0)
         median_ms = statistics.median(samples_ms)
         budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
-        self.assertLess(
-            median_ms, budget_ms,
-            f"compact CLI build median {median_ms:.1f} ms exceeded {budget_ms:.0f} ms target (samples={samples_ms})",
-        )
+        self.assertLess(median_ms, budget_ms, f"compact CLI build median {median_ms:.1f} ms exceeded {budget_ms:.0f} ms target (samples={samples_ms})")
 
     def test_module_import_defers_heavy_stdlib_modules(self) -> None:
         import subprocess
