@@ -26,6 +26,8 @@ mod reviews_tests;
 pub(crate) mod tea;
 #[cfg(test)]
 mod tea_tests;
+#[cfg(test)]
+mod thread_and_checks_tests;
 
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
@@ -253,6 +255,10 @@ pub(crate) struct CheckStatus {
     pub bucket: String,
     /// Optional web URL for the check run or pipeline job.
     pub url: String,
+    /// Optional forge job identifier (e.g. GitHub Actions job ID or GitLab job ID).
+    pub job_id: Option<String>,
+    /// Optional forge workflow run or pipeline identifier.
+    pub run_id: Option<String>,
     /// Whether this check is required (when reported by the forge).
     pub required: Option<bool>,
 }
@@ -459,6 +465,28 @@ pub(crate) struct MergeRequestOptions {
     pub queue: bool,
 }
 
+/// Parameters for replying to an existing inline review thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThreadReplyRequest {
+    /// Pull request or merge request number.
+    pub number: u64,
+    /// Stable forge thread or discussion identifier.
+    pub thread_id: String,
+    /// Reply body text.
+    pub body: String,
+}
+
+/// Parameters for resolving or unresolving an inline review thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolveThreadRequest {
+    /// Pull request or merge request number.
+    pub number: u64,
+    /// Stable forge thread or discussion identifier.
+    pub thread_id: String,
+    /// When true, mark the thread resolved; when false, mark it unresolved.
+    pub resolved: bool,
+}
+
 /// Abstract forge operation for `--dry-run` command planning.
 #[derive(Debug, Clone)]
 pub(crate) enum PlannedForgeOp<'a> {
@@ -479,6 +507,10 @@ pub(crate) enum PlannedForgeOp<'a> {
     Ready(&'a ReadyChangeRequest),
     /// Submit a review on a pull/merge request.
     Review(&'a ReviewRequest),
+    /// Reply to an existing inline review thread.
+    ReplyThread(&'a ThreadReplyRequest),
+    /// Resolve or unresolve an existing inline review thread.
+    ResolveThread(&'a ResolveThreadRequest),
     /// Merge a pull/merge request.
     Merge(&'a MergeRequestOptions),
 }
@@ -558,6 +590,23 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
 
     /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
+
+    /// Posts a reply to an existing inline review thread.
+    fn reply_thread(
+        &self,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+    ) -> Result<(), CliError>;
+
+    /// Marks an existing inline review thread resolved or unresolved.
+    fn set_thread_resolved(
+        &self,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+    ) -> Result<(), CliError>;
+
+    /// Fetches failure logs for a single CI check or pipeline job.
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError>;
 
     /// Merges a change request.
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;
@@ -807,20 +856,39 @@ pub(crate) fn validate_search_query(query: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Validates a review thread identifier for GraphQL / REST API calls.
+/// Validates a forge review thread or discussion identifier to prevent CLI flag
+/// or URL path injection.
 pub(crate) fn validate_thread_id(id: &str) -> Result<(), CliError> {
-    let bad = id.is_empty()
-        || id.starts_with('-')
-        || id.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'"' | b'\'')
-        });
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid review thread ID '{}'",
+    let ok = !id.is_empty()
+        && id.len() <= 256
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b':'));
+    if ok {
+        Ok(())
+    } else {
+        Err(CliError::Forge(format!(
+            "invalid thread id '{}'",
             escape(id.as_bytes())
-        )));
+        )))
     }
-    Ok(())
+}
+
+/// Validates a positive numeric forge run or job identifier.
+pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> {
+    let ok = !id.is_empty()
+        && id.len() <= 32
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.bytes().any(|b| b != b'0');
+    if ok {
+        Ok(())
+    } else {
+        Err(CliError::Forge(format!(
+            "invalid {kind} id '{}'",
+            escape(id.as_bytes())
+        )))
+    }
 }
 
 /// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
