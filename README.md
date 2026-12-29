@@ -35,6 +35,7 @@ human reconstruct it from pull requests.
 
 ## Try it now
 
+- **Project website:** Visit [https://ordinality.dev/](https://ordinality.dev/) for the product overview, interactive platform quickstart (`/try/`), documentation index (`/docs/`), and preview status (`/status/`).
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
 - **Hosted docs and interactive walkthrough:** Browse the searchable documentation site at [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/), launch the interactive browser walkthrough at [https://ordinality-labs.github.io/ordinality/prototypes/](https://ordinality-labs.github.io/ordinality/prototypes/) (no install), or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
 - **Five-minute proof demo:** Follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) to run the automated proof creation, out-of-scope refusal, and zero-network offline verification walkthrough on Linux, macOS, or Windows.
@@ -77,11 +78,13 @@ proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
 proof accepted
 $ "$ORD" agent list
-RUN       STATUS    STARTED               ENDED                 DURATION  OPS   WORKLOAD  SUMMARY
-f7a21458  finished  2026-04-01T12:00:00Z  2026-04-01T12:00:01Z  1s        1 op  coder     add helper
-$ "$ORD" undo --run f7a21458 --yes
+RUN       STATUS     STARTED               ENDED                 DURATION  OPS    WORKLOAD     SUMMARY
+b4e3fead  failed(1)  2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        2 ops  local:coder  sh -c 'mkdir -p src/secrets && printf "top-secret\\n" > src/secrets/k...
+ab448baf  ended      2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        5 ops  local:coder  sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b ...
+$ "$ORD" undo --run ab448baf --yes
 remove src/lib.rs
-undid agent run f7a2145894f13b81d18e8ab9a4331381
+1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
+undid agent run ab448baf0a2f36173dba134322695475
 ```
 
 ## How Ordinality compares
@@ -152,11 +155,11 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 53 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 55 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
-| **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
+| **Repository & everyday workflow** | `ord init`, `ord clone`, `ord fetch`, `ord pull`, `ord push`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord bundle`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
@@ -208,4 +211,4 @@ Ordinality uses an **open-core** model:
 - **Third-party notices:** See [NOTICE](NOTICE).
 - **Security vulnerabilities:** Report privately via [SECURITY.md](SECURITY.md)—do not open public issues or pull requests.
 
-Project repository: <https://github.com/Ordinality-Labs/ordinality>
+Project website: <https://ordinality.dev/> · Repository: <https://github.com/Ordinality-Labs/ordinality>

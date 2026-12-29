@@ -718,8 +718,9 @@ fn storage_durable_acceptance_widens_rereads_and_batches_payload_creates() {
     let captured = capture_durable_acceptance(&mut storage, &paths, &input, &budget).unwrap();
     assert_eq!(captured.facts.outcome, PccDurabilityOutcome::Durable);
     assert_eq!(storage.batch_calls, 1);
-    assert_eq!(storage.last_batch_len, 2);
+    assert_eq!(storage.last_batch_len, 3);
     assert_eq!(storage.inner.event_count("sync", &paths.objects_prefix), 1);
+    assert_eq!(storage.inner.event_count("sync", &paths.staged_prefix), 1);
     assert!(
         storage.read_calls_for(&path_4m) <= 2,
         "4 MiB reread should take at most 2 read_at calls, got {}",
@@ -730,4 +731,189 @@ fn storage_durable_acceptance_widens_rereads_and_batches_payload_creates() {
         "16 MiB reread should take at most 2 read_at calls, got {}",
         storage.read_calls_for(&path_16m)
     );
+}
+
+#[derive(Debug, Default)]
+struct CountingAcceptanceStorage {
+    inner: MemoryStorage,
+    create_single_calls: usize,
+    create_batch_calls: usize,
+    create_batch_lens: Vec<usize>,
+    publish_calls: usize,
+    sync_dir_calls: Vec<StoragePath>,
+    sync_dirs_calls: Vec<Vec<StoragePath>>,
+    truncate_batch_outcomes: bool,
+}
+
+impl CountingAcceptanceStorage {
+    fn reset_counts(&mut self) {
+        self.create_single_calls = 0;
+        self.create_batch_calls = 0;
+        self.create_batch_lens.clear();
+        self.publish_calls = 0;
+        self.sync_dir_calls.clear();
+        self.sync_dirs_calls.clear();
+    }
+}
+
+impl StorageFs for CountingAcceptanceStorage {
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        self.inner.read_at(path, offset, buf)
+    }
+
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.stat(path)
+    }
+
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.create_single_calls += 1;
+        self.inner.create_exclusive(path, bytes)
+    }
+
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        self.create_batch_calls += 1;
+        self.create_batch_lens.push(items.len());
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            match self.inner.create_exclusive(path, bytes) {
+                Ok(()) => outcomes.push(CreateExclusiveOutcome::Created),
+                Err(StorageFailure::AlreadyExists) => {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                }
+                Err(failure) => return Err(failure),
+            }
+        }
+        if self.truncate_batch_outcomes && !outcomes.is_empty() {
+            outcomes.pop();
+        }
+        Ok(outcomes)
+    }
+
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.publish_calls += 1;
+        self.inner.publish(path, bytes, mode)
+    }
+
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.sync_dir_calls.push(path.clone());
+        self.inner.sync_dir(path)
+    }
+
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        self.sync_dirs_calls
+            .push(paths.iter().map(|path| (*path).clone()).collect());
+        for path in paths {
+            self.inner.sync_dir(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn storage_durable_acceptance_coalesces_batch_creates_and_sync_dirs() {
+    let paths = paths();
+    let budget = DurableAcceptanceBudget::default();
+    let multi_input = input(1, b"coalesced-multi-object");
+
+    // 1. Fresh capture with 2 payload objects: 1 batch (2 objects + 1 staged), 0 single creates,
+    //    1 pre-publication sync_dirs([objects, staged]), 1 publish, 1 head sync_dir([acceptance]).
+    let mut storage = CountingAcceptanceStorage::default();
+    let captured = capture_durable_acceptance(&mut storage, &paths, &multi_input, &budget).unwrap();
+    assert_eq!(captured.facts.outcome, PccDurabilityOutcome::Durable);
+    assert_eq!(storage.create_batch_calls, 1);
+    assert_eq!(storage.create_batch_lens, vec![3]);
+    assert_eq!(storage.create_single_calls, 0);
+    assert_eq!(storage.publish_calls, 1);
+    assert_eq!(
+        storage.sync_dirs_calls,
+        vec![vec![
+            paths.objects_prefix.clone(),
+            paths.staged_prefix.clone(),
+        ]]
+    );
+    assert_eq!(storage.sync_dir_calls, vec![paths.acceptance_head.parent()]);
+
+    // 2. Exact retry: 1 batch (3 items), 0 single creates, 0 publishes, 0 sync_dir,
+    //    1 sync_dirs([objects, staged, acceptance]).
+    storage.reset_counts();
+    let retry = capture_durable_acceptance(&mut storage, &paths, &multi_input, &budget).unwrap();
+    assert_eq!(retry.facts.outcome, PccDurabilityOutcome::ExactRetry);
+    assert_eq!(storage.create_batch_calls, 1);
+    assert_eq!(storage.create_batch_lens, vec![3]);
+    assert_eq!(storage.create_single_calls, 0);
+    assert_eq!(storage.publish_calls, 0);
+    assert!(storage.sync_dir_calls.is_empty());
+    assert_eq!(
+        storage.sync_dirs_calls,
+        vec![vec![
+            paths.objects_prefix.clone(),
+            paths.staged_prefix.clone(),
+            paths.acceptance_head.parent(),
+        ]]
+    );
+
+    // 3. Fresh capture + exact retry with 0 payload objects omits unused objects_prefix.
+    let mut empty_input = input(2, b"coalesced-zero-objects");
+    empty_input.object_bytes.clear();
+    storage.reset_counts();
+    let captured_empty =
+        capture_durable_acceptance(&mut storage, &paths, &empty_input, &budget).unwrap();
+    assert_eq!(captured_empty.facts.outcome, PccDurabilityOutcome::Durable);
+    assert_eq!(storage.create_batch_calls, 1);
+    assert_eq!(storage.create_batch_lens, vec![1]);
+    assert_eq!(storage.create_single_calls, 0);
+    assert_eq!(storage.publish_calls, 1);
+    assert_eq!(
+        storage.sync_dirs_calls,
+        vec![vec![paths.staged_prefix.clone()]]
+    );
+    assert_eq!(storage.sync_dir_calls, vec![paths.acceptance_head.parent()]);
+
+    storage.reset_counts();
+    let retry_empty =
+        capture_durable_acceptance(&mut storage, &paths, &empty_input, &budget).unwrap();
+    assert_eq!(retry_empty.facts.outcome, PccDurabilityOutcome::ExactRetry);
+    assert_eq!(storage.create_batch_calls, 1);
+    assert_eq!(storage.create_batch_lens, vec![1]);
+    assert_eq!(storage.create_single_calls, 0);
+    assert_eq!(storage.publish_calls, 0);
+    assert!(storage.sync_dir_calls.is_empty());
+    assert_eq!(
+        storage.sync_dirs_calls,
+        vec![vec![
+            paths.staged_prefix.clone(),
+            paths.acceptance_head.parent(),
+        ]]
+    );
+
+    // 4. Mismatched outcomes.len() fails closed before sync_dirs or publish.
+    let mut bad_storage = CountingAcceptanceStorage {
+        truncate_batch_outcomes: true,
+        ..Default::default()
+    };
+    let err =
+        capture_durable_acceptance(&mut bad_storage, &paths, &multi_input, &budget).unwrap_err();
+    assert!(matches!(
+        err,
+        DurableAcceptanceError::Storage {
+            stage: "object write",
+            failure: StorageFailure::Backend(_),
+        }
+    ));
+    assert!(bad_storage.sync_dirs_calls.is_empty());
+    assert!(bad_storage.sync_dir_calls.is_empty());
+    assert_eq!(bad_storage.publish_calls, 0);
 }

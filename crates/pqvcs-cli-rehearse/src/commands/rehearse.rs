@@ -379,7 +379,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     };
     let view_args = PrViewArgs {
-        number: args.number,
+        number: Some(args.number),
         overrides,
         no_diff: args.no_diff,
         comments: false,

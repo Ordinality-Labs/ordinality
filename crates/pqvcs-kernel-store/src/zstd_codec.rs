@@ -22,6 +22,7 @@ const MAX_PACK_COMPRESSORS: usize = 4;
 thread_local! {
     static LOOSE_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
+    static LOOSE_PROBE_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static CHECKSUMMED_FAST_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
     static DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
@@ -143,9 +144,66 @@ fn compress_with_tls(
     })
 }
 
-/// Compresses loose object bytes using the fast loose-object Zstd level.
-pub(super) fn compress_loose(data: &[u8]) -> io::Result<Vec<u8>> {
-    compress_with_tls(&LOOSE_COMPRESSOR, LOOSE_ZSTD_LEVEL, false, data)
+fn with_loose_compressor<R>(
+    f: impl FnOnce(&mut zstd::bulk::Compressor<'static>) -> io::Result<R>,
+) -> io::Result<R> {
+    LOOSE_COMPRESSOR.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let compressor = match guard.as_mut() {
+            Some(c) => c,
+            None => guard.insert(zstd::bulk::Compressor::new(LOOSE_ZSTD_LEVEL)?),
+        };
+        f(compressor)
+    })
+}
+
+/// Probes whether a bounded payload prefix compresses to at most
+/// `max_compressed_len` bytes using the thread-local loose Zstd level-1
+/// compressor and a reusable thread-local probe buffer.
+pub(super) fn probe_loose_compressible(sample: &[u8], max_compressed_len: usize) -> bool {
+    if sample.is_empty() || max_compressed_len == 0 {
+        return false;
+    }
+    LOOSE_PROBE_BUF.with(|buf_cell| {
+        let mut buf = buf_cell.borrow_mut();
+        if buf.len() < max_compressed_len {
+            let extra = max_compressed_len.saturating_sub(buf.len());
+            if buf.try_reserve_exact(extra).is_err() {
+                return false;
+            }
+            buf.resize(max_compressed_len, 0);
+        }
+        let Some(dst) = buf.get_mut(..max_compressed_len) else {
+            return false;
+        };
+        with_loose_compressor(|c| c.compress_to_buffer(sample, dst))
+            .is_ok_and(|written| written > 0 && written <= max_compressed_len)
+    })
+}
+
+/// Compresses `canonical` directly after `header` in a single allocation sized
+/// to `canonical.len() - 1`, returning `None` whenever the framed output cannot
+/// strictly shrink below `canonical.len()`.
+pub(super) fn compress_loose_framed(header: &[u8], canonical: &[u8]) -> Option<Vec<u8>> {
+    let max_total_len = canonical.len().checked_sub(1)?;
+    if max_total_len <= header.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(max_total_len).ok()?;
+    out.extend_from_slice(header);
+    out.resize(max_total_len, 0);
+    let dst = out.get_mut(header.len()..)?;
+    let written = with_loose_compressor(|c| c.compress_to_buffer(canonical, dst)).ok()?;
+    if written == 0 {
+        return None;
+    }
+    let total_len = header.len().checked_add(written)?;
+    if total_len >= canonical.len() {
+        return None;
+    }
+    out.truncate(total_len);
+    Some(out)
 }
 
 /// Compresses local metadata bytes using fast Zstd level 1 with an embedded

@@ -34,8 +34,37 @@ use rustix::fs::{fstat, open, openat, readlinkat, statat, AtFlags, Dir, FileType
 #[cfg(unix)]
 use rustix::io::Errno;
 
-#[cfg(unix)]
 use super::index::dirc::StatFields;
+
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static REGULAR_FILE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REGULAR_FILE_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+fn record_regular_file_open() {
+    REGULAR_FILE_OPENS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(debug_assertions)]
+fn record_regular_file_stat() {
+    REGULAR_FILE_STATS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets and returns the number of regular files opened by [`WorktreeResolver`]
+/// on the current thread.
+#[cfg(debug_assertions)]
+pub fn take_regular_file_open_count() -> usize {
+    REGULAR_FILE_OPENS.with(|count| count.replace(0))
+}
+
+/// Resets and returns the number of metadata-only regular-file stats performed
+/// by [`WorktreeResolver::stat_regular_file`] on the current thread.
+#[cfg(debug_assertions)]
+pub fn take_regular_file_stat_count() -> usize {
+    REGULAR_FILE_STATS.with(|count| count.replace(0))
+}
 
 /// Maximum number of open directory descriptors cached per refresh pass on Unix.
 #[cfg(unix)]
@@ -113,6 +142,32 @@ pub(crate) enum SafeRead {
     InvalidPath,
     /// An unexpected OS I/O error occurred.
     Io(io::Error),
+}
+
+/// Result of safely inspecting regular-file metadata inside the worktree
+/// without opening a file descriptor.
+#[derive(Debug)]
+pub(crate) enum SafeStat {
+    /// A verified regular file's stat metadata, byte length, and (on Unix)
+    /// owner-executable bit.
+    Regular {
+        stat: StatFields,
+        len: u64,
+        #[cfg(unix)]
+        is_executable: bool,
+    },
+    /// The file, an ancestor directory, or its exact-cased component is absent.
+    NotFound,
+    /// An ancestor directory was a symlink, Windows reparse point/junction, or
+    /// non-directory entry.
+    Blocked,
+    /// The final target exists but is not a regular file (e.g. symlink, FIFO,
+    /// directory, or reparse point).
+    NotRegular,
+    /// The relative path was empty or contained non-normal components.
+    InvalidPath,
+    /// An unexpected OS I/O error occurred (or stat metadata was unrepresentable).
+    Io,
 }
 
 /// Result of safely inspecting a symlink inside the worktree on Unix.
@@ -197,6 +252,25 @@ impl WorktreeResolver {
             dirs: HashMap::new(),
             #[cfg(not(unix))]
             exact_entries: HashMap::new(),
+        }
+    }
+
+    /// Safely inspects regular-file metadata at `rel_path` (Git `/`-separated
+    /// relative path) without opening a file descriptor, traversing
+    /// symlink/junction ancestors, or following a symlink/reparse leaf.
+    pub(crate) fn stat_regular_file(&mut self, rel_path: &[u8]) -> SafeStat {
+        #[cfg(debug_assertions)]
+        record_regular_file_stat();
+        let Some((ancestors, leaf)) = split_validated_components(rel_path) else {
+            return SafeStat::InvalidPath;
+        };
+        #[cfg(unix)]
+        {
+            self.stat_regular_file_unix(&ancestors, leaf)
+        }
+        #[cfg(not(unix))]
+        {
+            self.stat_regular_file_non_unix(&ancestors, leaf)
         }
     }
 
@@ -507,6 +581,52 @@ impl WorktreeResolver {
         }
     }
 
+    fn stat_regular_file_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeStat {
+        let parent_key = match self.ensure_ancestor_dir_unix(ancestors) {
+            Ok(key) => key,
+            Err(DirError::Missing) => return SafeStat::NotFound,
+            Err(DirError::Blocked) => return SafeStat::Blocked,
+            Err(DirError::Io(_)) => return SafeStat::Io,
+        };
+        let leaf_os = OsStr::from_bytes(leaf);
+        let st = {
+            let Some(parent_fd) = self.cached_dir_fd(&parent_key) else {
+                return SafeStat::NotFound;
+            };
+            match statat(parent_fd, leaf_os, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => st,
+                Err(Errno::NOENT) => return SafeStat::NotFound,
+                Err(Errno::NOTDIR) => return SafeStat::Blocked,
+                Err(_) => return SafeStat::Io,
+            }
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let ft = FileType::from_raw_mode(st.st_mode as _);
+        if ft != FileType::RegularFile {
+            return SafeStat::NotRegular;
+        }
+        if self.ignore_case {
+            match self.verify_exact_entry_unix(&parent_key, leaf, stat_dev_ino(&st), true) {
+                Ok(true) => {}
+                Ok(false) => return SafeStat::NotFound,
+                Err(_) => return SafeStat::Io,
+            }
+        }
+        let Some(stat) = StatFields::from_unix_stat(&st) else {
+            return SafeStat::Io;
+        };
+        let Ok(len) = u64::try_from(st.st_size) else {
+            return SafeStat::Io;
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let is_executable = (st.st_mode as u32) & 0o100 != 0;
+        SafeStat::Regular {
+            stat,
+            len,
+            is_executable,
+        }
+    }
+
     fn open_regular_file_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeOpen {
         let parent_key = match self.ensure_ancestor_dir_unix(ancestors) {
             Ok(key) => key,
@@ -561,6 +681,8 @@ impl WorktreeResolver {
                 }
             }
         }
+        #[cfg(debug_assertions)]
+        record_regular_file_open();
         SafeOpen::File(SafeRegularFile { file, metadata })
     }
 }
@@ -730,6 +852,50 @@ impl WorktreeResolver {
         Ok((current_key, current_path))
     }
 
+    fn stat_regular_file_non_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeStat {
+        let Ok(leaf_str) = std::str::from_utf8(leaf) else {
+            return SafeStat::InvalidPath;
+        };
+        let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
+            Ok(dir) => dir,
+            Err(DirError::Missing) => return SafeStat::NotFound,
+            Err(DirError::Blocked) => return SafeStat::Blocked,
+            Err(DirError::Io(_)) => return SafeStat::Io,
+        };
+        let target_path = parent_path.join(leaf_str);
+        match fs::symlink_metadata(&target_path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file()
+                    || pqvcs_cli_core::helpers::is_symlink_or_reparse(&metadata)
+                {
+                    return SafeStat::NotRegular;
+                }
+                if self.ignore_case {
+                    match self.verify_exact_entry_non_unix(
+                        &parent_key,
+                        &parent_path,
+                        &target_path,
+                        std::ffi::OsStr::new(leaf_str),
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => return SafeStat::NotFound,
+                        Err(err) if err.kind() == ErrorKind::NotFound => return SafeStat::NotFound,
+                        Err(_) => return SafeStat::Io,
+                    }
+                }
+                let Some(stat) = StatFields::from_metadata(&metadata) else {
+                    return SafeStat::Io;
+                };
+                SafeStat::Regular {
+                    stat,
+                    len: metadata.len(),
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => SafeStat::NotFound,
+            Err(_) => SafeStat::Io,
+        }
+    }
+
     fn open_regular_file_non_unix(&mut self, ancestors: &[&[u8]], leaf: &[u8]) -> SafeOpen {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeOpen::InvalidPath;
@@ -770,6 +936,8 @@ impl WorktreeResolver {
                         }
                     }
                 }
+                #[cfg(debug_assertions)]
+                record_regular_file_open();
                 SafeOpen::File(SafeRegularFile { file, metadata })
             }
             Err(err) if err.kind() == ErrorKind::NotFound => SafeOpen::NotFound,
