@@ -523,3 +523,114 @@ fn recover_rejects_contiguous_max_ledger_events_sentinel_as_ledger_full() {
         Some(UnpublishedWorkError::LedgerFull)
     );
 }
+
+#[test]
+fn recover_reads_events_via_single_query_read_object_bounded_without_read_at() {
+    use pqvcs_server_foundation::storage::BoundedReadError;
+
+    struct SingleQueryLedgerStorage {
+        files: BTreeMap<StoragePath, Vec<u8>>,
+        read_at_calls: usize,
+        read_object_bounded_calls: usize,
+    }
+
+    impl StorageFs for SingleQueryLedgerStorage {
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            _offset: u64,
+            _buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.read_at_calls += 1;
+            Err(StorageFailure::NotFound)
+        }
+
+        fn read_object_bounded(
+            &mut self,
+            path: &StoragePath,
+            start_offset: u64,
+            max_bytes: usize,
+            stop_at_limit: bool,
+        ) -> Result<Vec<u8>, BoundedReadError> {
+            self.read_object_bounded_calls += 1;
+            let Some(bytes) = self.files.get(path) else {
+                return Err(BoundedReadError::NotFoundAtStart);
+            };
+            let start =
+                usize::try_from(start_offset).map_err(|_| BoundedReadError::OffsetOverflow {
+                    offset: start_offset,
+                })?;
+            if start > bytes.len() {
+                return Err(BoundedReadError::Storage(StorageFailure::OutOfRange));
+            }
+            let tail = &bytes[start..];
+            if !stop_at_limit && tail.len() > max_bytes {
+                return Err(BoundedReadError::SizeLimitExceeded { bytes_read: 0 });
+            }
+            Ok(tail[..tail.len().min(max_bytes)].to_vec())
+        }
+
+        fn stat(
+            &mut self,
+            path: &StoragePath,
+        ) -> Result<pqvcs_server_foundation::storage::StorageObjectMetadata, StorageFailure>
+        {
+            if self.files.contains_key(path) {
+                Ok(pqvcs_server_foundation::storage::StorageObjectMetadata {
+                    generation: 0,
+                    fence: pqvcs_server_foundation::storage::FenceToken::new(0),
+                })
+            } else {
+                Err(StorageFailure::NotFound)
+            }
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.files.insert(path.clone(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+
+        fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+    }
+
+    let mut storage = SingleQueryLedgerStorage {
+        files: BTreeMap::new(),
+        read_at_calls: 0,
+        read_object_bounded_calls: 0,
+    };
+    storage
+        .create_exclusive(
+            &pqvcs_server_ops_workflows::unpublished_work::event_path(0).unwrap(),
+            &encoded_latch_reserve(0),
+        )
+        .unwrap();
+
+    let (ledger, report) = UnpublishedWorkLedger::recover_with_max_events(
+        storage,
+        UnpublishedWorkLimits::finite_domain(),
+        BTreeMap::new(),
+        2,
+    )
+    .expect("recover must succeed via read_object_bounded");
+    assert_eq!(report.events_replayed, 1);
+    assert_eq!(ledger.storage.read_object_bounded_calls, 1);
+    assert_eq!(
+        ledger.storage.read_at_calls, 0,
+        "unpublished_work ledger recovery must use read_object_bounded without read_at fallback"
+    );
+}
