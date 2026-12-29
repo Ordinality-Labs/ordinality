@@ -105,3 +105,120 @@ fn format_stat_bar_styles_added_and_deleted_segments() {
     assert!(scaled.contains("\x1b[32m"));
     assert!(scaled.contains("\x1b[31m-\x1b[0m"));
 }
+
+#[test]
+fn cached_read_store_get_batch_batches_unique_misses_populates_cache_and_preserves_order() {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::object::Blob;
+    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
+    use pqvcs_kernel::KernelError;
+
+    use super::format::CachedReadStore;
+
+    struct SpyStore {
+        inner: MemoryStore,
+        gets: Cell<usize>,
+        batch_gets: Cell<usize>,
+        batch_get_items: Cell<usize>,
+    }
+
+    impl SpyStore {
+        fn new(alg: HashAlgorithm) -> Self {
+            Self {
+                inner: MemoryStore::new(alg),
+                gets: Cell::new(0),
+                batch_gets: Cell::new(0),
+                batch_get_items: Cell::new(0),
+            }
+        }
+    }
+
+    impl ObjectStore for SpyStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.set(self.gets.get() + 1);
+            self.inner.get(id)
+        }
+
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.batch_gets.set(self.batch_gets.get() + 1);
+            self.batch_get_items
+                .set(self.batch_get_items.get() + ids.len());
+            self.inner.get_batch(ids)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let encoded = |data: &[u8]| {
+        Blob {
+            content: data.to_vec(),
+        }
+        .encode()
+        .unwrap()
+    };
+
+    let backing = SpyStore::new(HashAlgorithm::Sha384);
+    let a_bytes = encoded(b"obj-a");
+    let a_id = backing.put(&a_bytes).unwrap();
+    let b_bytes = encoded(b"obj-b");
+    let b_id = backing.put(&b_bytes).unwrap();
+    let c_bytes = encoded(b"obj-c");
+    let c_id = backing.put(&c_bytes).unwrap();
+    let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded(b"missing"));
+
+    let mut cache = HashMap::new();
+    let store = CachedReadStore::new(&backing, &mut cache);
+
+    // Empty slice makes zero backing calls.
+    assert!(store.get_batch(&[]).unwrap().is_empty());
+    assert_eq!(backing.gets.get(), 0);
+    assert_eq!(backing.batch_gets.get(), 0);
+
+    // Single-item slice delegates to `get` and populates cache.
+    assert_eq!(store.get_batch(&[&a_id]).unwrap(), vec![a_bytes.clone()]);
+    assert_eq!(backing.gets.get(), 1);
+    assert_eq!(backing.batch_gets.get(), 0);
+
+    // Multi-item batch serves cached `a_id`, deduplicates `b_id` and `c_id`,
+    // calls `inner.get_batch` once, and preserves input order.
+    let got = store
+        .get_batch(&[&c_id, &a_id, &b_id, &c_id, &a_id])
+        .unwrap();
+    assert_eq!(
+        got,
+        vec![
+            c_bytes.clone(),
+            a_bytes.clone(),
+            b_bytes.clone(),
+            c_bytes.clone(),
+            a_bytes.clone(),
+        ]
+    );
+    assert_eq!(backing.gets.get(), 1);
+    assert_eq!(backing.batch_gets.get(), 1);
+    assert_eq!(backing.batch_get_items.get(), 2);
+
+    // Repeated batch read hits cache with zero extra backing reads.
+    let got_again = store.get_batch(&[&a_id, &b_id, &c_id]).unwrap();
+    assert_eq!(got_again, vec![a_bytes, b_bytes, c_bytes]);
+    assert_eq!(backing.gets.get(), 1);
+    assert_eq!(backing.batch_gets.get(), 1);
+
+    // Backing error propagates without polluting cache.
+    let d_bytes = encoded(b"obj-d");
+    let d_id = backing.put(&d_bytes).unwrap();
+    let err = store.get_batch(&[&d_id, &missing_id]).unwrap_err();
+    assert!(matches!(err, KernelError::NotFound(_)), "got {err:?}");
+    assert!(!cache.contains_key(&d_id));
+    assert!(!cache.contains_key(&missing_id));
+}

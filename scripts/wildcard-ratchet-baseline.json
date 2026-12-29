@@ -109,7 +109,6 @@
     "crates/pqvcs-cli-wc/src/wc/checkout/tests/prepass_tests.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/checkout/tests/sync_pool_tests.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/checkout/tests/windows_fast_path_tests.rs": 1,
-    "crates/pqvcs-cli-wc/src/wc/overlay.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/scan/paths.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/scan/tests.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/scan/tests/batch.rs": 1,
