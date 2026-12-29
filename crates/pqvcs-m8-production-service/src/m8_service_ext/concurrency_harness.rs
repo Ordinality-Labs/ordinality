@@ -301,7 +301,7 @@ impl HostedArchiveStore for ConcurrencyStore {
 
 impl FencedTransactionStore for ConcurrencyStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
@@ -321,7 +321,7 @@ impl FencedTransactionStore for ConcurrencyStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
@@ -339,7 +339,7 @@ impl FencedTransactionStore for ConcurrencyStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         _path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -352,7 +352,7 @@ impl FencedTransactionStore for ConcurrencyStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         _path: &StoragePath,
         _generation: u64,
         _fence: FenceToken,
@@ -361,7 +361,7 @@ impl FencedTransactionStore for ConcurrencyStore {
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _objects: &[ImmutableObject],
         input: &CommitInput,
@@ -425,7 +425,7 @@ impl FencedTransactionStore for ConcurrencyStore {
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         _reservation_fence: u64,
@@ -440,7 +440,7 @@ impl FencedTransactionStore for ConcurrencyStore {
 }
 
 impl HostedAuditReplay for ConcurrencyStore {
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         Ok(self
             .inner
             .lock()
@@ -481,7 +481,7 @@ impl HookedCoverage {
 }
 
 impl TransactionCoverage for HookedCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         let gate = self.gate.lock().unwrap().take();
         if let Some((entered_tx, release_rx)) = gate {
             let _ = entered_tx.send(());
