@@ -81,6 +81,7 @@ mod backend_https_helpers;
 #[cfg(feature = "https-transport")]
 mod backend_https_pooling;
 mod backend_native_enterprise;
+mod backend_oidc_email_verified;
 mod backend_oidc_tlog_tsa;
 mod backend_prop_keystore;
 #[cfg(feature = "https-transport")]
