@@ -650,6 +650,17 @@ class SelectModulesRatchetTest(unittest.TestCase):
             ),
             ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
         )
+        for newly_classified in (
+            "editors/vscode/test/extensionRuntime.test.mjs",
+            "crates/pqvcs-hosted-net/examples/keep_alive_bench.rs",
+            "crates/pqvcs-bench/benches/perf.rs",
+            "crates/pqvcs-kernel/build.rs",
+        ):
+            with self.subTest(path=newly_classified):
+                self.assertEqual(
+                    run_tests.select_modules_for_paths([newly_classified], discovered),
+                    ["test_file_size_ratchet"],
+                )
 
     def test_omits_file_size_ratchet_for_untracked_paths(self) -> None:
         discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
