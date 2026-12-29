@@ -1,5 +1,11 @@
-use super::*;
+use super::{
+    encode_opt_id, fs, reason, unix_fingerprint_settled_threshold_ns, CliError, DecodeError,
+    DomainTag, Encoder, Entry, EntryKind, HashAlgorithm, ObjectId, PathState, WcFingerprint,
+    WcRecord, WcRecords, WcState, WcStateDelta, FAST_PATH_MARGIN_NS, FILE_NAME,
+    FINGERPRINT_FAST_PATH_MARGIN_NS, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN, JOURNAL_MAX_FRAMES,
+};
 use crate::ops::test_support::TestDir;
+use pqvcs_kernel::encoding::Canonical;
 
 fn id(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])
