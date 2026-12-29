@@ -9,6 +9,10 @@ src = "docs"
 build-dir = "book"
 create-missing = false
 
+[preprocessor.link-rewriter]
+command = "python3 scripts/automation/mdbook_link_rewriter.py"
+renderer = ["html"]
+
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "navy"

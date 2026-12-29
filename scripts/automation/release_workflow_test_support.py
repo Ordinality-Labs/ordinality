@@ -275,37 +275,58 @@ def assert_release_workflow_publish_isolation(
         "release.yml must not reference step-local env vars inside step if: expressions",
     )
 
-    appliance_body = extract_job_block(release_text, "publish_appliance_image")
-    test_case.assertIn("needs: [resolve, package, publish]", appliance_body)
-    expected_appliance_if = (
-        "always() && !cancelled() && needs.resolve.result == 'success' "
-        "&& needs.package.result == 'success' "
-        "&& (needs.publish.result == 'success' "
-        "|| (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))"
-    )
-    test_case.assertRegex(
-        appliance_body,
-        rf"(?m)^    if: {re.escape(expected_appliance_if)}$",
-        "publish_appliance_image must run on dry runs when publish is skipped and fail closed otherwise",
-    )
+    build_appliance_body = extract_job_block(release_text, "build_appliance_image")
+    test_case.assertIn("needs: [resolve, package]", build_appliance_body)
     test_case.assertEqual(
-        extract_job_permissions(appliance_body),
-        {"contents: read", "packages: write", "id-token: write", "attestations: write"},
+        extract_job_permissions(build_appliance_body),
+        {"contents: read"},
+        "build_appliance_image job must be read-only (contents: read)",
     )
-    test_case.assertNotIn("Resolve appliance image metadata", appliance_body)
-    test_case.assertNotIn("steps.meta.outputs", appliance_body)
+    test_case.assertNotIn(": write", build_appliance_body, "build_appliance_image must not request write permissions")
+    test_case.assertNotIn("Resolve appliance image metadata", build_appliance_body)
+    test_case.assertNotIn("steps.meta.outputs", build_appliance_body)
+    test_case.assertNotIn("docker push", build_appliance_body)
+    test_case.assertNotIn("actions/attest-build-provenance@", build_appliance_body)
 
     appliance_build_step = extract_step_block(
-        appliance_body,
+        build_appliance_body,
         "Build and smoke-test self-hosted appliance image",
     )
     test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_build_step)
     test_case.assertIn("deploy/appliance/Dockerfile", appliance_build_step)
     test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", appliance_build_step)
 
+    appliance_export_step = extract_step_block(build_appliance_body, "Export appliance image archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_export_step)
+    test_case.assertIn("docker save", appliance_export_step)
+
+    appliance_upload_step = extract_step_block(build_appliance_body, "Upload appliance image archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_upload_step)
+    test_case.assertIn("name: release-appliance-image", appliance_upload_step)
+
+    appliance_body = extract_job_block(release_text, "publish_appliance_image")
+    test_case.assertEqual(
+        extract_job_needs(appliance_body),
+        ["resolve", "package", "publish", "build_appliance_image"],
+    )
+    test_case.assertRegex(
+        appliance_body,
+        r"(?m)^    if: needs\.resolve\.outputs\.publish == 'true'$",
+        "publish_appliance_image must enforce job-level if: needs.resolve.outputs.publish == 'true'",
+    )
+    test_case.assertEqual(
+        extract_job_permissions(appliance_body),
+        {"contents: read", "packages: write", "id-token: write", "attestations: write"},
+    )
+    test_case.assertNotIn("docker build", appliance_body)
+
+    appliance_download_step = extract_step_block(appliance_body, "Download appliance image archive")
+    test_case.assertIn("name: release-appliance-image", appliance_download_step)
+
     appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
     test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_push_step)
+    test_case.assertIn("docker load -i", appliance_push_step)
 
     appliance_attest_step = extract_step_block(
         appliance_body,
@@ -597,8 +618,38 @@ def assert_preview_workflow_publish_isolation(
     test_case: unittest.TestCase,
     preview_text: str,
 ) -> None:
-    """Assert preview-release.yml gates attestation and publishing on publish == 'true'."""
+    """Assert preview-release.yml splits read-only packaging/builds from gated publish jobs."""
+    package_release_body = extract_job_block(preview_text, "package_release")
+    test_case.assertEqual(
+        extract_job_permissions(package_release_body),
+        {"contents: read"},
+        "package_release job must be read-only (contents: read)",
+    )
+    test_case.assertNotIn(": write", package_release_body, "package_release must not request write permissions")
+    test_case.assertIn("repro-sha256sums.txt", package_release_body)
+    test_case.assertIn("SHA256SUMS", package_release_body)
+    test_case.assertIn("release-notes.md", package_release_body)
+    test_case.assertIn("name: preview-release-bundle", package_release_body)
+    test_case.assertIn("name: preview-release-notes", package_release_body)
+    test_case.assertNotIn("actions/attest-build-provenance@", package_release_body)
+    test_case.assertNotIn("gh release", package_release_body)
+
     publish_release_body = extract_job_block(preview_text, "publish_release")
+    test_case.assertEqual(
+        extract_job_needs(publish_release_body),
+        ["resolve", "package_release"],
+    )
+    test_case.assertRegex(
+        publish_release_body,
+        r"(?m)^    if: needs\.resolve\.outputs\.publish == 'true'$",
+        "publish_release must declare job-level if: needs.resolve.outputs.publish == 'true'",
+    )
+    test_case.assertEqual(
+        extract_job_permissions(publish_release_body),
+        {"contents: write", "id-token: write", "attestations: write"},
+    )
+    test_case.assertIn("name: preview-release-bundle", publish_release_body)
+    test_case.assertIn("name: preview-release-notes", publish_release_body)
     attest_step = extract_step_block(publish_release_body, "Attest build provenance for SHA256SUMS")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", attest_step)
     test_case.assertIn("actions/attest-build-provenance@", attest_step)
@@ -606,6 +657,26 @@ def assert_preview_workflow_publish_isolation(
     gh_release_step = extract_step_block(publish_release_body, "Publish GitHub Prerelease")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", gh_release_step)
     test_case.assertIn("--prerelease", gh_release_step)
+
+    build_container_body = extract_job_block(preview_text, "build_container")
+    test_case.assertEqual(
+        extract_job_needs(build_container_body),
+        ["resolve", "package_release"],
+    )
+    test_case.assertEqual(
+        extract_job_permissions(build_container_body),
+        {"contents: read"},
+        "build_container job must be read-only (contents: read)",
+    )
+    test_case.assertNotIn(": write", build_container_body, "build_container must not request write permissions")
+    test_case.assertNotIn("docker push", build_container_body)
+    test_case.assertNotIn("actions/attest-build-provenance@", build_container_body)
+    export_container_step = extract_step_block(build_container_body, "Export evaluation container archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", export_container_step)
+    test_case.assertIn("docker save", export_container_step)
+    upload_container_step = extract_step_block(build_container_body, "Upload evaluation container archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", upload_container_step)
+    test_case.assertIn("name: preview-evaluation-container-image", upload_container_step)
 
     container_body = extract_job_block(preview_text, "publish_container")
     container_needs = extract_job_needs(container_body)
@@ -615,11 +686,47 @@ def assert_preview_workflow_publish_isolation(
         container_needs,
         "publish_container must depend on publish_release",
     )
+    test_case.assertIn(
+        "build_container",
+        container_needs,
+        "publish_container must depend on build_container",
+    )
+    test_case.assertRegex(
+        container_body,
+        r"(?m)^    if: needs\.resolve\.outputs\.publish == 'true'$",
+        "publish_container must declare job-level if: needs.resolve.outputs.publish == 'true'",
+    )
+    test_case.assertEqual(
+        extract_job_permissions(container_body),
+        {"contents: read", "packages: write", "id-token: write", "attestations: write"},
+    )
+    test_case.assertNotIn("docker build", container_body)
     push_step = extract_step_block(container_body, "Push image to GHCR")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", push_step)
+    test_case.assertIn("docker load -i", push_step)
     attest_container = extract_step_block(container_body, "Attest container image provenance")
     test_case.assertIn("needs.resolve.outputs.publish == 'true'", attest_container)
     test_case.assertIn("actions/attest-build-provenance@", attest_container)
+
+    build_appliance_body = extract_job_block(preview_text, "build_appliance_container")
+    test_case.assertEqual(
+        extract_job_needs(build_appliance_body),
+        ["resolve", "package_release"],
+    )
+    test_case.assertEqual(
+        extract_job_permissions(build_appliance_body),
+        {"contents: read"},
+        "build_appliance_container job must be read-only (contents: read)",
+    )
+    test_case.assertNotIn(": write", build_appliance_body, "build_appliance_container must not request write permissions")
+    test_case.assertNotIn("docker push", build_appliance_body)
+    test_case.assertNotIn("actions/attest-build-provenance@", build_appliance_body)
+    export_appliance_step = extract_step_block(build_appliance_body, "Export appliance container archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", export_appliance_step)
+    test_case.assertIn("docker save", export_appliance_step)
+    upload_appliance_step = extract_step_block(build_appliance_body, "Upload appliance container archive")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", upload_appliance_step)
+    test_case.assertIn("name: preview-appliance-container-image", upload_appliance_step)
 
     appliance_body = extract_job_block(preview_text, "publish_appliance_container")
     appliance_needs = extract_job_needs(appliance_body)
@@ -629,8 +736,24 @@ def assert_preview_workflow_publish_isolation(
         appliance_needs,
         "publish_appliance_container must depend on publish_release",
     )
+    test_case.assertIn(
+        "build_appliance_container",
+        appliance_needs,
+        "publish_appliance_container must depend on build_appliance_container",
+    )
+    test_case.assertRegex(
+        appliance_body,
+        r"(?m)^    if: needs\.resolve\.outputs\.publish == 'true'$",
+        "publish_appliance_container must declare job-level if: needs.resolve.outputs.publish == 'true'",
+    )
+    test_case.assertEqual(
+        extract_job_permissions(appliance_body),
+        {"contents: read", "packages: write", "id-token: write", "attestations: write"},
+    )
+    test_case.assertNotIn("docker build", appliance_body)
     appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
+    test_case.assertIn("docker load -i", appliance_push_step)
     appliance_attest_step = extract_step_block(appliance_body, "Attest appliance container provenance")
     test_case.assertIn("needs.resolve.outputs.publish == 'true'", appliance_attest_step)
     test_case.assertIn("actions/attest-build-provenance@", appliance_attest_step)
@@ -748,7 +871,7 @@ def assert_release_contract_guards_catch_regressions(
         assert_release_workflow_publish_isolation(
             test_case,
             release_text.replace(
-                "    needs: [resolve, package, publish]\n",
+                "    needs: [resolve, package, publish, build_appliance_image]\n",
                 "    needs: publish\n",
                 1,
             ),
@@ -758,8 +881,8 @@ def assert_release_contract_guards_catch_regressions(
         assert_release_workflow_publish_isolation(
             test_case,
             release_text.replace(
-                "    if: always() && !cancelled() && needs.resolve.result == 'success' && needs.package.result == 'success' && (needs.publish.result == 'success' || (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))\n",
-                "",
+                "  publish_appliance_image:\n    name: publish and attest self-hosted appliance image\n    needs: [resolve, package, publish, build_appliance_image]\n    if: needs.resolve.outputs.publish == 'true'\n",
+                "  publish_appliance_image:\n    name: publish and attest self-hosted appliance image\n    needs: [resolve, package, publish, build_appliance_image]\n",
                 1,
             ),
         )
@@ -794,9 +917,18 @@ def assert_release_contract_guards_catch_regressions(
             ),
         )
 
+    mutated_preview_release_if = preview_text.replace(
+        "  publish_release:\n    name: attest and publish preview prerelease\n    needs: [resolve, package_release]\n    if: needs.resolve.outputs.publish == 'true'\n",
+        "  publish_release:\n    name: attest and publish preview prerelease\n    needs: [resolve, package_release]\n",
+        1,
+    )
+    test_case.assertNotEqual(mutated_preview_release_if, preview_text)
+    with test_case.assertRaises(AssertionError):
+        assert_preview_workflow_publish_isolation(test_case, mutated_preview_release_if)
+
     mutated_container_needs = preview_text.replace(
-        "  publish_container:\n    name: build and publish GHCR evaluation container\n    needs: [resolve, publish_release]\n",
-        "  publish_container:\n    name: build and publish GHCR evaluation container\n    needs: [resolve]\n",
+        "  publish_container:\n    name: publish and attest GHCR evaluation container\n    needs: [resolve, publish_release, build_container]\n",
+        "  publish_container:\n    name: publish and attest GHCR evaluation container\n    needs: [resolve]\n",
         1,
     )
     test_case.assertNotEqual(mutated_container_needs, preview_text)
@@ -804,8 +936,8 @@ def assert_release_contract_guards_catch_regressions(
         assert_preview_workflow_publish_isolation(test_case, mutated_container_needs)
 
     mutated_appliance_needs = preview_text.replace(
-        "  publish_appliance_container:\n    name: build and publish GHCR self-hosted appliance container\n    needs: [resolve, publish_release]\n",
-        "  publish_appliance_container:\n    name: build and publish GHCR self-hosted appliance container\n    needs: [resolve]\n",
+        "  publish_appliance_container:\n    name: publish and attest GHCR self-hosted appliance container\n    needs: [resolve, publish_release, build_appliance_container]\n",
+        "  publish_appliance_container:\n    name: publish and attest GHCR self-hosted appliance container\n    needs: [resolve]\n",
         1,
     )
     test_case.assertNotEqual(mutated_appliance_needs, preview_text)

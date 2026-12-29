@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel_store::FsStore;
 
 #[cfg(unix)]
 use super::require_owner;

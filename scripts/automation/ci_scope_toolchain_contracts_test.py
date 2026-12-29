@@ -87,6 +87,15 @@ class CiScopeToolchainContractsMixin:
                         "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'\n",
                         job_body,
                     )
+                elif job_name == "macos_shard":
+                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertIn(
+                        "      - name: Restore Homebrew Bash 4+ cache\n"
+                        "        id: homebrew_bash_cache\n"
+                        "        if: matrix.shard == 4 && runner.environment == 'github-hosted'\n",
+                        job_body,
+                    )
                 else:
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                     self.assertNotIn("actions/cache/restore@", job_body)
@@ -180,15 +189,13 @@ class CiScopeToolchainContractsMixin:
                 selected = run_tests.select_modules_for_paths([path])
                 self.assertEqual(selected, ["test_agent_navigation_hygiene"])
 
-                graph_proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"{path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
+                graph_lanes = {
+                    **self.classify_graph_in_process([path]),
+                    **self.classify_action_graph_in_process([path]),
+                    **self.classify_visual_tool_graph_in_process([path]),
+                }
                 self.assertEqual(
-                    parse_kv(graph_proc.stdout),
+                    graph_lanes,
                     {
                         "fault": "false",
                         "no_default": "false",
