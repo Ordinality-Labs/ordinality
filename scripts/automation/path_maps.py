@@ -322,6 +322,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
     "Cargo.toml": (
+        "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_enterprise_license_manifests",
         "test_preview_release",

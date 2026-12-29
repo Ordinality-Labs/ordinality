@@ -8,6 +8,8 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   doctest=<true|false>
   sign_action=<true|false>
   verify_proof_action=<true|false>
+  ord_tui=<true|false>
+  vscode_extension=<true|false>
   appliance_container=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
@@ -131,6 +133,8 @@ E5_STATIC_ROOTS = frozenset(
 )
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
+ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
+VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset(
     {
         "pqvcs-m8-production-service",
@@ -138,7 +142,11 @@ APPLIANCE_CONTAINER_ROOTS = frozenset(
     }
 )
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
-NON_FIXTURE_LANES = ACTION_LANES | frozenset({"appliance_container"})
+VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
+NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
+ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
+    {"verify_proof_action", "ord_tui", "vscode_extension"}
+)
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
 
@@ -514,6 +522,8 @@ def load_workspace_closures(
             | E5_STATIC_ROOTS
             | SIGN_ACTION_ROOTS
             | VERIFY_PROOF_ACTION_ROOTS
+            | ORD_TUI_ROOTS
+            | VSCODE_EXTENSION_ROOTS
             | APPLIANCE_CONTAINER_ROOTS
         )
     )
@@ -579,6 +589,10 @@ def load_workspace_closures(
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
         "verify_proof_action": compute_closure(
             VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
+        ),
+        "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
+        "vscode_extension": compute_closure(
+            VSCODE_EXTENSION_ROOTS, with_root_dev=False
         ),
         "appliance_container": compute_closure(
             APPLIANCE_CONTAINER_ROOTS, with_root_dev=False
@@ -662,7 +676,7 @@ def _classify_lanes_for_graph(
             for lane_name in lane_keys:
                 roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
-                    if lane_name == "verify_proof_action" and is_dep_non_lib:
+                    if lane_name in ROOT_NON_LIB_EXCLUDED_LANES and is_dep_non_lib:
                         continue
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
@@ -704,6 +718,19 @@ def classify_action_lanes(
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     return classify_action_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
+
+
+def classify_visual_tool_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
+) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "vscode_extension"), check_workflow_scoped=check_workflow_scoped)
+
+
+def classify_visual_tool_lanes(
+    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_visual_tool_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_no_default_clippy(
@@ -877,35 +904,12 @@ def compute_worker_plan(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Classify secondary CI lanes from Cargo workspace dependency closures."
-    )
-    parser.add_argument(
-        "--repo-root",
-        default=".",
-        help="Path to the repository root containing Cargo.toml (default: .)",
-    )
-    parser.add_argument(
-        "--lane-cache-hash",
-        default="",
-        help=(
-            "Print a SHA-256 content hash over only the specified secondary lane's "
-            "transitive crate dependency closure manifests, lockfile, Cargo config, and build.rs "
-            "(e.g. NoDefaultBackend, FaultInjection, E5, NoDefaultTests, FaultTests)."
-        ),
-    )
-    parser.add_argument(
-        "--worker-plan",
-        action="store_true",
-        help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).",
-    )
-    parser.add_argument(
-        "--check-workflow-scoped",
-        action="store_true",
-        help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.",
-    )
+    parser = argparse.ArgumentParser(description="Classify secondary CI lanes from Cargo workspace dependency closures.")
+    parser.add_argument("--repo-root", default=".", help="Path to the repository root containing Cargo.toml (default: .)")
+    parser.add_argument("--lane-cache-hash", default="", help="Print a SHA-256 content hash over the specified secondary lane's transitive crate dependency closure.")
+    parser.add_argument("--worker-plan", action="store_true", help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).")
+    parser.add_argument("--check-workflow-scoped", action="store_true", help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.")
     args = parser.parse_args(argv)
-
     repo_root = Path(args.repo_root)
     if args.lane_cache_hash:
         print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
@@ -915,28 +919,24 @@ def main(argv: list[str] | None = None) -> int:
     scoped = args.check_workflow_scoped
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
+    visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     for key in ("sign_action", "verify_proof_action"):
         print(f"{key}={'true' if action_lanes[key] else 'false'}")
+    for key in ("ord_tui", "vscode_extension"):
+        print(f"{key}={'true' if visual_tool_lanes[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
             if plan.run_clippy and plan.compile_paths:
-                clippy_lanes = _classify_lanes_for_graph(
-                    graph,
-                    list(plan.compile_paths),
-                    ("fault", "no_default_clippy"),
-                    check_workflow_scoped=scoped,
-                )
-                clippy_fault = clippy_lanes["fault"]
-                clippy_no_default = clippy_lanes["no_default_clippy"]
+                clippy_lanes = _classify_lanes_for_graph(graph, list(plan.compile_paths), ("fault", "no_default_clippy"), check_workflow_scoped=scoped)
+                clippy_fault, clippy_no_default = clippy_lanes["fault"], clippy_lanes["no_default_clippy"]
             else:
-                clippy_fault = False
-                clippy_no_default = False
+                clippy_fault, clippy_no_default = False, False
             print(f"RUN_CLIPPY={'1' if plan.run_clippy else '0'}")
             print(f"CLIPPY_FAULT={'1' if clippy_fault else '0'}")
             print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
