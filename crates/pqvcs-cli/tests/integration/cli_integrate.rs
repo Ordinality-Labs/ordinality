@@ -1366,7 +1366,6 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     use std::os::unix::fs::PermissionsExt;
 
     use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
-    use pqvcs_cli::commands::RunContext;
     use pqvcs_cli::test_env::EnvGuard;
 
     let ord = OrdHarness::shared("merge-tty-editor");
@@ -1384,7 +1383,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     );
     set_branch_and_wc(&ord, b"ff", ff_id.clone(), None);
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let mut env = EnvGuard::new();
     env.remove("VISUAL");
@@ -1461,7 +1460,6 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
     use std::os::unix::fs::PermissionsExt;
 
     use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
-    use pqvcs_cli::commands::RunContext;
     use pqvcs_cli::test_env::EnvGuard;
 
     let ord = OrdHarness::new("merge-tty-abort");
@@ -1486,7 +1484,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
     let wc_state_before = fs::read(ord.work().join(".ord/wc-state")).unwrap();
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-abort-helpers");
     let merge_args = MergeArgs {

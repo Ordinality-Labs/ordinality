@@ -1,6 +1,11 @@
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+from scripts.ci_scope_graph import load_workspace_closures
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -503,6 +508,103 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "cargo test --workspace",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
+
+
+def assert_verify_proof_source_hash_closure_and_pruning(
+    test_case: unittest.TestCase,
+    action_text: str,
+) -> None:
+    """Assert verify-proof hashes the exact pqvcs-cli non-dev closure and prunes test dirs."""
+    member_dir_to_pkg, closures = load_workspace_closures(ROOT)
+    pkg_to_member_dir = {pkg: rel_dir for rel_dir, pkg in member_dir_to_pkg.items()}
+    closure_roots, closure_deps = closures["verify_proof_action"]
+    expected_dirs = {pkg_to_member_dir[pkg] for pkg in (closure_roots | closure_deps)}
+
+    source_hash_match = re.search(
+        r'source_hash="\$\(\s*cd "\$action_repo"\s*(LC_ALL=C find Cargo\.toml .*?\| awk \'\{print \$1\}\')\s*\)"',
+        action_text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(
+        source_hash_match,
+        "missing source_hash find command in actions/verify-proof/action.yml",
+    )
+    assert source_hash_match is not None
+    source_hash_cmd = source_hash_match.group(1)
+    find_paths_match = re.search(
+        r"LC_ALL=C find Cargo\.toml\s+(.*?)\s+\\\(\s+\\\(\s+-path",
+        source_hash_cmd,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(
+        find_paths_match,
+        "could not parse crate directory list from source_hash find command",
+    )
+    assert find_paths_match is not None
+    listed_dirs = [
+        token.rstrip("\\")
+        for token in find_paths_match.group(1).split()
+        if token != "\\"
+    ]
+    test_case.assertEqual(
+        len(listed_dirs),
+        len(set(listed_dirs)),
+        f"duplicate crate directories in actions/verify-proof/action.yml: {listed_dirs}",
+    )
+    test_case.assertEqual(
+        set(listed_dirs),
+        expected_dirs,
+        "actions/verify-proof/action.yml source_hash crate list drifted from pqvcs-cli non-dev closure; "
+        f"missing={sorted(expected_dirs - set(listed_dirs))}, extra={sorted(set(listed_dirs) - expected_dirs)}",
+    )
+    test_case.assertEqual(
+        listed_dirs,
+        sorted(listed_dirs),
+        "crate directories in actions/verify-proof/action.yml source_hash must remain sorted alphabetically",
+    )
+
+    if shutil.which("bash") is None or shutil.which("sha256sum") is None:
+        return
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo = Path(tmpdir)
+        (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+        for crate_dir in listed_dirs:
+            src_dir = repo / crate_dir / "src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            (repo / crate_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            (src_dir / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
+
+        def compute_source_hash() -> str:
+            proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", source_hash_cmd],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            digest = proc.stdout.strip()
+            test_case.assertRegex(digest, r"^[0-9a-f]{64}$")
+            return digest
+
+        baseline_hash = compute_source_hash()
+        for pruned_subdir in ("tests", "benches", "examples"):
+            pruned_file = repo / "crates/pqvcs-proof-verifier" / pruned_subdir / "sample.rs"
+            pruned_file.parent.mkdir(parents=True, exist_ok=True)
+            pruned_file.write_text("fn pruned() {}\n", encoding="utf-8")
+        test_case.assertEqual(
+            compute_source_hash(),
+            baseline_hash,
+            "edits under crates/pqvcs-proof-verifier/{tests,benches,examples} must remain pruned",
+        )
+        (repo / "crates/pqvcs-proof-verifier/src/lib.rs").write_text(
+            "pub fn v() -> u32 { 2 }\n", encoding="utf-8"
+        )
+        test_case.assertNotEqual(
+            compute_source_hash(),
+            baseline_hash,
+            "editing crates/pqvcs-proof-verifier/src/lib.rs must invalidate source_hash",
+        )
 
 
 def assert_visual_tools_cache_and_ci_tools_contract(
