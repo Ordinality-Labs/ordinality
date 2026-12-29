@@ -21,6 +21,7 @@ mod scim_api;
 mod scim_discovery;
 mod scim_groups;
 mod siem_forwarder;
+mod siem_transport;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
