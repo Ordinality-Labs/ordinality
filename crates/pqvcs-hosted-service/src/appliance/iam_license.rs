@@ -149,18 +149,32 @@ fn evict_verified_license(cache_key: &Path) {
     }
 }
 
-/// Counts distinct active (non-revoked and non-expired) OIDC subjects at `now_ms`.
+/// Counts distinct active seats across active provisioned SCIM users and active
+/// (non-revoked and non-expired) issued credentials at `now_ms`.
 pub(crate) fn count_active_oidc_seats(state: &ApplianceIamState, now_ms: u64) -> u64 {
     active_oidc_subjects(state, now_ms).len() as u64
 }
 
 pub(super) fn active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BTreeSet<&str> {
-    state
-        .issued_credentials
+    let mut subjects: BTreeSet<&str> = state
+        .scim_users
         .iter()
-        .filter(|cred| !cred.revoked && cred.expires_at_ms > now_ms)
-        .map(|cred| cred.subject.as_str())
-        .collect()
+        .filter(|user| user.active)
+        .map(|user| user.id.as_str())
+        .collect();
+    for cred in &state.issued_credentials {
+        if cred.revoked || cred.expires_at_ms <= now_ms {
+            continue;
+        }
+        let matched_active_scim = state
+            .scim_users
+            .iter()
+            .any(|u| u.active && u.matches_identity(&cred.subject, cred.email.as_deref()));
+        if !matched_active_scim {
+            subjects.insert(cred.subject.as_str());
+        }
+    }
+    subjects
 }
 
 pub(super) fn resolve_appliance_deployment_mode(
