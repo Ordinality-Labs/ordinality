@@ -223,6 +223,63 @@ def _verify_agent_guardrails_menu_flow(page, screenshots_dir: Path | None) -> No
     page.locator("#agent-mode-diff-btn").click()
     assert "UNIFIED DIFF" in page.locator("#agent-pane-label").inner_text().upper()
 
+    # Verify screen-reader-only line status labels and aria-hidden signs in Agent Guardrails unified diff
+    agent_add_rows = page.locator("#agent-pane-body .udiff-line.udiff-add")
+    agent_del_rows = page.locator("#agent-pane-body .udiff-line.udiff-del")
+    agent_meta_rows = page.locator("#agent-pane-body .udiff-line.udiff-meta")
+    agent_hunk_rows = page.locator("#agent-pane-body .udiff-line.udiff-hunk")
+    agent_ctx_rows = page.locator(
+        "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk)"
+    )
+    assert agent_add_rows.count() > 0, "Expected at least one added Agent Guardrails diff row"
+    assert agent_del_rows.count() > 0, "Expected at least one removed Agent Guardrails diff row"
+    assert agent_meta_rows.count() > 0, "Expected at least one meta Agent Guardrails diff row"
+    assert agent_hunk_rows.count() > 0, "Expected at least one hunk Agent Guardrails diff row"
+    assert agent_ctx_rows.count() > 0, "Expected at least one context Agent Guardrails diff row"
+
+    agent_add_sr = page.locator("#agent-pane-body .udiff-line.udiff-add .sr-only").all_text_contents()
+    assert len(agent_add_sr) == agent_add_rows.count(), (
+        f"Expected one .sr-only label per added row, got {agent_add_sr}"
+    )
+    assert all(label == "Added line " for label in agent_add_sr), (
+        f"Unexpected added-row .sr-only labels: {agent_add_sr}"
+    )
+
+    agent_del_sr = page.locator("#agent-pane-body .udiff-line.udiff-del .sr-only").all_text_contents()
+    assert len(agent_del_sr) == agent_del_rows.count(), (
+        f"Expected one .sr-only label per removed row, got {agent_del_sr}"
+    )
+    assert all(label == "Removed line " for label in agent_del_sr), (
+        f"Unexpected removed-row .sr-only labels: {agent_del_sr}"
+    )
+
+    assert page.locator("#agent-pane-body .udiff-line.udiff-meta .sr-only").count() == 0, (
+        "Meta unified diff rows must omit .sr-only labels"
+    )
+    assert page.locator("#agent-pane-body .udiff-line.udiff-hunk .sr-only").count() == 0, (
+        "Hunk unified diff rows must omit .sr-only labels"
+    )
+    assert (
+        page.locator(
+            "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk) .sr-only"
+        ).count()
+        == 0
+    ), "Context unified diff rows must omit .sr-only labels"
+
+    agent_signs_missing_aria_hidden = page.evaluate(
+        """() => {
+            const signs = Array.from(document.querySelectorAll('#agent-pane-body .udiff-sign'));
+            return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+        }"""
+    )
+    assert page.locator("#agent-pane-body .udiff-sign").count() == (
+        agent_add_rows.count() + agent_del_rows.count()
+    ), "Expected one .udiff-sign per added/removed Agent Guardrails diff row"
+    assert agent_signs_missing_aria_hidden == 0, (
+        f"Expected all #agent-pane-body .udiff-sign elements to have aria-hidden='true', missing on {agent_signs_missing_aria_hidden}"
+    )
+    _assert_no_horizontal_overflow(page, "agent-guardrails unified diff labels")
+
     # 3. Switch guardrail profile
     page.locator("#agent-profile-select").select_option("strict-auth")
     cmds = _get_cli_commands(page)
@@ -596,12 +653,41 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
     page.locator("#rehearsal-inspector-base-select").select_option("release/1.4")
     assert page.locator("#rehearsal-base-select").input_value() == "release/1.4"
 
-    # Clicking conflict file row opens Conflict Resolver
-    page.locator('#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]').click()
+    # Clicking conflict file row opens Conflict Resolver (and satisfies WCAG 2.5.3 Label in Name)
+    conflict_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]'
+    )
+    conflict_visible = " ".join(
+        (conflict_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    conflict_aria = conflict_file_btn.get_attribute("aria-label") or ""
+    assert conflict_visible == "src/auth/token.rs line 15", (
+        f"Unexpected conflict file button visible text: {conflict_visible!r}"
+    )
+    assert conflict_aria.lower().startswith(conflict_visible.lower()), (
+        f"Conflict file button aria-label {conflict_aria!r} does not start with visible label {conflict_visible!r}"
+    )
+    conflict_file_btn.click()
     assert page.locator("#view-conflict-resolver.is-active").count() == 1
 
-    # Clicking Mutations written jump button opens Action Log
+    # Verify clean_overlap affected-file button Label in Name, then jump to Action Log
     page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+    page.locator(
+        '#rehearsal-matrix-table .matrix-cell-btn[data-rehearse-cell="#4093|#4094"]'
+    ).click()
+    clean_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/audit/events.rs"]'
+    )
+    clean_visible = " ".join(
+        (clean_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    clean_aria = clean_file_btn.get_attribute("aria-label") or ""
+    assert clean_visible == "src/audit/events.rs clean", (
+        f"Unexpected clean_overlap button visible text: {clean_visible!r}"
+    )
+    assert clean_aria.lower().startswith(clean_visible.lower()), (
+        f"Clean overlap button aria-label {clean_aria!r} does not start with visible label {clean_visible!r}"
+    )
     page.locator("#rehearsal-view-audit-log-btn").click()
     assert page.locator("#view-action-log.is-active").count() == 1
 

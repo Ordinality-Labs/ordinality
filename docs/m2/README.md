@@ -173,7 +173,7 @@ The only commands excluded from `--json` support are:
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
-- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing>` support `--json`);
+- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
 - `ord key <export|export-manifest|import|rotate|revoke|label|trust|untrust>` (`ord key list` supports `--json`).
@@ -878,11 +878,11 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
-Compacts reachable loose objects into compressed draft v2 (`ORDPACK\x02`) packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy v1 `ORDPACK\x01` packs to v2), and removes superseded or unreachable loose objects and stale crash artifacts.
+Compacts reachable loose objects into compressed draft v3 (`ORDPACK\x03`) Zstd packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy packs with `format_version < 3` — `ORDPACK\x01` and `ORDPACK\x02` — to v3), and removes superseded or unreachable loose objects and stale crash artifacts.
 
 Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), then:
 
-- **Pack consolidation and v1-to-v2 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy v1 (`ORDPACK\x01`) pack is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v2 (`ORDPACK\x02`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v2 `.pack`/`.idx` pair before unlinking their loose copies.
+- **Pack consolidation and legacy-to-v3 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy pack (`format_version < 3`, i.e., `ORDPACK\x01` or `ORDPACK\x02`) is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v3 (`ORDPACK\x03`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v3 `.pack`/`.idx` pair before unlinking their loose copies.
 - **Cleanup:** removes unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files without a sibling `.idx`, abandoned init staging directories, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
@@ -984,17 +984,21 @@ Subcommands:
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
 - `ord stash clear`: drops all active signed stashes via signed `stash_drop` operations without touching legacy `.ord/shelves/*.json` files.
 
-### `ord sparse <init | set | add | list | disable>`
+### `ord git sparse <init | set | add | list | disable>`
 
-Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking.
+Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking. (The deprecated top-level `ord sparse` shim remains available for compatibility and warns on stderr.)
 
 Subcommands:
 
-- `ord sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
-- `ord sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
-- `ord sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
-- `ord sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
-- `ord sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
+- `ord git sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
+- `ord git sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
+- `ord git sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
+- `ord git sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
+- `ord git sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
+
+### `ord sparse` (deprecated)
+
+Deprecated hidden compatibility shim for `ord git sparse <init | set | add | list | disable>`. Invoking `ord sparse ...` emits a deprecation notice on stderr and delegates to the same sparse-checkout handler (without polluting `--json` stdout).
 
 ### `ord tag <list | set | delete>`
 
@@ -1093,9 +1097,9 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 - `--output <path>` writes the package to a file instead of stdout.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
-### `ord rehearse pr`
+### `ord rehearse pr` (deprecated)
 
-Inspects one pull request or merge request's metadata and unified diff via `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) in strictly read-only mode (releasing any `.ord` lock before invoking the external forge CLI).
+Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a deprecation warning on stderr). Inspects one pull request or merge request's metadata and unified diff via `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) in strictly read-only mode (releasing any `.ord` lock before invoking the external forge CLI).
 
 `ord rehearse pr <number> [--github <owner/repo>] [--forge <github|gitlab>] [--remote <remote>] [--repo <repo>] [--no-diff] [--json]`
 

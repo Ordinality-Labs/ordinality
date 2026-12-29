@@ -217,17 +217,24 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "naming-guard CLI tests require git")
 class NamingGuardRepoIntegrationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._template_tmp.cleanup)
+        cls._template_repo = Path(cls._template_tmp.name) / "repo"
+        cls._template_repo.mkdir()
+        git(cls._template_repo, "init")
+        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+        git(cls._template_repo, "config", "user.name", "Naming Guard Test")
+        git(cls._template_repo, "config", "user.email", NOREPLY_EMAIL)
+        git(cls._template_repo, "config", "commit.gpgsign", "false")
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
         self.repo = self.tmp_root / "repo"
-        self.repo.mkdir()
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Naming Guard Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
+        shutil.copytree(self._template_repo, self.repo)
 
     def run_guard(
         self,

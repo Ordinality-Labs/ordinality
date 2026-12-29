@@ -145,7 +145,7 @@ pub(in crate::cli) fn is_version_request(args: &[OsString]) -> bool {
     )
 }
 
-fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
+pub(in crate::cli) fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
     args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
         && args.get(idx.saturating_add(1)).and_then(|arg| arg.to_str()) == Some("--all")
         && idx.saturating_add(2) == args.len()

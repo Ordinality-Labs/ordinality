@@ -127,6 +127,13 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Push(_) => "git push",
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
+            GitCommand::Sparse(args) => match &args.command {
+                SparseCommand::Init(_) => "git sparse init",
+                SparseCommand::Set(_) => "git sparse set",
+                SparseCommand::Add(_) => "git sparse add",
+                SparseCommand::List(_) => "git sparse list",
+                SparseCommand::Disable(_) => "git sparse disable",
+            },
             GitCommand::Mapping(_) => "git mapping",
             GitCommand::SetupSigning(_) => "git setup-signing",
         },

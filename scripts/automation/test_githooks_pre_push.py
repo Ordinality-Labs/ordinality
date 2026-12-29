@@ -11,6 +11,7 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
+    from scripts.automation.githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -32,6 +33,7 @@ try:
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPrePushHooksMixin
+    from githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -55,6 +57,7 @@ except ModuleNotFoundError:
 class PrePushHooksTest(
     PrePushBinaryReplayHooksMixin,
     ParallelPrePushHooksMixin,
+    PrePushVisualToolsHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
@@ -266,7 +269,7 @@ class PrePushHooksTest(
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def test_pre_push_fail_open_runs_python_checks_and_check_sh(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         bin_dir = self.tmp_root / "failopen_bin"
         bin_dir.mkdir()
         write_executable(
@@ -376,7 +379,7 @@ class PrePushHooksTest(
         assert_targeted(wf_ref, 2, check_no_m8=True)
 
     def test_pre_push_advances_base_for_rebased_and_merged_docs_branch(self):
-        base_sha = self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_automation_runner=True)
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
@@ -513,7 +516,7 @@ class PrePushHooksTest(
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", leak_res.stderr)
 
     def test_pre_push_merge_conflict_edit_runs_matching_checks_and_excludes_unrelated_main_crates(self):
-        self.init_hook_repo(real_action_pins=True)
+        self.init_hook_repo()
         write_executable(
             self.repo / "scripts" / "check.sh",
             "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
@@ -584,7 +587,7 @@ class PrePushHooksTest(
         self.assertNotIn("crate-b", check_args)
 
     def test_pre_push_handles_branch_reset_to_origin_main_without_fail_open(self):
-        self.init_hook_repo(cargo_env_fails=True, real_privacy_guard=True, real_naming_guard=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
@@ -875,7 +878,7 @@ class PrePushHooksTest(
         self.assertIn("npm ci", res_no_npm.stderr)
 
     def test_pre_push_full_prepush_mixed_fail_open_and_core_only_standalone_packages(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_standalone_packages(self.repo, include_workspace=True, include_check_sh=True)
         base_sha = git(self.repo, "rev-parse", "HEAD")
 

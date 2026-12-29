@@ -2,6 +2,8 @@
 
 pub(crate) mod completions;
 pub(crate) mod merge_rehearsal;
+#[cfg(any(test, debug_assertions))]
+pub use self::merge_rehearsal::merge_from_rehearsal_with_terminal_for_test;
 pub(crate) mod pr_check;
 
 pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};

@@ -17,6 +17,8 @@ try:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
+        assert_visual_tools_cache_and_ci_tools_contract,
     )
 except ModuleNotFoundError:
     from harness_helpers import (
@@ -32,6 +34,8 @@ except ModuleNotFoundError:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
+        assert_visual_tools_cache_and_ci_tools_contract,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -318,7 +322,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 14,
+            ".github/workflows/check.yml": 15,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -334,6 +338,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
+        "linux_cli_smoke",
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
@@ -686,16 +691,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         action_path = by_rel["actions/verify-proof/action.yml"]
         text = action_path.read_text(encoding="utf-8")
-        for crate_dir in (
-            "crates/pqvcs-cli", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-bridge-api",
-            "crates/pqvcs-cli-core", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-git",
-            "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
-            "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
-            "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
-            "crates/pqvcs-server-error",
-        ):
-            self.assertIn(crate_dir, text)
+        assert_verify_proof_source_hash_closure_and_pruning(self, text)
         self.assertIn("local-bin-hit=", text)
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
@@ -920,6 +916,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
+                self.assertLess(body.index("- name: Restore sidecar target cache"), body.index("- name: Export GitHub Actions cache env"))
+                self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
+                self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
+                self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
@@ -967,6 +967,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             strip_yaml_scalar,
             CARGO_REGISTRY_CACHE_ACTION,
         )
+
+    def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
+        assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
 
 
 if __name__ == "__main__":

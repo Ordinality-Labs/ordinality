@@ -498,6 +498,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::MergeReuseResolutions
         | PrefKey::LogDefaultRevset
         | PrefKey::LogTemplate
+        | PrefKey::BlameIgnoreRevsFile
         | PrefKey::RevsetTrunk
         | PrefKey::RevsetImmutableHeads
         | PrefKey::FixDefaultRevset

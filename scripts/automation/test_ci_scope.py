@@ -24,8 +24,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             include_metadata=True,
             use_subprocess=True,
         )
-        self.assertEqual(scoped_crate["tier"], "crate-local")
-        self.assertEqual(scoped_crate["affected_crates"], "pqvcs-cli")
+        self.assertEqual((scoped_crate["tier"], scoped_crate["affected_crates"], scoped_crate["rust_compile"]), ("crate-local", "pqvcs-cli", "true"))
 
         # Explicit CLI contract check: invalid --mode exits 2 with usage on stderr.
         invalid_mode = subprocess.run(
@@ -39,25 +38,30 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         self.assertIn("Usage:", invalid_mode.stderr)
 
         high_risk_crate = self.run_classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True)
-        self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"]), ("high-risk-core", "pqvcs-kernel", "false"))
+        self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"], high_risk_crate["rust_compile"]), ("high-risk-core", "pqvcs-kernel", "false", "true"))
 
-        docs = self.run_classify_stdin("README.md\n", mode="check", include_metadata=True)
-        self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"]), ("docs", "", "false"))
+        docs = self.run_classify_stdin("docs/architecture.md\n", mode="check", include_metadata=True)
+        self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"], docs["rust_compile"]), ("docs", "", "false", "false"))
 
         onramp_fixture = self.run_classify_stdin("docs/onramp/format.md\n", mode="check", include_metadata=True)
-        self.assertEqual((onramp_fixture["rust"], onramp_fixture["affected_crates"], onramp_fixture["rust_workspace"]), ("true", "pqvcs-sign", "false"))
+        self.assertEqual((onramp_fixture["rust"], onramp_fixture["rust_compile"], onramp_fixture["affected_crates"], onramp_fixture["rust_workspace"]), ("true", "false", "pqvcs-sign", "false"))
 
         artifact_fixture = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
-        self.assertEqual((artifact_fixture["rust"], artifact_fixture["affected_crates"], artifact_fixture["rust_workspace"]), ("true", "pqvcs-evidence-gate-adapter", "false"))
+        self.assertEqual((artifact_fixture["rust"], artifact_fixture["rust_compile"], artifact_fixture["affected_crates"], artifact_fixture["rust_workspace"]), ("true", "false", "pqvcs-evidence-gate-adapter", "false"))
+
+        embedded_fixture = self.run_classify_stdin("artifacts/public-release-gate/public-release-packet.schema.json\n", mode="check", include_metadata=True)
+        self.assertEqual((embedded_fixture["rust"], embedded_fixture["rust_compile"], embedded_fixture["affected_crates"], embedded_fixture["rust_workspace"]), ("true", "true", "pqvcs-evidence-gate-adapter", "false"))
 
         mixed_fixture = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\ndocs/m4/approved-wire-table.json\n", mode="check", include_metadata=True, use_subprocess=True)
-        self.assertEqual((mixed_fixture["rust"], mixed_fixture["affected_crates"], mixed_fixture["rust_workspace"]), ("true", "pqvcs-cli,pqvcs-server-sim", "false"))
+        self.assertEqual((mixed_fixture["rust"], mixed_fixture["rust_compile"], mixed_fixture["affected_crates"], mixed_fixture["rust_workspace"]), ("true", "true", "pqvcs-cli,pqvcs-server-sim", "false"))
 
         roster_fixture = self.run_classify_stdin("docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin\n", mode="check", include_metadata=True)
-        self.assertEqual((roster_fixture["rust"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "pqvcs-hosted-service,pqvcs-server-proofs-witness,pqvcs-wire", "false"))
+        self.assertEqual((roster_fixture["rust"], roster_fixture["rust_compile"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "false", "pqvcs-hosted-service,pqvcs-server-proofs-witness,pqvcs-wire", "false"))
 
         mixed_global = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\nscripts/check.sh\n", mode="check", include_metadata=True, use_subprocess=True)
-        self.assertEqual((mixed_global["rust"], mixed_global["affected_crates"], mixed_global["rust_workspace"]), ("true", "pqvcs-cli", "true"))
+        self.assertEqual((mixed_global["rust"], mixed_global["rust_compile"], mixed_global["affected_crates"], mixed_global["rust_workspace"]), ("true", "true", "pqvcs-cli", "true"))
+        empty_meta = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((empty_meta["rust"], empty_meta["rust_compile"]), ("true", "true"))
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         expected = {
@@ -220,7 +224,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="codeql"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -235,7 +239,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="check"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -314,13 +318,13 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     f"{promoted_conformance_path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out_check["conformance_static"], "true")
-                self.assertEqual(out_check["macos_rust"], "false")
+                self.assertEqual(out_check["macos_rust"], "true" if promoted_conformance_path == "docs/m4/operations-guide.md" else "false")
                 self.assertEqual(
                     self.run_classify_stdin(f"{promoted_conformance_path}\n", mode="check"),
                     {
                         "rust": "true",
                         "linux_rust": "true",
-                        "windows_rust": "false",
+                        "windows_rust": "true" if promoted_conformance_path == "docs/m4/operations-guide.md" else "false",
                         "deps": "false",
                         "actions": "false",
                         "action_pins": "false",
@@ -698,18 +702,19 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     },
                 )
 
-        for unix_path, expected_automation in (
-            ("scripts/onramp-action-test.sh", "false"),
-            ("scripts/sccache-probe.sh", "true"),
+        for unix_path, expected_automation, expected_sign_action in (
+            ("scripts/onramp-action-test.sh", "false", "true"),
+            ("scripts/sccache-probe.sh", "true", "false"),
         ):
-            with self.subTest(linux_and_macos=unix_path):
+            with self.subTest(scoped_unix_script=unix_path):
                 unix_out = self.run_classify_stdin(f"{unix_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(unix_out["rust"], "true")
-                self.assertEqual(unix_out["linux_rust"], "true")
+                self.assertEqual(unix_out["rust"], "false")
+                self.assertEqual(unix_out["linux_rust"], "false")
                 self.assertEqual(unix_out["windows_rust"], "false")
-                self.assertEqual(unix_out["macos_rust"], "true")
-                self.assertEqual(unix_out["macos_specific"], "true")
+                self.assertEqual(unix_out["macos_rust"], "false")
+                self.assertEqual(unix_out["macos_specific"], "false")
                 self.assertEqual(unix_out["automation"], expected_automation)
+                self.assertEqual(unix_out["sign_action"], expected_sign_action)
                 self.assertEqual(unix_out["cache_pruning"], "false")
 
         self.assertEqual(
@@ -793,7 +798,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/independent-acceptance.sh",
             "scripts/public-release-gate.sh", "scripts/repro-record.ps1",
             "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
-            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
+            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml", ".gitattributes",
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
             "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
             "examples/parallel-agents-demo/starter/src/lib.rs",
@@ -836,13 +841,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/check.sh",
             "scripts/check.ps1",
             "scripts/cargo-env.sh",
-            "scripts/sccache-probe.sh",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
             "actions/cargo-registry-cache/action.yml",
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",

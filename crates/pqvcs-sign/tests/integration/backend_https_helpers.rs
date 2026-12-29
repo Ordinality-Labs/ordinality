@@ -445,6 +445,18 @@ pub(crate) fn jwk_for_p256(key: &AwsLcP256Key, kid: &str) -> String {
     )
 }
 
+pub(crate) fn sign_es256_jwt_payload(key: &AwsLcP256Key, kid: &str, payload: &str) -> String {
+    let header = format!(r#"{{"alg":"ES256","typ":"JWT","kid":"{kid}"}}"#);
+    let signing_input = format!(
+        "{}.{}",
+        b64_url(header.as_bytes()),
+        b64_url(payload.as_bytes())
+    );
+    let sig_der = key.sign_asn1(signing_input.as_bytes());
+    let sig_raw = der_ecdsa_p256_to_raw(&sig_der);
+    format!("{signing_input}.{}", b64_url(&sig_raw))
+}
+
 pub(crate) fn sign_es256_jwt(
     key: &AwsLcP256Key,
     kid: &str,
@@ -454,18 +466,10 @@ pub(crate) fn sign_es256_jwt(
     iat: u64,
     exp: u64,
 ) -> String {
-    let header = format!(r#"{{"alg":"ES256","typ":"JWT","kid":"{kid}"}}"#);
     let payload = format!(
         r#"{{"iss":"{issuer}","sub":"repo:{repo}:ref:refs/heads/main","aud":"pqvcs-sign:{ephemeral_key_id}","repository":"{repo}","iat":{iat},"nbf":{iat},"exp":{exp}}}"#
     );
-    let signing_input = format!(
-        "{}.{}",
-        b64_url(header.as_bytes()),
-        b64_url(payload.as_bytes())
-    );
-    let sig_der = key.sign_asn1(signing_input.as_bytes());
-    let sig_raw = der_ecdsa_p256_to_raw(&sig_der);
-    format!("{signing_input}.{}", b64_url(&sig_raw))
+    sign_es256_jwt_payload(key, kid, &payload)
 }
 
 fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
