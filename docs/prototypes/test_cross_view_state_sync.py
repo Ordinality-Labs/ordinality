@@ -282,16 +282,10 @@ def _assert_header_single_line(page, label: str) -> None:
 
 
 def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -442,9 +436,6 @@ def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 class CrossViewStateSyncTest(unittest.TestCase):
