@@ -2,8 +2,7 @@
 
 use pqvcs_cli_core::prefs::{
     parse_diff_context, parse_diff_syntax, tokenize_alias_value, validate_agent_pref_value,
-    validate_fix_pref_value,
-    validate_raw_value, LogTemplate, PrefKey,
+    validate_fix_pref_value, validate_raw_value, LogTemplate, PrefKey,
 };
 use pqvcs_cli_engine::commands::{difftool, mergetool};
 use pqvcs_cli_runtime::term::{validate_pager_command, ColorChoice, TimePref};

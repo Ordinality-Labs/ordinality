@@ -39,8 +39,8 @@ pub use agent::{
     DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 use diff::DEFAULT_DIFF_SYNTAX_STR;
-use fix::validate_fix_tool_name;
 pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
+use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,

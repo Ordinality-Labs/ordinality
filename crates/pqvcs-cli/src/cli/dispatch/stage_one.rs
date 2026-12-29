@@ -31,10 +31,7 @@ impl StageOneMatch {
             help_level,
         }
     }
-}
 
-#[cfg(test)]
-impl StageOneMatch {
     pub(in crate::cli) fn top(self) -> TopCommand {
         self.top
     }
@@ -42,7 +39,10 @@ impl StageOneMatch {
     pub(in crate::cli) fn child(self) -> Option<NestedChild> {
         self.child
     }
+}
 
+#[cfg(test)]
+impl StageOneMatch {
     pub(in crate::cli) fn help_level(self) -> HelpLevel {
         self.help_level
     }
