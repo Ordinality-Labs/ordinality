@@ -4,8 +4,6 @@
 //! Test crates include this file with `mod vector_file;`. Cargo also builds it
 //! as its own (empty) test crate, which is harmless.
 
-#![allow(dead_code)]
-
 /// One test case: its `key = hex` lines in file order.
 pub struct Case {
     /// The case's tcId.

@@ -1,5 +1,7 @@
 //! Subprocess client for invoking `ord --json` and parsing `ordinality.cli.v1` envelopes.
 
+mod watch;
+
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use crate::model::{
     BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
     LogData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData,
     ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData, StatusData, SwitchData,
-    UndoOpData, UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    UndoOpData, UndoPlanData, VerifyData, WorkspaceListData, ENVELOPE_SCHEMA,
 };
 
 /// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
@@ -424,6 +426,13 @@ impl OrdClient {
         handle: &Arc<ProcessHandle>,
     ) -> Result<RehearsePlanData, ClientError> {
         self.call_json_cancellable(&["rehearse", "plan"], handle)
+    }
+
+    pub(crate) fn workspace_list_status_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<WorkspaceListData, ClientError> {
+        self.call_json_cancellable(&["workspace", "list", "--status"], handle)
     }
 
     pub(crate) fn save_cancellable(
