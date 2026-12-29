@@ -11,6 +11,7 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/setup-ci-tools/**'
       - 'actions/cargo-registry-cache/**'
       - 'actions/restore-aws-lc-prefix/**'
       - 'scripts/aws-lc-prefix.py'
@@ -29,6 +30,7 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/setup-ci-tools/**'
       - 'actions/cargo-registry-cache/**'
       - 'actions/restore-aws-lc-prefix/**'
       - 'scripts/aws-lc-prefix.py'
@@ -63,51 +65,43 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore mold cache
-        id: mold_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
-        with:
-          tool: mold@3.0.0
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Configure mold
+        id: linux_linker
         run: |
+          linker_mode="default"
+          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
           if mold_path="$(command -v mold 2>/dev/null)"; then
+            linker_mode="mold"
+            effective_rustflags="-C link-arg=-fuse-ld=mold"
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
             echo "using linker: $mold_path"
           else
             echo "mold unavailable; using the default linker"
           fi
+          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
+          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
+          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         uses: ./actions/restore-aws-lc-prefix
+      - name: Compute UTC cache bucket
+        id: cache_bucket
+        shell: bash
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: Restore target cache
         id: target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/**', 'crates/pqvcs-kernel/**') }}
+          key: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', '.cargo/**', 'crates/pqvcs-bench/Cargo.toml', 'crates/pqvcs-kernel/Cargo.toml') }}-${{ steps.cache_bucket.outputs.date }}
           restore-keys: |
-            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-bench-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache

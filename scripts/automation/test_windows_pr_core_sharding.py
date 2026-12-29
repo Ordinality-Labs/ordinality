@@ -170,7 +170,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $prCorePackages + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -237,6 +237,16 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(
             matching_overrides("pqvcs-cli", "backend_prop_git_crash::case", "priority"),
             [],
+        )
+
+        # Storage property tests in both pqvcs-kernel and pqvcs-kernel-store receive priority 80.
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel", "prop_store::case", "priority"),
+            [80],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-kernel-store", "prop_store::case", "priority"),
+            [80],
         )
 
         # Heavy non-property PR-core suites receive positive priority so they start first.
@@ -363,8 +373,15 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[0])
+        self.assertIn("--tests", invocations[0])
+        self.assertIn("ord", invocations[0])
+        self.assertIn("pqvcs-kernel-store", invocations[0])
+        self.assertIn("pqvcs-sign", invocations[0])
+        self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
+        self.assertIn("pqvcs-kernel-store", invocations[1])
         self.assertIn("not test(/prop_/)", invocations[1])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")

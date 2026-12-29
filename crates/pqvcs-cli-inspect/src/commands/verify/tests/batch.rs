@@ -403,7 +403,7 @@ root\n"
     assert_eq!(walk.git_links, vec![(0, link_id.clone())]);
     assert_eq!(walk.git_commits, vec![(1, commit_id.clone())]);
 
-    verify.check_bridge(&ops, &walk).unwrap();
+    verify.check_bridge(&ops, &walk, false).unwrap();
     assert!(verify.first.is_none(), "{:?}", verify.first);
 }
 

@@ -318,10 +318,23 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                     f"{job_id} Save target cache must gate on {AWS_LC_PREFIX_VALID_GUARD}: {save_if}",
                 )
 
+                static_full_scope_guard = (
+                    "needs.scope.outputs.fault == 'true' && "
+                    "needs.scope.outputs.no_default == 'true'"
+                )
+                if job_id in ("linux_static", "windows_static"):
+                    test_case.assertIn(
+                        static_full_scope_guard,
+                        save_if,
+                        f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
+                    )
+
                 main_prune_clause = (
                     f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
                     f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
                 )
+                if job_id in ("linux_static", "windows_static"):
+                    main_prune_clause += f" && {static_full_scope_guard}"
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"
@@ -346,14 +359,9 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         "",
                     )
                     test_case.assertIn(
-                        main_prune_clause,
+                        f"({main_prune_clause}) || {pr_prune_clause}",
                         step_if,
-                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD}: {step_if}",
-                    )
-                    test_case.assertIn(
-                        f"|| {pr_prune_clause}",
-                        step_if,
-                        f"{job_id} {step_name} must keep pull_request cache_pruning dry run independent of AWS-LC prefix state: {step_if}",
+                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD} and keep pull_request cache_pruning dry run independent: {step_if}",
                     )
 
     test_case.assertEqual(found_restore_jobs, expected_restore_jobs)
@@ -498,6 +506,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- df02_storage_performance",
+        "cargo build --locked -p pqvcs-cli --bin ord",
+        "--exec-ord-bin target/debug/ord",
     ):
         test_case.assertIn(token, tier4_body)
     for forbidden in (
@@ -506,8 +516,128 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
         "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
         "cargo test --workspace",
+        "--release",
+        "target/release/ord",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
+
+
+def assert_action_deps_cache_contract(
+    test_case: unittest.TestCase,
+    text: str,
+    *,
+    restore_name: str,
+    save_name: str,
+    target_dir: str,
+    key_prefix: str,
+    check_no_secrets: bool = False,
+) -> None:
+    """Verify Cargo target dependency restore/save steps in composite actions."""
+    deps_restore = re.search(
+        rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(deps_restore, f"missing {restore_name!r}")
+    assert deps_restore is not None
+    restore_body = deps_restore.group(1)
+    for subdir in ("deps", "build", ".fingerprint"):
+        test_case.assertIn(
+            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}",
+            restore_body,
+        )
+    for token in (
+        f"key: {key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}",
+        "restore-keys:",
+        f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-",
+    ):
+        test_case.assertIn(token, restore_body)
+    if check_no_secrets:
+        test_case.assertNotIn("INPUT_KEY", restore_body)
+        test_case.assertNotIn("PQVCS_SIGNING_KEY", restore_body)
+
+    deps_save = re.search(
+        rf"    - name: {re.escape(save_name)}\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(deps_save, f"missing {save_name!r}")
+    assert deps_save is not None
+    save_body = deps_save.group(1)
+    test_case.assertIn("steps.deps_cache.outputs.cache-hit != 'true'", save_body)
+    test_case.assertIn(
+        "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
+        save_body,
+    )
+    if check_no_secrets:
+        test_case.assertNotIn("INPUT_KEY", save_body)
+        test_case.assertNotIn("PQVCS_SIGNING_KEY", save_body)
+
+
+def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
+    test_case: unittest.TestCase,
+    text: str,
+) -> None:
+    """Verify actions/sign hashes the pqvcs-sign crate closure and validates deps/binary caches."""
+    import tomllib
+
+    ws_deps: dict[str, set[str]] = {}
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        pkg_name = parsed["package"]["name"]
+        deps: set[str] = set()
+        for section in ("dependencies", "build-dependencies"):
+            for dep_name, spec in parsed.get(section, {}).items():
+                if isinstance(spec, dict) and ("path" in spec or spec.get("workspace")):
+                    deps.add(dep_name)
+        ws_deps[pkg_name] = deps
+    closure: set[str] = set()
+    stack = ["pqvcs-sign"]
+    while stack:
+        cur = stack.pop()
+        if cur in closure:
+            continue
+        closure.add(cur)
+        for dep in ws_deps.get(cur, ()):
+            if dep in ws_deps:
+                stack.append(dep)
+    test_case.assertEqual(
+        sorted(closure),
+        [
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-path-guard",
+            "pqvcs-platform-signers",
+            "pqvcs-sign",
+        ],
+    )
+    test_case.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
+    for crate_name in sorted(closure):
+        test_case.assertIn(f"crates/{crate_name}", text)
+    for token in (
+        "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
+        "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
+        "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+        "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+    ):
+        test_case.assertIn(token, text)
+    restore_step = re.search(
+        r"    - name: Restore pqvcs-sign build cache \(opt-in\)\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(restore_step)
+    assert restore_step is not None
+    test_case.assertNotIn("restore-keys:", restore_step.group(1))
+    assert_action_deps_cache_contract(
+        test_case,
+        text,
+        restore_name="Restore pqvcs-sign dependency cache (opt-in)",
+        save_name="Save pqvcs-sign dependency cache (opt-in)",
+        target_dir="pqvcs-sign-target",
+        key_prefix="pqvcs-sign-deps",
+        check_no_secrets=True,
+    )
 
 
 def assert_verify_proof_source_hash_closure_and_pruning(
@@ -605,6 +735,7 @@ def assert_verify_proof_source_hash_closure_and_pruning(
             baseline_hash,
             "editing crates/pqvcs-proof-verifier/src/lib.rs must invalidate source_hash",
         )
+
 
 
 def assert_visual_tools_cache_and_ci_tools_contract(
