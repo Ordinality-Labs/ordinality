@@ -354,7 +354,6 @@
     "scripts/prune_target_cache.py": 983,
     "scripts/rust_lexer.py": 812,
     "scripts/validate_artifact_schemas.py": 840,
-    "sidecars/ord-mcp/src/tools.rs": 854,
     "sidecars/ord-tui/src/app.rs": 822,
     "sidecars/ord-tui/src/app_modal_worker.rs": 888,
     "sidecars/ord-tui/src/app_remote.rs": 873,
