@@ -15,6 +15,7 @@ pub mod graph;
 pub mod modal;
 pub mod model;
 pub mod model_remote;
+mod model_workspaces;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
@@ -23,5 +24,6 @@ mod ui_conflicts;
 pub mod ui_modals;
 mod ui_pr;
 mod ui_views;
+mod ui_workspaces;
 pub mod worker;
 mod worker_exec;

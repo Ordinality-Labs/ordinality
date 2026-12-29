@@ -66,6 +66,7 @@ try:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
         audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
+        panel_has_interactive_controls,
     )
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -84,6 +85,7 @@ except ModuleNotFoundError:
         StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
         audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
+        panel_has_interactive_controls,
     )
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
@@ -98,9 +100,20 @@ except ModuleNotFoundError:
         load_ord_cli_schema, validate_ord_command,
     )
 
-# One app, split across files: structural checks read these as a single source.
-APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted-controls.js", "view-trust-hosted.js", "cli-drawer.js", "resolver-receipt.js")
-APP_STYLE_FILES = ("styles.css", "workbench-views.css")
+def discover_prototype_files(prototype_dir: Path = PROTOTYPE_DIR, pattern: str = "*.js") -> tuple[str, ...]:
+    """Deterministically discover all matching prototype asset files under prototype_dir."""
+    return tuple(
+        sorted(
+            path.relative_to(prototype_dir).as_posix()
+            for path in prototype_dir.rglob(pattern)
+            if path.is_file()
+        )
+    )
+
+
+# One app, split across files: structural and target-size checks read all discovered CSS/JS modules.
+APP_SCRIPT_FILES = discover_prototype_files(PROTOTYPE_DIR, "*.js")
+APP_STYLE_FILES = discover_prototype_files(PROTOTYPE_DIR, "*.css")
 
 
 def read_prototype_sources(names: tuple[str, ...]) -> str:
@@ -108,21 +121,7 @@ def read_prototype_sources(names: tuple[str, ...]) -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in paths if path.exists())
 
 
-ASSET_FILES = (
-    "index.html",
-    "styles.css",
-    "workbench-views.css",
-    "tokens.css",
-    "workbench-layout.css",
-    "walkthrough-chrome.css",
-    "fixtures.js",
-    "app.js",
-    "view-agent-ops.js",
-    "view-trust-hosted-controls.js", "view-trust-hosted.js",
-    "cli-drawer.js", "resolver-receipt.js",
-    "live-announcer.js",
-    "README.md",
-)
+ASSET_FILES = ("index.html", *APP_STYLE_FILES, *APP_SCRIPT_FILES, "README.md")
 HOME_WORKBENCH_FILES = ("index.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = (
     "HowItWorks.html",
@@ -326,6 +325,8 @@ def is_core_view_covered(name: str, marker: str, html_text: str, app_js_text: st
         return all(token in html_text for token in CLI_DRAWER_INTERACTIVE_HTML_MARKERS) and all(
             token in app_js_text for token in CLI_DRAWER_INTERACTIVE_JS_MARKERS
         )
+    if marker.startswith('data-view-panel="'):
+        return panel_has_interactive_controls(name, html_text, app_js_text)
     return True
 
 
