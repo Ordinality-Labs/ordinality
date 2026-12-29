@@ -34,6 +34,7 @@ BINARY_MEDIA_EXTENSIONS = frozenset(
     }
 )
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"}) | BINARY_MEDIA_EXTENSIONS
+SEARCHABLE_MANIFEST_PATHS = frozenset({"editors/vscode/package.json"})
 LOCKFILE_NAMES = frozenset(
     {
         "Cargo.lock",
@@ -61,6 +62,7 @@ MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 MAX_UNIGNORED_DOCS_DIR_BYTES = 640 * 1024
 MAX_UNIGNORED_DOCS_TOTAL_BYTES = 1024 * 1024
 MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
+MAX_UNIGNORED_MANIFEST_BYTES = 64 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "agentStop",
@@ -291,14 +293,18 @@ def find_large_unignored_data_files(
     scan_dirs: Sequence[str] = HYGIENE_SCAN_DIRS,
     max_bytes: int = MAX_UNIGNORED_DOCS_BYTES,
     max_data_bytes: int = MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
+    max_manifest_bytes: int = MAX_UNIGNORED_MANIFEST_BYTES,
+    searchable_manifest_paths: frozenset[str] = SEARCHABLE_MANIFEST_PATHS,
     pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
-    Files under scan_dirs with data or binary media extensions
-    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes; all other
-    files are checked against max_bytes. Untracked build/vendor directories in
-    pruned_dirs are skipped during traversal.
+    Explicitly allowlisted hand-authored manifests in searchable_manifest_paths
+    are checked against max_manifest_bytes; other files under scan_dirs with
+    data or binary media extensions (DATA_PAYLOAD_EXTENSIONS) are checked
+    against max_data_bytes; all other files are checked against max_bytes.
+    Untracked build/vendor directories in pruned_dirs are skipped during
+    traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
@@ -316,11 +322,12 @@ def find_large_unignored_data_files(
                 if is_ignored_by_patterns(rel_path, patterns):
                     continue
                 size = path.stat().st_size
-                limit = (
-                    max_data_bytes
-                    if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS
-                    else max_bytes
-                )
+                if rel_path in searchable_manifest_paths:
+                    limit = max_manifest_bytes
+                elif path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS:
+                    limit = max_data_bytes
+                else:
+                    limit = max_bytes
                 if size > limit:
                     offenders.append((rel_path, size))
     return sorted(offenders)
