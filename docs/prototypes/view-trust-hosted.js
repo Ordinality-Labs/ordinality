@@ -188,8 +188,16 @@
             var useLocal = document.getElementById('key-local-scope-checkbox').checked;
             var scopeFlag = useLocal ? ' --local' : '';
             if (target.trusted) {
-              target.trusted = false;
-              target.scope = 'none';
+              if (window.OrdShellBus && window.OrdShellBus.store) {
+                window.OrdShellBus.store.mutateSignerKey('untrust', {
+                  key: target,
+                  shortId: target.short_id,
+                  sourceView: 'key-trust-blame'
+                });
+              } else {
+                target.trusted = false;
+                target.scope = 'none';
+              }
               appendCliLog(
                 '$ ord key untrust ' + target.short_id + scopeFlag,
                 cliEnvelope('key list', {
@@ -203,8 +211,18 @@
               document.getElementById('key-trust-feedback').textContent = untrustMsg;
               announceStatus(untrustMsg);
             } else {
-              target.trusted = true;
-              target.scope = useLocal ? 'local' : 'global';
+              var nextScope = useLocal ? 'local' : 'global';
+              if (window.OrdShellBus && window.OrdShellBus.store) {
+                window.OrdShellBus.store.mutateSignerKey('trust', {
+                  key: target,
+                  shortId: target.short_id,
+                  scope: nextScope,
+                  sourceView: 'key-trust-blame'
+                });
+              } else {
+                target.trusted = true;
+                target.scope = nextScope;
+              }
               appendCliLog(
                 '$ ord key trust ' + target.short_id + ' --label ' + target.label + scopeFlag,
                 cliEnvelope('key list', {
