@@ -2,6 +2,10 @@
 
 use std::fmt::Write as _;
 
+use pqvcs_cli_engine::commands::diff_core::render::{
+    split_patch_lines, strip_single_trailing_cr, PatchLine,
+};
+
 use super::{PairStatus, RangeDiffEntry, RevisionData};
 use crate::commands::diff::{render_stat_entries_styled, write_diff_files, write_diff_summary};
 use crate::commands::log::{format_time, hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
@@ -200,24 +204,27 @@ pub(super) fn render_range_diff_text(
     out
 }
 
-fn render_interdiff_styled(out: &mut String, hunks: &str, style: Style) {
+pub(super) fn render_interdiff_styled(out: &mut String, hunks: &str, style: Style) {
     if hunks.is_empty() {
         return;
     }
-    let trimmed = hunks.strip_suffix('\n').unwrap_or(hunks);
-    for line in trimmed.split('\n') {
+    for PatchLine {
+        text: line,
+        has_newline,
+    } in split_patch_lines(hunks)
+    {
         if line.starts_with("@@ ") {
             let _ = writeln!(out, "    {}", style.branch_badge(line));
         } else if line.starts_with("\\ ") {
             let _ = writeln!(out, "    {}", style.dim(line));
         } else if let Some(rest) = line.strip_prefix('+') {
-            let escaped = escape(rest.as_bytes());
+            let escaped = escape(strip_single_trailing_cr(rest, has_newline).as_bytes());
             let _ = writeln!(out, "    {}", style.added(&format!("+{escaped}")));
         } else if let Some(rest) = line.strip_prefix('-') {
-            let escaped = escape(rest.as_bytes());
+            let escaped = escape(strip_single_trailing_cr(rest, has_newline).as_bytes());
             let _ = writeln!(out, "    {}", style.deleted(&format!("-{escaped}")));
         } else if let Some(rest) = line.strip_prefix(' ') {
-            let escaped = escape(rest.as_bytes());
+            let escaped = escape(strip_single_trailing_cr(rest, has_newline).as_bytes());
             let _ = writeln!(out, "     {escaped}");
         } else {
             let _ = writeln!(out, "    {}", escape(line.as_bytes()));

@@ -359,8 +359,8 @@ pub(super) fn index_matches_under_lock(
 ///
 /// Non-colocated repositories and colocated repositories without a `.git/index`
 /// file return an empty list. When `.git/index` is present, this parses DIRC
-/// v2/v3 in process via [`snapshot_index`] and [`dirc::parse_dirc`] and falls
-/// back to `git ls-files -z` for unsupported index formats (such as DIRC v4 or
+/// v2/v3/v4 in process via [`snapshot_index`] and [`dirc::parse_dirc`] and
+/// falls back to `git ls-files -z` for unsupported index formats (such as
 /// split-index). Unreadable or corrupt Git indexes fail closed.
 pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
     if !colocate::is_colocated(repo) {
