@@ -21,6 +21,8 @@ try:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_MANIFEST_BYTES,
+        SEARCHABLE_MANIFEST_PATHS,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -37,6 +39,8 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_MANIFEST_BYTES,
+        SEARCHABLE_MANIFEST_PATHS,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -379,3 +383,29 @@ class AgentIgnoreHygieneMixin:
             )
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
+
+    def test_searchable_manifest_uses_manifest_cap_while_other_json_keeps_data_cap(self) -> None:
+        self.assertIn("editors/vscode/package.json", SEARCHABLE_MANIFEST_PATHS)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            manifest = tmp_root / "editors" / "vscode" / "package.json"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_bytes(b"m" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024))
+
+            other_json = tmp_root / "editors" / "vscode" / "generated-data.json"
+            other_json.write_bytes(b"d" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1))
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [("editors/vscode/generated-data.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)],
+            )
+
+            other_json.unlink()
+            self.assertEqual(find_large_unignored_data_files(tmp_root, []), [])
+
+            oversized_manifest = MAX_UNIGNORED_MANIFEST_BYTES + 1
+            manifest.write_bytes(b"m" * oversized_manifest)
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [("editors/vscode/package.json", oversized_manifest)],
+            )

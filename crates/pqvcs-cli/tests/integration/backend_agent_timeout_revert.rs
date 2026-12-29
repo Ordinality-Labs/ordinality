@@ -13,6 +13,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 
 use crate::backend_agent::{indexed_ops, init_repository, ord_with_private_key_dir};
+use crate::backend_agent_scope::agent_list_statuses;
 
 fn child_command(ord: &OrdHarness, mode: &str, extra_args: &[&str]) -> Command {
     let test_exe = std::env::current_exe().unwrap();
@@ -140,8 +141,14 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
-    assert!(!list_stdout.contains("running"), "{list_stdout}");
+    let statuses = agent_list_statuses(&list_stdout);
+    assert!(!statuses.is_empty(), "{list_stdout}");
+    assert!(
+        statuses.iter().all(|status| {
+            !status.starts_with("dead") && *status != "active" && *status != "running"
+        }),
+        "unexpected run statuses {statuses:?}:\n{list_stdout}"
+    );
 
     // Verify local unsigned run metadata recorded v2 timeout status (`timed_out=1`, `timeout_ms=200`).
     let raw_meta = read_single_run_metadata(&ord.work());
@@ -235,8 +242,14 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
-    assert!(!list_stdout.contains("running"), "{list_stdout}");
+    let statuses = agent_list_statuses(&list_stdout);
+    assert!(!statuses.is_empty(), "{list_stdout}");
+    assert!(
+        statuses.iter().all(|status| {
+            !status.starts_with("dead") && *status != "active" && *status != "running"
+        }),
+        "unexpected run statuses {statuses:?}:\n{list_stdout}"
+    );
 
     let verify = ord.run(["verify"]);
     assert_eq!(
