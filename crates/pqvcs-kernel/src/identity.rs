@@ -707,8 +707,8 @@ pub fn delegation_covers(
 /// This type is opaque and can only be constructed through verified delegation
 /// paths (such as [`VerifiedDelegation::verify`]), so callers cannot forge an
 /// unverified instance. It caches the delegator `Key_ID`, precomputed
-/// `Entry_ID` digests for all supported hash algorithms, and a pre-parsed
-/// agent verification key for repeated use.
+/// `Entry_ID` digests for all supported hash algorithms, and pre-parsed
+/// delegator and agent verification keys for repeated use.
 #[derive(Debug, Clone)]
 pub struct VerifiedDelegation {
     record: DelegationRecord,
@@ -716,6 +716,7 @@ pub struct VerifiedDelegation {
     profile: Profile,
     entry_id_sha384: Vec<u8>,
     entry_id_sha512: Vec<u8>,
+    delegator_key: Arc<ParsedVerifyKey>,
     agent_key: Arc<ParsedVerifyKey>,
 }
 
@@ -731,7 +732,7 @@ impl VerifiedDelegation {
         delegator: &PublicKey,
     ) -> Result<Self, KernelError> {
         let payload = signed.decode_payload()?;
-        let parsed = ParsedVerifyKey::from_public_key(delegator);
+        let parsed = Arc::new(ParsedVerifyKey::from_public_key(delegator));
         let mut scratch = VerifyScratch::new().map_err(|_| DelegationError::BadSignature)?;
         verify_decoded_delegation(
             &payload.header,
@@ -746,6 +747,7 @@ impl VerifiedDelegation {
             payload.record,
             profile,
             &signed.payload,
+            parsed,
         ))
     }
 
@@ -755,6 +757,7 @@ impl VerifiedDelegation {
         record: DelegationRecord,
         profile: Profile,
         payload: &[u8],
+        delegator_key: Arc<ParsedVerifyKey>,
     ) -> Self {
         let delegator = record.delegator;
         let entry_id_sha384 = HashAlgorithm::Sha384.digest(payload);
@@ -766,6 +769,7 @@ impl VerifiedDelegation {
             profile,
             entry_id_sha384,
             entry_id_sha512,
+            delegator_key,
             agent_key,
         }
     }
@@ -796,6 +800,11 @@ impl VerifiedDelegation {
     /// The precomputed `Key_ID` of the delegated agent public key.
     pub fn agent_key_id(&self) -> KeyId {
         self.agent_key.key_id()
+    }
+
+    /// The pre-parsed delegator verification key handle.
+    pub(crate) fn delegator_verify_key(&self) -> &Arc<ParsedVerifyKey> {
+        &self.delegator_key
     }
 
     /// The pre-parsed agent verification key handle.
