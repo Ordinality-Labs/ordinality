@@ -72,6 +72,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         json: false,
         paths: &[],
     }
@@ -912,6 +913,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         paths: vec![],
     };
     mapping::reset_cache_read_counts();
