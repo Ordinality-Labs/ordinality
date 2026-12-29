@@ -4,6 +4,7 @@
 //! is persisted, no ref, operation, remote or working file is touched, and
 //! the only lock is the shared read lock the caller holds.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use pqvcs_kernel::history::ConflictOrigin;
@@ -481,7 +482,126 @@ pub(super) fn cap_message(cap: u64) -> String {
     format!("the overlay reached its cap of {cap} bytes")
 }
 
-fn rehearse_pair(
+fn is_dir_prefix(prefix: &[u8], path: &[u8]) -> bool {
+    !prefix.is_empty()
+        && path.len() > prefix.len()
+        && path.starts_with(prefix)
+        && path.get(prefix.len()) == Some(&b'/')
+}
+
+fn is_potential_dir_prefix(prefix: &[u8], path: &[u8]) -> bool {
+    !prefix.is_empty()
+        && path.len() > prefix.len()
+        && path.starts_with(prefix)
+        && path.get(prefix.len()).is_some_and(|&byte| byte < b'/')
+}
+
+/// Checks `path` against live prefixes from the opposite set, pruning any
+/// prefix that `path` has already moved past (`path > prefix + "/..."`).
+/// Returns `true` if `path` triggers a directory prefix collision.
+fn check_live_prefixes(live: &mut Vec<&[u8]>, path: &[u8]) -> bool {
+    while let Some(&prefix) = live.last() {
+        if is_dir_prefix(prefix, path) {
+            return true;
+        }
+        if is_potential_dir_prefix(prefix, path) {
+            return false;
+        }
+        live.pop();
+    }
+    false
+}
+
+/// Scans two sorted changed-path sets in a single linear pass, collecting
+/// escaped exact overlaps and detecting whether any path in one set is a
+/// directory prefix (`prefix + "/"`) of a path in the other set.
+pub(super) fn scan_pair_paths(
+    first: &BTreeSet<Vec<u8>>,
+    second: &BTreeSet<Vec<u8>>,
+) -> (Vec<String>, bool) {
+    let mut shared = Vec::new();
+    let mut has_prefix_collision = false;
+    let mut live_first: Vec<&[u8]> = Vec::new();
+    let mut live_second: Vec<&[u8]> = Vec::new();
+
+    let mut iter_first = first.iter();
+    let mut iter_second = second.iter();
+    let mut cur_first = iter_first.next().map(Vec::as_slice);
+    let mut cur_second = iter_second.next().map(Vec::as_slice);
+
+    while let (Some(a), Some(b)) = (cur_first, cur_second) {
+        if !has_prefix_collision
+            && shared.is_empty()
+            && (check_live_prefixes(&mut live_first, b) || check_live_prefixes(&mut live_second, a))
+        {
+            has_prefix_collision = true;
+            live_first.clear();
+            live_second.clear();
+        }
+        match a.cmp(b) {
+            Ordering::Equal => {
+                shared.push(escape(a));
+                live_first.clear();
+                live_second.clear();
+                cur_first = iter_first.next().map(Vec::as_slice);
+                cur_second = iter_second.next().map(Vec::as_slice);
+            }
+            Ordering::Less => {
+                if !has_prefix_collision && shared.is_empty() {
+                    if is_dir_prefix(a, b) {
+                        has_prefix_collision = true;
+                        live_first.clear();
+                        live_second.clear();
+                    } else if is_potential_dir_prefix(a, b) {
+                        live_first.push(a);
+                    }
+                }
+                cur_first = iter_first.next().map(Vec::as_slice);
+            }
+            Ordering::Greater => {
+                if !has_prefix_collision && shared.is_empty() {
+                    if is_dir_prefix(b, a) {
+                        has_prefix_collision = true;
+                        live_first.clear();
+                        live_second.clear();
+                    } else if is_potential_dir_prefix(b, a) {
+                        live_second.push(b);
+                    }
+                }
+                cur_second = iter_second.next().map(Vec::as_slice);
+            }
+        }
+    }
+
+    if !has_prefix_collision && shared.is_empty() {
+        if !live_first.is_empty() {
+            for b in cur_second.into_iter().chain(iter_second.map(Vec::as_slice)) {
+                if check_live_prefixes(&mut live_first, b) {
+                    has_prefix_collision = true;
+                    break;
+                }
+                if live_first.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !has_prefix_collision && !live_second.is_empty() {
+            for a in cur_first.into_iter().chain(iter_first.map(Vec::as_slice)) {
+                if check_live_prefixes(&mut live_second, a) {
+                    has_prefix_collision = true;
+                    break;
+                }
+                if live_second.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    (shared, has_prefix_collision)
+}
+
+pub(super) fn rehearse_pair(
     store: &CappedStore<'_>,
     cache: &mut TreeCache<'_>,
     repo: &Repo,
@@ -489,11 +609,17 @@ fn rehearse_pair(
     first: &Rehearsed,
     second: &Rehearsed,
 ) -> Result<PairRow, CliError> {
-    let shared: Vec<String> = first
-        .changed
-        .intersection(&second.changed)
-        .map(|path| escape(path))
-        .collect();
+    let (shared, has_prefix_collision) = scan_pair_paths(&first.changed, &second.changed);
+    if shared.is_empty() && !has_prefix_collision {
+        return Ok(PairRow {
+            a: first.index,
+            b: second.index,
+            class: PairClass::CleanDisjoint,
+            shared_paths: Vec::new(),
+            conflicts: Vec::new(),
+            error: None,
+        });
+    }
     let merged = merge_trees_with_cache(
         cache,
         repo.config().hash,
