@@ -2,6 +2,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
 try:
@@ -65,6 +66,16 @@ def _force_kill_pids(pids):
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def _sigint_hook_command(*command):
+    return [
+        sys.executable,
+        "-c",
+        "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+        "os.execv(sys.argv[1], sys.argv[1:])",
+        *command,
+    ]
 
 
 class ParallelPreCommitHooksMixin:
@@ -366,7 +377,7 @@ class ParallelPreCommitHooksMixin:
         )
         recorded_pids = []
         proc = subprocess.Popen(
-            [self.sh, ".githooks/pre-commit"],
+            _sigint_hook_command(self.sh, ".githooks/pre-commit"),
             cwd=self.repo,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -849,7 +860,7 @@ class ParallelPrePushHooksMixin:
         )
         recorded_pids = []
         proc = subprocess.Popen(
-            [self.sh, ".githooks/pre-push", "origin"],
+            _sigint_hook_command(self.sh, ".githooks/pre-push", "origin"),
             cwd=self.repo,
             env=env,
             stdin=subprocess.PIPE,
