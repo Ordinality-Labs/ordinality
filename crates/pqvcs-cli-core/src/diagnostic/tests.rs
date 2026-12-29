@@ -388,6 +388,17 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             CliError::WorkspaceForgotten("ws".to_owned()),
             "ord workspace list",
         ),
+        (
+            "ConcurrentViewConflict",
+            CliError::ConcurrentViewConflict {
+                category: "branch",
+                name: b"main".to_vec(),
+                reason:
+                    "another workspace concurrently updated this branch to a different revision"
+                        .to_owned(),
+            },
+            "retry",
+        ),
         ("NothingToSave", CliError::NothingToSave, "ord status"),
         (
             "ProofNothingToCapture",
@@ -557,6 +568,15 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         (
             "WorkspaceForgotten",
             CliError::WorkspaceForgotten("ws".to_owned()),
+            true,
+        ),
+        (
+            "ConcurrentViewConflict",
+            CliError::ConcurrentViewConflict {
+                category: "branch",
+                name: b"feat\x1b[31m\n".to_vec(),
+                reason: "another workspace concurrently created this branch".to_owned(),
+            },
             true,
         ),
         (
@@ -956,7 +976,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 87);
+    assert_eq!(cases.len(), 88);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);
