@@ -7,7 +7,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::profile_name;
-use crate::output::{BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::verify_output::{print_claims, write_claims_fields};
 
 /// `pqvcs-sign inspect`: shows a Signature_File without trusting it
@@ -20,37 +20,52 @@ pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), Too
     let s = &statement.record;
     let statement_id = file.statement_id()?;
 
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
             let mut out = BatchOut::default();
             out.line(format_args!(
-                "not verified: this only shows what the file says"
+                "{}",
+                style.warn("not verified: this only shows what the file says")
             ));
-            out.line(format_args!("  file       {}", args.signature.display()));
             out.line(format_args!(
-                "  profile    {} ({})",
+                "  {}       {}",
+                style.label("file"),
+                args.signature.display()
+            ));
+            out.line(format_args!(
+                "  {}    {} ({})",
+                style.label("profile"),
                 profile_name(statement.header.profile),
                 escape(statement.header.alg.id())
             ));
             out.line(format_args!(
-                "  key        {}",
-                hex::encode(s.signer.key_id().as_bytes())
+                "  {}        {}",
+                style.label("key"),
+                style.key_id(&hex::encode(s.signer.key_id().as_bytes()))
             ));
-            out.line(format_args!("  digest     {}", s.digest));
-            out.line(format_args!("  length     {}", s.length));
-            out.line(format_args!("  statement  {statement_id}"));
+            out.line(format_args!("  {}     {}", style.label("digest"), s.digest));
+            out.line(format_args!("  {}     {}", style.label("length"), s.length));
             out.line(format_args!(
-                "claims made by the signer (not checked by anyone):"
+                "  {}  {statement_id}",
+                style.label("statement")
             ));
-            print_claims(&mut out, &s.claims);
             out.line(format_args!(
-                "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
-                 Key_ID the project publishes, not the one above."
+                "{}",
+                style.unchecked("claims made by the signer (not checked by anyone):")
+            ));
+            print_claims(&mut out, &s.claims, style);
+            out.line(format_args!(
+                "{}",
+                style.dim(
+                    "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, \
+                     using a Key_ID the project publishes, not the one above."
+                )
             ));
             out.finish()
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let file_str = args.signature.display().to_string();
             let alg = escape(statement.header.alg.id());
             let key_id = hex::encode(s.signer.key_id().as_bytes());

@@ -316,6 +316,7 @@ pub(super) fn export_once(
         None => (None, None),
     };
     let mut marker = Marker {
+        workspace: Some(repo.workspace_name().to_owned()),
         sync: planned_id,
         from,
         before_head: Some(report.observed.head.clone()),

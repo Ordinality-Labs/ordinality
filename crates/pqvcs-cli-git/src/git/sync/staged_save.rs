@@ -48,6 +48,7 @@ pub(super) fn can_defer_linux_barrier(repo: &Repo, git: &Git, updates_len: usize
     {
         updates_len >= pqvcs_kernel_store::fs::LINUX_SYNCFS_THRESHOLD
             && same_filesystem(repo.dir(), git.common_dir())
+            && same_filesystem(repo.dir(), repo.workspace_dir())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -856,6 +857,7 @@ pub fn try_stage_save_export(
         before
     };
     let marker = Marker {
+        workspace: Some(repo.workspace_name().to_owned()),
         sync: planned_id,
         from,
         before_head: Some(report.observed.head.clone()),
