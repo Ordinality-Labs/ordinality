@@ -163,3 +163,57 @@ fn secondary_workspace_rejects_oversized_fifo_and_missing_common_dir_config() {
     fs::write(&common_cfg, original_cfg).unwrap();
     assert_eq!(resolve_git_hook(&ws, "pre-commit").unwrap(), None);
 }
+
+#[test]
+fn config_read_and_read_uncached_fail_closed_when_common_dir_config_missing() {
+    use pqvcs_cli_git::git::config;
+
+    let (_dir, _env, primary, ws) = setup_primary_and_linked_worktree("ws-config-read-guard");
+
+    // Colocate the primary repo, leaving the linked worktree without its own
+    // `.ord/git/config` (matching a secondary workspace created by `ord workspace add`).
+    let primary_repo = Repo::init(&primary, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    colocate::colocate(&primary_repo).unwrap();
+    assert!(!ws.join(".ord").join("git").join("config").exists());
+
+    // Also attach a colocated linked worktree Repo so we test `config::read`
+    // and `config::find_and_read*` with a `Repo` handle.
+    let ws_repo = Repo::init(&ws, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let git = Git::find(&ws).unwrap();
+    assert_ne!(git.git_dir(), git.common_dir());
+    let common_cfg = git.config_path();
+    let original_cfg = fs::read(&common_cfg).unwrap();
+
+    // Remove common_dir/config: both `read_uncached` and `read` (and `find_and_read*`)
+    // must fail closed with `CliError::GitData(".git/config is missing")`.
+    fs::remove_file(&common_cfg).unwrap();
+
+    let err = config::read_uncached(&git).unwrap_err();
+    assert!(
+        matches!(err, CliError::GitData(".git/config is missing")),
+        "read_uncached must fail closed when common_dir/config is missing, got {err:?}"
+    );
+
+    let err = config::read(&git, &ws_repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::GitData(".git/config is missing")),
+        "config::read must fail closed when common_dir/config is missing, got {err:?}"
+    );
+
+    let err = config::find_and_read(&ws_repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::GitData(".git/config is missing")),
+        "find_and_read must fail closed when common_dir/config is missing, got {err:?}"
+    );
+
+    let err = config::find_and_read_read_only(&ws_repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::GitData(".git/config is missing")),
+        "find_and_read_read_only must fail closed when common_dir/config is missing, got {err:?}"
+    );
+
+    // Restore valid config and verify reads succeed again.
+    fs::write(&common_cfg, original_cfg).unwrap();
+    config::read_uncached(&git).unwrap();
+    config::read(&git, &ws_repo).unwrap();
+}
