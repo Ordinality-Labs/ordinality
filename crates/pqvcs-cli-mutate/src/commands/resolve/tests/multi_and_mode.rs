@@ -174,7 +174,11 @@ fn validate_tool_conflict_rejects_mode_only_conflict() {
 
 #[test]
 fn partial_tool_summary_propagates_stdout_write_error() {
-    let summary = render_partial_tool_summary(&[b"first.txt".to_vec()], &[b"second.txt".to_vec()]);
+    let summary = render_partial_tool_summary(
+        &[b"first.txt".to_vec()],
+        &[b"second.txt".to_vec()],
+        pqvcs_cli_runtime::term::Style::plain(),
+    );
     assert!(summary.contains("first.txt"), "{summary}");
     assert!(summary.contains("second.txt"), "{summary}");
 
