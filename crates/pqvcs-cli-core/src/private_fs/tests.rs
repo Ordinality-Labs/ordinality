@@ -1,9 +1,12 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::*;
+use super::{
+    create_private_dir, open_private_file, write_private_file, write_private_file_or_remove,
+    write_private_file_with,
+};
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 

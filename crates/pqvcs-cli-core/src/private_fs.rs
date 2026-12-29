@@ -80,5 +80,4 @@ fn write_private_file_with(
 }
 
 #[cfg(test)]
-#[path = "private_fs_tests.rs"]
 mod tests;
