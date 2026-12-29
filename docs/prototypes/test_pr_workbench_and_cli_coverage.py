@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
 
 from docs.prototypes.prototype_audit import audit
@@ -20,12 +17,12 @@ from docs.prototypes.prototype_cli_coverage import (
 )
 from docs.prototypes.prototype_content_audit import CLI_COMMAND_DIRS, CLI_RS
 
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
+
 PROTOTYPES_DIR = Path(__file__).resolve().parent
-
-
-class _QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
 
 
 class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
@@ -82,7 +79,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["tag"]),
-            {"delete", "list", "set"},
+            {"delete", "list", "set", "show", "verify"},
         )
         self.assertEqual(
             set(cov["subcommand_covered"]["key"]),
@@ -190,6 +187,33 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertFalse(cov["passed"])
         self.assertIn("key rotate", cov["stale_subcommand_exclusions"])
 
+    def test_cli_coverage_rejects_doc_only_and_fixture_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            # Only static docs and fixtures mention `pr`, `key rotate`, and `init`.
+            (tmp / "README.md").write_text("`ord pr list` and `ord key rotate`\n", encoding="utf-8")
+            (tmp / "TryIt.html").write_text("<code>ord init</code><code>ord git colocate</code>\n", encoding="utf-8")
+            (tmp / "HowItWorks.html").write_text("<code>ord pr create</code>\n", encoding="utf-8")
+            (tmp / "pr-fixtures.js").write_text("const cmd = 'ord pr view 1';\n", encoding="utf-8")
+            # Interactive workbench mentions only `ord key list` and `ord git status`.
+            (tmp / "index.html").write_text(
+                "<button>ord key list</button><button>ord git status</button>\n",
+                encoding="utf-8",
+            )
+            cov = audit_cli_family_prototype_coverage(tmp, CLI_RS, CLI_COMMAND_DIRS)
+            self.assertFalse(cov["passed"])
+            self.assertNotIn("pr", cov["covered"])
+            self.assertIn("pr", cov["uncategorized"])
+            self.assertIn("pr", cov["doc_only_commands"])
+            self.assertIn("README.md", cov["doc_only_sources"]["pr"])
+            self.assertIn("pr-fixtures.js", cov["doc_only_sources"]["pr"])
+            self.assertIn("init", cov["doc_only_commands"])
+            self.assertNotIn("rotate", cov["subcommand_covered"].get("key", []))
+            self.assertIn("key rotate", cov["subcommand_uncategorized"])
+            self.assertIn("key rotate", cov["doc_only_subcommands"])
+            self.assertIn("README.md", cov["doc_only_subcommand_sources"]["key rotate"])
+            self.assertIn("git colocate", cov["doc_only_subcommands"])
+
     def test_cli_coverage_rejects_static_docs_and_fixture_only_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -215,15 +239,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -434,9 +453,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -447,15 +463,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 for width, height in ((1280, 800), (320, 640)):
@@ -567,9 +578,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                     page.close()
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -580,15 +588,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -666,9 +669,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -679,15 +679,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -788,9 +783,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     self.assertIn(token, help_out)
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])

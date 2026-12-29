@@ -48,8 +48,9 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
-    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
+    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentCompareArgs, AgentDiffArgs,
+    AgentListArgs, AgentPolicyArgs, AgentPromoteArgs, AgentReviewArgs, AgentRollbackArgs,
+    AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -68,7 +69,7 @@ use pqvcs_cli_mutate::commands::stash::{
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCommentsArgs,
     PrCreateArgs, PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs,
-    PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrReplyArgs, PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 impl NestedChild {
@@ -212,6 +213,10 @@ impl NestedChild {
             Self::PrReview => {
                 Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))
             }
+            Self::PrReply => Command::Pr(PrCommand::Reply(PrReplyArgs::from_arg_matches(matches)?)),
+            Self::PrResolveThread => Command::Pr(PrCommand::ResolveThread(
+                PrResolveThreadArgs::from_arg_matches(matches)?,
+            )),
             Self::PrMerge => Command::Pr(PrCommand::Merge(PrMergeArgs::from_arg_matches(matches)?)),
             Self::FileAnnotate => Command::File(FileCommand::Annotate(
                 FileAnnotateArgs::from_arg_matches(matches)?,
@@ -241,6 +246,18 @@ impl NestedChild {
             Self::TagDelete => Command::Tag(TagCommand::Delete(TagDeleteArgs::from_arg_matches(
                 matches,
             )?)),
+            Self::TagShow => Command::Tag(TagCommand::Show {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
+            Self::TagVerify => Command::Tag(TagCommand::Verify {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
             Self::KeyExport => Command::Key(KeyCommand::Export(KeyExportArgs::from_arg_matches(
                 matches,
             )?)),
@@ -372,6 +389,12 @@ impl NestedChild {
             )),
             Self::AgentRollback => agent_subcommand(AgentCommand::Rollback(
                 AgentRollbackArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentCompare => agent_subcommand(AgentCommand::Compare(
+                AgentCompareArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentPromote => agent_subcommand(AgentCommand::Promote(
+                AgentPromoteArgs::from_arg_matches(matches)?,
             )),
             Self::BranchList => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::List(BranchListArgs::from_arg_matches(

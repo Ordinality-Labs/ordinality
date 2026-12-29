@@ -544,10 +544,31 @@ fn handle_configure_oidc(
             );
         }
     };
+    if let Some(raw_ca_val) = parsed.get("jwks_ca_cert_file")
+        && !raw_ca_val.is_null()
+        && raw_ca_val.as_str().is_none_or(|s| !s.trim().is_empty())
+    {
+        return HttpResponse::json(
+            400,
+            "Bad Request",
+            &json!({
+                "error": "jwks_ca_cert_file cannot be configured via the remote admin API; configure custom CA bundles locally on the appliance host"
+            }),
+        );
+    }
     let config = match OidcConfig::from_json(&parsed) {
         Ok(cfg) => cfg,
         Err(err) => return HttpResponse::json(400, "Bad Request", &json!({"error": err})),
     };
+    if config.jwks_ca_cert_file.is_some() {
+        return HttpResponse::json(
+            400,
+            "Bad Request",
+            &json!({
+                "error": "jwks_ca_cert_file cannot be configured via the remote admin API; configure custom CA bundles locally on the appliance host"
+            }),
+        );
+    }
     let issuer = config.issuer.clone();
     let audience = config.audience.clone();
     match configure_oidc_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
@@ -664,6 +685,8 @@ fn handle_revoke_user(
         Err(err) => {
             let (status, reason) = if err.contains("no active credential found") {
                 (404, "Not Found")
+            } else if err.contains("ambiguous email") {
+                (409, "Conflict")
             } else {
                 (400, "Bad Request")
             };

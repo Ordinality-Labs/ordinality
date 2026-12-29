@@ -877,9 +877,8 @@ pub(super) fn classify_file(
         events.push(WalkEvent::TooLarge(path.to_vec(), meta.len()));
         return;
     }
-    if let Some((rec, id)) = known
-        && input.old_state.may_be_fresh(rec, meta.len(), mtime)
-    {
+    let fresh_known = known.filter(|(r, _)| input.old_state.may_be_fresh(r, meta.len(), mtime));
+    if let Some((rec, id)) = fresh_known {
         let lazy_abs = LazyPath::Child {
             dir: dir_abs,
             name: name_os,

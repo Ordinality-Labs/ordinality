@@ -7,15 +7,17 @@ use crate::forge::github::extract_trailing_number;
 use crate::forge::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
 use crate::forge::gitlab_reviews::{
     build_approvals_api_args, build_discussion_reply_args, build_discussion_resolve_args,
-    build_discussions_api_args, parse_gitlab_reviews,
+    build_discussions_api_args, build_job_trace_args, build_reply_thread_args,
+    build_resolve_thread_args, parse_gitlab_reviews,
 };
 use crate::forge::{
     validate_branch_name, validate_handle, validate_label_name, validate_line_number,
-    validate_list_state, validate_milestone, validate_pr_number, validate_review_path,
-    validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
-    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeStatus,
-    ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    validate_list_state, validate_milestone, validate_numeric_id, validate_pr_number,
+    validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
+    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
+    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
+    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -175,6 +177,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
@@ -231,6 +234,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -287,7 +291,12 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
@@ -299,7 +308,12 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError> {
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request);
@@ -311,7 +325,12 @@ impl ForgeAdapter for GitLabAdapter {
         Ok(())
     }
 
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError> {
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_ready_args(target, request);
@@ -371,7 +390,12 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError> {
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(path) = request.path.as_deref() {
@@ -450,7 +474,55 @@ impl ForgeAdapter for GitLabAdapter {
         parse_gitlab_reviews(&approvals_stdout, &discussions_stdout)
     }
 
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
+    fn reply_thread(
+        &self,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        if request.body.trim().is_empty() {
+            return Err(CliError::Forge(
+                "reply requires a non-empty --body <TEXT>".to_owned(),
+            ));
+        }
+        let _ = self.run(&build_reply_thread_args(target, request))?;
+        Ok(())
+    }
+
+    fn set_thread_resolved(
+        &self,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        let _ = self.run(&build_resolve_thread_args(target, request))?;
+        Ok(())
+    }
+
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        target.validate()?;
+        let job_id = check.job_id.as_deref().ok_or_else(|| {
+            CliError::Forge(format!(
+                "cannot fetch failed logs for check '{}': no GitLab job id found",
+                crate::display::escape(check.name.as_bytes())
+            ))
+        })?;
+        validate_numeric_id("job", job_id)?;
+        self.run(&build_job_trace_args(target, job_id))
+    }
+
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         let args = build_merge_args(target, options);
@@ -468,6 +540,10 @@ impl ForgeAdapter for GitLabAdapter {
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
             PlannedForgeOp::Ready(req) => argv.extend(build_ready_args(target, req)),
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
+            PlannedForgeOp::ReplyThread(req) => argv.extend(build_reply_thread_args(target, req)),
+            PlannedForgeOp::ResolveThread(req) => {
+                argv.extend(build_resolve_thread_args(target, req))
+            }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
         argv

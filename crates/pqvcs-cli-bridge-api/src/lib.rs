@@ -23,6 +23,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pqvcs_cli_core::error::CliError;
@@ -489,6 +490,12 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Reads the colocated Git `core.editor` configuration, if available.
     fn read_colocated_git_editor(&self, repo: &Repo) -> Option<String>;
 
+    /// Reads the colocated Git `commit.template` path, if available (read-only).
+    fn read_colocated_git_commit_template(&self, repo: &Repo) -> Option<PathBuf>;
+
+    /// Reads the colocated Git `user.name` and `user.email` identity, if available (read-only).
+    fn read_colocated_git_identity(&self, repo: &Repo) -> Option<(Option<String>, Option<String>)>;
+
     /// Returns remote-tracking branches from the latest `GitSyncRecord` mapped
     /// to Revisions.
     fn current_remote_branches(
@@ -729,6 +736,16 @@ pub fn read_colocated_git_editor(repo: &Repo) -> Option<String> {
     provider().and_then(|p| p.read_colocated_git_editor(repo))
 }
 
+/// Reads the colocated Git `commit.template` path, if available (read-only).
+pub fn read_colocated_git_commit_template(repo: &Repo) -> Option<PathBuf> {
+    provider().and_then(|p| p.read_colocated_git_commit_template(repo))
+}
+
+/// Reads the colocated Git `user.name` and `user.email` identity, if available (read-only).
+pub fn read_colocated_git_identity(repo: &Repo) -> Option<(Option<String>, Option<String>)> {
+    provider().and_then(|p| p.read_colocated_git_identity(repo))
+}
+
 /// Returns remote-tracking branches from the latest `GitSyncRecord`, mapped to
 /// Revisions. Uses the registered bridge provider (and its incremental cache)
 /// when available, or falls back to scanning `GitSyncRecord` objects directly
@@ -741,7 +758,7 @@ pub fn current_remote_branches(
     if let Some(p) = provider() {
         return p.current_remote_branches(repo, store, idx);
     }
-    let Some(latest_sync_id) = idx.git_syncs().last() else {
+    let Some(latest_sync_id) = idx.last_git_sync() else {
         return Ok(BTreeMap::new());
     };
     let latest_sync =

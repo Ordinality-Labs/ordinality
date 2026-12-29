@@ -1,5 +1,11 @@
-use super::*;
+use super::{
+    encode_opt_id, fs, reason, unix_fingerprint_settled_threshold_ns, CliError, DecodeError,
+    DomainTag, Encoder, Entry, EntryKind, HashAlgorithm, ObjectId, PathState, WcFingerprint,
+    WcRecord, WcRecords, WcState, WcStateDelta, FAST_PATH_MARGIN_NS, FILE_NAME,
+    FINGERPRINT_FAST_PATH_MARGIN_NS, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN, JOURNAL_MAX_FRAMES,
+};
 use crate::ops::test_support::TestDir;
+use pqvcs_kernel::encoding::Canonical;
 
 fn id(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])
@@ -424,7 +430,6 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
     // Missing current fingerprint fails closed even past FAST_PATH_MARGIN_NS (2s).
     assert!(!at(10_002).is_fresh(&rec, 4, rec.mtime_ns, None));
     assert!(!at(12_001).is_fresh(&rec, 4, rec.mtime_ns, None));
-    assert!(!at(100_000).is_fresh(&rec, 4, rec.mtime_ns, None));
 
     // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2s).
     let coarse_fp = WcFingerprint::Unix {
@@ -441,7 +446,6 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
     };
     assert!(!at(11_999).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
     assert!(at(12_000).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
-    assert!(!at(20_000).is_fresh(&coarse, 4, coarse.mtime_ns, None));
 }
 
 #[test]

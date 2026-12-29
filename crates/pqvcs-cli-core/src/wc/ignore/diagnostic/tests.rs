@@ -1,4 +1,4 @@
-use super::*;
+use super::{ExcludeSource, IgnoreMatchSource, IgnoreTracer, PathBuf};
 
 #[test]
 fn tracer_reports_exact_line_and_bom_crlf() {

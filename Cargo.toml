@@ -188,18 +188,56 @@ pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = fa
 pqvcs-hosted-store-test-support = { path = "crates/pqvcs-hosted-store-test-support" }
 
 # Release builds enable thin LTO, a single codegen unit, and symbol stripping
-# for compact binaries and fewer BIND_NOW relocations. Keep the default
-# panic = "unwind" because pqvcs-hosted-net and integration tests rely on
-# std::panic::catch_unwind. Use `--profile release-debug` for local profiling
-# or symbolized crash analysis, and use `--profile release-dist` for standalone
-# CLI distribution builds (`ord`, `pqvcs-sign`, Dockerfile, and install
-# scripts) that never call `std::panic::catch_unwind` and use `lto = "fat"`,
-# `panic = "abort"`, and `opt-level = "s"` by default for maximum binary
-# compaction while keeping hot compute crates at `opt-level = 3`.
+# for compact binaries and fewer BIND_NOW relocations, and compile cold CLI
+# command and argument-parsing crates at `opt-level = "s"` while keeping hot
+# compute, working-copy (`pqvcs-cli-wc`), and benchmark crates at `opt-level = 3`.
+# Keep the default panic = "unwind" because pqvcs-hosted-net and integration
+# tests rely on std::panic::catch_unwind. Use `--profile release-debug` for
+# local profiling or symbolized crash analysis, and use `--profile release-dist`
+# for standalone CLI distribution builds (`ord`, `pqvcs-sign`, Dockerfile, and
+# install scripts) that never call `std::panic::catch_unwind` and use
+# `lto = "fat"`, `panic = "abort"`, and `opt-level = "s"` by default for
+# maximum binary compaction while keeping hot compute crates at `opt-level = 3`.
 [profile.release]
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
+
+# Keep binary crates (`pqvcs-cli`, `pqvcs-sign`) without per-package overrides
+# so they inherit `strip = "symbols"` directly from `[profile.release]` (and
+# `strip = "none"` from `[profile.release-debug]`).
+[profile.release.package.pqvcs-cli-core]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-inspect]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-mutate]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-git]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-rehearse]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-agent]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-proof]
+opt-level = "s"
+
+[profile.release.package.pqvcs-cli-hosted]
+opt-level = "s"
+
+[profile.release.package.clap_builder]
+opt-level = "s"
+
+[profile.release.package.clap_complete]
+opt-level = "s"
+
+[profile.release.package.clap_mangen]
+opt-level = "s"
 
 [profile.release-debug]
 inherits = "release"

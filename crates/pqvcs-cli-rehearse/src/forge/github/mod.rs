@@ -11,17 +11,18 @@ use self::parse::{
 use crate::error::CliError;
 use crate::forge::{
     validate_branch_name, validate_handle, validate_label_name, validate_line_number,
-    validate_list_state, validate_milestone, validate_pr_number, validate_review_path,
-    validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest,
-    CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeStatus,
-    ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    validate_list_state, validate_milestone, validate_numeric_id, validate_pr_number,
+    validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
+    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
+    ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
+    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `gh` executable (used in tests and custom installs).
 pub(crate) const GH_ENV: &str = "ORD_GH";
 
-const GITHUB_REVIEW_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line originalLine comments(first:100){nodes{author{login} body createdAt}}}}}}}";
+const GITHUB_REVIEW_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line originalLine comments(first:100){nodes{id author{login} body createdAt}}}}}}}";
 const GITHUB_REPLY_THREAD_MUTATION: &str = "mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id}}}";
 const GITHUB_RESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
 const GITHUB_UNRESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
@@ -185,6 +186,7 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
@@ -226,6 +228,7 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -263,7 +266,12 @@ impl ForgeAdapter for GitHubAdapter {
         })
     }
 
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_close_args(target, request);
@@ -271,7 +279,12 @@ impl ForgeAdapter for GitHubAdapter {
         Ok(())
     }
 
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError> {
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request);
@@ -279,7 +292,12 @@ impl ForgeAdapter for GitHubAdapter {
         Ok(())
     }
 
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError> {
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_ready_args(target, request);
@@ -318,7 +336,12 @@ impl ForgeAdapter for GitHubAdapter {
         Ok(status)
     }
 
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError> {
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(path) = request.path.as_deref() {
@@ -405,7 +428,80 @@ impl ForgeAdapter for GitHubAdapter {
         })
     }
 
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
+    fn reply_thread(
+        &self,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        if request.body.trim().is_empty() {
+            return Err(CliError::Forge(
+                "reply requires a non-empty --body <TEXT>".to_owned(),
+            ));
+        }
+        let args = build_reply_thread_args(target, request);
+        let _ = self.run(&args)?;
+        Ok(())
+    }
+
+    fn set_thread_resolved(
+        &self,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        validate_thread_id(&request.thread_id)?;
+        let args = build_resolve_thread_args(target, request);
+        let _ = self.run(&args)?;
+        Ok(())
+    }
+
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        target.validate()?;
+        if let Some(run_id) = check.run_id.as_deref() {
+            validate_numeric_id("run", run_id)?;
+            let mut args = vec![
+                "run".to_owned(),
+                "view".to_owned(),
+                run_id.to_owned(),
+                "--repo".to_owned(),
+                target.repo_arg(),
+            ];
+            if let Some(job_id) = check.job_id.as_deref() {
+                validate_numeric_id("job", job_id)?;
+                args.push("--job".to_owned());
+                args.push(job_id.to_owned());
+            }
+            args.push("--log-failed".to_owned());
+            return self.run(&args);
+        }
+        if let Some(job_id) = check.job_id.as_deref() {
+            validate_numeric_id("job", job_id)?;
+            let mut args = vec!["api".to_owned()];
+            if let Some(host) = target.host.as_deref() {
+                args.push("--hostname".to_owned());
+                args.push(host.to_owned());
+            }
+            args.push(format!("repos/{}/actions/jobs/{job_id}/logs", target.repo));
+            return self.run(&args);
+        }
+        Err(CliError::Forge(format!(
+            "cannot fetch failed logs for check '{}': no GitHub Actions run or job id found",
+            crate::display::escape(check.name.as_bytes())
+        )))
+    }
+
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
@@ -446,6 +542,10 @@ impl ForgeAdapter for GitHubAdapter {
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
             PlannedForgeOp::Ready(req) => argv.extend(build_ready_args(target, req)),
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
+            PlannedForgeOp::ReplyThread(req) => argv.extend(build_reply_thread_args(target, req)),
+            PlannedForgeOp::ResolveThread(req) => {
+                argv.extend(build_resolve_thread_args(target, req))
+            }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
         argv
@@ -839,6 +939,45 @@ fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<
     if options.auto {
         args.push("--auto".to_owned());
     }
+    args
+}
+
+fn build_reply_thread_args(target: &ForgeTarget, request: &ThreadReplyRequest) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    args.extend([
+        "graphql".to_owned(),
+        "-f".to_owned(),
+        format!("query={GITHUB_REPLY_THREAD_MUTATION}"),
+        "-f".to_owned(),
+        format!("threadId={}", request.thread_id),
+        "-f".to_owned(),
+        format!("body={}", request.body),
+    ]);
+    args
+}
+
+fn build_resolve_thread_args(target: &ForgeTarget, request: &ResolveThreadRequest) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let mutation = if request.resolved {
+        GITHUB_RESOLVE_THREAD_MUTATION
+    } else {
+        GITHUB_UNRESOLVE_THREAD_MUTATION
+    };
+    args.extend([
+        "graphql".to_owned(),
+        "-f".to_owned(),
+        format!("query={mutation}"),
+        "-f".to_owned(),
+        format!("threadId={}", request.thread_id),
+    ]);
     args
 }
 

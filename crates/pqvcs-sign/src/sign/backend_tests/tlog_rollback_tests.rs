@@ -252,7 +252,13 @@ impl Drop for TestTlogServer {
     }
 }
 
-use super::*;
+#[cfg(target_os = "linux")]
+use super::ArtifactError;
+use super::{
+    args, fs, plan, sign_batch, BatchOut, KeyPair, OutputMode, Profile, SignArgs, ToolError,
+};
+#[cfg(unix)]
+use super::{fail_next_dir_sync_for_test, sign_with_env_and_mode, DirSyncFault, OsString};
 
 fn assert_no_tlog_proofs(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap() {

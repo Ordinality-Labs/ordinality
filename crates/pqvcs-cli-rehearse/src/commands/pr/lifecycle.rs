@@ -3,25 +3,21 @@
 //! and `status`.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use clap::Args;
 use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
-use super::checks_watch::{summarize_counts, watch_checks_loop};
-use super::render::{
-    escape_command, style_check_badge, style_pr_id, style_refs_left, style_state_badge,
-};
+use super::render::{escape_command, style_pr_id, style_refs_left, style_state_badge};
 use super::resolve::{detect_status_branch, resolve_pr_number};
 use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_handle, validate_label_name, validate_milestone,
-    validate_pr_number, CheckStatus, CloseChangeRequest, EditChangeRequest, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest,
+    validate_pr_number, CloseChangeRequest, EditChangeRequest, PlannedForgeOp, ReadyChangeRequest,
+    ReopenChangeRequest,
 };
 use crate::json::{self, Json};
 use crate::repo::LockMode;
@@ -35,34 +31,6 @@ pub struct PrCheckoutArgs {
     /// Print the planned forge command without contacting the network or mutating local state.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Shared forge overrides.
-    #[command(flatten)]
-    pub overrides: ForgeOverrideArgs,
-}
-
-/// Arguments of `ord pr checks`.
-#[derive(Debug, Args)]
-pub struct PrChecksArgs {
-    /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
-    pub number: Option<u64>,
-    /// Poll until all checks complete (exits non-zero if any check fails).
-    #[arg(long)]
-    pub watch: bool,
-    /// Polling interval in seconds when `--watch` is active (default 10).
-    #[arg(
-        long,
-        value_name = "SECONDS",
-        default_value_t = 10,
-        value_parser = clap::value_parser!(u64).range(1..=3600)
-    )]
-    pub interval: u64,
-    /// Stop watching immediately as soon as any check fails (used with `--watch`).
-    #[arg(long)]
-    pub fail_fast: bool,
-    /// Only show and evaluate required checks.
-    #[arg(long)]
-    pub required: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -298,108 +266,6 @@ fn sync_colocated_after_checkout(ctx: &RunContext) -> Result<bool, CliError> {
     Ok(true)
 }
 
-pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let overrides = args.overrides.to_overrides();
-    let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-    let adapter = adapter_for(target.kind);
-    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
-
-    let (items, watch_outcome) = if args.watch {
-        let interval = Duration::from_secs(args.interval);
-        let style = ctx.presentation().style();
-        let is_json = ctx.is_json();
-        let is_quiet = ctx.presentation().is_quiet();
-        let outcome = watch_checks_loop(
-            || adapter.checks(&target, number, args.required),
-            std::thread::sleep,
-            |poll, current| {
-                if !is_json && !is_quiet {
-                    let (pass, fail, pending) = summarize_counts(current);
-                    let _ = ctx.print_human(&format!(
-                        "{} {} #{number}: {pass} passed, {fail} failed, {pending} pending\n",
-                        style.dim(&format!("[poll {poll}]")),
-                        target.kind.short_label(),
-                    ));
-                }
-            },
-            interval,
-            args.fail_fast,
-        )?;
-        let checks = outcome.checks.clone();
-        (checks, Some(outcome))
-    } else {
-        (adapter.checks(&target, number, args.required)?, None)
-    };
-
-    if let Some(ref outcome) = watch_outcome
-        && outcome.failed
-    {
-        if !ctx.is_json() {
-            let rendered = render_checks_human(&items, &target, number, ctx);
-            let _ = ctx.print_human(&rendered);
-        }
-        return Err(CliError::Forge(format!(
-            "CI checks failed for {} #{number} in {}",
-            target.kind.short_label(),
-            escape(target.repo_arg().as_bytes())
-        )));
-    }
-
-    if ctx.is_json() {
-        let rows = items.iter().map(check_to_json).collect();
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("checks", Json::Array(rows)),
-        ];
-        if let Some(ref outcome) = watch_outcome {
-            fields.push(("watched", Json::Bool(true)));
-            fields.push(("polls", Json::Number(outcome.polls as u64)));
-        }
-        ctx.print_stdout(&json::success("pr checks", Json::Object(fields)))
-    } else {
-        let out = render_checks_human(&items, &target, number, ctx);
-        ctx.print_human(&out)
-    }
-}
-
-fn render_checks_human(
-    items: &[CheckStatus],
-    target: &crate::forge::ForgeTarget,
-    number: u64,
-    ctx: &RunContext,
-) -> String {
-    let style = ctx.presentation().style();
-    let mut out = String::new();
-    if items.is_empty() {
-        let _ = writeln!(
-            out,
-            "{}",
-            style.dim(&format!(
-                "No checks found for {} #{number} in {}.",
-                target.kind.short_label(),
-                escape(target.repo_arg().as_bytes())
-            ))
-        );
-    } else {
-        for check in items {
-            let badge = style_check_badge(style, &check.bucket, &check.state);
-            let name = escape(check.name.as_bytes());
-            let url_part = if check.url.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " {}",
-                    style.dim(&format!("({})", escape(check.url.as_bytes())))
-                )
-            };
-            let _ = writeln!(out, "{badge} {name}{url_part}");
-        }
-    }
-    out
-}
-
 pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.title.is_none()
         && args.body.is_none()
@@ -457,7 +323,16 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
     let url = if args.dry_run {
         String::new()
     } else {
-        adapter.edit(&target, &request)?.url
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval = ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr edit", &summary)?;
+        adapter.edit(&target, &request, &approval)?.url
     };
 
     if ctx.is_json() {
@@ -520,7 +395,17 @@ pub(super) fn close(args: &PrCloseArgs, ctx: &RunContext) -> Result<(), CliError
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Close(&request));
 
     if !args.dry_run {
-        adapter.close(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr close", &summary)?;
+        adapter.close(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -577,7 +462,17 @@ pub(super) fn reopen(args: &PrReopenArgs, ctx: &RunContext) -> Result<(), CliErr
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Reopen(&request));
 
     if !args.dry_run {
-        adapter.reopen(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr reopen", &summary)?;
+        adapter.reopen(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -633,7 +528,17 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Ready(&request));
 
     if !args.dry_run {
-        adapter.ready(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} in {} [{}]",
+            target.kind.short_label(),
+            number,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr ready", &summary)?;
+        adapter.ready(&target, &request, &approval)?;
     }
 
     let state_label = if args.undo { "draft" } else { "ready" };
@@ -832,13 +737,4 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         ctx.print_human(&out)
     }
-}
-
-fn check_to_json(check: &CheckStatus) -> Json {
-    Json::Object(vec![
-        ("name", Json::text(&check.name)),
-        ("state", Json::text(&check.state)),
-        ("bucket", Json::text(&check.bucket)),
-        ("url", Json::text(&check.url)),
-    ])
 }

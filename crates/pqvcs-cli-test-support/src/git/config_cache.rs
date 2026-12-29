@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pqvcs_cli::git::config::{read_cache, write_cache, FileKey};
+use pqvcs_cli::git::config::{read_cache, write_cache, FileKey, GitConfig};
 
 use crate::OrdHarness;
 
@@ -20,7 +20,17 @@ use crate::OrdHarness;
 /// entry changes between present and absent, aborts and leaves the copied cache
 /// untouched so Git re-probes safely.
 pub fn rebase_config_cache(from: &OrdHarness, to: &OrdHarness) {
-    rebase_config_cache_paths(&from.work(), &to.work(), from.dir(), to.dir());
+    rebase_config_cache_with(from, to, |_| {});
+}
+
+/// Like [`rebase_config_cache`], but also applies `patch` to the cached
+/// [`GitConfig`] before persisting `.ord/git/config-cache`.
+pub(crate) fn rebase_config_cache_with(
+    from: &OrdHarness,
+    to: &OrdHarness,
+    patch: impl FnOnce(&mut GitConfig),
+) {
+    rebase_config_cache_paths_with(&from.work(), &to.work(), from.dir(), to.dir(), patch);
 }
 
 /// Rebases `.ord/git/config-cache` in `to_work` from `(from_work, from_home)`
@@ -38,6 +48,18 @@ pub fn rebase_config_cache_paths(
     to_work: &Path,
     from_home: &Path,
     to_home: &Path,
+) {
+    rebase_config_cache_paths_with(from_work, to_work, from_home, to_home, |_| {});
+}
+
+/// Like [`rebase_config_cache_paths`], but also applies `patch` to the cached
+/// [`GitConfig`] before persisting `.ord/git/config-cache`.
+pub fn rebase_config_cache_paths_with(
+    from_work: &Path,
+    to_work: &Path,
+    from_home: &Path,
+    to_home: &Path,
+    patch: impl FnOnce(&mut GitConfig),
 ) {
     let cache_path = to_work.join(".ord").join("git").join("config-cache");
     let Some(mut cache) = read_cache(&cache_path) else {
@@ -90,6 +112,98 @@ pub fn rebase_config_cache_paths(
                     let Ok(updated) = stat_key(&candidate.path) else {
                         return;
                     };
+                    *key = updated;
+                }
+                None => {
+                    if stat_key(&candidate.path).is_ok() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    for opt_path in [
+        &mut cache.config.excludes_file,
+        &mut cache.config.attributes_file,
+        &mut cache.config.lfs_storage,
+        &mut cache.config.hooks_path,
+    ] {
+        if let Some(path) = opt_path.as_mut()
+            && let Some(rebased) = rebase_work_or_home(path, from_work, to_work, from_home, to_home)
+        {
+            *path = rebased;
+        }
+    }
+
+    patch(&mut cache.config);
+    let _ = write_cache(&cache_path, &cache);
+}
+
+/// Rebases `.ord/git/config-cache` in `to_work` after a template directory has
+/// been atomically moved (renamed) from `(from_work, from_home)` to
+/// `(to_work, to_home)`.
+///
+/// Unlike [`rebase_config_cache_paths`], the source paths no longer exist after
+/// rename, so each rebased `files` and `candidates` entry is validated directly
+/// at its destination path.
+pub(crate) fn rebase_moved_config_cache_paths(
+    from_work: &Path,
+    to_work: &Path,
+    from_home: &Path,
+    to_home: &Path,
+) {
+    let cache_path = to_work.join(".ord").join("git").join("config-cache");
+    let Some(mut cache) = read_cache(&cache_path) else {
+        return;
+    };
+
+    if let Some(rebased) = rebase_path(&cache.git_dir, from_work, to_work) {
+        cache.git_dir = rebased;
+    }
+
+    let from_home_bytes = from_home.as_os_str().as_encoded_bytes();
+    let to_home_bytes = to_home.as_os_str().as_encoded_bytes();
+    if cache.home.as_deref() == Some(from_home_bytes) {
+        cache.home = Some(to_home_bytes.to_vec());
+    }
+    if cache.userprofile.as_deref() == Some(from_home_bytes) {
+        cache.userprofile = Some(to_home_bytes.to_vec());
+    }
+
+    let from_xdg = from_home.join(".config");
+    let to_xdg = to_home.join(".config");
+    if cache.xdg_config_home.as_deref() == Some(from_xdg.as_os_str().as_encoded_bytes()) {
+        cache.xdg_config_home = Some(to_xdg.as_os_str().as_encoded_bytes().to_vec());
+    }
+
+    for file in &mut cache.files {
+        if let Some(rebased) =
+            rebase_work_or_home(&file.path, from_work, to_work, from_home, to_home)
+        {
+            let Ok(updated) = stat_key(&rebased) else {
+                return;
+            };
+            if updated.size != file.size || updated.mtime_ns != file.mtime_ns {
+                return;
+            }
+            *file = updated;
+        }
+    }
+
+    for candidate in &mut cache.candidates {
+        if let Some(rebased) =
+            rebase_work_or_home(&candidate.path, from_work, to_work, from_home, to_home)
+        {
+            candidate.path = rebased;
+            match &mut candidate.key {
+                Some(key) => {
+                    let Ok(updated) = stat_key(&candidate.path) else {
+                        return;
+                    };
+                    if updated.size != key.size || updated.mtime_ns != key.mtime_ns {
+                        return;
+                    }
                     *key = updated;
                 }
                 None => {
