@@ -173,7 +173,7 @@ The only commands excluded from `--json` support are:
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
-- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing|sparse>` support `--json`);
+- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
 - `ord key <export|export-manifest|import|rotate|revoke|label|trust|untrust>` (`ord key list` supports `--json`).

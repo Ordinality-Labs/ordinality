@@ -653,13 +653,15 @@ def validate_cli_flags_in_invocation(
     spec = commands[cmd_name]
     idx += 1
 
-    if spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
+    while spec.subcommands and idx < len(args) and not args[idx].startswith("-"):
         sub_name = args[idx]
         if sub_name in spec.subcommands:
             spec = spec.subcommands[sub_name]
             idx += 1
         elif not spec.flags and re.match(r"^[a-z][a-z0-9-]*$", sub_name):
             return f"unknown `{binary} {cmd_name}` subcommand `{sub_name}` in `{command}`"
+        else:
+            break
 
     allowed = dict(global_flags)
     allowed.update(spec.flags)
@@ -710,7 +712,12 @@ def _validate_synopsis_flags(
     part_idx = 2
     while part_idx < len(parts) and cur_spec.subcommands:
         cand_sub = parts[part_idx].strip("[]()")
-        if cand_sub in cur_spec.subcommands:
+        is_alt_group = (
+            parts[part_idx].startswith(("[", "<", "("))
+            and part_idx + 1 < len(parts)
+            and parts[part_idx + 1] == "|"
+        )
+        if not is_alt_group and cand_sub in cur_spec.subcommands:
             cur_spec = cur_spec.subcommands[cand_sub]
             allowed.update(cur_spec.flags)
             part_idx += 1

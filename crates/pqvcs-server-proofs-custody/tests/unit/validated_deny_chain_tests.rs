@@ -7,7 +7,8 @@ use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader};
 use pqvcs_server_foundation::storage::{
-    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+    CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
+    StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_identity::identity_replay::NativeDigest;
 use pqvcs_server_ops_core::group_boundary::StorageRole;
@@ -69,6 +70,10 @@ struct CountingStorageInner {
     objects: BTreeMap<String, StoredObject>,
     next_generation: u64,
     read_paths: Vec<String>,
+    create_single_calls: usize,
+    create_batch_calls: usize,
+    sync_dir_calls: Vec<String>,
+    sync_dirs_calls: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +88,14 @@ impl CountingStorage {
 
     fn read_paths(&self) -> Vec<String> {
         self.inner.borrow().read_paths.clone()
+    }
+
+    fn reset_sync_and_create_counts(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.create_single_calls = 0;
+        inner.create_batch_calls = 0;
+        inner.sync_dir_calls.clear();
+        inner.sync_dirs_calls.clear();
     }
 }
 
@@ -126,6 +139,7 @@ impl StorageFs for CountingStorage {
     fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
         let key = path_key(path);
         let mut inner = self.inner.borrow_mut();
+        inner.create_single_calls += 1;
         if inner.objects.contains_key(&key) {
             return Err(StorageFailure::AlreadyExists);
         }
@@ -140,6 +154,34 @@ impl StorageFs for CountingStorage {
             },
         );
         Ok(())
+    }
+
+    fn create_exclusive_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+        let mut inner = self.inner.borrow_mut();
+        inner.create_batch_calls += 1;
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (path, bytes) in items {
+            let key = path_key(path);
+            if inner.objects.contains_key(&key) {
+                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+            } else {
+                inner.next_generation += 1;
+                let generation = inner.next_generation;
+                inner.objects.insert(
+                    key,
+                    StoredObject {
+                        bytes: bytes.to_vec(),
+                        generation,
+                        fence: FenceToken::new(generation),
+                    },
+                );
+                outcomes.push(CreateExclusiveOutcome::Created);
+            }
+        }
+        Ok(outcomes)
     }
 
     fn publish(
@@ -188,7 +230,16 @@ impl StorageFs for CountingStorage {
         Ok(receipt)
     }
 
-    fn sync_dir(&mut self, _path: &StoragePath) -> Result<(), StorageFailure> {
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.inner.borrow_mut().sync_dir_calls.push(path_key(path));
+        Ok(())
+    }
+
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        self.inner
+            .borrow_mut()
+            .sync_dirs_calls
+            .push(paths.iter().map(|path| path_key(path)).collect());
         Ok(())
     }
 }
@@ -532,4 +583,68 @@ fn floor_custodian_resume_extension_skips_signed_prefix_and_advances_cursor() {
     storage.reset_reads();
     assert_eq!(custodian.resume_extension(&TestHash).unwrap(), None);
     assert!(storage.read_paths().is_empty());
+}
+
+#[test]
+fn floor_custodian_open_coalesces_directory_syncs_into_single_sync_dirs() {
+    let quorum = floor_quorum();
+    let operator = quorum.operators[0].operator;
+    let entries = build_entries(2);
+    let storage = CountingStorage::default();
+
+    let mut custodian = FloorCustodian::open(
+        storage.clone(),
+        quorum.clone(),
+        operator,
+        &TestHash,
+        &verify_sig,
+    )
+    .unwrap();
+    let prepared_0 = custodian
+        .prepare_extension(entries[0].clone(), &TestHash)
+        .unwrap();
+
+    // 1. Open with an unsigned entry (no signed statements): 1 sync_dirs([entries, head_parent]), 0 sync_dir.
+    storage.reset_sync_and_create_counts();
+    let mut reopened_unsigned = FloorCustodian::open(
+        storage.clone(),
+        quorum.clone(),
+        operator,
+        &TestHash,
+        &verify_sig,
+    )
+    .unwrap();
+    {
+        let inner = storage.inner.borrow();
+        assert_eq!(inner.create_single_calls, 0);
+        assert_eq!(inner.create_batch_calls, 0);
+        assert!(inner.sync_dir_calls.is_empty());
+        assert_eq!(inner.sync_dirs_calls.len(), 1);
+        assert_eq!(inner.sync_dirs_calls[0].len(), 2);
+        assert!(inner.sync_dirs_calls[0][0].ends_with("/entries"));
+        assert!(!inner.sync_dirs_calls[0][1].ends_with("/statements"));
+    }
+
+    // 2. Complete fence 0's signed statement and open again:
+    //    1 sync_dirs([entries, statements, head_parent]), 0 sync_dir.
+    let sig_0 = sign_payload(&prepared_0.statement.encode().unwrap());
+    reopened_unsigned
+        .complete_extension(&prepared_0, &sig_0, &TestHash, &verify_sig)
+        .unwrap();
+    storage.reset_sync_and_create_counts();
+    let reopened_signed =
+        FloorCustodian::open(storage.clone(), quorum, operator, &TestHash, &verify_sig).unwrap();
+    assert_eq!(reopened_signed.current_fence(), Some(0));
+    {
+        let inner = storage.inner.borrow();
+        assert_eq!(inner.create_single_calls, 0);
+        assert_eq!(inner.create_batch_calls, 0);
+        assert!(inner.sync_dir_calls.is_empty());
+        assert_eq!(inner.sync_dirs_calls.len(), 1);
+        assert_eq!(inner.sync_dirs_calls[0].len(), 3);
+        assert!(inner.sync_dirs_calls[0][0].ends_with("/entries"));
+        assert!(inner.sync_dirs_calls[0][1].ends_with("/statements"));
+        assert!(!inner.sync_dirs_calls[0][2].ends_with("/entries"));
+        assert!(!inner.sync_dirs_calls[0][2].ends_with("/statements"));
+    }
 }
