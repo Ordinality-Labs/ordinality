@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{
     Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArgMatches, Parser,
-    Subcommand, ValueEnum,
+    Subcommand,
 };
 
 mod fast_path;
@@ -33,20 +33,9 @@ use crate::output::{self, OutputMode};
 use crate::revocation::{KeyRevokeArgs, KeyRotateArgs};
 use crate::setup_ci::{self, KeygenArgs, SetupCiArgs};
 use crate::sign::{self, SignArgs};
+use crate::style::{self, ColorChoice};
 use crate::verify::{self, InspectArgs, VerifyArgs};
 use crate::version;
-
-/// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub(crate) enum ColorChoice {
-    /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
-    #[default]
-    Auto,
-    /// Always emit ANSI color for human-readable output (still forced off for JSON output).
-    Always,
-    /// Never emit ANSI color.
-    Never,
-}
 
 /// Global flags accepted before or after any `pqvcs-sign` subcommand.
 #[derive(Debug, Args)]
@@ -97,13 +86,7 @@ pub(crate) struct Cli {
 impl Cli {
     /// Resolves the active [`OutputMode`] from the parsed global flags.
     pub(crate) fn output_mode(&self) -> OutputMode {
-        if self.global.json {
-            OutputMode::Json
-        } else if self.global.quiet {
-            OutputMode::Quiet
-        } else {
-            OutputMode::Human
-        }
+        OutputMode::resolve(self.global.json, self.global.quiet, self.global.color)
     }
 }
 
@@ -716,18 +699,18 @@ fn finish_exit(
         // line per failed input; print only the summary line without repeating
         // `NOT VERIFIED:`.
         Err(e @ ToolError::BatchVerify { .. }) => {
-            errln!("{e}");
+            errln!("{}", mode.stderr_style().err(&e.to_string()));
             ExitCode::FAILURE
         }
         // Requirement 9.8: one typed reason on standard error for single-file
         // verification failures; pre-verification setup errors fall through to
         // the `pqvcs-sign:` prefix.
         Err(e) if is_verify && !e.is_verify_setup_error() => {
-            errln!("NOT VERIFIED: {e}");
+            errln!("{} {e}", mode.stderr_style().err("NOT VERIFIED:"));
             ExitCode::FAILURE
         }
         Err(e) => {
-            errln!("pqvcs-sign: {e}");
+            errln!("{} {e}", mode.stderr_style().err("pqvcs-sign:"));
             ExitCode::FAILURE
         }
     }
@@ -785,28 +768,11 @@ fn should_emit_clap_ansi_with_tty(
         }
         idx = idx.saturating_add(1);
     }
-    if is_json || color == Some(ColorChoice::Never) {
-        return false;
-    }
-    if color == Some(ColorChoice::Always) {
-        return true;
-    }
-    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    if std::env::var_os("TERM").is_some_and(|v| v == "dumb") {
-        return false;
-    }
-    if std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
-        return true;
-    }
-    if std::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
-        return false;
-    }
+    let choice = color.unwrap_or_default();
     if use_stderr {
-        stderr_is_terminal()
+        style::resolve_stream_color(choice, is_json, stderr_is_terminal)
     } else {
-        stdout_is_terminal()
+        style::resolve_stream_color(choice, is_json, stdout_is_terminal)
     }
 }
 
@@ -835,7 +801,7 @@ pub(crate) fn run_binary() -> ExitCode {
         return finish_exit(
             git_signer::run_ssh_keygen_compat(args.get(1..).unwrap_or_default()),
             "git-signer",
-            OutputMode::Human,
+            OutputMode::HUMAN,
             false,
         );
     }
@@ -849,7 +815,7 @@ pub(crate) fn run_binary() -> ExitCode {
         return finish_exit(
             git_signer::run_ssh_keygen_compat(args.get(2..).unwrap_or_default()),
             "git-signer",
-            OutputMode::Human,
+            OutputMode::HUMAN,
             false,
         );
     }

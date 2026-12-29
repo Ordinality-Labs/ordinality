@@ -79,6 +79,7 @@ fn ctrl_c_exits_from_every_mode_and_modal() {
         header: "Dry-Run Preview: ord undo --run run-1".to_owned(),
         lines: vec![],
         confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        scroll: 0,
         action: ConfirmAction::AgentUndo {
             run_id: "run-1".to_owned(),
             plan: UndoPlanData::default(),

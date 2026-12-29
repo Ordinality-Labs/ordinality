@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
@@ -28,7 +29,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch, RepoTemplate};
+use pqvcs_cli_test_support::git::{cat_file_batch, read_refs_in_process_or_git, RepoTemplate};
 use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process, sync_records};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
 
@@ -82,7 +83,7 @@ fn fixture_revision(tag: u8, tree: ObjectId) -> Change {
     }
 }
 
-fn mode_fixture(repo: &Repo) -> ObjectId {
+fn mode_fixture(repo: &Repo, include_chunked: bool) -> ObjectId {
     let conflict = put(
         repo,
         &Conflict {
@@ -98,24 +99,27 @@ fn mode_fixture(repo: &Repo) -> ObjectId {
             id: GitId::new(FORMAT, &[7; 20]).unwrap(),
         },
     );
-    let manifest = file(
-        repo,
-        &vec![b'x'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 17],
-    );
-    let entries = [
+    let mut entries = vec![
         ("script", EntryKind::Executable, file(repo, b"echo hi\n")),
         ("link", EntryKind::Symlink, file(repo, b"script")),
         ("conflict", EntryKind::Conflict, conflict),
         ("submodule", EntryKind::Submodule, module),
-        ("chunked", EntryKind::File, manifest),
-    ]
-    .into_iter()
-    .map(|(name, kind, target)| TreeEntry {
-        name: name.as_bytes().to_vec(),
-        kind,
-        target,
-    })
-    .collect();
+    ];
+    if include_chunked {
+        let manifest = file(
+            repo,
+            &vec![b'x'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 17],
+        );
+        entries.push(("chunked", EntryKind::File, manifest));
+    }
+    let entries = entries
+        .into_iter()
+        .map(|(name, kind, target)| TreeEntry {
+            name: name.as_bytes().to_vec(),
+            kind,
+            target,
+        })
+        .collect();
     let tree = put(repo, &Tree::new(entries).unwrap());
     put(repo, &fixture_revision(3, tree))
 }
@@ -129,7 +133,7 @@ struct Observed {
 /// Installs a matching Git state and import record before activating the bridge.
 /// The alternate parent tests parent order. The branch-only revision tests
 /// non-file modes without requiring native symlinks or chmod on Windows.
-fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
+fn seed_history(ord: &OrdHarness, writer: &LooseWriter, include_chunked: bool) -> Observed {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
@@ -137,7 +141,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     let first = fixture_revision(1, initial.tree.clone());
     let revision = put(&repo, &first);
     let second = put(&repo, &fixture_revision(2, initial.tree.clone()));
-    let branch_only = mode_fixture(&repo);
+    let branch_only = mode_fixture(&repo, include_chunked);
 
     let bytes = b"foreign bytes not representable in an ord Tree\n";
     fs::write(ord.work().join(FOREIGN_PATH), bytes).unwrap();
@@ -217,7 +221,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     Observed { revision, foreign }
 }
 
-fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
+fn setup(ord: &OrdHarness, seeded: bool, include_chunked: bool) -> (Refs, Option<Observed>) {
     let initial_branch = if seeded { "topic" } else { "main" };
     git_ok(
         ord,
@@ -256,7 +260,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
             (name.to_owned(), sentinel.clone())
         })
         .collect();
-    let observed = seeded.then(|| seed_history(ord, &writer));
+    let observed = seeded.then(|| seed_history(ord, &writer, include_chunked));
 
     git_ok(ord, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
@@ -467,14 +471,9 @@ fn ref_name(name: &[u8]) -> String {
 }
 
 fn actual_refs(ord: &OrdHarness) -> Refs {
-    let lines = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    std::str::from_utf8(&lines)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let (name, id) = line.split_once(' ').unwrap();
-            (name.to_owned(), oid(id))
-        })
+    read_refs_in_process_or_git(ord)
+        .into_iter()
+        .map(|(name, id)| (name, oid(&id)))
         .collect()
 }
 
@@ -891,45 +890,47 @@ fn write_static_fixtures(ord: &OrdHarness) {
     }
 }
 
+fn build_synced_template_state(ord: &OrdHarness, seeded: bool) -> OracleState {
+    let (protected, observed) = setup(ord, seeded, false);
+    assert_eq!(observed.is_some(), seeded);
+    let mut oracle = Oracle::new(ord, seeded, protected, observed);
+    ok_ord_in_process(ord, &["git", "sync"]);
+    oracle.check("initial sync");
+    write_static_fixtures(ord);
+    oracle.into_state()
+}
+
 struct ExportTemplates {
     unseeded: (RepoTemplate, OracleState),
-    seeded: (RepoTemplate, OracleState),
+    seeded: OnceLock<(RepoTemplate, OracleState)>,
 }
 
 impl ExportTemplates {
     fn new() -> Self {
-        let mut unseeded_state = None;
-        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
-            let (protected, observed) = setup(ord, false);
-            assert!(observed.is_none());
-            let mut oracle = Oracle::new(ord, false, protected, observed);
-            ok_ord_in_process(ord, &["git", "sync"]);
-            oracle.check("initial sync");
-            write_static_fixtures(ord);
-            unseeded_state = Some(oracle.into_state());
+        let mut state = None;
+        let repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
+            state = Some(build_synced_template_state(ord, false));
         });
-        let mut seeded_state = None;
-        let seeded_repo =
-            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
-                let (protected, observed) = setup(ord, true);
-                assert!(observed.is_some());
-                let mut oracle = Oracle::new(ord, true, protected, observed);
-                ok_ord_in_process(ord, &["git", "sync"]);
-                oracle.check("initial sync");
-                write_static_fixtures(ord);
-                seeded_state = Some(oracle.into_state());
-            });
         Self {
-            unseeded: (
-                unseeded_repo,
-                unseeded_state.expect("unseeded template state"),
-            ),
-            seeded: (seeded_repo, seeded_state.expect("seeded template state")),
+            unseeded: (repo, state.expect("unseeded template state")),
+            seeded: OnceLock::new(),
         }
     }
 
     fn instantiate(&self, seeded: bool) -> (OrdHarness, OracleState) {
-        let (template, state) = if seeded { &self.seeded } else { &self.unseeded };
+        let (template, state) = if seeded {
+            self.seeded.get_or_init(|| {
+                let mut seeded_state = None;
+                let seeded_repo = RepoTemplate::sharing_keys(
+                    "git-export-template-seeded",
+                    self.unseeded.0.ord(),
+                    |ord| seeded_state = Some(build_synced_template_state(ord, true)),
+                );
+                (seeded_repo, seeded_state.expect("seeded template state"))
+            })
+        } else {
+            &self.unseeded
+        };
         (template.instantiate("git-export"), state.clone())
     }
 }
@@ -1005,8 +1006,24 @@ fn crlf_only_edit_after_save_and_restore_is_clean() {
     let seed: u64 = 8_475_185_118_070_501_896;
     let seeded = seed.rotate_right(8).is_multiple_of(4);
     let ord = OrdHarness::new("git-export");
-    let (protected, observed) = setup(&ord, seeded);
+    let (protected, observed) = setup(&ord, seeded, false);
     run_case_with_setup(seed, ord, seeded, protected, observed);
+}
+
+/// Dedicated end-to-end check for exporting a >1 MiB chunked `FileManifest`
+/// entry alongside `git fsck --strict`, kept out of the 8 property shards.
+#[test]
+fn chunked_file_manifest_exports_cleanly() {
+    let ord = OrdHarness::new("git-export-chunked");
+    let (protected, observed) = setup(&ord, true, true);
+    assert!(observed.is_some());
+    let mut oracle = Oracle::new(&ord, true, protected, observed);
+    ok_ord_in_process(&ord, &["git", "sync"]);
+    oracle.check("initial sync");
+    fs::write(ord.work().join(STORY), b"chunked save check\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "save alongside chunked fixture"]);
+    oracle.check("save after chunked sync");
+    oracle.check_fsck();
 }
 
 const EXPORT_SHARD_SEEDS: [u64; 8] = [
@@ -1052,42 +1069,20 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
 // Feature: m3-colocated-git, Property 7: Exported history is what Git expects
 //
 // 100 cases across 8 shards, sharing one Device_Key per shard and run in parallel.
-#[test]
-fn exported_history_is_what_git_expects_shard_0() {
-    exported_history_is_what_git_expects_shard(0);
+macro_rules! export_shard_test {
+    ($name:ident, $shard:literal) => {
+        #[test]
+        fn $name() {
+            exported_history_is_what_git_expects_shard($shard);
+        }
+    };
 }
 
-#[test]
-fn exported_history_is_what_git_expects_shard_1() {
-    exported_history_is_what_git_expects_shard(1);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_2() {
-    exported_history_is_what_git_expects_shard(2);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_3() {
-    exported_history_is_what_git_expects_shard(3);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_4() {
-    exported_history_is_what_git_expects_shard(4);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_5() {
-    exported_history_is_what_git_expects_shard(5);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_6() {
-    exported_history_is_what_git_expects_shard(6);
-}
-
-#[test]
-fn exported_history_is_what_git_expects_shard_7() {
-    exported_history_is_what_git_expects_shard(7);
-}
+export_shard_test!(exported_history_is_what_git_expects_shard_0, 0);
+export_shard_test!(exported_history_is_what_git_expects_shard_1, 1);
+export_shard_test!(exported_history_is_what_git_expects_shard_2, 2);
+export_shard_test!(exported_history_is_what_git_expects_shard_3, 3);
+export_shard_test!(exported_history_is_what_git_expects_shard_4, 4);
+export_shard_test!(exported_history_is_what_git_expects_shard_5, 5);
+export_shard_test!(exported_history_is_what_git_expects_shard_6, 6);
+export_shard_test!(exported_history_is_what_git_expects_shard_7, 7);

@@ -1135,21 +1135,21 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
-            var statusLabel = '';
+            var statusLabel =
+              window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
-              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
-              statusLabel = 'Added line ';
               num = line.newNum;
             }
-            var srLabelHtml = statusLabel
-              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+            var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
               '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
@@ -3232,14 +3232,14 @@
         inspectorBody.innerHTML =
           '<button type="button" class="affected-file-row affected-file-btn mb-2" data-rehearsal-open-file="' +
           escapeHtml(c0.path) +
-          '" aria-label="Open ' +
+          '" aria-label="' +
           escapeHtml(c0.path) +
           ' line ' +
           escapeHtml(c0.line) +
-          ' in Conflict Resolver">' +
+          ', open in Conflict Resolver">' +
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
-          '</span>' +
+          '</span> ' +
           '<span class="mono text-muted" style="font-size: 11px;">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
@@ -3269,12 +3269,12 @@
               return (
                 '<button type="button" class="affected-file-row affected-file-btn" data-rehearsal-open-file="' +
                 escapeHtml(p) +
-                '" aria-label="Inspect ' +
+                '" aria-label="' +
                 escapeHtml(p) +
-                ' in Conflict Resolver">' +
+                ' clean, inspect in Conflict Resolver">' +
                 '<span class="mono" style="font-size: 12px;">' +
                 escapeHtml(p) +
-                '</span><span class="badge badge-ok">clean \u2192</span></button>'
+                '</span> <span class="badge badge-ok">clean \u2192</span></button>'
               );
             })
             .join('');
@@ -4642,7 +4642,12 @@
     var moreMenu = document.getElementById('more-views-menu');
     var moreMenuSummary = moreMenu ? moreMenu.querySelector('summary') : null;
 
+    var syncSharedOverlay =
+      window.OrdAriaState && typeof window.OrdAriaState.syncOverlay === 'function'
+        ? window.OrdAriaState.syncOverlay
+        : function () {};
     function closeMoreViewsMenu(restoreFocus) {
+      syncSharedOverlay('more-views-menu', false);
       if (!moreMenu || !moreMenu.open) return;
       var wasFocusInside = moreMenu.contains(document.activeElement);
       moreMenu.open = false;
@@ -4651,6 +4656,9 @@
       }
     }
     if (moreMenu) {
+      if (window.OrdAriaState && typeof window.OrdAriaState.bindDetailsOverlay === 'function') {
+        window.OrdAriaState.bindDetailsOverlay(moreMenu, moreMenuSummary, closeMoreViewsMenu, 'more-views-menu');
+      }
       moreMenu.addEventListener('focusout', function (e) {
         if (moreMenu.open && e.relatedTarget && !moreMenu.contains(e.relatedTarget)) closeMoreViewsMenu(false);
       });
@@ -4679,8 +4687,14 @@
       }
     }
 
-    function openCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn }); }
-    function closeCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' }); }
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
+      syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
+    }
+    function closeCliDrawer() {
+      syncSharedOverlay('cli-drawer', false);
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
+    }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
       if (state.activeView === 'working-copy') {
@@ -4701,8 +4715,10 @@
     };
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
+      syncSharedOverlay('settings-popover', true, { panel: settingsPopover, returnFocusEl: toggleSettingsBtn, isOpen: function () { return settingsPopover.classList.contains('is-open'); }, close: closeSettingsPopover });
     }
     function closeSettingsPopover() {
+      syncSharedOverlay('settings-popover', false);
       setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
     }
 
@@ -4711,7 +4727,7 @@
         ? window.OrdAriaState.bindMobileNavDrawer({
             trigger: '#toggle-mobile-nav-btn',
             panel: '#mobile-nav-drawer',
-            initialFocusEl: '#repo-selector',
+            initialFocusEl: '#repo-selector', toolsContainer: '.mobile-nav-drawer-tools', desktopAnchor: '.header-row-1-right',
             setOverlayOpen: setOverlayOpen
           })
         : null;
@@ -4814,22 +4830,6 @@
       announceStatus('Prototype fixtures reset to initial state.');
     });
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      if (moreMenu && moreMenu.open) {
-        e.preventDefault();
-        closeMoreViewsMenu();
-        return;
-      }
-      if (settingsPopover.classList.contains('is-open')) {
-        e.preventDefault();
-        closeSettingsPopover();
-        return;
-      }
-      if (cliDrawer.classList.contains('is-open')) { e.preventDefault(); closeCliDrawer(); return; }
-      if (mobileNavCtrl && mobileNavCtrl.isOpen()) { e.preventDefault(); mobileNavCtrl.close(); }
-    });
-
     window.addEventListener('hashchange', function () {
       if (window.location.hash) {
         applyHashRoute(window.location.hash);
@@ -4850,7 +4850,7 @@
     renderCliDrawer();
   }
 
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
   wireEvents();
   renderAll();
   if (window.location.hash) {

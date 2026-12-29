@@ -170,7 +170,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -253,11 +253,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             ("pqvcs-cli", "unit_git_import::case"),
             ("pqvcs-cli", "cli_daily_vcs::case"),
             ("pqvcs-cli", "cli_gc::case"),
+            ("pqvcs-cli", "cli_workspace::case"),
+            ("pqvcs-cli", "cli_tag::case"),
+            ("pqvcs-cli", "cli_git_stale_gating::case"),
+            ("pqvcs-cli", "cli_rehearse_workspace_merge::case"),
+            ("pqvcs-cli-wc", "wc::scan::tests::parallel::case"),
+            ("pqvcs-cli-git", "git_objects_pack::case"),
+            ("pqvcs-hosted-service", "m7_protected_journey::case"),
         ):
             priorities = matching_overrides(pkg, test_name, "priority")
             self.assertTrue(
-                priorities and all(isinstance(p, int) and p > 0 for p in priorities),
-                f"expected positive priority override for {pkg}::{test_name}, got {priorities}",
+                priorities and all(isinstance(p, int) and p >= 75 for p in priorities),
+                f"expected priority >= 75 override for {pkg}::{test_name}, got {priorities}",
             )
 
         # Subprocess-heavy non-property Git integration suites share the bounded test group.
@@ -356,7 +363,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[0])
+        self.assertIn("--tests", invocations[0])
+        self.assertIn("ord", invocations[0])
+        self.assertIn("pqvcs-sign", invocations[0])
+        self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
         self.assertIn("not test(/prop_/)", invocations[1])
 

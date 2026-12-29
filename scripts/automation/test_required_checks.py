@@ -1,13 +1,8 @@
-import http.server
 import io
-import json
 import os
 import re
-import subprocess
 import sys
-import threading
 import unittest
-import urllib.parse
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -57,6 +52,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"
 CONTRIBUTING_DOC = ROOT / "CONTRIBUTING.md"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+FULL_CI_WORKFLOW = ROOT / ".github" / "workflows" / "full-ci.yml"
 REPRO_WORKFLOW = ROOT / ".github" / "workflows" / "repro.yml"
 BENCHER_WORKFLOW = ROOT / ".github" / "workflows" / "bencher.yml"
 GITLEAKS_WORKFLOW = ROOT / ".github" / "workflows" / "gitleaks.yml"
@@ -142,44 +138,53 @@ class RequiredChecksContractTest(unittest.TestCase):
     def test_label_triggered_workflows_include_labeled_and_guard_jobs(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         check_pr_types = extract_trigger_types(extract_pull_request_trigger_block(check_text))
-        self.assertIn("labeled", check_pr_types)
-        check_labeled_guard = (
-            "github.event_name != 'pull_request' || "
-            "github.event.action != 'labeled' || "
-            "(github.event.pull_request.draft == false && github.event.label.name == 'full-ci')"
-        )
-        scope_block = extract_workflow_job_block(check_text, "scope")
         self.assertEqual(
-            extract_job_property(scope_block, "if"),
-            check_labeled_guard,
-            "check.yml job 'scope' must guard labeled events on 'full-ci' and non-draft PRs while remaining unconditional on non-labeled events",
+            check_pr_types,
+            ["opened", "synchronize", "reopened", "ready_for_review"],
+            "check.yml must not trigger on pull_request labeled events",
         )
-        for job_id, expected_check_name in (
-            ("linux", "check (linux)"),
-            ("windows", "check (windows)"),
-            ("macos", "check (macos apple silicon)"),
-        ):
+        self.assertNotIn("labeled", check_pr_types)
+        extract_trigger_block(check_text, "workflow_call")
+
+        scope_block = extract_workflow_job_block(check_text, "scope")
+        self.assertIsNone(
+            extract_job_property(scope_block, "if"),
+            "check.yml job 'scope' must not carry a labeled event guard once labeled is split to full-ci.yml",
+        )
+        for job_id in ("linux", "windows", "macos"):
             job_block = extract_workflow_job_block(check_text, job_id)
             self.assertEqual(
                 extract_job_property(job_block, "if"),
-                "always()",
-                f"check.yml job {job_id!r} must remain unconditional on labeled events so Mergify check-success never sees skipped",
+                "always() && !cancelled()",
+                f"check.yml job {job_id!r} must run on non-cancelled runs via if: always() && !cancelled()",
             )
             job_text = "\n".join(job_block)
-            self.assertIn("checks: read", job_text)
-            self.assertIn("contents: read", job_text)
-            for expected_env in (
-                "EVENT_ACTION: ${{ github.event.action }}",
-                "IS_DRAFT: ${{ github.event.pull_request.draft }}",
-                "LABEL_NAME: ${{ github.event.label.name }}",
-                "HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
-                "GH_REPO: ${{ github.repository }}",
-                "GITHUB_TOKEN: ${{ github.token }}",
-                "GITHUB_API_URL: ${{ github.api_url }}",
-                "CURRENT_RUN_ID: ${{ github.run_id }}",
-                f"CHECK_NAME: {expected_check_name}",
-            ):
-                self.assertIn(expected_env, job_text)
+            self.assertNotIn("checks: read", job_text)
+            self.assertNotIn("EVENT_ACTION:", job_text)
+            self.assertNotIn("/check-runs?", job_text)
+
+        full_ci_text = FULL_CI_WORKFLOW.read_text(encoding="utf-8")
+        full_ci_pr_types = extract_trigger_types(extract_pull_request_trigger_block(full_ci_text))
+        self.assertEqual(
+            full_ci_pr_types,
+            ["labeled"],
+            "full-ci.yml must trigger only on pull_request labeled events",
+        )
+        self.assertNotIn("pull_request_target", full_ci_text)
+        full_ci_job_ids = extract_workflow_job_ids(full_ci_text)
+        self.assertEqual(full_ci_job_ids, ["full_ci"])
+        full_ci_job = extract_workflow_job_block(full_ci_text, "full_ci")
+        self.assertEqual(extract_job_property(full_ci_job, "name"), "full-ci")
+        self.assertEqual(
+            extract_job_property(full_ci_job, "if"),
+            "github.event.pull_request.draft == false && github.event.label.name == 'full-ci'",
+            "full-ci.yml caller job must guard on non-draft PRs and the 'full-ci' label",
+        )
+        self.assertEqual(
+            extract_job_property(full_ci_job, "uses"),
+            "./.github/workflows/check.yml",
+            "full-ci.yml must reuse ./.github/workflows/check.yml via workflow_call",
+        )
 
         opt_in_workflows = (
             (REPRO_WORKFLOW, "build", "run-repro"),
@@ -289,6 +294,18 @@ class RequiredChecksContractTest(unittest.TestCase):
                 restore_entries[0],
                 f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
             )
+            if job_id.startswith("windows_"):
+                expected_linker_hash = "steps.windows_linker.outputs.rustflags_hash"
+            elif job_id.startswith("linux_"):
+                expected_linker_hash = "steps.linux_linker.outputs.rustflags_hash"
+            else:
+                expected_linker_hash = None
+            if expected_linker_hash is not None:
+                self.assertIn(
+                    expected_linker_hash,
+                    restore_entries[0],
+                    f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must include {expected_linker_hash}: {restore_entries[0]}",
+                )
 
             job_text = "\n".join(job_block)
             for key_value in primary_keys:
@@ -308,6 +325,12 @@ class RequiredChecksContractTest(unittest.TestCase):
                         key_value,
                         f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
                     )
+                    if expected_linker_hash is not None:
+                        self.assertIn(
+                            expected_linker_hash,
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must include {expected_linker_hash} in its primary key: {key_value}",
+                        )
                     if job_id in {
                         "linux_secondary",
                         "windows_secondary_fault_build",
@@ -365,6 +388,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertEqual(len(bench_keys), 1)
         self.assertIn(pruner_hash, bench_keys[0])
+        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
         bench_restores = [
             match.group("value")
             for line in bench_block
@@ -372,6 +396,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertTrue(bench_restores)
         self.assertIn(pruner_hash, bench_restores[0])
+        self.assertIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (
@@ -663,140 +688,26 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertEqual(ruleset_sync.find_ruleset_drift(put_payload), [])
         self.assertIn("strict_required_status_checks_policy=False", stdout.getvalue())
 
-    def test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events(self) -> None:
-        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-
-        def extract_gate_script(job_id: str, step_name: str) -> str:
-            job_text = "\n".join(extract_workflow_job_block(check_text, job_id))
-            match = re.search(
-                rf"^      - name: {re.escape(step_name)}\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-                job_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing gate step {step_name!r} in {job_id}")
-            assert match is not None
-            return "\n".join(
-                line[10:] if line.startswith(" " * 10) else line
-                for line in match.group(1).splitlines()
-            )
-
-        state: dict[str, object] = {"status": 200, "check_runs": [], "requests": []}
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                reqs = state["requests"]
-                assert isinstance(reqs, list)
-                reqs.append((self.path, self.headers.get("Authorization")))
-                status = int(state["status"])  # type: ignore[arg-type]
-                body = json.dumps({"check_runs": state["check_runs"]}).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, format: str, *args: object) -> None:
-                return
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            api_url = f"http://127.0.0.1:{server.server_port}"
-            gate_specs = (
-                ("linux", "Require Linux checks to pass", "check (linux)"),
-                ("windows", "Require Windows checks to pass", "check (windows)"),
-                ("macos", "Require macOS checks to pass", "check (macos apple silicon)"),
-            )
-            for job_id, step_name, check_name in gate_specs:
-                script = extract_gate_script(job_id, step_name)
-                base_env = {
-                    "PATH": os.environ.get("PATH", ""),
-                    "EVENT_NAME": "pull_request",
-                    "EVENT_ACTION": "labeled",
-                    "IS_DRAFT": "false",
-                    "LABEL_NAME": "queued",
-                    "HEAD_SHA": "deadbeef1234",
-                    "GH_REPO": "Ordinality-Labs/ordinality",
-                    "GITHUB_TOKEN": "test-token",
-                    "GITHUB_API_URL": api_url,
-                    "CURRENT_RUN_ID": "9999",
-                    "CHECK_NAME": check_name,
-                    "SCOPE_RESULT": "skipped",
-                }
-                def _cr(
-                    cid: int,
-                    conclusion: str | None,
-                    completed_at: str | None,
-                    run_id: int = 8888,
-                    status: str = "completed",
-                    app_id: int = 15368,
-                ) -> dict[str, object]:
-                    return {
-                        "id": cid, "name": check_name, "status": status, "conclusion": conclusion,
-                        "completed_at": completed_at,
-                        "details_url": f"https://github.com/Ordinality-Labs/ordinality/actions/runs/{run_id}/job/{cid}",
-                        "app": {"id": app_id},
-                    }
-
-                cases = (
-                    ("prior_success_preserved", base_env, 200, [
-                        _cr(101, "success", "2026-12-26T15:04:00Z"),
-                        _cr(102, None, None, run_id=9999, status="in_progress"),
-                    ], 0, True),
-                    ("prior_skipped_ignored_in_favor_of_earlier_success", base_env, 200, [
-                        _cr(101, "success", "2026-12-26T15:04:00Z"),
-                        _cr(102, "skipped", "2026-12-26T15:05:00Z", run_id=8889),
-                    ], 0, True),
-                    ("prior_failure_fails_closed", {**base_env, "LABEL_NAME": "hold"}, 200, [
-                        _cr(103, "failure", "2026-12-26T15:04:00Z"),
-                    ], 1, True),
-                    ("spoofed_non_gha_app_ignored", base_env, 200, [
-                        _cr(104, "failure", "2026-12-26T15:04:00Z"),
-                        _cr(105, "success", "2026-12-26T15:05:00Z", app_id=99999),
-                    ], 1, True),
-                    ("only_current_run_fails_closed", base_env, 200, [
-                        _cr(106, None, None, run_id=9999, status="in_progress"),
-                    ], 1, True),
-                    ("api_error_fails_closed", base_env, 500, [], 1, True),
-                    ("draft_labeled_skips_without_api_call", {**base_env, "IS_DRAFT": "true", "LABEL_NAME": "full-ci"}, 200, [], 0, False),
+    def test_mergify_blocks_failed_full_ci_caller_checks(self) -> None:
+        mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
+        expected_checks = (
+            "full-ci / check (linux)",
+            "full-ci / check (windows)",
+            "full-ci / check (macos apple silicon)",
+        )
+        for section in ("queue_conditions", "merge_conditions", "success_conditions"):
+            conditions = extract_mergify_conditions(mergify_text, section)
+            negated_failures = [
+                re.sub(r"\s*=\s*", "=", cond)
+                for cond in conditions
+                if re.match(r"^-check-failure\s*=", cond)
+            ]
+            for check_name in expected_checks:
+                self.assertIn(
+                    f"-check-failure={check_name}",
+                    negated_failures,
+                    f".mergify.yml {section} must block auto-merge when {check_name!r} fails",
                 )
-                for case_name, env, status, check_runs, expected_rc, expect_api in cases:
-                    with self.subTest(job=job_id, case=case_name):
-                        state["status"] = status
-                        state["check_runs"] = check_runs
-                        state["requests"] = []
-                        proc = subprocess.run(
-                            ["bash", "-c", script],
-                            env=env,
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                        self.assertEqual(
-                            proc.returncode,
-                            expected_rc,
-                            f"{job_id}/{case_name}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                        )
-                        reqs = state["requests"]
-                        assert isinstance(reqs, list)
-                        if expect_api:
-                            self.assertEqual(len(reqs), 1)
-                            req_path, auth_header = reqs[0]
-                            self.assertEqual(auth_header, "Bearer test-token")
-                            parsed = urllib.parse.urlsplit(req_path)
-                            self.assertEqual(
-                                parsed.path,
-                                "/repos/Ordinality-Labs/ordinality/commits/deadbeef1234/check-runs",
-                            )
-                            qs = urllib.parse.parse_qs(parsed.query)
-                            self.assertEqual(qs.get("check_name"), [check_name])
-                            self.assertEqual(qs.get("filter"), ["all"])
-                        else:
-                            self.assertEqual(reqs, [])
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_ruleset_drift_workflow_is_read_only_and_uses_audit_token(self) -> None:
         text = RULESET_DRIFT_WORKFLOW.read_text(encoding="utf-8")
@@ -816,6 +727,10 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertIn("schedule:", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("contents: read", text)
+        self.assertIsNone(
+            re.search(r":\s*write\b", text),
+            "ruleset-drift.yml must remain strictly read-only",
+        )
         self.assertNotIn("administration: write", text)
         self.assertNotIn("--apply", text)
         self.assertIn("secrets.RULESET_AUDIT_TOKEN", text)
@@ -823,6 +738,12 @@ class RulesetSyncContractTest(unittest.TestCase):
             "python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN",
             text,
         )
+        self.assertIn("if: failure() && steps.verify-ruleset.outcome == 'failure'", text)
+        self.assertIn("GITHUB_STEP_SUMMARY", text)
+        self.assertIn("Ruleset Sync Remediation", text)
+        self.assertIn(".github/workflows/ruleset-sync.yml", text)
+        self.assertIn("ruleset-remediation", text)
+        self.assertIn("docs/github-storefront-and-branch-hygiene.md", text)
 
     def test_contributing_lists_all_expected_required_checks(self) -> None:
         text = CONTRIBUTING_DOC.read_text(encoding="utf-8")

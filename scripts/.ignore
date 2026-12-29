@@ -1,0 +1,5 @@
+# Exclude large generated ratchet baseline payloads from scoped ripgrep searches under scripts/.
+# These files remain tracked in Git; pass --no-ignore or read them directly when needed.
+file-size-ratchet-baseline.json
+wildcard-ratchet-baseline.json
+*-baseline.json

@@ -3,16 +3,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from scripts import m8_check as m8
+from scripts import m8_replay
 
 REPO = Path(__file__).resolve().parents[2]
 CHECK_PATH = REPO / "scripts" / "m8-check.py"
@@ -50,6 +56,35 @@ class M8CaseTest(unittest.TestCase):
             check=False,
         )
         return completed.returncode, completed.stdout, completed.stderr
+
+    def run_cli_in_process(
+        self,
+        *args: str,
+        env_overrides: dict[str, str | None] | None = None,
+    ) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        saved: dict[str, str | None] = {}
+        if env_overrides:
+            for key, value in env_overrides.items():
+                saved[key] = os.environ.get(key)
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = m8.main(list(args))
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else 1
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        return rc, out.getvalue(), err.getvalue()
 
 
 class RegistryTests(M8CaseTest):
@@ -181,7 +216,7 @@ class RegistryTests(M8CaseTest):
             self.assert_failure(m8.ERR_FRAGMENT, m8.load_registry_bundle, path)
 
     def test_registry_cli_passes(self) -> None:
-        rc, stdout, stderr = self.run_cli("registry")
+        rc, stdout, stderr = self.run_cli_in_process("registry")
         self.assertEqual(rc, 0, stderr)
         result = json.loads(stdout)
         self.assertEqual(result["schema"], m8.RESULT_SCHEMA)
@@ -399,22 +434,12 @@ class ReviewValidatorTests(M8CaseTest):
         with tempfile.TemporaryDirectory() as tmp:
             evidence_dir = Path(tmp)
             (evidence_dir / "audit-wire.json").write_text(json.dumps(self.audit("wire")), encoding="utf-8")
-            env = dict(os.environ)
-            env.pop("ORD_M8_AUDIT_WIRE", None)
-            env["ORD_M8_EVIDENCE_DIR"] = str(evidence_dir)
-            existing_pp = env.get("PYTHONPATH")
-            env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
-            completed = subprocess.run(
-                [sys.executable, str(CHECK_PATH), "audit-wire"],
-                cwd=REPO,
-                env=env,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
+            rc, stdout, stderr = self.run_cli_in_process(
+                "audit-wire",
+                env_overrides={"ORD_M8_AUDIT_WIRE": None, "ORD_M8_EVIDENCE_DIR": str(evidence_dir)},
             )
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout)["status"], "validated")
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(json.loads(stdout)["status"], "validated")
 
     def test_audit_validators_accept_complete_shape_and_reject_negative_controls(self) -> None:
         for kind in ("wire", "service"):
@@ -510,7 +535,7 @@ class ReviewValidatorTests(M8CaseTest):
 
     def test_evidence_subcommands_fail_closed_without_inputs(self) -> None:
         for command in ("audit-wire", "audit-service", "packet", "decision"):
-            rc, stdout, stderr = self.run_cli(command)
+            rc, stdout, stderr = self.run_cli_in_process(command)
             self.assertEqual(rc, 1)
             self.assertEqual(stdout, "")
             self.assertEqual(json.loads(stderr)["error"]["code"], m8.ERR_PREREQUISITE)
@@ -536,7 +561,7 @@ class ReviewValidatorTests(M8CaseTest):
 
                 missing = Path(temporary) / "missing-ord"
                 self.assert_failure(m8.ERR_PREREQUISITE, m8._resolve_replay_ord, str(missing))
-                rc, stdout, stderr = self.run_cli("replay", "--ord-bin", str(missing))
+                rc, stdout, stderr = self.run_cli_in_process("replay", "--ord-bin", str(missing))
                 self.assertEqual(rc, 1)
                 self.assertEqual(stdout, "")
                 self.assertEqual(json.loads(stderr)["error"]["code"], m8.ERR_PREREQUISITE)
@@ -547,6 +572,283 @@ class ReviewValidatorTests(M8CaseTest):
                 os.environ.pop("ORD_M8_REPLAY_BIN", None)
             else:
                 os.environ["ORD_M8_REPLAY_BIN"] = previous
+
+    def test_resolve_replay_ord_reuses_fresh_binary_and_rebuilds_when_stale_or_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (root / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+            crate_src = root / "crates" / "pqvcs-cli" / "src" / "main.rs"
+            crate_src.parent.mkdir(parents=True)
+            crate_src.write_text("fn main() {}\n", encoding="utf-8")
+
+            target_dir = root / "target"
+            ord_bin = target_dir / "debug" / ("ord.exe" if os.name == "nt" else "ord")
+            ord_bin.parent.mkdir(parents=True)
+            ord_bin.write_bytes(b"fresh-ord-v1")
+            if os.name != "nt":
+                ord_bin.chmod(0o755)
+
+            base_ns = max(
+                (root / "Cargo.toml").stat().st_mtime_ns,
+                (root / "Cargo.lock").stat().st_mtime_ns,
+                crate_src.stat().st_mtime_ns,
+            )
+            os.utime(ord_bin, ns=(base_ns + 5_000_000_000, base_ns + 5_000_000_000))
+
+            with mock.patch.object(m8, "REPO", root), mock.patch.dict(
+                os.environ, {"CARGO_TARGET_DIR": str(target_dir)}, clear=False
+            ):
+                os.environ.pop("ORD_M8_REPLAY_BIN", None)
+
+                # Fresh binary is reused without invoking cargo build
+                with mock.patch.object(m8, "_run_replay_process") as run_proc:
+                    resolved_path, resolved_digest = m8._resolve_replay_ord()
+                self.assertEqual(resolved_path, ord_bin)
+                self.assertEqual(resolved_digest, m8.sha384_file(ord_bin))
+                run_proc.assert_not_called()
+
+                # Stale binary (older than a file under crates/) triggers cargo build
+                os.utime(crate_src, ns=(base_ns + 10_000_000_000, base_ns + 10_000_000_000))
+
+                def fake_rebuild(*_args, **_kwargs):
+                    ord_bin.write_bytes(b"rebuilt-ord-v2")
+                    if os.name != "nt":
+                        ord_bin.chmod(0o755)
+                    return subprocess.CompletedProcess([], 0, "", "")
+
+                with mock.patch.object(m8, "_run_replay_process", side_effect=fake_rebuild) as run_proc:
+                    rebuilt_path, rebuilt_digest = m8._resolve_replay_ord()
+                self.assertEqual(rebuilt_path, ord_bin)
+                self.assertEqual(rebuilt_digest, m8.sha384_bytes(b"rebuilt-ord-v2"))
+                run_proc.assert_called_once()
+
+                # Explicit non-executable override fails closed without falling back to cargo build
+                if os.name != "nt":
+                    non_exec = root / "non-exec-ord"
+                    non_exec.write_bytes(b"not-exec")
+                    non_exec.chmod(0o644)
+                    with mock.patch.object(m8, "_run_replay_process") as run_proc:
+                        self.assert_failure(m8.ERR_PREREQUISITE, m8._resolve_replay_ord, str(non_exec))
+                    run_proc.assert_not_called()
+
+    def test_execute_registered_replay_hashes_ord_once_in_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake_ord = root / ("ord.exe" if os.name == "nt" else "ord")
+            fake_bytes = b"single-hash-ord-binary"
+            fake_ord.write_bytes(fake_bytes)
+            if os.name != "nt":
+                fake_ord.chmod(0o755)
+            expected_digest = m8.sha384_bytes(fake_bytes)
+
+            def fake_prepare(parent: Path, name: str, self_contained: bool, _binary: Path) -> Path:
+                export_dir = parent / name
+                export_dir.mkdir()
+                (export_dir / "change.ocp").write_bytes(b"ocp")
+                (export_dir / "replay.json").write_text(
+                    json.dumps({"evaluationTimeMs": m8.REPLAY_EVALUATION_TIME_MS}), encoding="utf-8"
+                )
+                if not self_contained:
+                    (export_dir / "objects").mkdir()
+                return export_dir
+
+            def fake_replay_one(_binary: Path, export: dict, _work: Path) -> dict:
+                if export["hasObjects"]:
+                    rows = [
+                        {"variant": "self-contained-command", "exitCode": 3, "unchangedFiles": True},
+                        {"variant": "object-root-command", "exitCode": 0, "unchangedFiles": True},
+                        {"variant": "missing-dependency", "exitCode": 3, "unchangedFiles": True},
+                        {"variant": "altered-inventory-entry", "exitCode": 1, "unchangedFiles": True},
+                    ]
+                else:
+                    rows = [{"variant": "self-contained-command", "exitCode": 0, "unchangedFiles": True}]
+                return {"export": str(export["path"]), "evaluationTimeMs": export["evaluationTimeMs"], "rows": rows}
+
+            with mock.patch.object(m8, "_prepare_replay_export", side_effect=fake_prepare), mock.patch.object(
+                m8_replay, "replay_one", side_effect=fake_replay_one
+            ), mock.patch.object(
+                m8_replay, "require_binary", side_effect=AssertionError("require_binary must not re-hash")
+            ), mock.patch.object(
+                m8_replay, "sha384_file", side_effect=AssertionError("m8_replay.sha384_file must not re-hash")
+            ):
+                result = m8._execute_registered_replay(str(fake_ord))
+
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["ord"]["sha384"], expected_digest)
+            self.assertEqual(result["ord"]["bytes"], len(fake_bytes))
+
+    def test_execute_registered_replay_overlaps_hashing_and_export_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake_ord = root / ("ord.exe" if os.name == "nt" else "ord")
+            fake_bytes = b"parallel-ord-binary"
+            fake_ord.write_bytes(fake_bytes)
+            if os.name != "nt":
+                fake_ord.chmod(0o755)
+            expected_digest = m8.sha384_bytes(fake_bytes)
+            barrier = threading.Barrier(3, timeout=5.0)
+            inline_done = threading.Event()
+            observed_exports: list[Path] = []
+
+            real_sha384 = m8.sha384_file
+
+            def fake_sha384(path: Path) -> str:
+                if path != fake_ord:
+                    return real_sha384(path)
+                barrier.wait()
+                return expected_digest
+
+            def fake_prepare(parent: Path, name: str, self_contained: bool, binary: Path) -> Path:
+                self.assertEqual(binary, fake_ord)
+                barrier.wait()
+                if not self_contained:
+                    # Force external-export to finish after inline-export to verify fixed export order.
+                    self.assertTrue(inline_done.wait(timeout=5.0))
+                export_dir = parent / name
+                export_dir.mkdir()
+                (export_dir / "change.ocp").write_bytes(b"ocp")
+                (export_dir / "replay.json").write_text(
+                    json.dumps({"evaluationTimeMs": m8.REPLAY_EVALUATION_TIME_MS}), encoding="utf-8"
+                )
+                if not self_contained:
+                    (export_dir / "objects").mkdir()
+                else:
+                    inline_done.set()
+                return export_dir
+
+            def fake_execute_verified(binary: Path, ord_sha384: str, ord_bytes: int, exports: list[Path]) -> dict:
+                self.assertEqual(binary, fake_ord)
+                self.assertEqual(ord_sha384, expected_digest)
+                self.assertEqual(ord_bytes, len(fake_bytes))
+                observed_exports.extend(exports)
+                return {
+                    "schema": m8.REPLAY_RESULT_SCHEMA,
+                    "status": "passed",
+                    "host": "stopped",
+                    "boundary": m8.REPLAY_BOUNDARY,
+                    "ord": {"path": str(binary), "sha384": ord_sha384, "bytes": ord_bytes},
+                    "runs": [
+                        {
+                            "export": str(exports[0]),
+                            "evaluationTimeMs": m8.REPLAY_EVALUATION_TIME_MS,
+                            "rows": [
+                                {"variant": "self-contained-command", "exitCode": 3, "unchangedFiles": True},
+                                {"variant": "object-root-command", "exitCode": 0, "unchangedFiles": True},
+                                {"variant": "missing-dependency", "exitCode": 3, "unchangedFiles": True},
+                                {"variant": "altered-inventory-entry", "exitCode": 1, "unchangedFiles": True},
+                            ],
+                        },
+                        {
+                            "export": str(exports[1]),
+                            "evaluationTimeMs": m8.REPLAY_EVALUATION_TIME_MS,
+                            "rows": [{"variant": "self-contained-command", "exitCode": 0, "unchangedFiles": True}],
+                        },
+                    ],
+                }
+
+            with mock.patch.object(m8, "sha384_file", side_effect=fake_sha384), mock.patch.object(
+                m8, "_prepare_replay_export", side_effect=fake_prepare
+            ), mock.patch.object(m8_replay, "execute_verified", side_effect=fake_execute_verified):
+                result = m8._execute_registered_replay(str(fake_ord))
+
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual([path.name for path in observed_exports], ["external-export", "inline-export"])
+
+    def test_run_replay_helper_serializes_stdio_redirection(self) -> None:
+        active = 0
+        overlap_detected = False
+        counter_lock = threading.Lock()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_helper_main(argv: list[str]) -> int:
+            nonlocal active, overlap_detected
+            label = argv[0]
+            with counter_lock:
+                active += 1
+                if active > 1:
+                    overlap_detected = True
+            try:
+                if label == "first":
+                    entered.set()
+                    release.wait(timeout=2.0)
+                print(f"out:{label}", file=sys.stdout)
+                print(f"err:{label}", file=sys.stderr)
+                return 0 if label == "first" else 2
+            finally:
+                with counter_lock:
+                    active -= 1
+
+        with mock.patch.object(m8.protected_journey_evidence, "main", side_effect=fake_helper_main):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first_future = pool.submit(m8._run_replay_helper, ["first"])
+                self.assertTrue(entered.wait(timeout=5.0))
+                second_future = pool.submit(m8._run_replay_helper, ["second"])
+                release.set()
+                first_future.result()
+                with self.assertRaises(m8.HarnessFailure) as raised:
+                    second_future.result()
+
+        self.assertFalse(overlap_detected)
+        self.assertEqual(raised.exception.code, m8.ERR_PREREQUISITE)
+        self.assertIn("err:second", raised.exception.message)
+        self.assertNotIn("err:first", raised.exception.message)
+
+    def test_execute_registered_replay_propagates_worker_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake_ord = root / ("ord.exe" if os.name == "nt" else "ord")
+            fake_ord.write_bytes(b"error-ord-binary")
+            if os.name != "nt":
+                fake_ord.chmod(0o755)
+
+            # HarnessFailure from a staging worker propagates directly without re-wrapping.
+            sibling_finished_in_live_dir = False
+
+            def fail_with_harness_error(parent: Path, name: str, self_contained: bool, _binary: Path) -> Path:
+                nonlocal sibling_finished_in_live_dir
+                if not self_contained:
+                    m8.fail(m8.ERR_MODE, "direct worker harness failure", "$.commands.replay.worker")
+                sibling_finished_in_live_dir = parent.is_dir()
+                return parent / name
+
+            with mock.patch.object(m8, "_prepare_replay_export", side_effect=fail_with_harness_error):
+                with self.assertRaises(m8.HarnessFailure) as raised:
+                    m8._execute_registered_replay(str(fake_ord))
+            self.assertEqual(raised.exception.code, m8.ERR_MODE)
+            self.assertEqual(raised.exception.path, "$.commands.replay.worker")
+            self.assertTrue(sibling_finished_in_live_dir)
+
+            # Non-HarnessFailure worker exceptions wrap into ERR_PREREQUISITE after workers join.
+            def fail_with_runtime_error(parent: Path, name: str, self_contained: bool, _binary: Path) -> Path:
+                if self_contained:
+                    raise RuntimeError("boom")
+                return parent / name
+
+            with mock.patch.object(m8, "_prepare_replay_export", side_effect=fail_with_runtime_error):
+                with self.assertRaises(m8.HarnessFailure) as raised:
+                    m8._execute_registered_replay(str(fake_ord))
+            self.assertEqual(raised.exception.code, m8.ERR_PREREQUISITE)
+            self.assertIn("RuntimeError", raised.exception.message)
+
+    def test_standalone_m8_replay_enforces_binary_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake_ord = root / "ord"
+            fake_ord.write_bytes(b"standalone-ord")
+            wrong_pin = "sha384:" + "0" * 96
+
+            for pin_arg in (wrong_pin, ""):
+                out = io.StringIO()
+                err = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = m8_replay.main(["--ord-binary", str(fake_ord), "--ord-sha384", pin_arg, "--export", str(root)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(out.getvalue(), "")
+                payload = json.loads(err.getvalue())
+                self.assertEqual(payload["schema"], m8_replay.ERROR_SCHEMA)
+                self.assertEqual(payload["code"], "ERR_M8_REPLAY_BINARY_PIN")
 
 
 class ArtifactTests(M8CaseTest):

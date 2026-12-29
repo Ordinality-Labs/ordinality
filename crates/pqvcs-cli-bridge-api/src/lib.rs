@@ -410,6 +410,10 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Strictly read-only variant of [`Self::git_wc_rules`].
     fn git_wc_rules_read_only(&self, repo: &Repo) -> Result<GitWcRules, CliError>;
 
+    /// Reads all paths currently tracked in a colocated Git index without
+    /// mutating `.ord` or `.git` state.
+    fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError>;
+
     /// Resumes any pending colocated Git export before snapshotting.
     fn resume_export(
         &self,
@@ -552,6 +556,19 @@ pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
     Err(unregistered_provider_error())
 }
 
+/// Reads all paths currently tracked in a colocated Git index without
+/// mutating `.ord` or `.git` state. Non-colocated repositories return an
+/// empty list even if no provider is registered.
+pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
+    if let Some(p) = provider() {
+        return p.colocated_tracked_paths_read_only(repo);
+    }
+    if !fallback_is_colocated(repo) {
+        return Ok(Vec::new());
+    }
+    Err(unregistered_provider_error())
+}
+
 /// Resumes a pending colocated Git export through the registered bridge provider.
 pub fn resume_export(
     repo: &Repo,
@@ -614,13 +631,17 @@ pub fn finish_with_context(
     signer: &dyn SignerProvider,
     ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
-    if let Some(p) = provider() {
-        return p.finish_with_context(repo, idx, signer, ctx);
+    let result = if let Some(p) = provider() {
+        p.finish_with_context(repo, idx, signer, ctx)
+    } else if !fallback_is_colocated(repo) {
+        Ok(())
+    } else {
+        Err(unregistered_provider_error())
+    };
+    if result.is_ok() {
+        idx.settle_checkpoint_if_needed(repo);
     }
-    if !fallback_is_colocated(repo) {
-        return Ok(());
-    }
-    Err(unregistered_provider_error())
+    result
 }
 
 /// Runs an explicit Git export for `ord git sync`.
@@ -663,12 +684,15 @@ pub fn has_git_in_progress(repo: &Repo) -> Result<bool, CliError> {
     Err(unregistered_provider_error())
 }
 
-/// Returns whether `.ord/git/export-pending` exists for `repo`.
+/// Returns whether `<workspace_dir>/git/export-pending` exists for `repo`.
 pub fn has_pending_export(repo: &Repo) -> bool {
     if let Some(p) = provider() {
         p.has_pending_export(repo)
     } else {
-        repo.dir().join("git").join("export-pending").exists()
+        repo.workspace_dir()
+            .join("git")
+            .join("export-pending")
+            .exists()
     }
 }
 

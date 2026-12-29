@@ -5,10 +5,15 @@ use std::io;
 use std::path::Path;
 
 use super::PlannedRepair;
+use crate::commands::bridge_config::{
+    backup_bridge_config, inspect_bridge_config, BridgeConfigInspection,
+};
 use crate::commands::orphan;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::colocate;
 use crate::git::index::lock as git_index_lock;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::repo::{flush_dir, LockProbeStatus, Repo};
 
 pub(super) enum ApplyOutcome {
@@ -92,7 +97,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
         PlannedRepair::StaleGitLock {
             lock_name,
             lock_path,
-            dot_git,
+            parent_dir,
         } => {
             // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
             match Repo::open_read_only_nonblocking(repo.root()) {
@@ -162,7 +167,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
                 }
                 Err(source) => return Err(CliError::io(lock_path, source)),
             }
-            let _ = flush_dir(dot_git);
+            let _ = flush_dir(parent_dir);
             Ok(ApplyOutcome::Repaired)
         }
         PlannedRepair::MissingLinkedWorkspace {
@@ -187,7 +192,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
             }
             match fs::symlink_metadata(ws_dir) {
                 Ok(m) if m.file_type().is_dir() => {
-                    fs::remove_dir_all(ws_dir).map_err(|source| CliError::io(ws_dir, source))?;
+                    remove_dir_tree_no_follow(ws_dir)?;
                     if let Some(parent) = ws_dir.parent() {
                         let _ = flush_dir(parent);
                     }
@@ -206,5 +211,52 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
             }
         }
         PlannedRepair::RebuildPackIndex { .. } => Ok(ApplyOutcome::Repaired),
+        PlannedRepair::ReconstructBridgeConfig { expected, .. } => {
+            match Repo::open_read_only_nonblocking(repo.root()) {
+                Ok((_, LockProbeStatus::WriterActive)) => {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: "skipped: an active ord writer acquired .ord/lock before bridge config reconstruction"
+                            .to_owned(),
+                        next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
+                            .to_owned(),
+                    });
+                }
+                Ok((_, LockProbeStatus::Available | LockProbeStatus::Missing)) => {}
+                Err(err) => {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: format!(
+                            "skipped: could not re-verify .ord/lock before bridge config reconstruction ({err})"
+                        ),
+                        next: "re-run 'ord doctor --fix' after verifying repository access"
+                            .to_owned(),
+                    });
+                }
+            }
+            match inspect_bridge_config(repo, None) {
+                BridgeConfigInspection::Repairable(current) if current.expected == *expected => {
+                    backup_bridge_config(repo)?;
+                    colocate::write_config(&repo.dir().join("git"), expected)?;
+                    Ok(ApplyOutcome::Repaired)
+                }
+                BridgeConfigInspection::Repairable(_) => Ok(ApplyOutcome::SkippedRace {
+                    reason: "skipped: derived bridge object_format changed before reconstruction"
+                        .to_owned(),
+                    next: "re-run 'ord doctor --fix --dry-run' to inspect the updated bridge state"
+                        .to_owned(),
+                }),
+                BridgeConfigInspection::Valid(_) => Ok(ApplyOutcome::SkippedRace {
+                    reason: "skipped: .ord/git/config is already valid".to_owned(),
+                    next: "re-run 'ord doctor' to verify repository health".to_owned(),
+                }),
+                BridgeConfigInspection::Absent => Ok(ApplyOutcome::SkippedRace {
+                    reason: "skipped: .ord/git/config was removed before reconstruction".to_owned(),
+                    next: "re-run 'ord doctor' to verify repository health".to_owned(),
+                }),
+                BridgeConfigInspection::Unrepairable(info) => Ok(ApplyOutcome::SkippedRace {
+                    reason: format!("refused: {}", info.refusal_reason),
+                    next: info.next,
+                }),
+            }
+        }
     }
 }

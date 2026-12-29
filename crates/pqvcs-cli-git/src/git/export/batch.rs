@@ -98,7 +98,7 @@ pub(crate) fn stage_export_with_batch(
     cfg: &GitConfig,
     observed: Option<GitState>,
     desired_head: Option<&DesiredHead>,
-    batch: &pqvcs_kernel::store::FsStoreBatch,
+    batch: &pqvcs_kernel_store::FsStoreBatch,
     view: &View,
     snapshot_tree: Option<&SnapshotTreeState>,
 ) -> Result<(ExportReport, LooseWriter, Option<CatFile>), CliError> {
@@ -212,7 +212,7 @@ pub(crate) fn stage_export_with_batch(
 pub(crate) fn flush_export_batch_and_writer(
     repo: &Repo,
     git: &Git,
-    batch: pqvcs_kernel::store::FsStoreBatch,
+    batch: pqvcs_kernel_store::FsStoreBatch,
     writer: LooseWriter,
 ) -> Result<(), CliError> {
     let _ =
@@ -233,7 +233,7 @@ pub(crate) fn flush_export_batch_and_writer(
 pub(crate) fn flush_export_batch_and_writer_with_hook<F>(
     repo: &Repo,
     git: &Git,
-    batch: pqvcs_kernel::store::FsStoreBatch,
+    batch: pqvcs_kernel_store::FsStoreBatch,
     writer: Option<LooseWriter>,
     has_hook: bool,
     publish_hook: F,
@@ -243,7 +243,9 @@ where
 {
     #[cfg(target_os = "linux")]
     {
-        if super::super::sync::same_filesystem(repo.dir(), git.common_dir()) {
+        if super::super::sync::same_filesystem(repo.dir(), git.common_dir())
+            && (!has_hook || super::super::sync::same_filesystem(repo.dir(), repo.workspace_dir()))
+        {
             let has_git_objects = writer.as_ref().is_some_and(LooseWriter::has_pending_work);
             let has_extra = has_git_objects || has_hook;
             let used_syncfs = batch.finish_with_same_mount_publish(has_extra, || {

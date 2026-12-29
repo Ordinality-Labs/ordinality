@@ -7,8 +7,8 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pqvcs_cli::prefs::AGENT_MIN_DURATION_ENV;
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli::prefs::{AGENT_FINALIZATION_RESERVE_ENV, AGENT_MIN_DURATION_ENV};
+use pqvcs_cli_test_support::{binary, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 
@@ -49,6 +49,18 @@ fn child_helper() {
         "modify-allowed-and-denied" => {
             fs::write(work.join("allowed/ok.txt"), b"agent edit\n").unwrap();
             fs::write(work.join("denied.txt"), b"leaked\n").unwrap();
+        }
+        "save-denied-only" => {
+            fs::create_dir_all(work.join("src/secrets")).unwrap();
+            fs::write(work.join("src/secrets/key.txt"), b"top-secret\n").unwrap();
+            let status = Command::new(binary())
+                .args(["save", "-m", "leak secret"])
+                .current_dir(&work)
+                .status()
+                .unwrap();
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
         }
         other => panic!("unknown child mode {other}"),
     }
@@ -199,19 +211,15 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
     init_repository(&ord);
 
     let start = Instant::now();
-    let out = child_command(
-        &ord,
-        "sleep-30s",
-        &["--name", "ttl-budget", "--ttl", "800ms"],
-    )
-    .env(AGENT_MIN_DURATION_ENV, "100")
-    .output()
-    .unwrap();
+    let out = child_command(&ord, "sleep-30s", &["--name", "ttl-budget", "--ttl", "2s"])
+        .env(AGENT_FINALIZATION_RESERVE_ENV, "1800")
+        .output()
+        .unwrap();
     let elapsed = start.elapsed();
 
     assert!(
         elapsed < Duration::from_secs(15),
-        "expected agent to terminate before 800ms delegation expiry, took {elapsed:?}"
+        "expected agent to terminate before 2s delegation expiry, took {elapsed:?}"
     );
     assert_ne!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -523,5 +531,119 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
         text_out.contains("on_scope_violation:")
             && text_out.contains("revert  (profile:ci (local))"),
         "{text_out}"
+    );
+}
+
+#[test]
+fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kept_hint() {
+    let ord = ord_with_private_key_dir("agent-nested-save-revert");
+    init_repository(&ord);
+
+    let out = child_command(
+        &ord,
+        "save-denied-only",
+        &[
+            "--name",
+            "coder",
+            "--scope",
+            "src/**",
+            "--deny-path",
+            "src/secrets/**",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path(s) out of delegation scope: src/secrets/key.txt"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "ord agent will automatically revert rejected path(s) on disk when this run closes"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ord: automatically reverted out-of-scope path(s): src/secrets/key.txt"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("kept on disk"),
+        "nested save under default revert policy must not print 'kept on disk': {stderr}"
+    );
+    assert!(
+        !stderr.contains("ord restore"),
+        "nested save under default revert policy must not suggest 'ord restore': {stderr}"
+    );
+    assert!(
+        !ord.work().join("src/secrets/key.txt").exists(),
+        "expected src/secrets/key.txt to be reverted on disk"
+    );
+
+    let types: Vec<u64> = indexed_ops(&ord.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint() {
+    let ord = ord_with_private_key_dir("agent-nested-save-keep");
+    init_repository(&ord);
+
+    let out = child_command(
+        &ord,
+        "save-denied-only",
+        &[
+            "--name",
+            "coder",
+            "--scope",
+            "src/**",
+            "--deny-path",
+            "src/secrets/**",
+            "--on-scope-violation",
+            "keep",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("path(s) out of delegation scope: src/secrets/key.txt"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("automatically reverted"),
+        "keep mode must not emit an auto-revert confirmation: {stderr}"
+    );
+    assert_eq!(
+        fs::read(ord.work().join("src/secrets/key.txt")).unwrap(),
+        b"top-secret\n"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
     );
 }

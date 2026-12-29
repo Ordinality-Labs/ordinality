@@ -23,6 +23,9 @@ use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::commands::BridgeContext;
 use pqvcs_cli::git::binary::Git;
 use pqvcs_cli::git::config::GitConfig;
+use pqvcs_cli::git::index::dirc::{serialize_dirc, DircEntry, StatFields};
+use pqvcs_cli::git::objects::zlib::read_loose_zlib;
+use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, LooseWriter, NewCommit};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{self, OpIndex};
@@ -337,16 +340,55 @@ fn initialize_case_history(ord: &OrdHarness, signer: &Signer, git_config: &GitCo
     // colocation. The export then follows an import, and recovery must keep
     // both sides of that imported history as well as the export it interrupted.
     if (seed / 7) % 2 == 1 {
-        fs::write(
-            ord.work().join("git-only.txt"),
-            format!("git-side input for seed {seed:#x}\n"),
+        let path = b"git-only.txt";
+        let bytes = format!("git-side input for seed {seed:#x}\n").into_bytes();
+        fs::write(ord.work().join("git-only.txt"), &bytes).unwrap();
+
+        let writer = LooseWriter::new(ord.work().join(".git/objects"), FORMAT);
+        let blob_id = writer.write(GitObjectType::Blob, &bytes).unwrap();
+        let tree_bytes = tree_body(&[GitTreeEntry {
+            mode: 0o100644,
+            name: path.to_vec(),
+            id: blob_id.clone(),
+        }])
+        .unwrap();
+        let tree_id = writer.write(GitObjectType::Tree, &tree_bytes).unwrap();
+        let commit_bytes = commit_body(&NewCommit {
+            tree: tree_id,
+            parents: Vec::new(),
+            name: b"Ord Crash Author".to_vec(),
+            email: b"author@ord.invalid".to_vec(),
+            time_ms: SystemClock.now(),
+            change_id: ChangeId::random().unwrap(),
+            message: b"git-side input before colocation\n".to_vec(),
+            ord_signer: None,
+            ord_agent_run: None,
+        })
+        .unwrap();
+        let commit_id = writer.write(GitObjectType::Commit, &commit_bytes).unwrap();
+        writer.flush().unwrap();
+
+        let ref_path = ord.work().join(".git/refs/heads/main");
+        if let Some(parent) = ref_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(ref_path, format!("{}\n", hex::encode(commit_id.bytes()))).unwrap();
+
+        let index_bytes = serialize_dirc(
+            FORMAT,
+            &[DircEntry {
+                stat: StatFields {
+                    file_size: u32::try_from(bytes.len()).unwrap(),
+                    ..StatFields::default()
+                },
+                mode: 0o100644,
+                oid: blob_id.bytes().to_vec(),
+                skip_worktree: false,
+                path: path.to_vec(),
+            }],
         )
         .unwrap();
-        git_ok(ord, &["add", "--", "git-only.txt"]);
-        git_ok(
-            ord,
-            &["commit", "-q", "-m", "git-side input before colocation"],
-        );
+        fs::write(ord.work().join(".git/index"), index_bytes).unwrap();
     }
 }
 
@@ -411,7 +453,7 @@ fn position_head_for_point(ord: &OrdHarness, point: &sync::fault::Point) {
     // move only its branch and never reach the HEAD write point. Start
     // from another unborn branch so every generated case really crashes
     // at the point it names.
-    git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    fs::write(ord.work().join(".git/HEAD"), b"ref: refs/heads/other\n").unwrap();
 }
 
 fn interrupt_export(
@@ -450,7 +492,7 @@ fn interfere_while_marked(ord: &OrdHarness, seed: u64) -> bool {
     // interference can write Git objects.
     match (seed / 8) % 4 {
         0 => {
-            git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+            fs::write(ord.work().join(".git/HEAD"), b"ref: refs/heads/topic\n").unwrap();
             false
         }
         1 => {
@@ -546,19 +588,46 @@ fn assert_staged_input_preserved(
     );
 }
 
+fn loose_commit_ids(objects_dir: &Path, ids: &BTreeSet<String>) -> Option<BTreeSet<String>> {
+    if has_packfiles(objects_dir) {
+        return None;
+    }
+    let mut commits = BTreeSet::new();
+    for id in ids {
+        let (shard, rest) = id.split_at_checked(2)?;
+        let path = objects_dir.join(shard).join(rest);
+        let (ty, _) = read_loose_zlib(&path).ok()?;
+        if ty == GitObjectType::Commit {
+            commits.insert(id.clone());
+        }
+    }
+    Some(commits)
+}
+
+fn commit_ids_for(ord: &OrdHarness, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    let objects_dir = ord.work().join(".git/objects");
+    if let Some(commits) = loose_commit_ids(&objects_dir, ids) {
+        return commits;
+    }
+    git_objects(ord)
+        .into_iter()
+        .filter_map(|(id, kind)| (kind == "commit").then_some(id))
+        .collect()
+}
+
 fn assert_commits_preserved(
     ord: &OrdHarness,
     seed: u64,
     before_recovery: &BTreeSet<String>,
-    after_recovery: &BTreeMap<String, String>,
     recovered_mapping: &mapping::Mapping,
 ) {
     // A commit may survive either because a Git ref still reaches it or
     // because the bridge imported/exported its Git_Commit_Record into the
     // Repository. Reaching it only as a dangling object is not enough.
+    let commits = commit_ids_for(ord, before_recovery);
     let mut reachable: Option<BTreeSet<String>> = None;
     for id in before_recovery {
-        if after_recovery.get(id).map(String::as_str) != Some("commit") {
+        if !commits.contains(id) {
             continue;
         }
         let git_id = GitId::new(FORMAT, &hex::decode(id).unwrap()).unwrap();
@@ -615,19 +684,18 @@ fn assert_fsck_and_commits_preserved(
     strict_fsck: bool,
 ) {
     if !strict_fsck {
-        let after_recovery = git_objects(ord);
-        assert_commits_preserved(
-            ord,
-            seed,
-            before_recovery,
-            &after_recovery,
-            recovered_mapping,
-        );
+        assert_commits_preserved(ord, seed, before_recovery, recovered_mapping);
         return;
     }
+    // These repositories never get a commit-graph or multi-pack index, so
+    // skip the two verify processes fsck would start for them.
     let out = git(
         ord,
         [
+            "-c",
+            "core.commitGraph=false",
+            "-c",
+            "core.multiPackIndex=false",
             "fsck",
             "--strict",
             "--unreachable",
@@ -643,14 +711,7 @@ fn assert_fsck_and_commits_preserved(
         out.status
     );
     if stderr.contains("notice: No default references") || !head_is_symbolic(ord) {
-        let after_recovery = git_objects(ord);
-        assert_commits_preserved(
-            ord,
-            seed,
-            before_recovery,
-            &after_recovery,
-            recovered_mapping,
-        );
+        assert_commits_preserved(ord, seed, before_recovery, recovered_mapping);
         return;
     }
     for line in stdout.lines() {

@@ -24,6 +24,7 @@ const DEFAULT_TRIALS: usize = 5;
 /// Target bytes hashed per timed trial so even hardware-accelerated 4 KiB loops
 /// yield stable, non-zero timings.
 const BYTES_PER_BUFFER_TRIAL: usize = 16 << 20;
+const SMALL_BYTES_PER_BUFFER_TRIAL: usize = 2 << 20;
 
 /// Buffer sizes measured for standalone `pqvcs_kernel::crc32c`.
 const BUFFER_CASES: [(&str, usize); 3] =
@@ -50,6 +51,16 @@ impl Crc32cSuiteConfig {
             trials: DEFAULT_TRIALS,
             bytes_per_buffer_trial: BYTES_PER_BUFFER_TRIAL,
             log_entries: DEFAULT_LOG_ENTRIES,
+        }
+    }
+
+    pub(crate) fn small(seed: u64) -> Self {
+        Self {
+            seed,
+            warmup_trials: 0,
+            trials: 1,
+            bytes_per_buffer_trial: SMALL_BYTES_PER_BUFFER_TRIAL,
+            log_entries: 32,
         }
     }
 }
@@ -187,14 +198,6 @@ fn measure_file_log_open(
         latency_ns,
         throughput_mib_s: throughput_mib_s(file_bytes, latency_ns.median),
     })
-}
-
-/// Runs the `crc32c` suite with standard parameters.
-pub(crate) fn run_crc32c_suite(
-    seed: u64,
-    scratch: &Path,
-) -> Result<Vec<Crc32cBenchReport>, BenchError> {
-    run_crc32c_suite_with_config(&Crc32cSuiteConfig::standard(seed), scratch)
 }
 
 /// Runs the `crc32c` suite with an explicit configuration.

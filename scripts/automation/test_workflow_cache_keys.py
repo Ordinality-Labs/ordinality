@@ -12,11 +12,18 @@ try:
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        assert_action_deps_cache_contract,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
+        assert_visual_tools_cache_and_ci_tools_contract,
+    )
+    from scripts.automation.workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
     )
 except ModuleNotFoundError:
     from harness_helpers import (
@@ -27,11 +34,18 @@ except ModuleNotFoundError:
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        assert_action_deps_cache_contract,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_verify_proof_source_hash_closure_and_pruning,
+        assert_visual_tools_cache_and_ci_tools_contract,
+    )
+    from workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +62,15 @@ CANONICAL_PACKED_REGISTRY_KEY = (
 CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
+)
+WINDOWS_PACKED_REGISTRY_KEY = (
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
+    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-v2"
+)
+WINDOWS_PACKED_REGISTRY_RESTORE_KEYS = (
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}\n"
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
 )
 CARGO_REGISTRY_CACHE_ACTION = "./actions/cargo-registry-cache"
 CARGO_REGISTRY_CACHE_ACTION_FILE = "actions/cargo-registry-cache/action.yml"
@@ -69,6 +92,7 @@ class StepInfo:
     uses_raw: str | None
     with_inputs: dict[str, str]
     run: str | None
+    if_expr: str | None = None
 
 
 def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[Path]:
@@ -153,6 +177,7 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
     uses_raw: str | None = None
     with_inputs: dict[str, str] = {}
     run_val: str | None = None
+    if_expr: str | None = None
 
     i = 0
     while i < len(normalized):
@@ -175,6 +200,8 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
         rest = key_match.group("rest").strip()
         if key == "name":
             name = strip_yaml_scalar(rest)
+        elif key == "if":
+            if_expr = strip_yaml_scalar(rest)
         elif key == "uses":
             uses_raw = rest
         elif key == "run":
@@ -218,6 +245,7 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
         uses_raw=uses_raw,
         with_inputs=with_inputs,
         run=run_val,
+        if_expr=if_expr,
     )
 
 
@@ -318,7 +346,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 14,
+            ".github/workflows/check.yml": 15,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -334,6 +362,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
+        "linux_cli_smoke",
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
@@ -450,9 +479,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertNotIn(CARGO_REGISTRY_CACHE_ACTION, job_body)
                 steps = extract_steps(job_body)
-                restore_steps = [
-                    s for s in steps if s.name == "Restore packed Cargo registry cache"
-                ]
+                restore_steps = [s for s in steps if s.name == "Restore packed Cargo registry cache"]
                 self.assertEqual(len(restore_steps), 1, f"{job_name} missing packed registry restore step")
                 restore_step = restore_steps[0]
                 self.assertTrue(
@@ -460,21 +487,30 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     f"{job_name} must use actions/cache/restore",
                 )
                 cache_path = restore_step.with_inputs.get("path", "")
-                self.assertIn("~/.cargo/registry/cache", cache_path)
-                self.assertIn("~/.cargo/registry/index", cache_path)
-                self.assertIn("~/.cargo/git/db", cache_path)
+                for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+                    self.assertIn(expected_dir, cache_path)
                 self.assertNotIn("~/.cargo/registry/src", cache_path)
+                self.assertEqual(restore_step.with_inputs.get("key"), WINDOWS_PACKED_REGISTRY_KEY)
+                self.assertEqual(restore_step.with_inputs.get("restore-keys"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
-                save_steps = [
-                    s for s in steps if s.name == "Save packed Cargo registry cache"
-                ]
+                save_steps = [s for s in steps if s.name == "Save packed Cargo registry cache"]
                 if job_name == "windows_static":
                     self.assertEqual(len(save_steps), 1, "windows_static must save packed registry cache on main")
                     save_path = save_steps[0].with_inputs.get("path", "")
-                    self.assertIn("~/.cargo/registry/cache", save_path)
-                    self.assertIn("~/.cargo/registry/index", save_path)
-                    self.assertIn("~/.cargo/git/db", save_path)
+                    for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+                        self.assertIn(expected_dir, save_path)
                     self.assertNotIn("~/.cargo/registry/src", save_path)
+                    expected_main_miss_if = (
+                        "runner.environment == 'github-hosted' && github.event_name == 'push' && "
+                        "github.ref == 'refs/heads/main' && steps.cargo_registry_cache.outputs.cache-hit != 'true'"
+                    )
+                    fetch_steps = [s for s in steps if s.name == "Fetch locked Cargo registry dependencies"]
+                    self.assertEqual(len(fetch_steps), 1, "windows_static must fetch locked Cargo registry deps on main miss")
+                    self.assertLess(fetch_steps[0].line_no, save_steps[0].line_no)
+                    self.assertEqual(fetch_steps[0].if_expr, expected_main_miss_if)
+                    self.assertEqual(save_steps[0].if_expr, expected_main_miss_if)
+                    self.assertIn("cargo fetch --locked", fetch_steps[0].run or "")
+                    self.assertIn("cargo metadata --format-version 1 --locked --all-features --offline", fetch_steps[0].run or "")
                 else:
                     self.assertEqual(save_steps, [], f"{job_name} must not save packed registry cache")
 
@@ -489,9 +525,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertEqual(text.count("'.github/workflows/repro.yml'"), 2)
 
         steps = extract_steps(text)
-        restore_steps = [
-            s for s in steps if s.name == "Restore packed Cargo registry cache"
-        ]
+        restore_steps = [s for s in steps if s.name == "Restore packed Cargo registry cache"]
         self.assertEqual(len(restore_steps), 1, "repro.yml missing packed registry restore step")
         restore_step = restore_steps[0]
         self.assertEqual(
@@ -499,25 +533,14 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             f"actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
         )
         cache_path = restore_step.with_inputs.get("path", "")
-        self.assertIn("~/.cargo/registry/cache", cache_path)
-        self.assertIn("~/.cargo/registry/index", cache_path)
-        self.assertIn("~/.cargo/git/db", cache_path)
+        for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+            self.assertIn(expected_dir, cache_path)
         self.assertNotIn("~/.cargo/registry/src", cache_path)
-        self.assertEqual(
-            restore_step.with_inputs.get("key"),
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
-            "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}",
-        )
-        self.assertEqual(
-            restore_step.with_inputs.get("restore-keys"),
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
-            "${{ hashFiles('rust-toolchain.toml') }}-\n"
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-",
-        )
+        self.assertEqual(restore_step.with_inputs.get("key"), WINDOWS_PACKED_REGISTRY_KEY)
+        self.assertEqual(restore_step.with_inputs.get("restore-keys"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
         save_steps = [
-            s
-            for s in steps
+            s for s in steps
             if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")
         ]
         self.assertEqual(save_steps, [], "repro.yml must stay a read-only packed registry cache consumer")
@@ -686,16 +709,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         action_path = by_rel["actions/verify-proof/action.yml"]
         text = action_path.read_text(encoding="utf-8")
-        for crate_dir in (
-            "crates/pqvcs-cli", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-bridge-api",
-            "crates/pqvcs-cli-core", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-git",
-            "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
-            "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
-            "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
-            "crates/pqvcs-server-error",
-        ):
-            self.assertIn(crate_dir, text)
+        assert_verify_proof_source_hash_closure_and_pruning(self, text)
         self.assertIn("local-bin-hit=", text)
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
@@ -708,7 +722,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "~/.cargo/registry/index",
             "~/.cargo/registry/cache",
             "~/.cargo/git/db",
-            "restore-keys:",
         ):
             self.assertNotIn(forbidden, text)
         self.assertIn("-path 'crates/*/tests'", text)
@@ -725,6 +738,13 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
         self.assertNotIn("ord-verify-proof-target/release-dist/ord", restore_step.group(1))
         self.assertNotIn("restore-keys:", restore_step.group(1))
+        assert_action_deps_cache_contract(
+            self, text,
+            restore_name="Restore pqvcs-cli dependency cache",
+            save_name="Save pqvcs-cli dependency cache",
+            target_dir="ord-verify-proof-target",
+            key_prefix="ord-verify-proof-deps",
+        )
         save_step = re.search(
             r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
             text,
@@ -740,50 +760,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         )
 
     def test_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(self) -> None:
-        import tomllib
-
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
-        ws_deps: dict[str, set[str]] = {}
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
-            pkg_name = parsed["package"]["name"]
-            deps: set[str] = set()
-            for section in ("dependencies", "build-dependencies"):
-                for dep_name, spec in parsed.get(section, {}).items():
-                    if isinstance(spec, dict) and ("path" in spec or spec.get("workspace")):
-                        deps.add(dep_name)
-            ws_deps[pkg_name] = deps
-        closure: set[str] = set()
-        stack = ["pqvcs-sign"]
-        while stack:
-            cur = stack.pop()
-            if cur in closure:
-                continue
-            closure.add(cur)
-            for dep in ws_deps.get(cur, ()):
-                if dep in ws_deps:
-                    stack.append(dep)
-        self.assertEqual(
-            sorted(closure),
-            [
-                "pqvcs-kernel",
-                "pqvcs-keystore",
-                "pqvcs-path-guard",
-                "pqvcs-platform-signers",
-                "pqvcs-sign",
-            ],
-        )
-        self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
-        self.assertNotIn("restore-keys:", text)
-        for crate_name in sorted(closure):
-            self.assertIn(f"crates/{crate_name}", text)
-        for token in (
-            "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
-            "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
-            "key: pqvcs-sign-build-",
-        ):
-            self.assertIn(token, text)
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(self, text)
 
     def test_verify_proof_action_resolves_windows_ord_exe_cache_path(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
@@ -796,6 +775,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         for token in (
             'bin_name="ord"', 'if [[ "${RUNNER_OS:-}" == "Windows" ]]; then',
             'bin_name="ord.exe"', 'bin="$target/$build_profile/$bin_name"', 'echo "bin-name=$bin_name"',
+            'echo "build-profile=$build_profile"',
         ):
             self.assertIn(token, cache_keys_step.run)
 
@@ -867,13 +847,20 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(cache_block)
         assert cache_block is not None
         self.assertIn('default: "false"', cache_block.group(0))
+        profile_block = re.search(r"  build-profile:\n(?:    .*\n)+", sign_action_text)
+        self.assertIsNotNone(profile_block)
+        assert profile_block is not None
+        self.assertIn('default: "release"', profile_block.group(0))
         for token in (
             "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
-            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint",
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
         ):
             self.assertIn(token, sign_action_text)
-        for forbidden in ("find Cargo.toml crates ", "~/.cargo/registry/", "restore-keys:"):
+        for forbidden in ("find Cargo.toml crates ", "~/.cargo/registry/"):
             self.assertNotIn(forbidden, sign_action_text)
 
     def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:
@@ -881,6 +868,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
+
+    def test_target_cache_keys_encode_linker_rustflags_hash(self) -> None:
+        assert_target_cache_encodes_linker_rustflags_hash(self)
 
     def test_sentry_sidecar_jobs_use_packed_registry_aws_lc_sccache_and_main_saves(
         self,
@@ -920,6 +910,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
+                self.assertLess(body.index("- name: Restore sidecar target cache"), body.index("- name: Export GitHub Actions cache env"))
+                self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
+                self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
+                self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
@@ -967,6 +961,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             strip_yaml_scalar,
             CARGO_REGISTRY_CACHE_ACTION,
         )
+
+    def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
+        assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
 
 
 if __name__ == "__main__":

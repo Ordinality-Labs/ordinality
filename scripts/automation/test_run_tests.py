@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import os
@@ -228,7 +229,6 @@ class WeightedLptBatchingTest(unittest.TestCase):
             *(f"test_fast_suite.FastSuiteTest.test_case_{idx:02d}" for idx in range(16)),
             "test_ci_scope_treeless_fallback.CiScopeTreelessFallbackTest.test_treeless_git_fallback_on_300_file_compare_ceiling",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests",
-            "test_required_checks.RulesetSyncContractTest.test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config",
             "test_githooks_pre_push.PrePushHooksTest.test_pre_push_targets_owning_automation_module_and_fails_open",
             "test_worker_overlap.WorkerOverlapBehaviorTests.test_check_sh_worker_overlaps_static_with_clippy_propagates_failures_and_skips_naming_guard",
@@ -451,12 +451,18 @@ class WeightedLptBatchingTest(unittest.TestCase):
                     try:
                         with (
                             mock.patch.object(
-                                run_tests, "_precompute_cargo_metadata", return_value=created_meta
+                                run_tests,
+                                "CARGO_METADATA_MODULES",
+                                run_tests.CARGO_METADATA_MODULES | {mod_name},
                             ),
+                            mock.patch.object(
+                                run_tests, "_precompute_cargo_metadata", return_value=created_meta
+                            ) as precompute_mock,
                             contextlib.redirect_stderr(io.StringIO()),
                         ):
                             rc = run_tests.main(["-s", str(suite_dir), "-j", "1"])
                         self.assertEqual(rc, 1 if should_fail else 0)
+                        precompute_mock.assert_called_once()
                         self.assertEqual(
                             observed_file.read_text(encoding="utf-8"), str(created_meta)
                         )
@@ -466,6 +472,175 @@ class WeightedLptBatchingTest(unittest.TestCase):
                         sys.modules.pop(mod_name, None)
                         if prev_env is not None:
                             os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
+
+    def test_needs_cargo_metadata_handles_bare_prefixed_and_empty_batches(self) -> None:
+        self.assertFalse(run_tests._needs_cargo_metadata([]))
+        self.assertFalse(run_tests._needs_cargo_metadata([[]]))
+        self.assertFalse(
+            run_tests._needs_cargo_metadata(
+                [
+                    ["test_fast_alpha.FastAlphaTest.test_a"],
+                    ["scripts.automation.test_run_tests.WeightedLptBatchingTest.test_a"],
+                ]
+            )
+        )
+        for consumer in sorted(run_tests.CARGO_METADATA_MODULES):
+            with self.subTest(consumer=consumer):
+                self.assertTrue(
+                    run_tests._needs_cargo_metadata([[f"{consumer}.SomeTest.test_case"]])
+                )
+                self.assertTrue(
+                    run_tests._needs_cargo_metadata(
+                        [
+                            ["scripts.automation.test_fast_alpha.FastAlphaTest.test_a"],
+                            [f"scripts.automation.{consumer}.SomeTest.test_case"],
+                        ]
+                    )
+                )
+
+    def test_main_gates_cargo_metadata_precomputation_by_selected_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = Path(tmp)
+            (suite_dir / "test_non_consumer_mod.py").write_text(
+                "import os\n"
+                "import unittest\n\n\n"
+                "class NonConsumerTest(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                f"        self.assertNotIn({run_tests.CARGO_METADATA_ENV_VAR!r}, os.environ)\n",
+                encoding="utf-8",
+            )
+            (suite_dir / "test_consumer_mod.py").write_text(
+                "import unittest\n\n\n"
+                "class ConsumerTest(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            existing_meta = suite_dir / "existing-meta.json"
+            existing_meta.write_text('{"packages":[]}\n', encoding="utf-8")
+
+            prev_env = os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
+            try:
+                # 1. Non-consumer module skips _precompute_cargo_metadata.
+                with (
+                    mock.patch.object(
+                        run_tests, "_precompute_cargo_metadata", return_value=None
+                    ) as precompute_mock,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = run_tests.main(
+                        ["-s", str(suite_dir), "-p", "test_non_consumer_mod.py", "-j", "1"]
+                    )
+                self.assertEqual(rc, 0)
+                precompute_mock.assert_not_called()
+
+                # 2. Registered consumer module invokes _precompute_cargo_metadata.
+                with (
+                    mock.patch.object(
+                        run_tests,
+                        "CARGO_METADATA_MODULES",
+                        run_tests.CARGO_METADATA_MODULES | {"test_consumer_mod"},
+                    ),
+                    mock.patch.object(
+                        run_tests, "_precompute_cargo_metadata", return_value=None
+                    ) as precompute_mock,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = run_tests.main(
+                        ["-s", str(suite_dir), "-p", "test_consumer_mod.py", "-j", "1"]
+                    )
+                self.assertEqual(rc, 0)
+                precompute_mock.assert_called_once()
+
+                # 3. Pre-populated readable metadata file still bypasses precomputation.
+                os.environ[run_tests.CARGO_METADATA_ENV_VAR] = str(existing_meta)
+                with (
+                    mock.patch.object(
+                        run_tests,
+                        "CARGO_METADATA_MODULES",
+                        run_tests.CARGO_METADATA_MODULES | {"test_consumer_mod"},
+                    ),
+                    mock.patch.object(
+                        run_tests, "_precompute_cargo_metadata", return_value=None
+                    ) as precompute_mock,
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    rc = run_tests.main(
+                        ["-s", str(suite_dir), "-p", "test_consumer_mod.py", "-j", "1"]
+                    )
+                self.assertEqual(rc, 0)
+                precompute_mock.assert_not_called()
+            finally:
+                sys.modules.pop("test_non_consumer_mod", None)
+                sys.modules.pop("test_consumer_mod", None)
+                if prev_env is None:
+                    os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
+                else:
+                    os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
+
+    def test_cargo_metadata_modules_registry_matches_automation_consumers(self) -> None:
+        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
+        excluded_test_modules = frozenset({"test_run_tests"})
+
+        # Build reverse import graph across scripts/automation/*.py so helper
+        # modules that read the env var map back to every importing test module.
+        importers: dict[str, set[str]] = {}
+        py_files = sorted(AUTOMATION_DIR.glob("*.py"))
+        all_stems = {path.stem for path in py_files}
+        for path in py_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            imported_stems: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        leaf = alias.name.rsplit(".", 1)[-1]
+                        if leaf in all_stems:
+                            imported_stems.add(leaf)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module:
+                        leaf = node.module.rsplit(".", 1)[-1]
+                        if leaf in all_stems:
+                            imported_stems.add(leaf)
+                    for alias in node.names:
+                        if alias.name in all_stems:
+                            imported_stems.add(alias.name)
+            for target in imported_stems:
+                importers.setdefault(target, set()).add(path.stem)
+
+        discovered_consumers: set[str] = set()
+        for path in py_files:
+            stem = path.stem
+            if stem == "run_tests" or stem in excluded_test_modules:
+                continue
+            source = path.read_text(encoding="utf-8")
+            if not any(marker in source for marker in markers):
+                continue
+            if stem.startswith("test_"):
+                discovered_consumers.add(stem)
+            else:
+                # Traverse reverse imports to find all test_* modules depending on this helper.
+                stack = [stem]
+                visited: set[str] = set()
+                helper_test_consumers: set[str] = set()
+                while stack:
+                    current = stack.pop()
+                    if current in visited:
+                        continue
+                    visited.add(current)
+                    for importer in importers.get(current, ()):
+                        if importer == "run_tests" or importer in excluded_test_modules:
+                            continue
+                        if importer.startswith("test_"):
+                            helper_test_consumers.add(importer)
+                        else:
+                            stack.append(importer)
+                self.assertTrue(
+                    helper_test_consumers,
+                    f"Helper {path.name} references cargo metadata env var but no test_*.py imports it",
+                )
+                discovered_consumers.update(helper_test_consumers)
+
+        self.assertEqual(discovered_consumers, set(run_tests.CARGO_METADATA_MODULES))
 
     def test_runner_cli_paths_stdin_and_failure_reporting_intact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -661,7 +836,10 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_docs)
         self.assertEqual(
             selected_docs,
-            ["test_agent_navigation_hygiene", "test_stitch_snapshot"],
+            [
+                "test_agent_navigation_hygiene",
+                "test_stitch_snapshot",
+            ],
         )
 
         selected_workflow = run_tests.select_modules_for_paths(
@@ -671,7 +849,10 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_workflow)
         self.assertEqual(
             selected_workflow,
-            ["test_required_checks", "test_workflow_concurrency"],
+            [
+                "test_required_checks",
+                "test_workflow_concurrency",
+            ],
         )
 
     def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
@@ -692,7 +873,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
             ["scripts/automation/run_tests.py"],
             ["scripts/automation/unmapped_helper.py"],
             ["scripts/automation/test_deleted_module.py"],
-            ["README.md"],
+            ["docs/architecture.md"],
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(

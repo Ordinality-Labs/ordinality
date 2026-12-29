@@ -29,9 +29,11 @@ use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
 #[cfg(target_os = "linux")]
 use pqvcs_kernel::history::EntryKind;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStoreBatch;
 
+use super::dir_cache;
 use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
@@ -39,16 +41,23 @@ use super::staging::PreparedWrite;
 use super::sync::{PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
 use super::{
     abs_path, ancestors, depth, dirs_of, is_real_dir, random_hex, run_with_coalesced, split_last,
-    write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty, Mode,
+    write_marker, CheckoutReport, Marker, MarkerDirty, Mode,
 };
 #[cfg(target_os = "linux")]
 use super::{format_marker, marker_path, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{CachedTrees, TreeCache};
+use crate::wc::tree::{CachedBlobs, CachedTrees, TreeCache};
 
 mod finalize;
-pub(super) use self::finalize::{finalize_coalesced, note_resume_dirty_dirs};
+mod hooks;
+#[cfg(all(test, target_os = "linux"))]
+mod hooks_tests;
+pub(super) use self::finalize::{
+    finalize_coalesced, note_resume_dirty_dirs, write_entries_with_prestaged,
+};
+use self::hooks::NoopCheckoutTxHooks;
+pub use self::hooks::{CheckoutTxHooks, ExtraPendingOp};
 
 /// Parameters for executing a coalesced checkout transaction.
 #[derive(Debug)]
@@ -89,8 +98,19 @@ pub struct CheckoutTxResult {
     pub cached_trees: Option<CachedTrees>,
 }
 
+/// Precomputed checkout planning output handed off from
+/// [`compute_upfront_plan`] into [`run_with_coalesced`] so tree planning runs
+/// once per checkout transaction.
+pub(super) struct PrecomputedPlan {
+    pub(super) plan: Plan,
+    pub(super) prior_unmat: BTreeSet<Vec<u8>>,
+    pub(super) from_empty: bool,
+    pub(super) removals: Vec<Vec<u8>>,
+    pub(super) writes: Vec<(Vec<u8>, Entry)>,
+}
+
 /// Internal state threaded from [`execute_transaction`] into `checkout::run`.
-pub(super) struct CoalescedRun {
+pub(super) struct CoalescedRun<'h> {
     /// Pre-staged, already-synced working-copy writes keyed by path.
     pub(super) pre_staged: PreStagedWrites,
     /// Optional staged `.ord/head` transition to rename inside Step 5.
@@ -101,6 +121,17 @@ pub(super) struct CoalescedRun {
     /// `syncfs(2)` remained enabled through Barrier 2.
     #[cfg(target_os = "linux")]
     pub(super) coalesce_final_syncfs: bool,
+    /// Optional precomputed checkout plan from [`compute_upfront_plan`] so
+    /// [`run_with_coalesced`] skips repeating `plan_and_diff_trees`.
+    pub(super) precomputed_plan: Option<PrecomputedPlan>,
+    /// Optional transaction-scoped decoded blobs from [`compute_upfront_plan`]
+    /// to reattach to `ctx.cache` for Step 4 staging.
+    pub(super) cached_blobs: Option<CachedBlobs>,
+    /// Lifecycle hooks invoked before Barrier 3 `syncfs(2)`.
+    #[cfg(target_os = "linux")]
+    pub(super) hooks: &'h mut dyn CheckoutTxHooks,
+    #[cfg(not(target_os = "linux"))]
+    pub(super) _hooks: std::marker::PhantomData<&'h mut dyn CheckoutTxHooks>,
 }
 
 /// RAII guard for pre-staged working-copy temporary files so any error or
@@ -208,6 +239,14 @@ impl StagedMarker {
         self.publish_nosync()?;
         flush_dir(repo.workspace_dir())
     }
+
+    fn sync_published_fallback(self, repo: &Repo) -> Result<(), CliError> {
+        let file = File::open(&self.target).map_err(|e| CliError::io(self.target.as_path(), e))?;
+        file.sync_all()
+            .map_err(|e| CliError::io(self.target.as_path(), e))?;
+        drop(file);
+        flush_dir(repo.workspace_dir())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -248,55 +287,37 @@ fn all_dirs_on_dev(dirs: &[PathBuf], expected_dev: u64) -> bool {
 }
 
 /// Precomputed checkout diff used to populate `dirty = planned` in the initial
-/// `.ord/checkout-pending` marker and identify writes eligible for pre-staging.
+/// `.ord/checkout-pending` marker, identify writes eligible for pre-staging,
+/// and reuse the computed [`Plan`] in [`run_with_coalesced`].
 struct UpfrontPlan {
     planned_dirs: BTreeSet<Vec<u8>>,
-    #[cfg(target_os = "linux")]
-    removals: HashSet<Vec<u8>>,
-    #[cfg(target_os = "linux")]
-    writes: Vec<(Vec<u8>, Entry)>,
+    precomputed: PrecomputedPlan,
 }
 
-/// Computes `planned_dirty_dirs` (and candidate writes on Linux) ahead of
-/// Barrier 1 using the caller's `store` (which may be an `FsStoreBatch` holding
-/// staged target trees).
-fn compute_upfront_plan(
+/// Computes [`PrecomputedPlan`] (prior unmaterialized paths, `plan_and_diff_trees`,
+/// `from_empty`, and sorted `removals`/`writes`) in one pass so both
+/// [`compute_upfront_plan`] and non-transactional [`run_with_coalesced`] share
+/// identical planning logic.
+pub(super) fn build_precomputed_plan(
     repo: &Repo,
-    store: &dyn ObjectStore,
+    cache: &mut TreeCache<'_>,
     from: &ObjectId,
     to: &ObjectId,
     old: &WcState,
-    cached_trees: Option<CachedTrees>,
-) -> Result<(UpfrontPlan, CachedTrees), CliError> {
-    if from == to {
-        return Ok((
-            UpfrontPlan {
-                planned_dirs: BTreeSet::new(),
-                #[cfg(target_os = "linux")]
-                removals: HashSet::new(),
-                #[cfg(target_os = "linux")]
-                writes: Vec::new(),
-            },
-            cached_trees.unwrap_or_else(CachedTrees::empty),
-        ));
-    }
-
+) -> Result<PrecomputedPlan, CliError> {
     let prior_unmat: BTreeSet<Vec<u8>> = old
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-
-    let mut cache = match cached_trees {
-        Some(cached) => TreeCache::with_cached_trees(store, cached),
-        None => TreeCache::new(store),
-    };
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
+    let from_empty = from_root.entries().is_empty();
     let mut plan = Plan::default();
+    dir_cache::note_plan_run();
     plan_and_diff_trees(
-        &mut cache,
+        cache,
         Some(&from_root),
         &to_root,
         b"",
@@ -310,14 +331,16 @@ fn compute_upfront_plan(
     )?;
 
     let was_materialized = |p: &[u8]| -> bool {
-        !matches!(
-            old.records.get(p).map(|r| &r.state),
-            Some(PathState::Unmaterialized { .. })
-        )
+        !std::iter::once(p).chain(ancestors(p)).any(|a| {
+            matches!(
+                old.records.get(a).map(|r| &r.state),
+                Some(PathState::Unmaterialized { .. })
+            )
+        })
     };
 
     let mut removals: Vec<Vec<u8>> = Vec::new();
-    for p in plan.removal_candidates {
+    for p in std::mem::take(&mut plan.removal_candidates) {
         if was_materialized(&p) && !plan.wanted.contains_key(&p) {
             removals.push(p);
         }
@@ -329,13 +352,46 @@ fn compute_upfront_plan(
             writes.push((p.clone(), e.clone()));
         }
     }
+    removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
     writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
 
+    Ok(PrecomputedPlan {
+        plan,
+        prior_unmat,
+        from_empty,
+        removals,
+        writes,
+    })
+}
+
+/// Computes `planned_dirty_dirs`, reusable [`PrecomputedPlan`], and warm object
+/// caches ahead of Barrier 1 using the caller's `store` (which may be an
+/// `FsStoreBatch` holding staged target trees).
+fn compute_upfront_plan(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    from: &ObjectId,
+    to: &ObjectId,
+    old: &WcState,
+    cached_trees: Option<CachedTrees>,
+) -> Result<(UpfrontPlan, CachedTrees, CachedBlobs), CliError> {
+    let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
+    let mut cache = super::plan::warm_tree_cache(
+        store,
+        repo,
+        cached_trees,
+        None,
+        from,
+        blob_budget,
+        max_blob_bytes,
+    );
+    let precomputed = build_precomputed_plan(repo, &mut cache, from, to, old)?;
+
     let mut planned_dirs = BTreeSet::new();
-    for path in &removals {
+    for path in &precomputed.removals {
         planned_dirs.insert(split_last(path).0.to_vec());
     }
-    for dir in dirs_of(removals.iter()) {
+    for dir in dirs_of(precomputed.removals.iter()) {
         if let Some(abs) = abs_path(repo.root(), &dir)
             && fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m))
         {
@@ -343,7 +399,7 @@ fn compute_upfront_plan(
         }
     }
     let mut checked: HashMap<&[u8], bool> = HashMap::new();
-    for (path, _) in &writes {
+    for (path, _) in &precomputed.writes {
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
             continue;
         }
@@ -370,15 +426,14 @@ fn compute_upfront_plan(
         }
     }
 
+    let (exported_trees, exported_blobs) = cache.into_cached_trees_and_blobs();
     Ok((
         UpfrontPlan {
             planned_dirs,
-            #[cfg(target_os = "linux")]
-            removals: removals.into_iter().collect(),
-            #[cfg(target_os = "linux")]
-            writes,
+            precomputed,
         },
-        cache.into_cached_trees(),
+        exported_trees,
+        exported_blobs,
     ))
 }
 
@@ -389,23 +444,32 @@ fn compute_upfront_plan(
 fn pre_stage_writes_linux(
     repo: &Repo,
     upfront: &UpfrontPlan,
+    cached_blobs: Option<&CachedBlobs>,
     nonce: &str,
     repo_dev: u64,
     out: &mut PreStagedWrites,
 ) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
-    if upfront.writes.is_empty() || upfront.writes.len() > SYNCFS_WAVE_MAX_FILES {
+    let writes = &upfront.precomputed.writes;
+    if writes.is_empty() || writes.len() > SYNCFS_WAVE_MAX_FILES {
         return Ok(());
     }
 
+    let removals: HashSet<&[u8]> = upfront
+        .precomputed
+        .removals
+        .iter()
+        .map(Vec::as_slice)
+        .collect();
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
+    let mut verified_parents: HashSet<PathBuf> = HashSet::new();
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
     let store = repo.store();
 
-    for (path, entry) in &upfront.writes {
+    for (path, entry) in writes {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             break;
         }
@@ -414,7 +478,7 @@ fn pre_stage_writes_linux(
         }
         // Skip if any ancestor is being removed or written in this checkout.
         let ancestor_conflict = ancestors(path).any(|anc| {
-            upfront.removals.contains(anc)
+            removals.contains(anc)
                 || seen_paths.contains(anc)
                 || (folding.any() && seen_paths.contains(&folding.key(anc)))
         });
@@ -425,19 +489,34 @@ fn pre_stage_writes_linux(
             break;
         };
         let parent = abs.parent().unwrap_or_else(|| repo.root());
-        if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
-            break;
+        if !verified_parents.contains(parent) {
+            if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
+                break;
+            }
+            verified_parents.insert(parent.to_path_buf());
         }
 
-        // Read target blob and check wave byte budget before creating temp file.
-        let bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
+        // Check cached planning blobs before reading from the object store.
+        let cached = cached_blobs.and_then(|blobs| blobs.get(&entry.target));
+        let owned_bytes;
+        let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
+            (b, true)
+        } else {
+            owned_bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
+            (&owned_bytes, false)
+        };
         if total_bytes.saturating_add(bytes.len()) > SYNCFS_WAVE_MAX_BYTES {
             break;
+        }
+        if was_hit {
+            dir_cache::note_blob_handoff_hit();
+        } else {
+            dir_cache::note_blob_handoff_miss();
         }
 
         let temp = create_prestaged_temp(
             &abs,
-            &bytes,
+            bytes,
             entry.kind == EntryKind::Executable,
             nonce,
             &mut seq,
@@ -483,9 +562,13 @@ fn create_prestaged_temp(
             .open(&candidate)
         {
             Ok(mut file) => {
-                let res = file
-                    .write_all(bytes)
-                    .and_then(|()| super::set_exec(&file, exec));
+                let res = file.write_all(bytes).and_then(|()| {
+                    if exec {
+                        super::set_exec(&file, true)
+                    } else {
+                        Ok(())
+                    }
+                });
                 drop(file);
                 if let Err(err) = res {
                     let _ = fs::remove_file(&candidate);
@@ -515,6 +598,20 @@ pub fn execute_transaction(
     signer: &(impl SignerProvider + ?Sized),
     tx: CheckoutTx<'_, '_>,
 ) -> Result<CheckoutTxResult, CliError> {
+    let mut noop = NoopCheckoutTxHooks;
+    execute_transaction_with_hooks(repo, idx, signer, tx, &mut noop)
+}
+
+/// Executes a coalesced checkout transaction with optional [`CheckoutTxHooks`]
+/// for coalescing external durability work (such as colocated Git export) into
+/// Barrier 1, Barrier 2, and Barrier 3.
+pub fn execute_transaction_with_hooks(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    tx: CheckoutTx<'_, '_>,
+    hooks: &mut dyn CheckoutTxHooks,
+) -> Result<CheckoutTxResult, CliError> {
     let resolved_signer = signer.resolve()?;
     let batch = tx.batch.unwrap_or_else(|| repo.store().batch());
 
@@ -528,6 +625,7 @@ pub fn execute_transaction(
             tx.wc_state,
             tx.cached_trees,
             tx.head_transition,
+            hooks,
         );
     }
 
@@ -537,14 +635,13 @@ pub fn execute_transaction(
         Some(state) => state,
         None => WcState::load(repo)?,
     };
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    let (upfront, marker_dirty, cached_trees) =
+    let (upfront, marker_dirty, cached_trees, cached_blobs) =
         match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state, tx.cached_trees) {
-            Ok((plan, cached)) => {
+            Ok((plan, trees, blobs)) => {
                 let dirty = MarkerDirty::Planned(plan.planned_dirs.clone());
-                (Some(plan), dirty, Some(cached))
+                (Some(plan), dirty, Some(trees), Some(blobs))
             }
-            Err(_) => (None, MarkerDirty::Pending, None),
+            Err(_) => (None, MarkerDirty::Pending, None, None),
         };
     let nonce = random_hex()?;
     let marker = Marker {
@@ -557,7 +654,9 @@ pub fn execute_transaction(
         dirty: marker_dirty,
     };
 
-    // Barrier 1: make staged objects and `.ord/checkout-pending` durable.
+    // Barrier 1: make staged objects and `.ord/checkout-pending` (plus any
+    // hooked Barrier 1 artifacts) durable.
+    let has_barrier1_hook = hooks.has_barrier1_work();
     #[cfg(target_os = "linux")]
     let repo_dev = repo_and_wc_same_dev(repo);
     #[cfg(target_os = "linux")]
@@ -567,23 +666,42 @@ pub fn execute_transaction(
     {
         if syncfs_enabled {
             let mut staged_marker = StagedMarker::stage(repo, &marker)?;
-            let used_syncfs = batch
-                .finish_phase1_with_same_mount_publish::<CliError, _>(true, || {
-                    staged_marker.publish_nosync()
-                })?;
-            if !used_syncfs {
-                syncfs_enabled = false;
-                staged_marker.sync_and_publish(repo)?;
+            if has_barrier1_hook {
+                let used_syncfs =
+                    batch.finish_with_same_mount_publish::<CliError, _>(true, || {
+                        hooks.publish_barrier1_nosync(repo)?;
+                        staged_marker.publish_nosync()
+                    })?;
+                if !used_syncfs {
+                    syncfs_enabled = false;
+                    staged_marker.sync_published_fallback(repo)?;
+                }
+                hooks.after_barrier1_linux(repo, used_syncfs)?;
+            } else {
+                let used_syncfs = batch
+                    .finish_phase1_with_same_mount_publish::<CliError, _>(true, || {
+                        staged_marker.publish_nosync()
+                    })?;
+                if !used_syncfs {
+                    syncfs_enabled = false;
+                    staged_marker.sync_and_publish(repo)?;
+                }
             }
         } else {
             batch.finish()?;
             write_marker(repo, &marker)?;
+            if has_barrier1_hook {
+                hooks.flush_barrier1_fallback(repo)?;
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         batch.finish()?;
         write_marker(repo, &marker)?;
+        if has_barrier1_hook {
+            hooks.flush_barrier1_fallback(repo)?;
+        }
     }
 
     fault::hit(Point::MarkerWritten)?;
@@ -610,11 +728,20 @@ pub fn execute_transaction(
                 &transition.next,
             )?);
         }
+        hooks.before_oplog_sync(repo)?;
         #[cfg(target_os = "linux")]
         if syncfs_enabled
             && let Some(dev) = repo_dev
             && let Some(ref upfront) = upfront
-            && pre_stage_writes_linux(repo, upfront, &nonce, dev, &mut pre_staged).is_err()
+            && pre_stage_writes_linux(
+                repo,
+                upfront,
+                cached_blobs.as_ref(),
+                &nonce,
+                dev,
+                &mut pre_staged,
+            )
+            .is_err()
         {
             // Pre-staging is a best-effort latency optimization; defer any
             // blob/filesystem error to checkout after the oplog is recorded
@@ -666,6 +793,12 @@ pub fn execute_transaction(
         head_needs_file_sync: !coalesce_final_syncfs,
         #[cfg(target_os = "linux")]
         coalesce_final_syncfs,
+        precomputed_plan: upfront.map(|plan| plan.precomputed),
+        cached_blobs,
+        #[cfg(target_os = "linux")]
+        hooks,
+        #[cfg(not(target_os = "linux"))]
+        _hooks: std::marker::PhantomData,
     };
 
     let (report, next_state, cached_trees) = (|| -> Result<_, CliError> {
@@ -709,7 +842,9 @@ fn execute_without_checkout(
     wc_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
     head_transition: Option<HeadTransition>,
+    hooks: &mut dyn CheckoutTxHooks,
 ) -> Result<CheckoutTxResult, CliError> {
+    let has_barrier1_hook = hooks.has_barrier1_work();
     #[cfg(target_os = "linux")]
     let same_dev = repo_and_wc_same_dev(repo).is_some();
     #[cfg(target_os = "linux")]
@@ -718,29 +853,65 @@ fn execute_without_checkout(
     #[cfg(target_os = "linux")]
     {
         if syncfs_enabled {
-            let used =
-                batch.finish_phase1_with_same_mount_publish::<CliError, _>(false, || Ok(()))?;
-            if !used {
-                syncfs_enabled = false;
+            if has_barrier1_hook {
+                let used = batch.finish_with_same_mount_publish::<CliError, _>(true, || {
+                    hooks.publish_barrier1_nosync(repo)
+                })?;
+                if !used {
+                    syncfs_enabled = false;
+                }
+                hooks.after_barrier1_linux(repo, used)?;
+            } else {
+                let used =
+                    batch.finish_phase1_with_same_mount_publish::<CliError, _>(false, || Ok(()))?;
+                if !used {
+                    syncfs_enabled = false;
+                }
             }
         } else {
             batch.finish()?;
+            if has_barrier1_hook {
+                hooks.flush_barrier1_fallback(repo)?;
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         batch.finish()?;
+        if has_barrier1_hook {
+            hooks.flush_barrier1_fallback(repo)?;
+        }
+    }
+
+    let extra_op = hooks.before_oplog_commit_without_checkout(repo, idx)?;
+    let primary_op_index = ops.len().saturating_sub(1);
+    let mut all_ops = Vec::with_capacity(ops.len().saturating_add(usize::from(extra_op.is_some())));
+    for op in ops {
+        all_ops.push(PendingOp {
+            op_type: op.op_type,
+            view: op.view,
+            created: op.created,
+            second_input: op.second_input,
+        });
+    }
+    if let Some(ref extra) = extra_op {
+        all_ops.push(PendingOp {
+            op_type: extra.op_type,
+            view: &extra.view,
+            created: &extra.created,
+            second_input: extra.second_input.as_ref(),
+        });
     }
 
     let mut staged_head: Option<StagedHead> = None;
     #[cfg(target_os = "linux")]
-    let force_syncfs = syncfs_enabled;
+    let force_syncfs = syncfs_enabled || extra_op.is_some();
     #[cfg(not(target_os = "linux"))]
     let force_syncfs = false;
 
     let mut pre_sync = |op_ids: &[ObjectId]| -> Result<(), CliError> {
         if let Some(ref transition) = head_transition
-            && let Some(op_id) = op_ids.last()
+            && let Some(op_id) = op_ids.get(primary_op_index)
         {
             staged_head = Some(head::stage_transition(
                 repo,
@@ -749,6 +920,7 @@ fn execute_without_checkout(
                 &transition.next,
             )?);
         }
+        hooks.before_oplog_sync(repo)?;
         Ok(())
     };
 
@@ -756,14 +928,17 @@ fn execute_without_checkout(
         repo,
         idx,
         signer,
-        ops,
+        &all_ops,
         Some(&mut pre_sync),
         force_syncfs,
         CheckpointPolicy::Write,
     )?;
-    let op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
-        "checkout transaction recorded no op",
-    ))?;
+    let op = op_ids
+        .get(primary_op_index)
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "checkout transaction recorded no op",
+        ))?;
 
     if let Some(head) = staged_head {
         (|| -> Result<(), CliError> {
@@ -788,50 +963,5 @@ fn execute_without_checkout(
     })
 }
 
-/// Commits pre-staged writes without extra sync barriers, falling back to `ctx.write_entries`.
-pub(super) fn write_entries_with_prestaged(
-    ctx: &mut Ctx<'_>,
-    writes: &[(Vec<u8>, Entry)],
-    actions: &HashMap<Vec<u8>, Action>,
-    pre_staged: &mut PreStagedWrites,
-) -> Result<(), CliError> {
-    if pre_staged.is_empty() {
-        return ctx.write_entries(writes, actions);
-    }
-
-    let mut remaining_start = 0usize;
-    for (idx, (path, entry)) in writes.iter().enumerate() {
-        let Some(mut prepared) = pre_staged.remove(path) else {
-            break;
-        };
-        match actions.get(path) {
-            Some(Action::Proceed) => {
-                #[cfg(windows)]
-                ctx.commit_prepared_write(path, entry, prepared, None)?;
-                #[cfg(not(windows))]
-                ctx.commit_prepared_write(path, entry, prepared)?;
-                ctx.path_done()?;
-            }
-            Some(Action::Left) => {
-                prepared.cleanup();
-                ctx.leave(path);
-                ctx.path_done()?;
-            }
-            _ => {
-                prepared.cleanup();
-                ctx.path_done()?;
-            }
-        }
-        remaining_start = idx.saturating_add(1);
-    }
-
-    if let Some(rest) = writes.get(remaining_start..)
-        && !rest.is_empty()
-    {
-        // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
-        // stages with the same checkout nonce so temp names cannot collide.
-        *pre_staged = PreStagedWrites::default();
-        ctx.write_entries(rest, actions)?;
-    }
-    Ok(())
-}
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

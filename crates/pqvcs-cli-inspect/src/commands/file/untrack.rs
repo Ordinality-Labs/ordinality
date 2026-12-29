@@ -15,7 +15,7 @@ use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::state::Entry;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeCache, TreePatch};
+use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeCache, TreePatch, TreeStatsIndex};
 use pqvcs_cli_wc::wc::checkout::{self, CheckoutTx};
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -51,8 +51,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
-    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
-    super::super::undo::refuse_git_in_progress(&repo, false)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let mut idx = super::super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -88,7 +87,10 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
         .map(|p| (p.clone(), TreePatch::Remove))
         .collect();
     let mut tree_cache = TreeCache::new(&batch);
+    tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
+    let dirty_stats = tree_cache.take_dirty_stats();
+    drop(tree_cache);
 
     let next_change = Change {
         id: current.id,
@@ -141,6 +143,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
+    TreeStatsIndex::persist_entries(&repo, &dirty_stats);
     let op = tx_res.op;
 
     // Update WcState after the oplog is durable so subsequent scans see the
@@ -170,7 +173,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
 
 fn untrack_dry_run(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let idx = super::super::open_index_read_only(&repo)?;
     let folding = repo.config().name_folding();
     let requested = normalize_requested_paths(&repo, ctx, &args.paths, folding)?;

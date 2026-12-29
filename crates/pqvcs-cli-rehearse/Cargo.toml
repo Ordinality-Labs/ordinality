@@ -18,6 +18,7 @@ default = [
     "pqvcs-cli-wc/default",
     "pqvcs-cli-git/default",
     "pqvcs-kernel/default",
+    "pqvcs-kernel-store/default",
 ]
 mldsa-context = [
     "pqvcs-cli-engine/mldsa-context",
@@ -26,6 +27,7 @@ mldsa-context = [
     "pqvcs-cli-wc/mldsa-context",
     "pqvcs-cli-git/mldsa-context",
     "pqvcs-kernel/mldsa-context",
+    "pqvcs-kernel-store/mldsa-context",
 ]
 fault-injection = ["pqvcs-cli-engine/fault-injection", "pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
 
@@ -35,7 +37,8 @@ pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-cli-wc = { path = "../pqvcs-cli-wc", default-features = false }
 pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"] }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel-store.workspace = true
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 hex.workspace = true

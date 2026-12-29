@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+use super::bridge_config::{
+    inspect_bridge_config, BridgeConfigInspection, RepairableBridgeConfig, UnrepairableBridgeConfig,
+};
 use crate::error::CliError;
 use crate::git::sync as git_sync;
 use crate::repo::Repo;
@@ -70,6 +73,13 @@ impl MarkerStatus {
     }
 }
 
+/// One damaged `.ord/workspaces/<name>/root` metadata entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CorruptWorkspaceRoot {
+    pub(crate) name: String,
+    pub(crate) failure: LocalMetadataFailure,
+}
+
 /// Unified read-only inspection report for all local metadata files under `.ord/`.
 #[derive(Debug, Default)]
 pub(crate) struct LocalMetadataReport {
@@ -79,6 +89,8 @@ pub(crate) struct LocalMetadataReport {
     pub(crate) head_corrupt: Option<LocalMetadataFailure>,
     pub(crate) bisect_state_corrupt: Option<LocalMetadataFailure>,
     pub(crate) git_export_pending: MarkerStatus,
+    pub(crate) bridge_config: BridgeConfigInspection,
+    pub(crate) workspace_roots_corrupt: Vec<CorruptWorkspaceRoot>,
 }
 
 impl LocalMetadataReport {
@@ -96,6 +108,8 @@ impl LocalMetadataReport {
             || self.head_corrupt.is_some()
             || self.bisect_state_corrupt.is_some()
             || self.git_export_pending.corrupt().is_some()
+            || self.bridge_config_repairable().is_some()
+            || !self.workspace_roots_corrupt.is_empty()
     }
 
     /// Returns `true` when `.ord/wc-state.journal` has a truncated tail frame.
@@ -120,6 +134,26 @@ impl LocalMetadataReport {
     /// Returns the failure details when `.ord/git/export-pending` is corrupt.
     pub(crate) fn git_export_pending_corrupt(&self) -> Option<&LocalMetadataFailure> {
         self.git_export_pending.corrupt()
+    }
+
+    /// Returns details when `.ord/git/config` is corrupt and deterministically repairable.
+    pub(crate) fn bridge_config_repairable(&self) -> Option<&RepairableBridgeConfig> {
+        match &self.bridge_config {
+            BridgeConfigInspection::Repairable(info) => Some(info),
+            BridgeConfigInspection::Absent
+            | BridgeConfigInspection::Valid(_)
+            | BridgeConfigInspection::Unrepairable(_) => None,
+        }
+    }
+
+    /// Returns details when `.ord/git/config` is invalid and cannot be safely reconstructed.
+    pub(crate) fn bridge_config_unrepairable(&self) -> Option<&UnrepairableBridgeConfig> {
+        match &self.bridge_config {
+            BridgeConfigInspection::Unrepairable(info) => Some(info),
+            BridgeConfigInspection::Absent
+            | BridgeConfigInspection::Valid(_)
+            | BridgeConfigInspection::Repairable(_) => None,
+        }
     }
 
     /// Human-readable descriptions of all repairable issues (including truncated journal tail).
@@ -147,6 +181,15 @@ impl LocalMetadataReport {
         }
         if let Some(fail) = self.git_export_pending.corrupt() {
             items.push(format!(".ord/git/export-pending ({})", fail.display));
+        }
+        if let Some(info) = self.bridge_config_repairable() {
+            items.push(format!(".ord/git/config ({})", info.reason));
+        }
+        for entry in &self.workspace_roots_corrupt {
+            items.push(format!(
+                ".ord/workspaces/{}/root ({})",
+                entry.name, entry.failure.display
+            ));
         }
         if let Some(WcStateIssue::Corrupt(ref fail)) = self.wc_state_issue {
             items.push(format!(".ord/wc-state ({})", fail.display));
@@ -199,14 +242,17 @@ impl LocalMetadataReport {
         if let Some(fail) = self.git_export_pending.corrupt() {
             out.push(fail);
         }
+        for entry in &self.workspace_roots_corrupt {
+            out.push(&entry.failure);
+        }
         out
     }
 }
 
 /// Inspects all local metadata files under `.ord/` strictly read-only:
 /// `.ord/wc-state`, `.ord/wc-state.journal`, `.ord/wc-rev`,
-/// `.ord/checkout-pending`, `.ord/head`, `.ord/bisect-state.json`, and
-/// `.ord/git/export-pending`.
+/// `.ord/checkout-pending`, `.ord/head`, `.ord/bisect-state.json`,
+/// `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
 pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
     let mut report = LocalMetadataReport::default();
 
@@ -261,6 +307,30 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
             err,
         )),
     };
+
+    report.bridge_config = inspect_bridge_config(repo, None);
+
+    if let Ok(scan) = pqvcs_cli_core::workspace_registry::inspect_workspace_roots(repo.dir()) {
+        let pqvcs_cli_core::workspace_registry::WorkspaceRootScan { corrupt, .. } = scan;
+        report.workspace_roots_corrupt = corrupt
+            .into_iter()
+            .map(
+                |pqvcs_cli_core::workspace_registry::WorkspaceRootFailure {
+                     name,
+                     path,
+                     reason,
+                     display,
+                 }| CorruptWorkspaceRoot {
+                    name,
+                    failure: LocalMetadataFailure {
+                        path,
+                        reason,
+                        display,
+                    },
+                },
+            )
+            .collect();
+    }
 
     report
 }

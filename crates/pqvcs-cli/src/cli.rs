@@ -18,6 +18,9 @@ mod complete;
 #[cfg(test)]
 mod complete_tests;
 mod dispatch;
+mod early_error;
+#[cfg(test)]
+mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
@@ -44,6 +47,7 @@ use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
 use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
+use dispatch::parse_lock_timeout;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
 use startup::{StartupPrefsMode, StartupState, StartupUiContext};
@@ -55,6 +59,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
@@ -64,6 +69,7 @@ use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
+use crate::commands::fix::{self, FixArgs};
 use crate::commands::gc::{self, GcArgs};
 use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::{self, HostedCommand};
@@ -190,8 +196,6 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-use dispatch::parse_lock_timeout;
-
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -241,6 +245,8 @@ enum Command {
     Squash(SquashArgs),
     /// Conservatively fold unambiguous hunks into their originating ancestor revisions.
     Absorb(AbsorbArgs),
+    /// Format matching files across mutable revisions in one signed operation.
+    Fix(FixArgs),
     /// Partition a revision into two sequential revisions by path.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
@@ -295,17 +301,21 @@ enum Command {
     /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
+    /// Create, verify, or import signed offline history bundles.
+    #[command(subcommand)]
+    Bundle(BundleCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
+    #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
     #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
     /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
@@ -341,6 +351,18 @@ pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
+/// Builds the full top-level `clap::Command` definition for dynamic completion
+/// fallback without constructing categorized help strings.
+fn build_cli_command_for_completion() -> ClapCommand {
+    complete::attach_completers(Cli::command())
+}
+
+/// Builds the full top-level `clap::Command` definition for `ord help --all`.
+#[cfg(test)]
+pub(crate) fn build_all_cli_command() -> ClapCommand {
+    complete::attach_completers(help::with_all_categorized_help(Cli::command()))
+}
+
 fn is_json_mode(cli: &Cli) -> bool {
     cli.global.json
         || matches!(
@@ -351,7 +373,14 @@ fn is_json_mode(cli: &Cli) -> bool {
 
 fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
     match command {
-        Command::Version(_) | Command::Completions(_) => StartupPrefsMode::None,
+        Command::Version(_)
+        | Command::Completions(_)
+        | Command::Config(
+            ConfigCommand::Get(_)
+            | ConfigCommand::Set(_)
+            | ConfigCommand::Unset(_)
+            | ConfigCommand::Path(_),
+        ) => StartupPrefsMode::None,
         Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
         _ => StartupPrefsMode::Repository,
     }
@@ -485,6 +514,7 @@ fn run_with_sinks(
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Absorb(a) => absorb::absorb(a, &ctx),
+        Command::Fix(a) => fix::fix(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
@@ -514,6 +544,7 @@ fn run_with_sinks(
         Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
+        Command::Bundle(command) => bundle::bundle(command, &ctx),
         Command::Version(a) => version::version(a, &ctx),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),

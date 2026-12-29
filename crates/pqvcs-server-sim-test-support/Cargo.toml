@@ -11,6 +11,12 @@ test = false
 bench = false
 doctest = false
 
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = ["mldsa-context", "pqvcs-kernel/default"]
+mldsa-context = ["pqvcs-kernel/mldsa-context"]
+
 [dependencies]
 aws-lc-rs.workspace = true
 # Keep default-features = false so --no-default-features builds never
@@ -27,6 +33,8 @@ pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-server-sim.workspace = true
 pqvcs-wire.workspace = true
+# Unify `serde_core` target features (`result,std`) with `--workspace`.
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

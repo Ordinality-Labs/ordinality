@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 25244,
-      "sha384": "sha384:58a343ad0081d4dc8f0c497c30767756638356d3d1e9f246ac7eb0ab248117086651f546803820d3e6141ddb76bace1c",
+      "bytes": 25372,
+      "sha384": "sha384:6e1fb86fcdfc91022555a498c9e602578fcc19594a2734a3a22b3b7ad1c2b4f4ed4cca51224a27904db2e2f190b3dffe",
       "notes": "M5 read-only verifier oracle contract"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14178,
-      "sha384": "sha384:0b45cb5513258c918188e29aea82465fe626a7b500631ab73dd55cc11e12100c0976146f56dc69b648cac3632d0b597f",
+      "bytes": 14309,
+      "sha384": "sha384:ac45fba076f009ddb4e208189546277de70716eabc44cf0bf39cc510088f81682fced74ebcef34062ed350ce5c1459d2",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14418,
-      "sha384": "sha384:73d64b1ef907e5514c8dbdcf6872d5df4b0ec045e111b1563417a3d86a90f7e37634e86c1d92bfc862ce39fe4674b29c",
+      "bytes": 17703,
+      "sha384": "sha384:98d90d2027ac4de059467122d15f62d65674abeadb044a8f16d9171bd345ec7cafe406a1b3434684fb144f6c9d187f76",
       "notes": "object formats and chunker contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 80397,
-      "sha384": "sha384:587bf533fb0e2ed751fa3da185ad37ca1c3dd7881424fc5cccebbebca997749644e008176fbb18d3a2ab90fdb03557a2",
+      "bytes": 83241,
+      "sha384": "sha384:2f6c5070fd92940ded44a049a927f493c719d3302f28f9fbf31f16c2767757e9882e658de9050bd962e59b463293dd29",
       "notes": "M2 local daily-driver formats"
     },
     {

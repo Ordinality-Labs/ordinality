@@ -102,38 +102,42 @@ body {
 
 .topbar.unified-header,
 .unified-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 0;
   padding: 0;
 }
 
-.unified-header .header-row-1,
-.mobile-nav-drawer {
-  display: contents;
-}
-
-.unified-header .header-row-1-left {
-  grid-column: 1;
-  grid-row: 1;
+.unified-header .header-row-1 {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
   min-height: 44px;
-  padding: 6px 10px 6px 16px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
 }
 
+.mobile-nav-drawer {
+  display: block;
+  width: 100%;
+}
+
+.unified-header .header-row-1-left {
+  padding: 6px 10px 6px 16px;
+}
+
 .mobile-nav-drawer-tools {
-  grid-column: 2;
-  grid-row: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
   min-width: 0;
-  min-height: 44px;
   padding: 6px 8px 6px 0;
-  border-bottom: 1px solid var(--border);
 }
 
 .repo-selector-wrap {
@@ -144,20 +148,11 @@ body {
 }
 
 .unified-header .header-row-1-right {
-  grid-column: 3;
-  grid-row: 1;
-  min-height: 44px;
   padding: 6px 16px 6px 0;
-  border-bottom: 1px solid var(--border);
 }
 
 .mobile-nav-toggle {
   display: none;
-}
-
-.unified-header .header-row-2 {
-  grid-column: 1 / -1;
-  grid-row: 2;
 }
 
 /* ── Desktop Viewport Height Budget (> 960px) ─────────────────────────── */
@@ -464,6 +459,10 @@ body {
     border-bottom: none;
   }
 
+  .unified-header .header-row-1 > .mobile-nav-drawer-tools {
+    display: none;
+  }
+
   .unified-header .header-row-1-left,
   .unified-header .header-row-1-right {
     padding: 0;
@@ -514,8 +513,10 @@ body {
   }
 
   .repo-selector-wrap {
+    flex-direction: column;
+    align-items: stretch;
     width: 100%;
-    gap: 0;
+    gap: 8px;
   }
 
   .repo-selector-wrap .divider-v {

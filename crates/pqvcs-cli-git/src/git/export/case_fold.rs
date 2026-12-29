@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use super::{escape, fold_key, ExportReport, GitId};
 
@@ -11,18 +12,95 @@ fn case_only_df_collides(a: &[u8], a_folded: &[u8], b: &[u8], b_folded: &[u8]) -
     df_collides(a_folded, b_folded) && !df_collides(a, b)
 }
 
+/// Folded-key index over ref names that preserves insertion order so collision
+/// queries return the same earliest winner as a linear scan.
+#[derive(Default)]
+struct FoldedRefIndex {
+    by_folded: BTreeMap<Vec<u8>, Vec<(usize, Vec<u8>)>>,
+}
+
+impl FoldedRefIndex {
+    fn insert(&mut self, order: usize, name: Vec<u8>, folded: Vec<u8>) {
+        self.by_folded
+            .entry(folded)
+            .or_default()
+            .push((order, name));
+    }
+
+    fn find_earliest_collision<'a>(
+        &'a self,
+        name: &[u8],
+        folded: &[u8],
+        include_exact: bool,
+    ) -> Option<&'a [u8]> {
+        let mut best: Option<(usize, &'a [u8])> = None;
+        let mut consider = |ord: usize, candidate: &'a [u8]| {
+            if best.is_none_or(|(best_ord, _)| ord < best_ord) {
+                best = Some((ord, candidate));
+            }
+        };
+
+        if include_exact && let Some(entries) = self.by_folded.get(folded) {
+            for (ord, candidate) in entries {
+                if candidate.as_slice() != name {
+                    consider(*ord, candidate);
+                }
+            }
+        }
+
+        // Ancestor folded prefixes (e.g. `refs/heads/Foo` vs `refs/heads/foo/bar`).
+        for (idx, &byte) in folded.iter().enumerate() {
+            if byte == b'/'
+                && let Some(ancestor) = folded.get(..idx)
+                && let Some(entries) = self.by_folded.get(ancestor)
+            {
+                for (ord, candidate) in entries {
+                    if case_only_df_collides(name, folded, candidate, ancestor) {
+                        consider(*ord, candidate);
+                    }
+                }
+            }
+        }
+
+        // Descendant folded prefixes (e.g. `refs/heads/foo/bar` vs `refs/heads/Foo`).
+        // Scan all keys under `folded/` so an exact-case descendant cannot mask
+        // a case-only sibling under the same folded prefix.
+        let mut prefix = Vec::with_capacity(folded.len().saturating_add(1));
+        prefix.extend_from_slice(folded);
+        prefix.push(b'/');
+        for (cand_folded, entries) in self
+            .by_folded
+            .range::<[u8], _>((Bound::Included(prefix.as_slice()), Bound::Unbounded))
+        {
+            if !cand_folded.starts_with(&prefix) {
+                break;
+            }
+            for (ord, candidate) in entries {
+                if case_only_df_collides(name, folded, candidate, cand_folded) {
+                    consider(*ord, candidate);
+                }
+            }
+        }
+
+        best.map(|(_, candidate)| candidate)
+    }
+}
+
 pub(super) fn filter_case_colliding_refs(
     branches: &mut BTreeMap<Vec<u8>, Option<GitId>>,
     deletions: &BTreeSet<Vec<u8>>,
     report: &mut ExportReport,
 ) {
-    let surviving_observed: Vec<(Vec<u8>, Vec<u8>)> = report
+    let mut surviving_observed = FoldedRefIndex::default();
+    for (order, name) in report
         .observed
         .refs
         .keys()
         .filter(|name| !deletions.contains(*name))
-        .map(|name| (name.clone(), fold_key(name)))
-        .collect();
+        .enumerate()
+    {
+        surviving_observed.insert(order, name.clone(), fold_key(name));
+    }
     let is_surviving_observed =
         |name: &[u8]| report.observed.refs.contains_key(name) && !deletions.contains(name);
 
@@ -56,11 +134,8 @@ pub(super) fn filter_case_colliding_refs(
             }
         }
         if !is_surviving_observed(&winner)
-            && let Some((existing, _)) = surviving_observed.iter().find(|(obs, obs_folded)| {
-                *obs != winner
-                    && (*obs_folded == folded
-                        || case_only_df_collides(&winner, &folded, obs, obs_folded))
-            })
+            && let Some(existing) =
+                surviving_observed.find_earliest_collision(&winner, &folded, true)
         {
             skipped.push((
                     winner.clone(),
@@ -81,11 +156,9 @@ pub(super) fn filter_case_colliding_refs(
     survivors.sort_by(|(left, _), (right, _)| {
         (!is_surviving_observed(left), left).cmp(&(!is_surviving_observed(right), right))
     });
-    let mut accepted: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for (name, folded) in survivors {
-        if let Some((winner, _)) = accepted.iter().find(|(acc_name, acc_folded)| {
-            case_only_df_collides(&name, &folded, acc_name, acc_folded)
-        }) {
+    let mut accepted = FoldedRefIndex::default();
+    for (order, (name, folded)) in survivors.into_iter().enumerate() {
+        if let Some(winner) = accepted.find_earliest_collision(&name, &folded, false) {
             skipped.push((
                 name.clone(),
                 format!(
@@ -95,7 +168,7 @@ pub(super) fn filter_case_colliding_refs(
                 ),
             ));
         } else {
-            accepted.push((name, folded));
+            accepted.insert(order, name, folded);
         }
     }
 

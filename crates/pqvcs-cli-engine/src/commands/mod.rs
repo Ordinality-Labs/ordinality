@@ -235,6 +235,7 @@ pub mod integrate;
 pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;
+pub mod rebase_state;
 pub mod restore_paths;
 pub mod save_helpers;
 pub mod shelve_store;
@@ -247,6 +248,20 @@ use std::sync::OnceLock;
 pub use self::bridge_finish::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git,
 };
+
+/// Runs the shared working-copy mutation preflight guards: refuses active
+/// `ord bisect` sessions and active colocated Git operations.
+pub fn refuse_working_copy_mutation_in_progress(repo: &Repo) -> Result<(), CliError> {
+    bisect::refuse_bisect_in_progress(repo)?;
+    undo_helpers::refuse_git_in_progress(repo, false)?;
+    Ok(())
+}
+
+/// Reads all paths currently tracked in a colocated Git index without mutating
+/// `.ord` or `.git` state.
+pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
+    pqvcs_cli_bridge_api::colocated_tracked_paths_read_only(repo)
+}
 use crate::error::CliError;
 use crate::keys::{KeyStoreProvider, SignerProvider, VerifiedKeyStore};
 pub use crate::ops::{open_index_read_only, open_index_write};

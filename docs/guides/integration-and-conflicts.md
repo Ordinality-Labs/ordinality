@@ -254,6 +254,31 @@ Ambiguous, multi-owner, binary, newly created, deleted, out-of-scope, remote-tra
 
 ---
 
+### `ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n|--dry-run] [--force]`
+
+Runs configured stdin-to-stdout formatters across matching regular files in mutable revisions, rebases non-targeted descendants, updates the working copy, and syncs colocated Git refs in one atomic `op_type::REBASE` operation.
+
+Arguments and flags:
+
+- `-s <revset>` / `--source <revset>`: format the specified revision(s) and their mutable descendants (cannot be combined with `-r`/`--revset`).
+- `-r <revset>` / `--revset <revset>`: format the exact revision(s) matched by `<revset>` without expanding descendants (cannot be combined with `-s`/`--source`).
+- `--include-unchanged-files`: format all matching regular files in each target revision's tree instead of only files changed relative to each revision's parent(s).
+- `--tool <name>`: run only the named configured formatter tool(s) (repeatable).
+- `-n` / `--dry-run`: preview planned formatting changes under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
+- `--force`: allow fixing while a colocated Git operation is in progress.
+- `--json`: emit a single `ordinality.cli.v1` envelope with `data.schema` set to `pqvcs/fix/v1` listing rewritten revisions, formatted files, cache statistics, and any formatter errors.
+
+Formatter tools are configured via layered preferences (`ord config set`):
+
+- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder).
+- `fix.tool.<name>.patterns`: comma-separated repository-relative path globs (for example `**/*.rs`).
+- `fix.tool.<name>.enabled`: `true` or `false` (defaults to `true`).
+- `fix.default_revset`: default revset when neither `-s` nor `-r` is passed (defaults to `mutable() & ancestors(@)`).
+
+Revisions matching `immutable()` are refused before mutating any state. Symlinks, binary or non-UTF-8 files, and conflicted tree entries are skipped safely. Identical file blobs across a stack invoke each matching formatter once via in-memory content-addressed caching. When a formatter exits non-zero on a file, that file is left unchanged and the tool's stderr is reported. One `ord undo` reverses the entire rewrite and restores colocated Git state.
+
+---
+
 ### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
 
 Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.

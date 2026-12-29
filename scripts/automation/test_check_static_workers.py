@@ -10,13 +10,17 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from scripts.automation.check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
-    from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
+    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
+    from check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
+    from check_static_flush_bg_step_test import CheckShFlushBgStepMixin
     from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
-    from harness_helpers import write_stub_binary as _write_python_stub_binary
+    from harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_python_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -95,7 +99,12 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
     pass
 
 
-class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestCase):
+class CheckShCiStaticBehaviorTest(
+    CheckShCiStaticAsyncMetadataMixin,
+    CheckShFlushBgStepMixin,
+    CheckShCiStaticScriptOnlyMixin,
+    unittest.TestCase,
+):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -113,6 +122,9 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         check_sh_copy = repo / "scripts" / "check.sh"
         shutil.copy2(CHECK_SH, check_sh_copy)
         check_sh_copy.chmod(0o755)
+        tee_sh_copy = repo / "scripts" / "cargo-tee-active-units.sh"
+        shutil.copy2(ROOT / "scripts" / "cargo-tee-active-units.sh", tee_sh_copy)
+        tee_sh_copy.chmod(0o755)
         shutil.copy2(ROOT / ".config" / "nextest-archive-bins.txt", repo / ".config" / "nextest-archive-bins.txt")
         (repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         if with_aux_scripts:
@@ -641,6 +653,16 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(len(co_fw), 1, co_fw)
         self.assertIn("--metadata-path", co_fw[0])
         self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
+        fault_compile_calls = [
+            c
+            for c in co_cargo
+            if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
+        ]
+        self.assertEqual(len(fault_compile_calls), 1, co_cargo)
+        self.assertNotIn("pqvcs-cli-core", fault_compile_calls[0])
+        self.assertNotIn("--lib", fault_compile_calls[0])
+        self.assertIn("pqvcs-cli", fault_compile_calls[0])
+        self.assertIn("fault_integration", fault_compile_calls[0])
 
         # 3. Failing background static step reports exact step name and exit code.
         fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
@@ -726,7 +748,8 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             """
         )
         _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n", posix_sh_body="exit 0\n")
+        nextest_stub, nextest_sh_stub = _nextest_archive_stub_scripts()
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub, posix_sh_body=nextest_sh_stub)
         _write_stub_binary(
             bin_dir,
             "python3",
@@ -759,7 +782,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
             return proc, calls
 
-        # 1. --ci-build with --active-units-file records workspace and adapter units (doctests moved to --ci-doctests) and excludes adapters from archive/list/workspace units.
+        # 1. --ci-build with --active-units-file captures workspace units inline during cargo-nextest archive (no second cargo test --no-run pass) plus adapter units, and excludes adapters from archive/list/workspace units.
         units_build = root / "units-build.jsonl"
         list_json = root / "nextest-list.json"
         proc, calls = run_sh(["--ci-build", "--archive-file", str(root / "a.tar.zst"), "--test-list-json", str(list_json), "--active-units-file", str(units_build)])
@@ -769,7 +792,12 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             self.assertIn("pqvcs-feature-qualification-adapter", ws_call, ws_call)
         json_calls = [c for c in calls if "--message-format=json-render-diagnostics" in c]
         self.assertEqual(len(json_calls), 2, calls)
-        self.assertEqual(len(units_build.read_text(encoding="utf-8").splitlines()), 3)
+        self.assertEqual(len([c for c in calls if c[:1] == ["test"]]), 1, calls)
+        self.assertEqual(len([c for c in calls if c[:1] == ["metadata"]]), 1, calls)
+        self.assertEqual(len([c for c in calls if c[:2] == ["nextest", "archive"]]), 0, calls)
+        units_text = units_build.read_text(encoding="utf-8")
+        self.assertEqual(len(units_text.splitlines()), 3)
+        self.assertNotIn('"packages"', units_text)
         self.assertIn("rendered diagnostic line", proc.stderr)
 
         # 2. --ci-build with empty --active-units-file skips JSON recording.

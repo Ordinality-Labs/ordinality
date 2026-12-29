@@ -3,25 +3,24 @@
 
 from __future__ import annotations
 
-import functools
+import contextlib
 import hashlib
-import http.server
 import os
 import shutil
-import socketserver
 import stat
 import subprocess
 import tarfile
 import tempfile
-import threading
 import unittest
 import zipfile
 from pathlib import Path
 
 try:
     from scripts.automation import release_workflow_test_support as wf_support
+    from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
     import release_workflow_test_support as wf_support
+    from harness_helpers import serve_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
@@ -100,7 +99,7 @@ def make_path_without_gh(bin_dir: Path) -> str:
 
 
 def create_tar_gz(archive_path: Path, files: dict[str, Path]) -> str:
-    with tarfile.open(archive_path, "w:gz") as tf:
+    with tarfile.open(archive_path, "w:gz", compresslevel=1) as tf:
         for arcname, src in files.items():
             tf.add(src, arcname=arcname)
     return sha256_file(archive_path)
@@ -113,20 +112,6 @@ def create_zip(archive_path: Path, files: dict[str, Path]) -> str:
     return sha256_file(archive_path)
 
 
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def start_file_server(directory: Path) -> tuple[socketserver.TCPServer, str]:
-    handler = functools.partial(_QuietHandler, directory=str(directory))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{port}"
-
-
 def parse_github_output(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -137,20 +122,91 @@ def parse_github_output(path: Path) -> dict[str, str]:
 
 
 class ReleaseDistributionTests(unittest.TestCase):
+    _stack: contextlib.ExitStack
+    no_gh_path: str
+    fake_ord: Path
+    fake_ord_v2: Path
+    fake_sign: Path
+    release_dir: Path
+    ord_v1_archive: Path
+    ord_v1_digest: str
+    sign_v1_archive: Path
+    sign_v1_digest: str
+    six_target_dirs: dict[str, Path]
+    http_base_url: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._stack = contextlib.ExitStack()
+        root = Path(cls._stack.enter_context(tempfile.TemporaryDirectory()))
+        cls.no_gh_path = make_path_without_gh(root / "no-gh-bin")
+        cls.fake_ord = make_executable(root / "ord", FAKE_ORD_SCRIPT)
+        cls.fake_ord_v2 = make_executable(root / "ord-v2", FAKE_ORD_V2_SCRIPT)
+        cls.fake_sign = make_executable(root / "pqvcs-sign", FAKE_SIGN_SCRIPT)
+        fake_ord_exe = make_executable(root / "ord.exe", FAKE_ORD_SCRIPT)
+
+        cls.release_dir = root / "release"
+        cls.release_dir.mkdir()
+        cls.ord_v1_archive = cls.release_dir / "ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+        ord_v2_archive = cls.release_dir / "ord-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
+        cls.sign_v1_archive = cls.release_dir / "pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+        cls.ord_v1_digest = create_tar_gz(cls.ord_v1_archive, {"ord": cls.fake_ord})
+        ord_v2_digest = create_tar_gz(ord_v2_archive, {"ord": cls.fake_ord_v2})
+        cls.sign_v1_digest = create_tar_gz(cls.sign_v1_archive, {"pqvcs-sign": cls.fake_sign})
+        (cls.release_dir / "SHA256SUMS").write_text(
+            f"{cls.ord_v1_digest}  {cls.ord_v1_archive.name}\n"
+            f"{ord_v2_digest}  {ord_v2_archive.name}\n"
+            f"{cls.sign_v1_digest}  {cls.sign_v1_archive.name}\n",
+            encoding="utf-8",
+        )
+
+        cls.six_target_dirs = {}
+        six_targets = (
+            ("x86_64-unknown-linux-gnu", "tar.gz", ""),
+            ("aarch64-unknown-linux-gnu", "tar.gz", ""),
+            ("x86_64-apple-darwin", "tar.gz", ""),
+            ("aarch64-apple-darwin", "tar.gz", ""),
+            ("x86_64-pc-windows-msvc", "zip", ".exe"),
+            ("aarch64-pc-windows-msvc", "zip", ".exe"),
+        )
+        for target, ext, exe_ext in six_targets:
+            rel_dir = root / f"rel-{target}"
+            rel_dir.mkdir()
+            archive = rel_dir / f"ord-v0.1.0-{target}.{ext}"
+            if target == "x86_64-unknown-linux-gnu":
+                archive.symlink_to(cls.ord_v1_archive)
+                digest = cls.ord_v1_digest
+            elif ext == "tar.gz":
+                digest = create_tar_gz(archive, {f"ord{exe_ext}": cls.fake_ord})
+            else:
+                digest = create_zip(archive, {f"ord{exe_ext}": fake_ord_exe})
+            (rel_dir / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+            cls.six_target_dirs[target] = rel_dir
+
+        http_root = root / "http-root"
+        (http_root / "empty").mkdir(parents=True)
+        bad_sha_dir = http_root / "bad-sha"
+        bad_sha_dir.mkdir()
+        (bad_sha_dir / cls.sign_v1_archive.name).symlink_to(cls.sign_v1_archive)
+        (bad_sha_dir / "SHA256SUMS").write_text(
+            f"{'f' * 64}  {cls.sign_v1_archive.name}\n", encoding="utf-8"
+        )
+        valid_sign_dir = http_root / "valid-sign"
+        valid_sign_dir.mkdir()
+        (valid_sign_dir / cls.sign_v1_archive.name).symlink_to(cls.sign_v1_archive)
+        (valid_sign_dir / "SHA256SUMS").write_text(
+            f"{cls.sign_v1_digest}  {cls.sign_v1_archive.name}\n", encoding="utf-8"
+        )
+        cls.http_base_url = cls._stack.enter_context(serve_directory(http_root))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._stack.close()
+
     def test_install_ord_sh_downloads_and_verifies_prebuilt_without_cargo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            release_dir = tmp_path / "release"
-            release_dir.mkdir()
             prefix_dir = tmp_path / "prefix"
-
-            fake_ord = make_executable(tmp_path / "ord", FAKE_ORD_SCRIPT)
-            archive = release_dir / "ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-            digest = create_tar_gz(archive, {"ord": fake_ord})
-            (release_dir / "SHA256SUMS").write_text(
-                f"{digest}  {archive.name}\n",
-                encoding="utf-8",
-            )
 
             # Construct a minimal PATH with stand-in gh (no cargo) to prove prebuilt install verifies attestation without Rust.
             fake_gh_dir = tmp_path / "fake-gh"
@@ -159,7 +215,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             env = {
                 "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
-                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "ORD_RELEASE_BASE_URL": self.release_dir.as_uri(),
                 "INPUT_KEY": "secret-input-key",
                 "PQVCS_SIGNING_KEY": "secret-signing-key",
                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-oidc-token",
@@ -181,21 +237,13 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertTrue((prefix_dir / "ord").is_file())
             self.assertTrue((prefix_dir / "ordinality").is_file())
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"attestation verify", log_text)
-            self.assertIn(f"{archive.name} --repo Ordinality-Labs/ordinality", log_text)
+            self.assertIn("attestation verify", log_text)
+            self.assertIn(f"{self.ord_v1_archive.name} --repo Ordinality-Labs/ordinality", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
             self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", log_text)
 
             # Upgrade to v0.2.0 requires --upgrade.
-            fake_ord_v2 = make_executable(tmp_path / "ord-v2", FAKE_ORD_V2_SCRIPT)
-            archive_v2 = release_dir / "ord-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
-            digest_v2 = create_tar_gz(archive_v2, {"ord": fake_ord_v2})
-            (release_dir / "SHA256SUMS").write_text(
-                f"{digest}  {archive.name}\n{digest_v2}  {archive_v2.name}\n",
-                encoding="utf-8",
-            )
-
             no_upgrade = subprocess.run(
                 [
                     "bash",
@@ -237,7 +285,7 @@ class ReleaseDistributionTests(unittest.TestCase):
 
             # Missing gh fails closed; --skip-attestation opts out while keeping SHA-256 checks.
             no_gh_prefix = tmp_path / "prefix-no-gh"
-            no_gh_env = {"PATH": make_path_without_gh(tmp_path / "no-gh-bin"), "HOME": str(tmp_path), "ORD_RELEASE_BASE_URL": release_dir.as_uri()}
+            no_gh_env = {"PATH": self.no_gh_path, "HOME": str(tmp_path), "ORD_RELEASE_BASE_URL": self.release_dir.as_uri()}
             missing_gh = subprocess.run(
                 ["bash", str(INSTALL_SH), "--version", "v0.1.0", "--prefix", str(no_gh_prefix)],
                 env=no_gh_env,
@@ -264,11 +312,9 @@ class ReleaseDistributionTests(unittest.TestCase):
             release_dir.mkdir()
             prefix_dir = tmp_path / "prefix"
 
-            fake_ord = make_executable(tmp_path / "ord", FAKE_ORD_SCRIPT)
-            archive = release_dir / "ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-            create_tar_gz(archive, {"ord": fake_ord})
+            (release_dir / self.ord_v1_archive.name).symlink_to(self.ord_v1_archive)
             (release_dir / "SHA256SUMS").write_text(
-                f"{'0' * 64}  {archive.name}\n",
+                f"{'0' * 64}  {self.ord_v1_archive.name}\n",
                 encoding="utf-8",
             )
 
@@ -302,7 +348,6 @@ class ReleaseDistributionTests(unittest.TestCase):
             foreign_bin_dir = tmp_path / "foreign"
             foreign_bin_dir.mkdir()
             make_executable(foreign_bin_dir / "ord", "#!/bin/sh\necho unrelated\n")
-            fake_ord = make_executable(tmp_path / "ord-local", FAKE_ORD_SCRIPT)
 
             env = {
                 "PATH": f"{foreign_bin_dir}:/usr/bin:/bin",
@@ -310,7 +355,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             }
             # Refuses to shadow unrelated ord on PATH.
             collision = subprocess.run(
-                ["bash", str(INSTALL_SH), "--bin", str(fake_ord), "--prefix", str(prefix_dir)],
+                ["bash", str(INSTALL_SH), "--bin", str(self.fake_ord), "--prefix", str(prefix_dir)],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -326,7 +371,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                     "bash",
                     str(INSTALL_SH),
                     "--bin",
-                    str(fake_ord),
+                    str(self.fake_ord),
                     "--prefix",
                     str(prefix_dir),
                     "--alias-only",
@@ -341,7 +386,7 @@ class ReleaseDistributionTests(unittest.TestCase):
 
             # --bin and --from-source are mutually exclusive (exit 2).
             both = subprocess.run(
-                ["bash", str(INSTALL_SH), "--bin", str(fake_ord), "--from-source"],
+                ["bash", str(INSTALL_SH), "--bin", str(self.fake_ord), "--from-source"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -351,27 +396,17 @@ class ReleaseDistributionTests(unittest.TestCase):
     def test_fetch_release_binary_verifies_checksum_attestation_and_strips_signing_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            release_dir = tmp_path / "release"
-            release_dir.mkdir()
             dest_dir = tmp_path / "dest"
             fake_bin_dir = tmp_path / "fake-bin"
             fake_bin_dir.mkdir()
             gh_log = tmp_path / "gh-log.txt"
-
-            fake_sign = make_executable(tmp_path / "pqvcs-sign", FAKE_SIGN_SCRIPT)
-            archive = release_dir / "pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-            digest = create_tar_gz(archive, {"pqvcs-sign": fake_sign})
-            (release_dir / "SHA256SUMS").write_text(
-                f"{digest}  {archive.name}\n",
-                encoding="utf-8",
-            )
 
             # Stand-in gh records args and verifies signing keys are unset.
             make_fake_gh(fake_bin_dir, gh_log)
 
             env = {
                 "PATH": f"{fake_bin_dir}:/usr/bin:/bin",
-                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "ORD_RELEASE_BASE_URL": self.release_dir.as_uri(),
                 "INPUT_KEY": "secret-key-must-never-leak",
                 "PQVCS_SIGNING_KEY": "secret-signing-key-must-never-leak",
             }
@@ -429,8 +464,11 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertFalse((dest_fail / "pqvcs-sign").exists())
 
             # Tampered checksum fails closed before calling gh.
-            (release_dir / "SHA256SUMS").write_text(
-                f"{'f' * 64}  {archive.name}\n",
+            bad_release_dir = tmp_path / "bad-release"
+            bad_release_dir.mkdir()
+            (bad_release_dir / self.sign_v1_archive.name).symlink_to(self.sign_v1_archive)
+            (bad_release_dir / "SHA256SUMS").write_text(
+                f"{'f' * 64}  {self.sign_v1_archive.name}\n",
                 encoding="utf-8",
             )
             dest_bad_sha = tmp_path / "dest-bad-sha"
@@ -447,7 +485,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                     "--verify-attestation",
                     "true",
                 ],
-                env=env,
+                env=dict(env, ORD_RELEASE_BASE_URL=bad_release_dir.as_uri()),
                 capture_output=True,
                 text=True,
             )
@@ -458,20 +496,7 @@ class ReleaseDistributionTests(unittest.TestCase):
     def test_install_ord_sh_with_sign_downloads_prebuilt_without_cargo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            release_dir = tmp_path / "release"
-            release_dir.mkdir()
             prefix_dir = tmp_path / "prefix"
-
-            fake_ord = make_executable(tmp_path / "ord", FAKE_ORD_SCRIPT)
-            fake_sign = make_executable(tmp_path / "pqvcs-sign", FAKE_SIGN_SCRIPT)
-            ord_archive = release_dir / "ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-            sign_archive = release_dir / "pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-            ord_digest = create_tar_gz(ord_archive, {"ord": fake_ord})
-            sign_digest = create_tar_gz(sign_archive, {"pqvcs-sign": fake_sign})
-            (release_dir / "SHA256SUMS").write_text(
-                f"{ord_digest}  {ord_archive.name}\n{sign_digest}  {sign_archive.name}\n",
-                encoding="utf-8",
-            )
 
             fake_gh_dir = tmp_path / "fake-gh"
             gh_log = tmp_path / "gh-sign.log"
@@ -479,7 +504,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             env = {
                 "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
-                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "ORD_RELEASE_BASE_URL": self.release_dir.as_uri(),
             }
             proc = subprocess.run(
                 [
@@ -501,8 +526,8 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertTrue((prefix_dir / "ordinality").is_file())
             self.assertTrue((prefix_dir / "pqvcs-sign").is_file())
             sign_log = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"{ord_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
-            self.assertIn(f"{sign_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
+            self.assertIn(f"{self.ord_v1_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
+            self.assertIn(f"{self.sign_v1_archive.name} --repo Ordinality-Labs/ordinality", sign_log)
 
             # Failed attestation fails closed without writing any files.
             prefix_bad_att = tmp_path / "prefix-bad-att"
@@ -519,8 +544,12 @@ class ReleaseDistributionTests(unittest.TestCase):
 
             # Tampered pqvcs-sign checksum fails closed without writing any files.
             prefix_bad = tmp_path / "prefix-bad"
-            (release_dir / "SHA256SUMS").write_text(
-                f"{ord_digest}  {ord_archive.name}\n{'0' * 64}  {sign_archive.name}\n",
+            bad_release_dir = tmp_path / "bad-release"
+            bad_release_dir.mkdir()
+            (bad_release_dir / self.ord_v1_archive.name).symlink_to(self.ord_v1_archive)
+            (bad_release_dir / self.sign_v1_archive.name).symlink_to(self.sign_v1_archive)
+            (bad_release_dir / "SHA256SUMS").write_text(
+                f"{self.ord_v1_digest}  {self.ord_v1_archive.name}\n{'0' * 64}  {self.sign_v1_archive.name}\n",
                 encoding="utf-8",
             )
             proc_bad = subprocess.run(
@@ -534,7 +563,7 @@ class ReleaseDistributionTests(unittest.TestCase):
                     "--prefix",
                     str(prefix_bad),
                 ],
-                env=env,
+                env=dict(env, ORD_RELEASE_BASE_URL=bad_release_dir.as_uri()),
                 capture_output=True,
                 text=True,
             )
@@ -545,18 +574,16 @@ class ReleaseDistributionTests(unittest.TestCase):
 
     def test_install_ord_sh_maps_all_six_targets(self) -> None:
         cases = [
-            ("Linux", "x86_64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
-            ("Linux", "aarch64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
-            ("Darwin", "x86_64", "x86_64-apple-darwin", "tar.gz", ""),
-            ("Darwin", "arm64", "aarch64-apple-darwin", "tar.gz", ""),
-            ("MINGW64_NT-10.0", "x86_64", "x86_64-pc-windows-msvc", "zip", ".exe"),
-            ("MINGW64_NT-10.0", "aarch64", "aarch64-pc-windows-msvc", "zip", ".exe"),
+            ("Linux", "x86_64", "x86_64-unknown-linux-gnu", ""),
+            ("Linux", "aarch64", "aarch64-unknown-linux-gnu", ""),
+            ("Darwin", "x86_64", "x86_64-apple-darwin", ""),
+            ("Darwin", "arm64", "aarch64-apple-darwin", ""),
+            ("MINGW64_NT-10.0", "x86_64", "x86_64-pc-windows-msvc", ".exe"),
+            ("MINGW64_NT-10.0", "aarch64", "aarch64-pc-windows-msvc", ".exe"),
         ]
-        for uname_s, uname_m, target, ext, exe_ext in cases:
+        for uname_s, uname_m, target, exe_ext in cases:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
-                release_dir = tmp_path / "release"
-                release_dir.mkdir()
                 prefix_dir = tmp_path / "prefix"
                 stub_bin = tmp_path / "stub-bin"
                 stub_bin.mkdir()
@@ -566,21 +593,11 @@ class ReleaseDistributionTests(unittest.TestCase):
                     f"#!/bin/sh\nif [ \"$1\" = \"-s\" ]; then echo '{uname_s}'; else echo '{uname_m}'; fi\n",
                 )
                 make_fake_gh(stub_bin, tmp_path / "gh.log")
-                fake_ord = make_executable(tmp_path / f"ord{exe_ext}", FAKE_ORD_SCRIPT)
-                archive = release_dir / f"ord-v0.1.0-{target}.{ext}"
-                if ext == "tar.gz":
-                    digest = create_tar_gz(archive, {f"ord{exe_ext}": fake_ord})
-                else:
-                    digest = create_zip(archive, {f"ord{exe_ext}": fake_ord})
-                (release_dir / "SHA256SUMS").write_text(
-                    f"{digest}  {archive.name}\n",
-                    encoding="utf-8",
-                )
 
                 env = {
                     "PATH": f"{stub_bin}:/usr/bin:/bin",
                     "HOME": str(tmp_path),
-                    "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                    "ORD_RELEASE_BASE_URL": self.six_target_dirs[target].as_uri(),
                 }
                 proc = subprocess.run(
                     [
@@ -605,38 +622,25 @@ class ReleaseDistributionTests(unittest.TestCase):
 
             # 1. Verify all 6 RUNNER_OS/RUNNER_ARCH mappings succeed and emit used-binary=true.
             target_cases = [
-                ("Linux", "X64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
-                ("Linux", "ARM64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
-                ("macOS", "X64", "x86_64-apple-darwin", "tar.gz", ""),
-                ("macOS", "ARM64", "aarch64-apple-darwin", "tar.gz", ""),
-                ("Windows", "X64", "x86_64-pc-windows-msvc", "zip", ".exe"),
-                ("Windows", "ARM64", "aarch64-pc-windows-msvc", "zip", ".exe"),
+                ("Linux", "X64", "x86_64-unknown-linux-gnu"),
+                ("Linux", "ARM64", "aarch64-unknown-linux-gnu"),
+                ("macOS", "X64", "x86_64-apple-darwin"),
+                ("macOS", "ARM64", "aarch64-apple-darwin"),
+                ("Windows", "X64", "x86_64-pc-windows-msvc"),
+                ("Windows", "ARM64", "aarch64-pc-windows-msvc"),
             ]
-            for runner_os, runner_arch, target, ext, exe_ext in target_cases:
+            for runner_os, runner_arch, target in target_cases:
                 with self.subTest(target=target):
-                    release_dir = tmp_path / f"rel-{target}"
-                    release_dir.mkdir()
                     dest_dir = tmp_path / f"dest-{target}"
                     gh_out = tmp_path / f"gh-{target}.out"
                     gh_out.write_text("", encoding="utf-8")
-
-                    fake_ord = make_executable(tmp_path / f"ord-{target}{exe_ext}", FAKE_ORD_SCRIPT)
-                    archive = release_dir / f"ord-v0.1.0-{target}.{ext}"
-                    if ext == "tar.gz":
-                        digest = create_tar_gz(archive, {f"ord{exe_ext}": fake_ord})
-                    else:
-                        digest = create_zip(archive, {f"ord{exe_ext}": fake_ord})
-                    (release_dir / "SHA256SUMS").write_text(
-                        f"{digest}  {archive.name}\n",
-                        encoding="utf-8",
-                    )
 
                     env = {
                         "PATH": "/usr/bin:/bin",
                         "RUNNER_OS": runner_os,
                         "RUNNER_ARCH": runner_arch,
                         "GITHUB_OUTPUT": str(gh_out),
-                        "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                        "ORD_RELEASE_BASE_URL": self.six_target_dirs[target].as_uri(),
                     }
                     proc = subprocess.run(
                         [
@@ -692,135 +696,116 @@ class ReleaseDistributionTests(unittest.TestCase):
             self.assertEqual(parse_github_output(gh_arch)["used-binary"], "false")
 
             # 3. HTTP 404 (unreleased ref/tag) with --allow-fallback emits used-binary=false.
-            empty_dir = tmp_path / "empty-http"
-            empty_dir.mkdir()
-            server, base_url = start_file_server(empty_dir)
-            try:
-                gh_404 = tmp_path / "gh-404.out"
-                gh_404.write_text("", encoding="utf-8")
-                proc_404 = subprocess.run(
-                    [
-                        "bash",
-                        str(FETCH_SH),
-                        "--tool",
-                        "pqvcs-sign",
-                        "--dest",
-                        str(tmp_path / "dest-404"),
-                        "--version",
-                        "v0.1.0",
-                        "--verify-attestation",
-                        "false",
-                        "--allow-fallback",
-                    ],
-                    env={
-                        "PATH": "/usr/bin:/bin",
-                        "RUNNER_OS": "Linux",
-                        "RUNNER_ARCH": "X64",
-                        "GITHUB_OUTPUT": str(gh_404),
-                        "ORD_RELEASE_BASE_URL": base_url,
-                    },
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc_404.returncode, 0, proc_404.stderr)
-                self.assertEqual(parse_github_output(gh_404)["used-binary"], "false")
+            gh_404 = tmp_path / "gh-404.out"
+            gh_404.write_text("", encoding="utf-8")
+            proc_404 = subprocess.run(
+                [
+                    "bash",
+                    str(FETCH_SH),
+                    "--tool",
+                    "pqvcs-sign",
+                    "--dest",
+                    str(tmp_path / "dest-404"),
+                    "--version",
+                    "v0.1.0",
+                    "--verify-attestation",
+                    "false",
+                    "--allow-fallback",
+                ],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "RUNNER_OS": "Linux",
+                    "RUNNER_ARCH": "X64",
+                    "GITHUB_OUTPUT": str(gh_404),
+                    "ORD_RELEASE_BASE_URL": f"{self.http_base_url}/empty",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_404.returncode, 0, proc_404.stderr)
+            self.assertEqual(parse_github_output(gh_404)["used-binary"], "false")
 
-                # 4. SHA-256 mismatch with --allow-fallback STILL exits 1 (fail closed).
-                fake_sign = make_executable(tmp_path / "sign-tamper", FAKE_SIGN_SCRIPT)
-                archive = empty_dir / "pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz"
-                create_tar_gz(archive, {"pqvcs-sign": fake_sign})
-                (empty_dir / "SHA256SUMS").write_text(
-                    f"{'f' * 64}  {archive.name}\n",
-                    encoding="utf-8",
-                )
-                gh_bad_sha = tmp_path / "gh-bad-sha.out"
-                gh_bad_sha.write_text("", encoding="utf-8")
-                proc_bad_sha = subprocess.run(
-                    [
-                        "bash",
-                        str(FETCH_SH),
-                        "--tool",
-                        "pqvcs-sign",
-                        "--dest",
-                        str(tmp_path / "dest-bad-sha"),
-                        "--version",
-                        "v0.1.0",
-                        "--verify-attestation",
-                        "false",
-                        "--allow-fallback",
-                    ],
-                    env={
-                        "PATH": "/usr/bin:/bin",
-                        "RUNNER_OS": "Linux",
-                        "RUNNER_ARCH": "X64",
-                        "GITHUB_OUTPUT": str(gh_bad_sha),
-                        "ORD_RELEASE_BASE_URL": base_url,
-                    },
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc_bad_sha.returncode, 1)
-                self.assertIn("SHA-256 checksum mismatch", proc_bad_sha.stderr)
-                self.assertEqual(parse_github_output(gh_bad_sha), {})
+            # 4. SHA-256 mismatch with --allow-fallback STILL exits 1 (fail closed).
+            gh_bad_sha = tmp_path / "gh-bad-sha.out"
+            gh_bad_sha.write_text("", encoding="utf-8")
+            proc_bad_sha = subprocess.run(
+                [
+                    "bash",
+                    str(FETCH_SH),
+                    "--tool",
+                    "pqvcs-sign",
+                    "--dest",
+                    str(tmp_path / "dest-bad-sha"),
+                    "--version",
+                    "v0.1.0",
+                    "--verify-attestation",
+                    "false",
+                    "--allow-fallback",
+                ],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "RUNNER_OS": "Linux",
+                    "RUNNER_ARCH": "X64",
+                    "GITHUB_OUTPUT": str(gh_bad_sha),
+                    "ORD_RELEASE_BASE_URL": f"{self.http_base_url}/bad-sha",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_bad_sha.returncode, 1)
+            self.assertIn("SHA-256 checksum mismatch", proc_bad_sha.stderr)
+            self.assertEqual(parse_github_output(gh_bad_sha), {})
 
-                # 5. Failed attestation verify with --allow-fallback STILL exits 1 and strips OIDC token.
-                valid_digest = sha256_file(archive)
-                (empty_dir / "SHA256SUMS").write_text(
-                    f"{valid_digest}  {archive.name}\n",
-                    encoding="utf-8",
-                )
-                fake_gh_dir = tmp_path / "fake-gh-fallback"
-                fake_gh_dir.mkdir()
-                gh_token_log = tmp_path / "gh-fallback-log.txt"
-                make_executable(
-                    fake_gh_dir / "gh",
-                    f"""#!/bin/sh
+            # 5. Failed attestation verify with --allow-fallback STILL exits 1 and strips OIDC token.
+            fake_gh_dir = tmp_path / "fake-gh-fallback"
+            fake_gh_dir.mkdir()
+            gh_token_log = tmp_path / "gh-fallback-log.txt"
+            make_executable(
+                fake_gh_dir / "gh",
+                f"""#!/bin/sh
 printf 'INPUT_KEY=%s\\n' "${{INPUT_KEY-UNSET}}" >> "{gh_token_log}"
 printf 'PQVCS_SIGNING_KEY=%s\\n' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{gh_token_log}"
 printf 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{gh_token_log}"
 echo "attestation failed" >&2
 exit 1
 """,
-                )
-                gh_bad_att = tmp_path / "gh-bad-att.out"
-                gh_bad_att.write_text("", encoding="utf-8")
-                proc_bad_att = subprocess.run(
-                    [
-                        "bash",
-                        str(FETCH_SH),
-                        "--tool",
-                        "pqvcs-sign",
-                        "--dest",
-                        str(tmp_path / "dest-bad-att"),
-                        "--version",
-                        "v0.1.0",
-                        "--verify-attestation",
-                        "true",
-                        "--allow-fallback",
-                    ],
-                    env={
-                        "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
-                        "RUNNER_OS": "Linux",
-                        "RUNNER_ARCH": "X64",
-                        "GITHUB_OUTPUT": str(gh_bad_att),
-                        "ORD_RELEASE_BASE_URL": base_url,
-                        "INPUT_KEY": "secret-1",
-                        "PQVCS_SIGNING_KEY": "secret-2",
-                        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret-3",
-                    },
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc_bad_att.returncode, 1)
-                self.assertIn("attestation verification failed", proc_bad_att.stderr)
-                self.assertEqual(parse_github_output(gh_bad_att), {})
-                token_log_text = gh_token_log.read_text(encoding="utf-8")
-                self.assertIn("INPUT_KEY=UNSET", token_log_text)
-                self.assertIn("PQVCS_SIGNING_KEY=UNSET", token_log_text)
-                self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", token_log_text)
-            finally:
-                server.shutdown()
-                server.server_close()
+            )
+            gh_bad_att = tmp_path / "gh-bad-att.out"
+            gh_bad_att.write_text("", encoding="utf-8")
+            proc_bad_att = subprocess.run(
+                [
+                    "bash",
+                    str(FETCH_SH),
+                    "--tool",
+                    "pqvcs-sign",
+                    "--dest",
+                    str(tmp_path / "dest-bad-att"),
+                    "--version",
+                    "v0.1.0",
+                    "--verify-attestation",
+                    "true",
+                    "--allow-fallback",
+                ],
+                env={
+                    "PATH": f"{fake_gh_dir}:/usr/bin:/bin",
+                    "RUNNER_OS": "Linux",
+                    "RUNNER_ARCH": "X64",
+                    "GITHUB_OUTPUT": str(gh_bad_att),
+                    "ORD_RELEASE_BASE_URL": f"{self.http_base_url}/valid-sign",
+                    "INPUT_KEY": "secret-1",
+                    "PQVCS_SIGNING_KEY": "secret-2",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret-3",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_bad_att.returncode, 1)
+            self.assertIn("attestation verification failed", proc_bad_att.stderr)
+            self.assertEqual(parse_github_output(gh_bad_att), {})
+            token_log_text = gh_token_log.read_text(encoding="utf-8")
+            self.assertIn("INPUT_KEY=UNSET", token_log_text)
+            self.assertIn("PQVCS_SIGNING_KEY=UNSET", token_log_text)
+            self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", token_log_text)
 
     def test_render_homebrew_formula_generates_valid_ruby_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

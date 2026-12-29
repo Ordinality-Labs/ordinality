@@ -45,9 +45,15 @@ SNAPSHOT_INDEX_DIRS: tuple[tuple[str, str], ...] = (
 CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
 RETIRED_SPANNERCG_REPOS = frozenset({"danielrwhitaker/ordinality"})
 PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
+PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
 _RE_PATTERNS: dict[str, str] = {
     "spannercg_repo_id": r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$",
+    "spannercg_api_url": r"^\s*SPANNERCG_API_URL\s*:\s*(.*?)\s*$",
+    "stitch_api_key": r"^\s*STITCH_API_KEY\s*:\s*(.*?)\s*$",
     "arch_crate": r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`",
+    "arch_sidecar": r"^\s*-\s+`sidecars/([A-Za-z0-9_-]+)/`",
     "md_link": r"\[[^\]]*\]\(([^)]+)\)",
     "inline_code": r"(?<!`)`([^`\n]+)`(?!`)",
     "brace_group": r"\{([^{}]+,[^{}]+)\}",
@@ -168,9 +174,27 @@ def parse_workspace_crates(repo_root: str | os.PathLike[str]) -> list[str]:
     return crates
 
 
+def parse_workspace_sidecars(repo_root: str | os.PathLike[str]) -> list[str]:
+    """Discover standalone sidecar directory names declaring `sidecars/<name>/Cargo.toml`."""
+    sidecars_dir = os.path.join(os.fspath(repo_root), "sidecars")
+    if not os.path.isdir(sidecars_dir):
+        return []
+    sidecars: list[str] = []
+    with os.scandir(sidecars_dir) as entries:
+        for entry in entries:
+            if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "Cargo.toml")):
+                sidecars.append(entry.name)
+    return sorted(sidecars)
+
+
 def parse_architecture_doc_crates(arch_doc: str | os.PathLike[str]) -> list[str]:
     """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
     return _import_support().parse_architecture_doc_crates(arch_doc, rx_fn=_rx)
+
+
+def parse_architecture_doc_sidecars(arch_doc: str | os.PathLike[str]) -> list[str]:
+    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
+    return _import_support().parse_architecture_doc_sidecars(arch_doc, rx_fn=_rx)
 
 
 def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
@@ -201,7 +225,8 @@ def check_context_doc_drift(
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     return _import_support().check_context_doc_drift(
         repo_root, expected_hashes=expected_hashes, workspace_crates=workspace_crates, actual_hashes=actual_hashes,
-        parse_crates_fn=parse_workspace_crates, collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
+        parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
+        collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
     )
 
 
@@ -507,8 +532,34 @@ def validate_snapshot(
     )
 
 
+def _summarize_crates(crates: list[str]) -> dict[str, Any]:
+    import hashlib
+
+    digest = hashlib.sha256("\n".join(sorted(crates)).encode("utf-8")).hexdigest()
+    return {"count": len(crates), "sha256": digest}
+
+
+def _compact_ord_cli(ord_cli: Any) -> Any:
+    if not isinstance(ord_cli, dict) or ord_cli.get("available") is not True:
+        return ord_cli
+    status = ord_cli.get("status")
+    if not isinstance(status, dict) or status.get("ok") is not True:
+        return ord_cli
+    data = status.get("data")
+    if not isinstance(data, dict):
+        return ord_cli
+    required = frozenset(REQUIRED_STATUS_DATA_KEYS)
+    pruned_data = {
+        k: v for k, v in data.items() if k in required or (v is not None and v != [])
+    }
+    if len(pruned_data) == len(data):
+        return ord_cli
+    return {**ord_cli, "status": {**status, "data": pruned_data}}
+
+
 def build_snapshot(
-    repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
+    repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None,
+    spannercg_json: str | os.PathLike[str] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
     compact: bool = False, recent_commits: int | None = None, check_doc_drift: bool = True,
 ) -> dict[str, Any]:
@@ -543,6 +594,11 @@ def build_snapshot(
         )
         ord_cli = collect_ord_cli(root, ord_bin=ord_bin)
         import datetime
+        import json
+
+        if spannercg is None and spannercg_json is not None:
+            with open(os.fspath(spannercg_json), encoding="utf-8") as fh:
+                spannercg = json.load(fh)
 
         git = _assemble_git_state(status_proc, log_proc, log_args) if status_proc is not None else collect_git_state(repo_root, recent_commits=commit_limit)
         if isinstance(git, dict) and isinstance(git.get("recent_commits"), list):
@@ -556,6 +612,8 @@ def build_snapshot(
                 ]
             if commits != git["recent_commits"]:
                 git = {**git, "recent_commits": commits}
+        if compact and isinstance(git, dict) and git.get("dirty_count") == 0 and "dirty_sample" in git:
+            git = {k: v for k, v in git.items() if k != "dirty_sample"}
         dir_indexes: dict[str, dict[str, Any]] | None = None
         if ls_proc is not None:
             try:
@@ -571,10 +629,10 @@ def build_snapshot(
 
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "repo": DEFAULT_REPO_NAME, "git": git, "crates": crates, "topDocs": top_docs,
+        "repo": DEFAULT_REPO_NAME, "git": git, "crates": _summarize_crates(crates) if compact else crates, "topDocs": top_docs,
         "docsIndex": dir_indexes["docs"], "artifactsIndex": dir_indexes["artifacts"],
         "workflowsIndex": dir_indexes[".github/workflows"], "scriptsIndex": dir_indexes["scripts"],
-        "docHashes": doc_hashes, "ordCli": ord_cli, "spannercg": spannercg,
+        "docHashes": doc_hashes, "ordCli": _compact_ord_cli(ord_cli) if compact else ord_cli, "spannercg": spannercg,
     }
     errors = validate_snapshot(
         payload, repo_root=root, require_clean=require_clean, require_spannercg=require_spannercg,
@@ -585,7 +643,21 @@ def build_snapshot(
     return payload
 
 
+_SUPPORT_MODULE: Any = None
+
+
 def _import_support() -> Any:
+    global _SUPPORT_MODULE
+    if _SUPPORT_MODULE is not None:
+        return _SUPPORT_MODULE
+    if not __package__:
+        try:
+            import stitch_snapshot_support
+        except ModuleNotFoundError:
+            pass
+        else:
+            _SUPPORT_MODULE = stitch_snapshot_support
+            return _SUPPORT_MODULE
     try:
         from scripts.automation import stitch_snapshot_support
     except ModuleNotFoundError:
@@ -593,32 +665,65 @@ def _import_support() -> Any:
             from automation import stitch_snapshot_support
         except ModuleNotFoundError:
             import stitch_snapshot_support
-    return stitch_snapshot_support
+    _SUPPORT_MODULE = stitch_snapshot_support
+    return _SUPPORT_MODULE
 
 
 def _parse_yaml_scalar(raw: str) -> str:
     return _import_support().parse_yaml_scalar(raw)
 
 
-def check_pulumi_esc_spannercg_repo(repo_root: str | os.PathLike[str]) -> list[str]:
-    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+def check_pulumi_esc_spannercg_repo(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
+    """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
     return _import_support().check_pulumi_esc_spannercg_repo(
-        repo_root, esc_rel_path=PULUMI_ESC_DEV_REL_PATH, spannercg_re=_rx("spannercg_repo_id"),
-        canonical_repo=CANONICAL_SPANNERCG_REPO, retired_repos=RETIRED_SPANNERCG_REPOS,
+        repo_root,
+        esc_rel_path=PULUMI_ESC_DEV_REL_PATH,
+        spannercg_re=_rx("spannercg_repo_id"),
+        canonical_repo=CANONICAL_SPANNERCG_REPO,
+        retired_repos=RETIRED_SPANNERCG_REPOS,
+        spannercg_api_url_re=_rx("spannercg_api_url"),
+        stitch_api_key_re=_rx("stitch_api_key"),
+        placeholder_url_hosts=PLACEHOLDER_URL_HOSTS,
+        placeholder_url_suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+        placeholder_api_keys=PLACEHOLDER_API_KEYS,
+        warnings=warnings,
     )
 
 
-def run_offline_check(repo_root: str | os.PathLike[str]) -> list[str]:
+def run_offline_check(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
     return _import_support().run_offline_check(
         repo_root, check_pulumi_fn=check_pulumi_esc_spannercg_repo, parse_crates_fn=parse_workspace_crates,
         collect_doc_hashes_fn=collect_doc_hashes, validate_snapshot_fn=validate_snapshot,
         snapshot_schema=SNAPSHOT_SCHEMA, default_repo_name=DEFAULT_REPO_NAME,
         cli_schema=CLI_SCHEMA, canonical_spannercg_repo=CANONICAL_SPANNERCG_REPO,
+        warnings=warnings,
     )
 
 
+_WORKSPACE_MAP_MODULE: Any = None
+
+
 def _import_workspace_map() -> Any:
+    global _WORKSPACE_MAP_MODULE
+    if _WORKSPACE_MAP_MODULE is not None:
+        return _WORKSPACE_MAP_MODULE
+    if not __package__:
+        try:
+            import stitch_workspace_map
+        except ModuleNotFoundError:
+            pass
+        else:
+            _WORKSPACE_MAP_MODULE = stitch_workspace_map
+            return _WORKSPACE_MAP_MODULE
     try:
         from scripts.automation import stitch_workspace_map
     except ModuleNotFoundError:
@@ -626,7 +731,8 @@ def _import_workspace_map() -> Any:
             from automation import stitch_workspace_map
         except ModuleNotFoundError:
             import stitch_workspace_map
-    return stitch_workspace_map
+    _WORKSPACE_MAP_MODULE = stitch_workspace_map
+    return _WORKSPACE_MAP_MODULE
 
 
 def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
@@ -708,21 +814,20 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     args = _fast_parse_args(raw_argv) or _parse_args_argparse(raw_argv)
     if args.command == "check":
-        return _report_errors(run_offline_check(os.path.realpath(os.fspath(args.repo_root))), "OK: workspace crates, context docs, and snapshot schema checks passed.")
+        warnings: list[str] = []
+        errors = run_offline_check(os.path.realpath(os.fspath(args.repo_root)), warnings=warnings)
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "warning: "
+        for warn in warnings:
+            print(f"{prefix}{warn}", file=sys.stderr)
+        return _report_errors(errors, "OK: workspace crates, context docs, and snapshot schema checks passed.")
     if args.command == "workspace-map":
         from pathlib import Path
 
         return _import_workspace_map().run_workspace_map_cli(Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates)
     if args.command == "build":
-        spannercg_data = None
-        if args.spannercg_json is not None:
-            import json
-
-            with open(os.fspath(args.spannercg_json), encoding="utf-8") as fh:
-                spannercg_data = json.load(fh)
         try:
             payload = build_snapshot(
-                os.path.realpath(os.fspath(args.repo_root)), spannercg=spannercg_data, ord_bin=args.ord_bin,
+                os.path.realpath(os.fspath(args.repo_root)), spannercg_json=args.spannercg_json, ord_bin=args.ord_bin,
                 require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg, compact=args.compact, recent_commits=args.recent_commits,
             )
         except ValueError as exc:

@@ -2,6 +2,8 @@
 
 pub(crate) mod completions;
 pub(crate) mod merge_rehearsal;
+#[cfg(any(test, debug_assertions))]
+pub use self::merge_rehearsal::merge_from_rehearsal_with_terminal_for_test;
 pub(crate) mod pr_check;
 
 pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
@@ -15,12 +17,13 @@ pub use pqvcs_cli_inspect::commands::{
     status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, clean, describe, duplicate, git, init, merge, rebase, resolve, restore,
-    shelve, sparse, split, squash, switch, workspace,
+    abandon, apply, branch, bundle, clean, describe, duplicate, git, init, merge, rebase, resolve,
+    restore, shelve, sparse, split, squash, switch, workspace,
 };
 pub(crate) use pqvcs_cli_mutate::commands::{
     absorb,
     cherry_pick::{self, CherryPickArgs},
+    fix,
     revert::{self, RevertArgs},
     stash,
 };

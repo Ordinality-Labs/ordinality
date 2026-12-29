@@ -119,6 +119,7 @@ overwrite="${INPUT_OVERWRITE:-false}"
 dry_run="${INPUT_DRY_RUN:-false}"
 cache_mode="${INPUT_CACHE:-false}"
 build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+build_profile="${INPUT_BUILD_PROFILE:-release}"
 verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 timestamp_url="${INPUT_TIMESTAMP_URL-}"
@@ -129,6 +130,7 @@ case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, 
 case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
 case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$build_profile" in release | release-dist) ;; *) fail "build-profile must be release or release-dist, not '$build_profile'" ;; esac
 case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 # Every gh call: no signing key or OIDC bearer token in its environment.
@@ -245,6 +247,10 @@ if [ "$dry_run" = false ] && [ "$attach" != no ]; then
     [ -n "${GH_TOKEN-}" ] || fail "GH_TOKEN is empty: pass a non-empty token input (such as \${{ github.token }}) for release uploads, or set upload: none or dry-run: true"
 fi
 
+if [ "$auth_mode" = oidc ] && [ -n "$timestamp_url" ]; then
+    command -v openssl >/dev/null 2>&1 || fail "required tool 'openssl' is not executable on PATH: install openssl to use timestamp-url"
+fi
+
 if [ "$validate_only" = true ]; then
     unset key oidc_req_token
     exit 0
@@ -294,13 +300,19 @@ EOF
     unset oidc_resp
     [ -n "$oidc_jwt" ] || fail "GitHub OIDC endpoint returned no token value"
 
-    if [ -n "$timestamp_url" ] && command -v openssl >/dev/null 2>&1; then
+    if [ -n "$timestamp_url" ]; then
+        command -v openssl >/dev/null 2>&1 || fail "required tool 'openssl' is not executable on PATH: install openssl to use timestamp-url"
         tsq_file="$oidc_tmp/request.tsq"
         tsr_file="$oidc_tmp/response.tsr"
-        printf '%s' "$ephemeral_key_id" | openssl ts -query -sha384 -cert -out "$tsq_file" >/dev/null 2>&1 || true
-        if [ -s "$tsq_file" ] && curl -fsSL -H "Content-Type: application/timestamp-query" --data-binary "@$tsq_file" --output "$tsr_file" -- "$timestamp_url"; then
-            timestamp_file="$tsr_file"
+        if ! tsq_err="$(printf '%s' "$oidc_jwt" | openssl ts -query -sha384 -cert -out "$tsq_file" 2>&1)"; then
+            fail "failed to build RFC 3161 timestamp query with openssl: $tsq_err"
         fi
+        [ -s "$tsq_file" ] || fail "openssl produced an empty RFC 3161 timestamp query"
+        if ! curl_err="$(curl -fsSL -H "Content-Type: application/timestamp-query" --data-binary "@$tsq_file" --output "$tsr_file" -- "$timestamp_url" 2>&1)"; then
+            fail "failed to fetch RFC 3161 timestamp from '$timestamp_url': $curl_err"
+        fi
+        [ -s "$tsr_file" ] || fail "RFC 3161 TSA '$timestamp_url' returned an empty timestamp response"
+        timestamp_file="$tsr_file"
     fi
 fi
 

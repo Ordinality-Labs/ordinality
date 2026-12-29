@@ -70,6 +70,7 @@ default = [
     "pqvcs-cli-inspect/default",
     "pqvcs-cli-mutate/default",
     "pqvcs-kernel/default",
+    "pqvcs-kernel-store/default",
     "pqvcs-keystore/default",
     "pqvcs-proof-verifier/default",
 ]
@@ -87,6 +88,7 @@ mldsa-context = [
     "pqvcs-cli-inspect/mldsa-context",
     "pqvcs-cli-mutate/mldsa-context",
     "pqvcs-kernel/mldsa-context",
+    "pqvcs-kernel-store/mldsa-context",
     "pqvcs-keystore/mldsa-context",
     "pqvcs-proof-verifier/mldsa-context",
 ]
@@ -133,7 +135,8 @@ pqvcs-cli-mutate = { path = "../pqvcs-cli-mutate", default-features = false }
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"] }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel-store.workspace = true
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }

@@ -1,7 +1,9 @@
 //! Parsing of Git's `core.excludesFile` configuration across system, XDG,
 //! user, and repository-local config files.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
@@ -18,8 +20,18 @@ pub(super) enum ExcludesSetting {
 
 /// The file `core.excludesFile` names: the value Git's configuration files
 /// set, or Git's default when none does.
+#[cfg(test)]
 pub(super) fn user_excludes_file(root: &Path) -> Option<PathBuf> {
-    match configured_excludes_file(root) {
+    let git_dirs = crate::git_dirs::resolve_git_dirs(root).ok();
+    user_excludes_file_with_dirs(git_dirs.as_ref())
+}
+
+/// The file `core.excludesFile` names, using pre-resolved Git directories when
+/// available.
+pub(super) fn user_excludes_file_with_dirs(
+    git_dirs: Option<&crate::git_dirs::ResolvedGitDirs>,
+) -> Option<PathBuf> {
+    match configured_excludes_file_with_dirs(git_dirs) {
         Some(ExcludesSetting::File(path)) => Some(path),
         Some(ExcludesSetting::Off) => None,
         None => default_excludes_file(),
@@ -34,9 +46,17 @@ pub(super) fn user_excludes_file(root: &Path) -> Option<PathBuf> {
 /// `git -c` or GIT_CONFIG_* options would override is not seen.`
 ///
 /// The last `core.excludesFile` set, later files winning as Git orders them.
+#[cfg(test)]
 pub(super) fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
+    let git_dirs = crate::git_dirs::resolve_git_dirs(root).ok();
+    configured_excludes_file_with_dirs(git_dirs.as_ref())
+}
+
+fn configured_excludes_file_with_dirs(
+    git_dirs: Option<&crate::git_dirs::ResolvedGitDirs>,
+) -> Option<ExcludesSetting> {
     let mut value = None;
-    let files = config_files(root);
+    let files = config_files(git_dirs);
     for (file, follow_symlinks) in &files {
         let read = if *follow_symlinks {
             read_bounded_following_symlinks(file, MAX_GIT_CONFIG_BYTES)
@@ -60,7 +80,7 @@ pub(super) fn configured_excludes_file(root: &Path) -> Option<ExcludesSetting> {
 /// The boolean indicates whether symlinks are followed: system and user-level
 /// global config files may be symlinks (for example, managed dotfiles), while
 /// the repository-local `.git/config` is untrusted and must not follow symlinks.
-fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
+fn config_files(git_dirs: Option<&crate::git_dirs::ResolvedGitDirs>) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
     // Ignore `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` to match
     // `REMOVED_ENVIRONMENT` in `git/binary.rs`.
@@ -73,9 +93,8 @@ fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
     if let Some(home) = home_dir() {
         files.push((home.join(".gitconfig"), true));
     }
-    let dot_git = root.join(".git");
-    if crate::helpers::is_real_dir(&dot_git) {
-        files.push((dot_git.join("config"), false));
+    if let Some(git_dirs) = git_dirs {
+        files.push((git_dirs.config_path(), false));
     }
     files
 }

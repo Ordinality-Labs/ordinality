@@ -35,17 +35,22 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 )
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
+# allowlisted to coalesce stale runs (`cancel-in-progress: true` on a shared
+# `refs/heads/main` group) because `scripts/ci-scope.sh` resolves cumulative
+# diffs from the last completed non-cancelled run across all cancelled commits.
+MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
+
+# Workflows whose top-level concurrency on `push` to `main` is explicitly
 # allowlisted to share a serialized group (`cancel-in-progress: false`) so
 # CI validation, deployments, security scans, and drift audits queue cleanly
 # without aborting in-progress runs.
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "repro.yml",
         "bencher.yml",
+        "check.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
         "pages.yml",
-        "codeql.yml",
         "ruleset-drift.yml",
         "storefront-drift.yml",
     }
@@ -330,6 +335,16 @@ def eval_group(raw: str | None, context: dict[str, Any]) -> str | None:
     return EXPR_PATTERN.sub(replace_expr, raw)
 
 
+def _workflow_uses_cumulative_ci_scope(text: str) -> bool:
+    """Return True if a workflow wires scripts/ci-scope.sh for cumulative main-push diffing."""
+    return (
+        "scripts/ci-scope.sh" in text
+        and "WORKFLOW_FILE:" in text
+        and "REF_NAME:" in text
+        and "CURRENT_RUN_ID:" in text
+    )
+
+
 def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
     """Return a list of contract violation messages for main push concurrency."""
     violations: list[str] = []
@@ -356,17 +371,28 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
     }
 
     allow_main_coalescing = workflow_name in MAIN_PUSH_COALESCING_ALLOWLIST
+    allow_workflow_cumulative_coalescing = (
+        workflow_name in MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST
+        and _workflow_uses_cumulative_ci_scope(text)
+    )
     allow_main_serialized = workflow_name in MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST
 
     for config in configs:
         cancels_main = eval_cancel_in_progress(config.cancel_in_progress, main_push_run_a)
-        if cancels_main and not (allow_main_coalescing and config.scope.startswith("job:")):
+        allowed_job_coalesce = allow_main_coalescing and config.scope.startswith("job:")
+        allowed_wf_coalesce = allow_workflow_cumulative_coalescing and config.scope == "workflow"
+        if cancels_main and not (allowed_job_coalesce or allowed_wf_coalesce):
             violations.append(
                 f"{workflow_name} ({config.scope}): cancel-in-progress evaluates to true "
                 f"for push events on refs/heads/main ({config.cancel_in_progress!r})"
             )
 
-    if not allow_main_serialized and "push" in triggers and trigger_targets_main(triggers["push"]):
+    if (
+        not allow_main_serialized
+        and not allow_workflow_cumulative_coalescing
+        and "push" in triggers
+        and trigger_targets_main(triggers["push"])
+    ):
         workflow_configs = [c for c in configs if c.scope == "workflow"]
         for config in workflow_configs:
             group_a = eval_group(config.group, main_push_run_a)
@@ -483,7 +509,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_opt_in_labeled_workflows_isolate_unrelated_and_draft_label_events(self) -> None:
         cases = (
-            ("check.yml", "check", "full-ci"),
             ("repro.yml", "repro", "run-repro"),
             ("bencher.yml", "bencher", "run-bench"),
         )
@@ -538,7 +563,33 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
-    def test_check_workflow_isolates_main_pushes_and_serializes_prune_target_caches(self) -> None:
+        full_ci_text = (WORKFLOWS_DIR / "full-ci.yml").read_text(encoding="utf-8")
+        full_ci_configs = [
+            c for c in extract_concurrency_configs(full_ci_text) if c.scope == "workflow"
+        ]
+        self.assertEqual(len(full_ci_configs), 1)
+        full_ci_cfg = full_ci_configs[0]
+        full_ci_labeled_a = {
+            "github.event_name": "pull_request",
+            "github.ref": "refs/pull/42/merge",
+            "github.run_id": "4101",
+            "github.event.action": "labeled",
+            "github.event.pull_request.draft": False,
+            "github.event.label.name": "full-ci",
+        }
+        full_ci_labeled_b = {**full_ci_labeled_a, "github.run_id": "4102"}
+        full_ci_other_pr = {**full_ci_labeled_a, "github.ref": "refs/pull/99/merge", "github.run_id": "4103"}
+        full_ci_unrelated = {**full_ci_labeled_a, "github.run_id": "4104", "github.event.label.name": "hold"}
+        full_ci_draft = {**full_ci_labeled_a, "github.run_id": "4105", "github.event.pull_request.draft": True}
+
+        self.assertTrue(eval_cancel_in_progress(full_ci_cfg.cancel_in_progress, full_ci_labeled_a))
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_labeled_a), "full-ci-refs/pull/42/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_labeled_b), "full-ci-refs/pull/42/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_other_pr), "full-ci-refs/pull/99/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_unrelated), "full-ci-4104")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_draft), "full-ci-4105")
+
+    def test_check_workflow_serializes_main_pushes_and_prune_target_caches(self) -> None:
         text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
         configs = extract_concurrency_configs(text)
         push_a = {
@@ -553,15 +604,23 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "5003"}
         dispatch_a = {**push_a, "github.event_name": "workflow_dispatch", "github.run_id": "5004"}
         dispatch_b = {**push_a, "github.event_name": "workflow_dispatch", "github.run_id": "5005"}
+        pr_run = {
+            **push_a,
+            "github.event_name": "pull_request",
+            "github.ref": "refs/pull/42/merge",
+            "github.run_id": "5006",
+        }
 
         workflow_configs = [c for c in configs if c.scope == "workflow"]
         self.assertEqual(len(workflow_configs), 1)
         wf_cfg = workflow_configs[0]
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_a))
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-5001")
-        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-5002")
-        self.assertNotEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
+        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-refs/heads/main")
+        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-refs/heads/main")
+        self.assertEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
+        self.assertTrue(eval_cancel_in_progress(wf_cfg.cancel_in_progress, pr_run))
+        self.assertEqual(eval_group(wf_cfg.group, pr_run), "check-refs/pull/42/merge")
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, other_branch_push))
         self.assertEqual(eval_group(wf_cfg.group, other_branch_push), "check-5003")
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, dispatch_a))
@@ -603,7 +662,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             + "\n".join(missing),
         )
 
-    def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
+    def test_codeql_isolates_main_pushes_and_serializes_scheduled_runs_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
         workflow_configs = [
@@ -612,25 +671,68 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         self.assertEqual(len(workflow_configs), 1)
         config = workflow_configs[0]
 
-        for event_name in ("push", "schedule", "workflow_dispatch"):
+        push_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "3001",
+        }
+        push_b = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "3002",
+        }
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_a))
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_b))
+        self.assertEqual(eval_group(config.group, push_a), "codeql-3001")
+        self.assertEqual(eval_group(config.group, push_b), "codeql-3002")
+
+        for event_name in ("schedule", "workflow_dispatch"):
             with self.subTest(event_name=event_name):
                 ctx_a = {
                     "github.event_name": event_name,
                     "github.ref": "refs/heads/main",
-                    "github.run_id": "3001",
+                    "github.run_id": "3003",
                 }
                 ctx_b = {
                     "github.event_name": event_name,
                     "github.ref": "refs/heads/main",
-                    "github.run_id": "3002",
+                    "github.run_id": "3004",
                 }
                 self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
                 self.assertEqual(eval_group(config.group, ctx_a), "codeql-refs/heads/main")
                 self.assertEqual(eval_group(config.group, ctx_b), "codeql-refs/heads/main")
 
+    def test_repro_isolates_non_pr_runs_by_run_id_without_cancellation(self) -> None:
+        text = (WORKFLOWS_DIR / "repro.yml").read_text(encoding="utf-8")
+        workflow_configs = [
+            c for c in extract_concurrency_configs(text) if c.scope == "workflow"
+        ]
+        self.assertEqual(len(workflow_configs), 1)
+        config = workflow_configs[0]
+
+        for event_name, ref in (
+            ("push", "refs/heads/main"),
+            ("push", "refs/heads/release"),
+            ("workflow_dispatch", "refs/heads/main"),
+            ("schedule", "refs/heads/main"),
+        ):
+            with self.subTest(event_name=event_name, ref=ref):
+                ctx_a = {
+                    "github.event_name": event_name,
+                    "github.ref": ref,
+                    "github.run_id": "3051",
+                    "github.event.action": None,
+                    "github.event.pull_request.draft": None,
+                    "github.event.label.name": None,
+                }
+                ctx_b = {**ctx_a, "github.run_id": "3052"}
+                self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
+                self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_b))
+                self.assertEqual(eval_group(config.group, ctx_a), "repro-3051")
+                self.assertEqual(eval_group(config.group, ctx_b), "repro-3052")
+
     def test_serialized_main_workflows_share_groups_without_cancellation(self) -> None:
         cases = (
-            ("repro.yml", ("push",), "repro-refs/heads/main"),
             ("bencher.yml", ("push",), "bencher-refs/heads/main"),
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
             ("privacy-guard.yml", ("push",), "privacy-guard-refs/heads/main"),
@@ -673,7 +775,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_serialized_main_workflows_isolate_other_branches_and_dispatch(self) -> None:
         cases = (
-            ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
             ("privacy-guard.yml", "privacy-guard", ("workflow_dispatch",)),
@@ -820,6 +921,68 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             any(
                 "cancel-in-progress evaluates to true" in v
                 for v in allowlisted_cancel_violations
+            )
+        )
+
+        serialized_check = (
+            "name: check\n"
+            "on:\n"
+            "  push:\n"
+            "    branches: [main]\n"
+            "  pull_request:\n"
+            "concurrency:\n"
+            "  group: check-${{ (github.event_name == 'pull_request' || "
+            "(github.event_name == 'push' && github.ref == 'refs/heads/main')) "
+            "&& github.ref || github.run_id }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
+            "jobs:\n"
+            "  scope:\n"
+            "    steps:\n"
+            "      - name: Classify changed paths\n"
+            "        env:\n"
+            "          WORKFLOW_FILE: check.yml\n"
+            "          REF_NAME: ${{ github.ref_name }}\n"
+            "          CURRENT_RUN_ID: ${{ github.run_id }}\n"
+            "        run: scripts/ci-scope.sh\n"
+        )
+        self.assertEqual(
+            check_workflow_main_push_safety("check.yml", serialized_check),
+            [],
+        )
+        # Cancelling main pushes in check.yml must be rejected even with ci-scope.sh wiring.
+        cancelling_check_with_scope = serialized_check.replace(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+            "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+        )
+        check_cancel_violations = check_workflow_main_push_safety(
+            "check.yml", cancelling_check_with_scope
+        )
+        self.assertTrue(
+            any("cancel-in-progress evaluates to true" in v for v in check_cancel_violations)
+        )
+        # Non-allowlisted workflow cannot coalesce main pushes even if it invokes ci-scope.sh.
+        non_allowlisted_cumulative = check_workflow_main_push_safety(
+            "other-ci.yml", cancelling_check_with_scope
+        )
+        self.assertTrue(
+            any("cancel-in-progress evaluates to true" in v for v in non_allowlisted_cumulative)
+        )
+        # Job-level cancellation inside check.yml (e.g. prune_target_caches) remains forbidden.
+        check_with_job_cancel = (
+            serialized_check
+            + "  prune_target_caches:\n"
+            + "    concurrency:\n"
+            + "      group: prune-target-caches-${{ github.ref }}\n"
+            + "      cancel-in-progress: true\n"
+        )
+        job_cancel_violations = check_workflow_main_push_safety(
+            "check.yml", check_with_job_cancel
+        )
+        self.assertTrue(
+            any(
+                "job:prune_target_caches" in v and "cancel-in-progress evaluates to true" in v
+                for v in job_cancel_violations
             )
         )
 
