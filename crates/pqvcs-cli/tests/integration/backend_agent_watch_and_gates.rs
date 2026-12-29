@@ -736,6 +736,32 @@ exec "{real_git}" "$@"
         ("pr reopen", &["pr", "reopen", "42", "--json"], true),
         ("pr ready", &["pr", "ready", "42", "--json"], true),
         (
+            "pr reply",
+            &[
+                "pr",
+                "reply",
+                "42",
+                "--thread",
+                "PRRT_kwDO123",
+                "--body",
+                "Addressed",
+                "--json",
+            ],
+            true,
+        ),
+        (
+            "pr resolve-thread",
+            &[
+                "pr",
+                "resolve-thread",
+                "42",
+                "--thread",
+                "PRRT_kwDO123",
+                "--json",
+            ],
+            true,
+        ),
+        (
             "pr merge --stack",
             &["pr", "merge", "--stack", "--json"],
             true,

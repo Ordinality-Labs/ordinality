@@ -12,7 +12,8 @@ use crate::forge::{
     ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
     ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -275,6 +276,37 @@ impl ForgeAdapter for TeaAdapter {
             .map(|()| ReviewFeedback::default())
     }
 
+    fn reply_thread(
+        &self,
+        _target: &ForgeTarget,
+        _request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        require_capability(self.kind, self.capabilities().thread_actions, "pr reply")
+    }
+
+    fn set_thread_resolved(
+        &self,
+        _target: &ForgeTarget,
+        _request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        require_capability(
+            self.kind,
+            self.capabilities().thread_actions,
+            "pr resolve-thread",
+        )
+    }
+
+    fn check_logs(&self, _target: &ForgeTarget, _check: &CheckStatus) -> Result<String, CliError> {
+        require_capability(
+            self.kind,
+            self.capabilities().checks,
+            "pr checks --failed-logs",
+        )
+        .map(|()| String::new())
+    }
+
     fn merge(
         &self,
         target: &ForgeTarget,
@@ -301,6 +333,8 @@ impl ForgeAdapter for TeaAdapter {
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
             PlannedForgeOp::Ready(req) => argv.extend(build_view_args(target, req.number)),
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
+            PlannedForgeOp::ReplyThread(req) => argv.extend(build_view_args(target, req.number)),
+            PlannedForgeOp::ResolveThread(req) => argv.extend(build_view_args(target, req.number)),
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
         argv

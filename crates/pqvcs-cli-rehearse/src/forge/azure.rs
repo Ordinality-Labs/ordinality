@@ -10,8 +10,8 @@ use crate::forge::{
     validate_list_state, validate_pr_number, ChangeRequestSummary, ChangeRequestView, CheckStatus,
     CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
     ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ReviewAction,
-    ReviewFeedback, ReviewRequest,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `az` executable (used in tests and custom installs).
@@ -279,6 +279,41 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         .map(|()| ReviewFeedback::default())
     }
 
+    fn reply_thread(
+        &self,
+        _target: &ForgeTarget,
+        _request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        require_capability(
+            ForgeKind::AzureDevOps,
+            self.capabilities().thread_actions,
+            "pr reply",
+        )
+    }
+
+    fn set_thread_resolved(
+        &self,
+        _target: &ForgeTarget,
+        _request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
+        require_capability(
+            ForgeKind::AzureDevOps,
+            self.capabilities().thread_actions,
+            "pr resolve-thread",
+        )
+    }
+
+    fn check_logs(&self, _target: &ForgeTarget, _check: &CheckStatus) -> Result<String, CliError> {
+        require_capability(
+            ForgeKind::AzureDevOps,
+            self.capabilities().checks,
+            "pr checks --failed-logs",
+        )
+        .map(|()| String::new())
+    }
+
     fn merge(
         &self,
         target: &ForgeTarget,
@@ -309,6 +344,8 @@ impl ForgeAdapter for AzureDevOpsAdapter {
             PlannedForgeOp::Reopen(req) => build_reopen_args(target, req),
             PlannedForgeOp::Ready(req) => build_ready_args(target, req),
             PlannedForgeOp::Review(req) => build_review_args(target, req),
+            PlannedForgeOp::ReplyThread(req) => build_view_args(target, req.number),
+            PlannedForgeOp::ResolveThread(req) => build_view_args(target, req.number),
             PlannedForgeOp::Merge(opts) => build_merge_args(target, opts),
         };
         if let Ok(extra) = planned {

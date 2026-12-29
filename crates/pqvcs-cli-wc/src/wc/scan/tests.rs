@@ -923,6 +923,7 @@ fn scan_honors_ignore_case_from_git_wc_rules() {
 
 mod dirfd_and_lookup;
 mod incremental_base_tree;
+mod nested_repo_alias_tests;
 mod parallel;
 mod scoped;
 mod syncfs_coalesce;

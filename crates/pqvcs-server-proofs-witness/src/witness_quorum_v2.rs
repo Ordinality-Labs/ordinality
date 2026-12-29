@@ -28,12 +28,16 @@ use crate::witness_quorum::{
     WitnessQuorumInput, WitnessQuorumPins, WitnessQuorumReport, WitnessQuorumResponse,
     WitnessQuorumVerifiers,
 };
-use pqvcs_server_error::error::StorageFailure;
+mod storage_io;
+
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_n, put_u64, Reader, RecordError, RecordErrorKind, TypedId,
 };
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{
+    CreateExclusiveOutcome, PublishMode, PublishReceipt, StoragePath,
+};
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointPin};
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
 use pqvcs_server_proofs_core::note_time::parse_publication_note;
@@ -42,6 +46,7 @@ use pqvcs_wire::roster_transition::{
     RosterEpochScope, SignedTransitionPackage, VerifiedRosterEpoch,
 };
 use pqvcs_wire::sha384;
+use storage_io::{publish_conflict, read_object};
 
 /// Candidate epoch-indexed witness state tag, including its terminal NUL.
 pub const STATE_TAG: &[u8] = b"pqvcs/witnessstate/v2\0";
@@ -858,13 +863,13 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         let successor_epoch = successor.roster().epoch;
         let package_path = self.paths.transition_package_path(successor_epoch)?;
         let predecessor_path = self.paths.transition_predecessor_path(successor_epoch)?;
+        let receipt_path = self.paths.receipt_path(successor_epoch, global.size)?;
         let predecessor_bytes = global.encode()?;
-        self.put_immutable(&package_path, package_bytes)?;
-        self.put_immutable(&predecessor_path, &predecessor_bytes)?;
-        self.put_immutable(
-            &self.paths.receipt_path(successor_epoch, global.size)?,
-            final_old_receipt,
-        )?;
+        self.put_immutable_batch(&[
+            (&package_path, package_bytes),
+            (&predecessor_path, predecessor_bytes.as_slice()),
+            (&receipt_path, final_old_receipt),
+        ])?;
 
         let mut next = global.clone();
         next.epoch = successor_epoch;
@@ -1093,18 +1098,21 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
             .transpose()
             .map_err(WitnessQuorumV2Error::Quorum)?;
         let intent = self.encode_intent(verified, note.tree_size, &root, receipt_digest)?;
-        self.put_immutable(&self.paths.intent_path(epoch, note.tree_size)?, &intent)?;
-        self.put_immutable(
-            &self.paths.note_path(epoch, note.tree_size)?,
-            input.signed_note,
-        )?;
-        if let Some(bytes) = &strict_bytes {
-            self.put_immutable(&self.paths.strict_path(epoch, note.tree_size)?, bytes)?;
+        let intent_path = self.paths.intent_path(epoch, note.tree_size)?;
+        self.put_immutable_batch(&[(&intent_path, intent.as_slice())])?;
+        let note_path = self.paths.note_path(epoch, note.tree_size)?;
+        let strict_path = strict_bytes
+            .as_ref()
+            .map(|_| self.paths.strict_path(epoch, note.tree_size))
+            .transpose()?;
+        let receipt_path = self.paths.receipt_path(epoch, note.tree_size)?;
+        let mut artifacts = Vec::with_capacity(if strict_path.is_some() { 3 } else { 2 });
+        artifacts.push((&note_path, input.signed_note));
+        if let (Some(path), Some(bytes)) = (&strict_path, &strict_bytes) {
+            artifacts.push((path, bytes.as_slice()));
         }
-        self.put_immutable(
-            &self.paths.receipt_path(epoch, note.tree_size)?,
-            &receipt.bytes,
-        )?;
+        artifacts.push((&receipt_path, receipt.bytes.as_slice()));
+        self.put_immutable_batch(&artifacts)?;
 
         let mut next = global.clone();
         next.size = note.tree_size;
@@ -1324,18 +1332,31 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         Ok(receipt)
     }
 
-    fn put_immutable(
+    fn put_immutable_batch(
         &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
+        items: &[(&StoragePath, &[u8])],
     ) -> Result<(), WitnessQuorumV2Error> {
-        match self.storage.create_exclusive(path, bytes) {
-            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(WitnessQuorumV2Error::Storage(error)),
+        if items.is_empty() {
+            return Ok(());
         }
-        self.expect_exact(path, bytes)?;
+        let outcomes = self
+            .storage
+            .create_exclusive_batch(items)
+            .map_err(WitnessQuorumV2Error::Storage)?;
+        if outcomes.len() != items.len() {
+            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+            return Err(WitnessQuorumV2Error::Storage(StorageFailure::Backend(err)));
+        }
+        let mut parents = BTreeSet::new();
+        for ((path, bytes), outcome) in items.iter().zip(outcomes) {
+            if outcome == CreateExclusiveOutcome::AlreadyExists {
+                self.expect_exact(path, bytes)?;
+            }
+            parents.insert(path.parent());
+        }
+        let sync_paths: Vec<&StoragePath> = parents.iter().collect();
         self.storage
-            .sync_dir(&path.parent())
+            .sync_dirs(&sync_paths)
             .map_err(WitnessQuorumV2Error::Storage)
     }
 
@@ -1351,37 +1372,5 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         } else {
             Err(WitnessQuorumV2Error::ForkHaltEvidence)
         }
-    }
-}
-
-fn publish_conflict(error: StorageFailure) -> WitnessQuorumV2Error {
-    match error {
-        StorageFailure::AlreadyExists
-        | StorageFailure::GenerationMismatch { .. }
-        | StorageFailure::FenceMismatch { .. } => WitnessQuorumV2Error::PublishConflict(error),
-        other => WitnessQuorumV2Error::Storage(other),
-    }
-}
-
-fn read_object<S: StorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-    limit: usize,
-) -> Result<Option<Vec<u8>>, WitnessQuorumV2Error> {
-    use pqvcs_server_foundation::storage::BoundedReadError;
-    match storage.read_object_bounded(path, 0, limit, false) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
-        Err(BoundedReadError::NotFoundMidRead) => {
-            Err(WitnessQuorumV2Error::Storage(StorageFailure::NotFound))
-        }
-        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => Err(
-            WitnessQuorumV2Error::Storage(StorageFailure::BoundsExceeded),
-        ),
-        Err(
-            BoundedReadError::SizeLimitExceeded { .. }
-            | BoundedReadError::ProtocolCountViolation { .. },
-        ) => Err(WitnessQuorumV2Error::Storage(StorageFailure::Corrupted)),
-        Err(BoundedReadError::Storage(error)) => Err(WitnessQuorumV2Error::Storage(error)),
     }
 }
