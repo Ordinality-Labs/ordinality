@@ -1,4 +1,4 @@
-//! Independent reference decoder for draft v1/v2 packfiles (`.pack`),
+//! Independent reference decoder for draft v1/v2/v3 packfiles (`.pack`),
 //! sorted pack indexes (`.idx`), and custom LEB128 byte-delta streams,
 //! written directly from `docs/m2/format.md` Section 10 without calling
 //! `pqvcs_kernel`.
@@ -7,6 +7,7 @@ use super::hash::{digest_by_name, lower_hex};
 
 pub const PACK_MAGIC_V1: &[u8; 8] = b"ORDPACK\x01";
 pub const PACK_MAGIC_V2: &[u8; 8] = b"ORDPACK\x02";
+pub const PACK_MAGIC_V3: &[u8; 8] = b"ORDPACK\x03";
 pub const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
 pub const HEADER_LEN: usize = 16;
@@ -19,6 +20,8 @@ pub const COMP_RAW: u8 = 0;
 pub const COMP_LZ4: u8 = 1;
 pub const COMP_OFS_DELTA_RAW: u8 = 2;
 pub const COMP_OFS_DELTA_LZ4: u8 = 3;
+pub const COMP_ZSTD: u8 = 4;
+pub const COMP_OFS_DELTA_ZSTD: u8 = 5;
 
 pub const MAX_DELTA_CHAIN_DEPTH: usize = 32;
 pub const MAX_IDX_LEN: usize = 256 << 20;
@@ -100,9 +103,11 @@ pub enum PackDecodeError {
     AlgorithmMismatch,
     UnknownCompression,
     DeltaInV1Pack,
+    ZstdInNonV3Pack,
     InvalidBaseOffset,
     DeltaChainTooDeep,
     Lz4DecompressFailed,
+    ZstdDecompressFailed,
     Delta(DeltaDecodeError),
     HashMismatch,
 }
@@ -144,6 +149,28 @@ fn read_u32_be(slice: &[u8]) -> Option<u32> {
 
 fn read_u64_be(slice: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(slice.try_into().ok()?))
+}
+
+fn decompress_zstd_exact(
+    compressed: &[u8],
+    expected_len: usize,
+) -> Result<Vec<u8>, PackDecodeError> {
+    if expected_len > MAX_OBJECT_LEN {
+        return Err(PackDecodeError::TooLarge);
+    }
+    if compressed.is_empty() {
+        return Err(PackDecodeError::ZstdDecompressFailed);
+    }
+    let mut out = vec![0u8; expected_len];
+    let mut decompressor =
+        zstd::bulk::Decompressor::new().map_err(|_| PackDecodeError::ZstdDecompressFailed)?;
+    let written = decompressor
+        .decompress_to_buffer(compressed, &mut out)
+        .map_err(|_| PackDecodeError::ZstdDecompressFailed)?;
+    if written != expected_len {
+        return Err(PackDecodeError::LengthMismatch);
+    }
+    Ok(out)
 }
 
 fn read_varint(input: &[u8], pos: &mut usize) -> Result<u64, DeltaDecodeError> {
@@ -327,6 +354,7 @@ pub fn parse_pack(bytes: &[u8]) -> Result<RefPack<'_>, PackDecodeError> {
     let version = match &bytes[..8] {
         m if m == PACK_MAGIC_V1 => 1,
         m if m == PACK_MAGIC_V2 => 2,
+        m if m == PACK_MAGIC_V3 => 3,
         _ => return Err(PackDecodeError::BadMagic),
     };
     let alg = PackAlg::from_byte(bytes[8]).ok_or(PackDecodeError::UnknownAlgorithm)?;
@@ -428,8 +456,19 @@ impl<'a> RefPack<'a> {
                 }
                 Ok(RefFrame::Full(raw))
             }
-            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {
-                if self.version != 2 {
+            COMP_ZSTD => {
+                if self.version != 3 {
+                    return Err(PackDecodeError::ZstdInNonV3Pack);
+                }
+                let raw = decompress_zstd_exact(payload, uncompressed_usize)?;
+                Ok(RefFrame::Full(raw))
+            }
+            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
+                if comp == COMP_OFS_DELTA_ZSTD {
+                    if self.version != 3 {
+                        return Err(PackDecodeError::ZstdInNonV3Pack);
+                    }
+                } else if self.version < 2 {
                     return Err(PackDecodeError::DeltaInV1Pack);
                 }
                 let rel_offset = payload
@@ -457,12 +496,17 @@ impl<'a> RefPack<'a> {
                     if raw_delta_len > MAX_OBJECT_LEN {
                         return Err(PackDecodeError::TooLarge);
                     }
-                    let decompressed = lz4_flex::block::decompress(&payload[12..], raw_delta_len)
-                        .map_err(|_| PackDecodeError::Lz4DecompressFailed)?;
-                    if decompressed.len() != raw_delta_len {
-                        return Err(PackDecodeError::LengthMismatch);
+                    if comp == COMP_OFS_DELTA_LZ4 {
+                        let decompressed =
+                            lz4_flex::block::decompress(&payload[12..], raw_delta_len)
+                                .map_err(|_| PackDecodeError::Lz4DecompressFailed)?;
+                        if decompressed.len() != raw_delta_len {
+                            return Err(PackDecodeError::LengthMismatch);
+                        }
+                        decompressed
+                    } else {
+                        decompress_zstd_exact(&payload[12..], raw_delta_len)?
                     }
-                    decompressed
                 };
                 Ok(RefFrame::Delta {
                     base_offset,
