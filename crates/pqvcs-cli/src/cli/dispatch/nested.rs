@@ -17,7 +17,7 @@ use crate::commands::file::{
     FileTrackArgs, FileUntrackArgs,
 };
 use crate::commands::git::{
-    CloneArgs, ColocateArgs, FetchArgs, LfsArgs, MappingArgs, PullArgs, PushArgs,
+    CloneArgs, ColocateArgs, FetchArgs, LfsArgs, MappingArgs, PullArgs, PushArgs, RemoteArgs,
     SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
@@ -104,6 +104,7 @@ pub(in crate::cli) enum NestedChild {
     GitFetch,
     GitPull,
     GitPush,
+    GitRemote,
     GitLfs,
     GitSubmodule,
     GitSparse,
@@ -241,6 +242,7 @@ impl NestedChild {
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "pull") => Some(Self::GitPull),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "remote") => Some(Self::GitRemote),
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "sparse") => Some(Self::GitSparse),
@@ -383,6 +385,7 @@ impl NestedChild {
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPull => PullArgs::augment_args(ClapCommand::new("pull")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitRemote => RemoteArgs::augment_args(ClapCommand::new("remote")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitSparse => GitSparseArgs::augment_args(ClapCommand::new("sparse")),
@@ -533,6 +536,7 @@ impl NestedChild {
                 "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
+            Self::GitRemote => "List, add, remove, rename, update URLs, or inspect Git remotes in a colocated repository",
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
             Self::GitSparse => "Manage Git sparse-checkout patterns in a colocated repository",

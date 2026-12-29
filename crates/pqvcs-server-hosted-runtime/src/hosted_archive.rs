@@ -30,7 +30,7 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 use pqvcs_server_proofs_change::change_proof::{
-    evaluate_verified_with_objects, ProofEnvelope, ProofVerdict, RefusalCode,
+    evaluate_decoded_verified_with_objects, ProofEnvelope, ProofVerdict, RefusalCode,
 };
 use pqvcs_server_proofs_change::offline_bundle::{
     read_change_proof_bundle, ChangeProofBundleIndex, OfflineBundleBudget, SliceBundleBytes,
@@ -695,7 +695,7 @@ impl HostedArchiveService {
         validate_archive_request_budgets(input)?;
         let supplied_closure = prevalidate_proof_set_intake(input, now_ms, scope_service, &bundle)?;
         let input_digest = intake_input_digest(input)?;
-        let proof_id = sha384(&input.proof_bytes);
+        let proof_id = bundle.envelope_digest;
         if self.marker_expired(scope, &proof_id) {
             return Ok(HostOutcome::RetentionExpired);
         }
@@ -758,7 +758,7 @@ impl HostedArchiveService {
             store.stage_package(scope, &proof_id, &package)?;
             store.sync_staged_package(scope, &proof_id)?;
             let staged = store.read_staged_package(scope, &proof_id)?;
-            if sha384(&staged) != package_digest {
+            if staged != package {
                 return Err(StorageFailure::Corrupted);
             }
             post_publish = true;
@@ -769,7 +769,7 @@ impl HostedArchiveService {
             }
             store.sync_package_parent(scope, &proof_id)?;
             let published_bytes = store.read_published_package(scope, &proof_id)?;
-            if sha384(&published_bytes) != package_digest {
+            if published_bytes != package {
                 return Err(StorageFailure::Corrupted);
             }
             Ok(())
@@ -1546,8 +1546,8 @@ fn prepare_proof_set(
         }
         evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
     }
-    let proof_digest = match evaluate_verified_with_objects(
-        &input.proof_bytes,
+    let proof_digest = match evaluate_decoded_verified_with_objects(
+        &bundle.envelope,
         now_ms,
         &evaluation_objects,
         trust_anchors,
@@ -1561,8 +1561,8 @@ fn prepare_proof_set(
     if let Some(caller_time) = input.evaluation_time_ms
         && caller_time > now_ms
     {
-        match evaluate_verified_with_objects(
-            &input.proof_bytes,
+        match evaluate_decoded_verified_with_objects(
+            &bundle.envelope,
             caller_time,
             &evaluation_objects,
             trust_anchors,
@@ -1586,7 +1586,7 @@ fn prepare_proof_set(
     let expires_at_ms = now_ms
         .checked_add(terms.retention_ms)
         .ok_or(HostedArchiveError::ResourceLimit("retention expiry"))?;
-    let proof_id = sha384(&input.proof_bytes);
+    let proof_id = bundle.envelope_digest;
     let mut objects = Vec::new();
     objects.push(ArchivedObject {
         name: input.proof_name.clone(),

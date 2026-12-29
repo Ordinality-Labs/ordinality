@@ -48,6 +48,19 @@ ord clone --json <url> <directory>
 
 Pass `--filter <spec>` for a partial clone omitting objects matching a Git filter spec (for example `blob:none` or `tree:0`), `--sparse` to initialize a sparse checkout with only root-level files populated initially, `--single-branch` to clone only the history leading to the tip of a single branch, `--recursive` to initialize and clone submodules, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/clone/v1`). If colocated initialization fails after `git clone`, `ord clone` removes the newly created directory before returning the error.
 
+### `ord fetch [--prune] [--all | <remote>] [--json] [<refspec>...]`
+
+Fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (equivalent to `ord git fetch`; exclusive write lock):
+
+```console
+ord fetch
+ord fetch --prune origin
+ord fetch --all
+ord fetch --json
+```
+
+Pass `--prune` to remove remote-tracking references that no longer exist on the remote, `--all` to fetch from all configured remotes, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/git-fetch/v1`).
+
 ### `ord pull [--rebase | --merge | --ff-only] [--stack] [--prune] [--force] [-n | --dry-run] [--json] [<remote>] [<branch>]`
 
 Fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord git pull`; exclusive write lock):
@@ -62,9 +75,22 @@ ord pull --dry-run --json
 
 By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `--stack` to fetch trunk and restack all local branches in the current stack onto trunk (conflicts with `--merge` and `--ff-only`), `--prune` to prune stale remote-tracking refs and remove local branches whose upstream is gone and merged into trunk, `--force` to allow pulling during an active Git operation or with unsaved working-copy edits, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
 
-### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping | setup-signing>`
+### `ord push [--stack [--include-trunk]] [-f | --force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [--json] [<remote>] [<refspec>...]`
 
-The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `mapping`, and `setup-signing` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
+Exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (equivalent to `ord git push`; exclusive write lock):
+
+```console
+ord push
+ord push -u origin main
+ord push --stack --dry-run
+ord push --json
+```
+
+Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `-f` / `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs), or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/git-push/v1`).
+
+### `ord git <colocate | sync | clone | fetch | pull | push | remote | lfs | submodule | mapping | setup-signing>`
+
+The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `mapping`, and `setup-signing` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
 
 - `ord git colocate [--json]`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
 
@@ -81,7 +107,7 @@ The `ord git` subcommands manage and inspect the colocated Git bridge. Global `-
 
 - `ord git clone [-b | --branch <branch>] [--depth <n>] [--filter <spec>] [--sparse] [--single-branch] [--recursive] [--json] <url> [<directory>]`: clones a Git repository and initializes Ordinality colocation in one step (equivalent to `ord clone`).
 
-- `ord git fetch [--prune] [--all | <remote>] [--json] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
+- `ord git fetch [--prune] [--all | <remote>] [--json] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (equivalent to `ord fetch`; exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
 
   ```console
   ord git fetch
@@ -91,12 +117,21 @@ The `ord git` subcommands manage and inspect the colocated Git bridge. Global `-
 
 - `ord git pull [--rebase | --merge | --ff-only] [--stack] [--prune] [--force] [-n | --dry-run] [--json] [<remote>] [<branch>]`: fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord pull`; exclusive write lock).
 
-- `ord git push [--stack [--include-trunk]] [-f | --force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [--json] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `-f` / `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
+- `ord git push [--stack [--include-trunk]] [-f | --force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [--json] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (equivalent to `ord push`; exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `-f` / `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
 
   ```console
   ord git push
   ord git push -u origin main
   ord git push --stack --dry-run
+  ```
+
+- `ord git remote [list | add [-f] <name> <url> | remove <name> | rename <old> <new> | set-url [--push] <name> <url> | show [-n] <name>] [--json]`: manages Git remotes in a colocated repository and automatically synchronizes remote-tracking refs into Ordinality after mutating operations. Bare `ord git remote` defaults to `list` (pass global `-v`/`--verbose` to display fetch/push URLs). Read-only subcommands (`list` and `show`) take a shared read lock; mutating subcommands (`add`, `remove`, `rename`, `set-url`) enforce remote-action approval during `ord agent` runs and sync Ordinality after updating Git:
+
+  ```console
+  ord git remote -v
+  ord git remote add upstream https://example.com/org/repo.git
+  ord git remote set-url origin https://example.com/org/fork.git
+  ord git remote show -n origin
   ```
 
 - `ord git lfs <pull | fetch | push | checkout | status> [<args>...]`: delegates Git LFS operations to `git lfs` and keeps Ordinality synchronized after working-tree updates.
