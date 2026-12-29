@@ -193,6 +193,24 @@ jobs:
             fi
           done
 
+      - name: Verify Windows PE eager and delay-load imports
+        if: endsWith(matrix.target, '-pc-windows-msvc')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          py="python"
+          if ! "$py" --version >/dev/null 2>&1; then
+            py="python3"
+          fi
+          "$py" scripts/check-pe-imports.py \
+            --forbid-eager shell32.dll \
+            --forbid-eager ws2_32.dll \
+            --require-delayload ws2_32.dll \
+            "target/${TARGET}/release-dist/ord.exe" \
+            "target/${TARGET}/release-dist/pqvcs-sign.exe"
+
       - name: Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash

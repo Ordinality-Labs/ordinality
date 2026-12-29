@@ -232,6 +232,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
         .clone();
     let hash_alg = repo.config().hash;
+    let folding = repo.config().name_folding();
     let mut plan = repo
         .with_store_batch(|batch| {
             plan_apply(
@@ -241,10 +242,17 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 &active_wc,
                 &patches,
                 args.three_way,
+                folding,
                 cached_trees,
             )
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+    if signer.is_agent() {
+        let resolved_paths = collect_plan_paths(&plan);
+        enforce_agent_scope(&repo, signer.resolve()?, &resolved_paths, SystemClock.now())
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    }
 
     let old_tree = plan.current.tree.clone();
     let new_tree = plan.target_tree.clone();
@@ -399,13 +407,14 @@ fn apply_dry_run(
     target_paths: &[Vec<u8>],
 ) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord apply", |state| {
-        if let Ok(key_store) = crate::keys::device_key_store() {
-            let now = SystemClock.now();
-            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now)
-                && signer.is_agent()
-            {
-                enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
-            }
+        let key_store = crate::keys::device_key_store().ok();
+        let now = SystemClock.now();
+        let agent_signer = key_store
+            .as_ref()
+            .and_then(|ks| LazySigner::new(state.repo, ks, now).ok())
+            .filter(LazySigner::is_agent);
+        if let Some(ref signer) = agent_signer {
+            enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
         }
         let view = state.effective_view()?;
         let active_wc = state.repo.workspace_working_copy(&view)?;
@@ -426,8 +435,13 @@ fn apply_dry_run(
             active_wc,
             patches,
             args.three_way,
+            state.repo.config().name_folding(),
             cached_trees,
         )?;
+        if let Some(ref signer) = agent_signer {
+            let resolved_paths = collect_plan_paths(&plan);
+            enforce_agent_scope(state.repo, signer.resolve()?, &resolved_paths, now)?;
+        }
         let mode = if args.check { "check" } else { "dry_run" };
         let output = if ctx.is_json() {
             render_apply_json(mode, args, &plan, None, None)
@@ -506,6 +520,20 @@ fn collect_target_paths(patches: &[FilePatch]) -> Vec<Vec<u8>> {
         if let Some(ref old_path) = patch.old_path {
             seen.insert(old_path.clone());
         }
+    }
+    seen.into_iter().collect()
+}
+
+fn collect_plan_paths(plan: &ApplyPlan) -> Vec<Vec<u8>> {
+    let mut seen = BTreeSet::new();
+    for file in &plan.files {
+        seen.insert(file.path.clone());
+        if let Some(ref old_path) = file.old_path {
+            seen.insert(old_path.clone());
+        }
+    }
+    for conflict in &plan.conflicts {
+        seen.insert(conflict.clone());
     }
     seen.into_iter().collect()
 }
