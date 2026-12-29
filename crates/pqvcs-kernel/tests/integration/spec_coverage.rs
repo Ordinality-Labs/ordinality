@@ -824,3 +824,167 @@ fn loose_framing_spec_coverage_rejects_drift() {
         "expected missing vector table entry error, got: {err:?}"
     );
 }
+
+fn collect_vector_txt_files_inner(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_vector_txt_files_inner(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+            let rel = path.strip_prefix(root).expect("relative to vectors dir");
+            let normalized = rel
+                .components()
+                .map(|c| c.as_os_str().to_str().expect("valid UTF-8 vector path"))
+                .collect::<Vec<_>>()
+                .join("/");
+            out.insert(normalized);
+        }
+    }
+}
+
+/// Recursively collects all `.txt` files under `vectors_dir` as normalized
+/// `/`-separated relative paths, skipping non-`.txt` files such as `.ignore`.
+fn collect_vector_txt_files(vectors_dir: &Path) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    collect_vector_txt_files_inner(vectors_dir, vectors_dir, &mut files);
+    files
+}
+
+/// Parses every backticked file path and `<dir>/*.txt` glob from the `File`
+/// column of Section 1.5 (`## 1.5 Golden vector files`) in
+/// `docs/format-spec/01-encoding.md`.
+fn parse_section_1_5_vector_patterns(encoding_md: &str) -> Vec<String> {
+    let sec_1_5 = markdown_section(encoding_md, "## 1.5 Golden vector files");
+    let mut patterns = Vec::new();
+    for line in sec_1_5.lines().map(str::trim) {
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+        let Some(file_col) = cols.get(1) else {
+            continue;
+        };
+        if *file_col == "File" || file_col.chars().all(|c| c == '-' || c == ':' || c == ' ') {
+            continue;
+        }
+        for (idx, part) in file_col.split('`').enumerate() {
+            if idx % 2 == 1 && !part.trim().is_empty() {
+                patterns.push(part.trim().to_string());
+            }
+        }
+    }
+    patterns
+}
+
+fn vector_pattern_matches(pattern: &str, rel_path: &str) -> bool {
+    if let Some(dir_prefix) = pattern.strip_suffix("/*.txt") {
+        rel_path
+            .strip_prefix(dir_prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|file_name| file_name.ends_with(".txt") && !file_name.contains('/'))
+    } else {
+        rel_path == pattern
+    }
+}
+
+/// Validates that every `.txt` file under `crates/pqvcs-kernel/vectors/` is
+/// covered by a pattern in Section 1.5 of `docs/format-spec/01-encoding.md`,
+/// and that every pattern in Section 1.5 matches at least one `.txt` file.
+fn verify_vector_table_spec_coverage(
+    vector_files: &BTreeSet<String>,
+    encoding_md: &str,
+) -> Result<(), Vec<String>> {
+    let patterns = parse_section_1_5_vector_patterns(encoding_md);
+    let mut errors = Vec::new();
+    if patterns.is_empty() {
+        errors.push(
+            "docs/format-spec/01-encoding.md section 1.5 golden vector table has no entries"
+                .to_string(),
+        );
+        return Err(errors);
+    }
+
+    for pattern in &patterns {
+        if !vector_files
+            .iter()
+            .any(|file| vector_pattern_matches(pattern, file))
+        {
+            errors.push(format!(
+                "docs/format-spec/01-encoding.md section 1.5 lists stale vector pattern `{pattern}` matching zero files"
+            ));
+        }
+    }
+
+    for file in vector_files {
+        if !patterns
+            .iter()
+            .any(|pattern| vector_pattern_matches(pattern, file))
+        {
+            errors.push(format!(
+                "vector file `{file}` under crates/pqvcs-kernel/vectors/ is missing from docs/format-spec/01-encoding.md section 1.5"
+            ));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+#[test]
+fn golden_vector_files_are_documented_in_encoding_spec() {
+    let root = repo_root();
+    let vectors_dir = root.join("crates/pqvcs-kernel/vectors");
+    let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
+
+    let vector_files = collect_vector_txt_files(&vectors_dir);
+    assert!(
+        vector_files.contains("pack/pack-v3.txt"),
+        "expected pack/pack-v3.txt under crates/pqvcs-kernel/vectors/"
+    );
+    if let Err(errors) = verify_vector_table_spec_coverage(&vector_files, &encoding_md) {
+        panic!(
+            "format spec coverage check failed for golden vector files:\n- {}",
+            errors.join("\n- ")
+        );
+    }
+}
+
+#[test]
+fn golden_vector_table_spec_coverage_rejects_drift() {
+    let root = repo_root();
+    let vectors_dir = root.join("crates/pqvcs-kernel/vectors");
+    let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
+    let base_files = collect_vector_txt_files(&vectors_dir);
+
+    let mut with_omitted = base_files.clone();
+    with_omitted.insert("pack/synthetic-future.txt".to_string());
+    let err = verify_vector_table_spec_coverage(&with_omitted, &encoding_md).unwrap_err();
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains("pack/synthetic-future.txt")),
+        "expected missing vector file error, got: {err:?}"
+    );
+
+    let encoding_with_stale_exact = encoding_md.replace(
+        "`pack/pack-v3.txt`",
+        "`pack/pack-v3.txt`, `pack/nonexistent.txt`",
+    );
+    let err =
+        verify_vector_table_spec_coverage(&base_files, &encoding_with_stale_exact).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("pack/nonexistent.txt")),
+        "expected stale exact pattern error, got: {err:?}"
+    );
+
+    let encoding_with_stale_glob =
+        encoding_md.replace("`git/*.txt`", "`git/*.txt`, `nonexistent-dir/*.txt`");
+    let err =
+        verify_vector_table_spec_coverage(&base_files, &encoding_with_stale_glob).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("nonexistent-dir/*.txt")),
+        "expected stale glob pattern error, got: {err:?}"
+    );
+}
