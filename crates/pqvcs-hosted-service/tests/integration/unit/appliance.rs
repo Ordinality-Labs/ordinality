@@ -830,3 +830,99 @@ fn oidc_server_rejects_overflowing_oversized_and_malformed_content_length() {
     handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn oidc_server_rejects_transfer_encoding_headers() {
+    use pqvcs_hosted_service::appliance::OidcExchangeServer;
+    use std::net::SocketAddr;
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-appliance-oidc-te-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        local_evaluation_pilot: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap should succeed");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind OIDC server");
+    let handle = server.spawn().expect("spawn OIDC server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca.der");
+
+    let send =
+        |raw: &str| tls13_http_request(handle.addr(), &ca_der, "appliance.ordinality.local", raw);
+
+    // 1. Transfer-Encoding + Content-Length on GET /healthz -> 400 Bad Request before routing.
+    let (status, body) = send(
+        "GET /healthz HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Transfer-Encoding: chunked\r\n\
+         Content-Length: 5\r\n\
+         Connection: close\r\n\r\n\
+         0\r\n\r\n",
+    );
+    assert_eq!(status, 400, "unexpected TE+CL healthz body: {body}");
+
+    // 2. Content-Length + Transfer-Encoding on POST /v1/oidc/exchange -> 400 Bad Request.
+    let (status, body) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 5\r\n\
+         Transfer-Encoding: chunked\r\n\
+         Connection: close\r\n\r\n\
+         0\r\n\r\n",
+    );
+    assert_eq!(status, 400, "unexpected CL+TE exchange body: {body}");
+    assert!(
+        !body.contains("missing id_token"),
+        "request must be rejected before endpoint routing: {body}"
+    );
+
+    // 3. Standalone Transfer-Encoding: chunked -> 501 Not Implemented.
+    let (status, body) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Transfer-Encoding: chunked\r\n\
+         Connection: close\r\n\r\n\
+         12\r\n{\"id_token\":\"tok\"}\r\n0\r\n\r\n",
+    );
+    assert_eq!(status, 501, "unexpected TE-only body: {body}");
+
+    // 4. Mixed-case non-chunked Transfer-Encoding -> 501 Not Implemented.
+    let (status, body) = send(
+        "GET /readyz HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         tRaNsFeR-eNcOdInG: gzip\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 501, "unexpected mixed-case TE body: {body}");
+
+    // 5. Normal Content-Length request continues to route normally.
+    let (status, body) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 2\r\n\
+         Connection: close\r\n\r\n{}",
+    );
+    assert_eq!(status, 400);
+    assert!(
+        body.contains("missing id_token"),
+        "normal Content-Length request should reach handler: {body}"
+    );
+
+    // 6. Normal GET /healthz without Transfer-Encoding -> 200 OK.
+    let (status, body) = send(
+        "GET /healthz HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 200);
+    assert!(body.contains("\"ok\""), "unexpected healthz body: {body}");
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
