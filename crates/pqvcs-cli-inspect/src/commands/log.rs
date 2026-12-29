@@ -41,6 +41,7 @@ use super::diff::PatchRenderMode;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
+use super::sig_verify::{render_trust_and_sig_suffix, OpSigVerifier};
 use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
@@ -75,7 +76,7 @@ pub(super) use format::{
 };
 use format::{
     ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
-    revision_patch_lines, CachedReadStore, ObservedIdentity,
+    revision_patch_lines, CachedReadStore, ChangeStatus, ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -178,6 +179,9 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub find_renames: Option<u8>,
+    /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
+    #[arg(long = "show-signature", conflicts_with = "ops")]
+    pub show_signature: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -313,6 +317,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
+        show_signature: args.show_signature,
         json: ctx.is_json(),
         paths: &paths,
     };
@@ -342,6 +347,7 @@ struct RevisionQuery<'a> {
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
+    show_signature: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -365,6 +371,7 @@ pub(crate) struct RowDecorations<'a> {
     pub(crate) remotes: &'a [String],
     pub(crate) tags: &'a [String],
     pub(crate) has_conflict: bool,
+    pub(crate) show_signature: bool,
 }
 
 /// The first `n` characters of `s`, all of it when it is shorter. `s` is
@@ -439,6 +446,8 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
+    /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
+    sig_verifier: OpSigVerifier,
     /// Lazily loaded per-position Delegation Entry_ID and outputs.
     details: HashMap<usize, OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
@@ -513,6 +522,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             idx,
             you: find_you(repo),
             trust,
+            sig_verifier: OpSigVerifier::default(),
             details: HashMap::new(),
             workloads: HashMap::new(),
             git_mapping: None,
@@ -556,6 +566,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// The merged `TrustStore` loaded for this listing.
+    pub(crate) fn trust(&self) -> &TrustStore {
+        &self.trust
     }
 
     /// Reference timestamp in milliseconds since Unix epoch for relative times.
@@ -900,6 +915,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         change,
                         RowDecorations {
                             has_conflict,
+                            show_signature: query.show_signature,
                             ..RowDecorations::default()
                         },
                         change_u,
@@ -964,6 +980,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         remotes,
                         tags,
                         has_conflict,
+                        show_signature: query.show_signature,
                     },
                     change_u,
                     rev_u,
@@ -1103,8 +1120,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             remotes,
             tags,
             has_conflict,
+            show_signature,
         } = decorations;
         let (time, signer, tag) = self.revision_origin(id, change);
+        let trust_and_sig = self.sig_verifier.evaluate(
+            self.repo,
+            self.idx,
+            &self.trust,
+            self.idx.creator(id),
+            show_signature,
+        );
         let style = self.presentation.style();
         let time_mode = self.presentation.time;
         let now_ms = self.now_ms;
@@ -1131,6 +1156,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             });
         let time_styled = style.timestamp(&format_timestamp(time, time_mode, now_ms));
         let signer_styled = style.signer(&signer);
+        let trust_sig_badges = render_trust_and_sig_suffix(&trust_and_sig, style, show_signature);
         let tag_styled = if tag.is_empty() {
             String::new()
         } else {
@@ -1163,7 +1189,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             format!(" {}", style.branch_badge(&format!("[{}]", tags.join(", "))))
         };
         let mut row = format!(
-            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{conflict_badge}{branch_badge}{remote_badge}{tag_badge}",
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{trust_sig_badges}{tag_styled}{conflict_badge}{branch_badge}{remote_badge}{tag_badge}",
         );
         if let Some(identity) = self.observed_identity(id)? {
             row.push_str("  git author ");
@@ -1298,37 +1324,6 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
             fields.push(utf8_or_escape(&workload).into_owned());
         }
         Ok(Some(fields))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ChangeStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-    Conflicted,
-}
-
-impl ChangeStatus {
-    fn code(self) -> char {
-        match self {
-            Self::Added => 'A',
-            Self::Modified => 'M',
-            Self::Deleted => 'D',
-            Self::Renamed => 'R',
-            Self::Conflicted => 'C',
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Deleted => "deleted",
-            Self::Renamed => "renamed",
-            Self::Conflicted => "conflicted",
-        }
     }
 }
 

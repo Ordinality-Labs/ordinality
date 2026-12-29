@@ -20,6 +20,7 @@ pub mod provenance;
 pub mod range_diff;
 pub(crate) mod rev_order;
 pub mod show;
+pub(crate) mod sig_verify;
 pub mod status;
 pub mod tag;
 pub mod verify;

@@ -49,6 +49,37 @@ pub enum LogFormat {
     Html,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+}
+
+impl ChangeStatus {
+    pub(super) fn code(self) -> char {
+        match self {
+            ChangeStatus::Added => 'A',
+            ChangeStatus::Modified => 'M',
+            ChangeStatus::Deleted => 'D',
+            ChangeStatus::Renamed => 'R',
+            ChangeStatus::Conflicted => 'C',
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            ChangeStatus::Added => "added",
+            ChangeStatus::Modified => "modified",
+            ChangeStatus::Deleted => "deleted",
+            ChangeStatus::Renamed => "renamed",
+            ChangeStatus::Conflicted => "conflicted",
+        }
+    }
+}
+
 pub(in crate::commands) fn resolve_render_options(
     graph_style: GraphStyleArg,
     use_color: bool,

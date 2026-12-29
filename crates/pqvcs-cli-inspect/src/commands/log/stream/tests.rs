@@ -47,6 +47,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         reverse: false,
         follow: false,
         find_renames: None,
+        show_signature: false,
         json: false,
         paths: &[],
     }
