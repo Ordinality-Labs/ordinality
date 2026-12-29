@@ -24,10 +24,10 @@ use super::super::binary::Git;
 use super::super::config::{GitConfig, RefStorage};
 use super::txn::head_link_matches;
 use super::{
-    byte_lines, files_ignorecase, loose_ref_path, parse_git_id, valid_head_ref_name, HeadLink,
-    HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
+    byte_lines, files_name_folding, fold_ref_key, loose_ref_path, parse_git_id,
+    valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
 };
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 
 mod packed;
@@ -315,14 +315,16 @@ fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 type DirEntry = (Vec<u8>, Vec<u8>);
 
 struct DirListingCache {
+    folding: NameFolding,
     entries: HashMap<PathBuf, Vec<DirEntry>>,
     #[cfg(test)]
     read_dir_calls: usize,
 }
 
 impl DirListingCache {
-    fn new() -> Self {
+    fn new(folding: NameFolding) -> Self {
         Self {
+            folding,
             entries: HashMap::new(),
             #[cfg(test)]
             read_dir_calls: 0,
@@ -343,7 +345,7 @@ impl DirListingCache {
                         let Some(entry_bytes) = super::os_bytes(&entry.file_name()) else {
                             continue;
                         };
-                        let folded = fold_key(&entry_bytes);
+                        let folded = fold_ref_key(self.folding, &entry_bytes);
                         list.push((entry_bytes, folded));
                     }
                 }
@@ -381,8 +383,9 @@ fn inspect_loose_ref_spelling(
     cache: &mut DirListingCache,
 ) -> Result<LooseRefSpelling, CliError> {
     let mut dir = common_dir.to_path_buf();
+    let folding = cache.folding;
     for component in name.split(|&b| b == b'/') {
-        let wanted_folded = fold_key(component);
+        let wanted_folded = fold_ref_key(folding, component);
         let mut exact_exists = false;
         for (entry_bytes, entry_folded) in cache.entries_for(&dir)? {
             if entry_bytes.as_slice() == component {
@@ -455,7 +458,7 @@ pub(super) fn try_apply_files_transaction(
 
     let git_dir = git.git_dir();
     let common_dir = git.common_dir();
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
 
     // Validate HEAD target ref name before acquiring any locks.
     if let Some(h) = head
@@ -467,17 +470,17 @@ pub(super) fn try_apply_files_transaction(
         )));
     }
 
-    // Reject duplicate ref names (or folded duplicates on ignorecase repos)
+    // Reject duplicate ref names (or folded duplicates on folding repos)
     // in a single transaction by falling back.
     let mut seen_names = HashSet::with_capacity(updates.len());
-    let mut seen_folded = ignorecase.then(|| HashSet::with_capacity(updates.len()));
+    let mut seen_folded = folding.any().then(|| HashSet::with_capacity(updates.len()));
     let mut has_deletions = false;
     for u in updates {
         if !seen_names.insert(u.name.as_slice()) {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
         if let Some(folded) = seen_folded.as_mut()
-            && !folded.insert(fold_key(&u.name))
+            && !folded.insert(fold_ref_key(folding, &u.name))
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
@@ -526,8 +529,9 @@ pub(super) fn try_apply_files_transaction(
                 Err(e) => return Err(RefError::Cli(CliError::io(parent, e))),
             };
             if !parent_exists {
-                if ignorecase {
-                    let cache = missing_parent_dir_cache.get_or_insert_with(DirListingCache::new);
+                if folding.any() {
+                    let cache = missing_parent_dir_cache
+                        .get_or_insert_with(|| DirListingCache::new(folding));
                     if has_case_colliding_loose_ref(common_dir, &update.name, cache)
                         .map_err(RefError::Cli)?
                     {
@@ -563,12 +567,12 @@ pub(super) fn try_apply_files_transaction(
     };
 
     // Load packed-refs lazily only after all Step 1 locks are held so CAS,
-    // deletion, ignorecase, D/F, and reflog checks never see a pre-lock view.
-    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format);
+    // deletion, folding, D/F, and reflog checks never see a pre-lock view.
+    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format, folding);
 
-    if ignorecase && !sorted_updates.is_empty() {
+    if folding.any() && !sorted_updates.is_empty() {
         if packed_loader
-            .has_ignorecase_packed_conflict(&sorted_updates)
+            .has_folding_packed_conflict(&sorted_updates)
             .map_err(RefError::Cli)?
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
@@ -603,28 +607,28 @@ pub(super) fn try_apply_files_transaction(
             return Ok(FilesTxnOutcome::FallbackToGit);
         };
         if let Some(h) = head {
-            if !head_link_matches(&link, &h.old, ignorecase) {
+            if !head_link_matches(&link, &h.old, folding) {
                 return Err(RefError::Moved);
             }
-            if ignorecase && !head_link_matches(&link, &h.old, false) {
+            if folding.any() && !head_link_matches(&link, &h.old, NameFolding::default()) {
                 return Ok(FilesTxnOutcome::FallbackToGit);
             }
         }
         Some(link)
     } else {
         let link = read_head_link_raw(git_dir, cfg.object_format).map_err(RefError::Cli)?;
-        if ignorecase
+        if folding.any()
             && let Some(HeadLink::Symbolic(branch)) = link.as_ref()
-            && updates
-                .iter()
-                .any(|u| u.name != *branch && fold_key(&u.name) == fold_key(branch))
+            && updates.iter().any(|u| {
+                u.name != *branch && fold_ref_key(folding, &u.name) == fold_ref_key(folding, branch)
+            })
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
         link
     };
 
-    let mut under_lock_dir_cache = ignorecase.then(DirListingCache::new);
+    let mut under_lock_dir_cache = folding.any().then(|| DirListingCache::new(folding));
     let mut ref_actual_old: Vec<Option<GitId>> = Vec::with_capacity(ref_locks.len());
     for &(update, ref lock) in &ref_locks {
         let spelling = if let Some(dir_cache) = under_lock_dir_cache.as_mut() {
@@ -662,7 +666,7 @@ pub(super) fn try_apply_files_transaction(
     }
 
     let head_needs_write = if let (Some(h), Some(link)) = (head, current_head_link.as_ref()) {
-        !head_link_matches(link, &h.new, false)
+        !head_link_matches(link, &h.new, NameFolding::default())
     } else {
         false
     };
