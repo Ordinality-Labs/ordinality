@@ -194,7 +194,7 @@ pub(crate) fn try_discover_secondary_workspace_dir(
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Option<Result<PathBuf, CliError>> {
+) -> Option<Result<WorkspacePointer, CliError>> {
     let ws_path = dir.join(WORKSPACE_POINTER_FILE);
     let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
     Some(discover_secondary_workspace_dir(
@@ -214,19 +214,19 @@ fn discover_secondary_workspace_dir(
     ws_file: File,
     ws_meta: &fs::Metadata,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Result<PathBuf, CliError> {
+) -> Result<WorkspacePointer, CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
     let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
-    let primary_dir = pointer.primary;
-    let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
-        return Err(not_repo_dir_error(&primary_dir));
+    let primary_dir = &pointer.primary;
+    let Some(primary_subject) = probe_repo_dir(primary_dir) else {
+        return Err(not_repo_dir_error(primary_dir));
     };
-    check_owner(&primary_dir, &primary_subject)?;
+    check_owner(primary_dir, &primary_subject)?;
     check_entry_owner(&primary_dir.join("config"), false, check_owner)?;
     check_entry_owner(&dir.join("lock"), true, check_owner)?;
     check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
-    Ok(primary_dir)
+    Ok(pointer)
 }
 
 pub(crate) fn try_open_secondary_workspace_nonblocking(

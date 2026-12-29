@@ -1,4 +1,4 @@
-//! Streaming v2 offset-delta packfile writer (and v1 writer for test coverage).
+//! Streaming v3 Zstd offset-delta packfile writer (plus legacy v1/v2 writers for test coverage).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -758,7 +758,7 @@ pub(super) fn publish_index_file(
     Ok(idx_bytes)
 }
 
-/// Streams objects identified by `ids` into a new v2 delta-compressed `.pack`
+/// Streams objects identified by `ids` into a new v3 Zstd delta-compressed `.pack`
 /// and sorted `.idx` under `packs_dir`, publishing `.pack` then `.idx`
 /// atomically with fsync.
 ///

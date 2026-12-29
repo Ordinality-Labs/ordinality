@@ -41,7 +41,12 @@ pqvcs-server-proofs.workspace = true
 pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` for Unix dev/test builds.
+libc.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
