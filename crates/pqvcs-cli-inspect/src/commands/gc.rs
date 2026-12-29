@@ -806,7 +806,7 @@ fn to_u64(n: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{extract_children_with_context, parse_discarded_sidecar_ms, ObjectId, WalkContext};
 
     #[test]
     fn parses_discarded_sidecar_timestamps() {
@@ -834,7 +834,6 @@ mod tests {
             .unwrap();
             ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes)
         };
-
         let wc = id(b"wc");
         let branch = id(b"branch");
         let tag = id(b"tag");
@@ -864,7 +863,8 @@ mod tests {
                 ConflictSide::entry(EntryKind::File, add2.clone()),
             ],
         };
-        let conflict_ctx = WalkContext::with_path(Arc::from(b"dir/file.txt".as_slice()), (5, 1));
+        let conflict_ctx =
+            WalkContext::with_path(super::Arc::from(b"dir/file.txt".as_slice()), (5, 1));
         let (children, chunks) =
             extract_children_with_context(&InspectedObject::MultiConflict(mc), &conflict_ctx);
         assert!(chunks.is_empty());
