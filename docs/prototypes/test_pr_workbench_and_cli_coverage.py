@@ -39,7 +39,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["stale_exclusions"], [])
         self.assertGreaterEqual(cov["total_commands"], 55)
         self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["family_covered_count"], 13)
+        self.assertEqual(cov["family_covered_count"], 15)
         self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
@@ -49,16 +49,41 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("sparse", cov["covered"])
         self.assertIn("bisect", cov["covered"])
         self.assertIn("workspace", cov["covered"])
+        self.assertIn("branch", cov["covered"])
+        self.assertIn("tag", cov["covered"])
         self.assertIn("absorb", cov["covered"])
         self.assertIn("rebase", cov["covered"])
         self.assertIn("range-diff", cov["covered"])
         self.assertIn("doctor", cov["covered"])
+        self.assertIn("cherry-pick", cov["covered"])
+        self.assertIn("revert", cov["covered"])
+        self.assertIn("abandon", cov["covered"])
+        self.assertIn("describe", cov["covered"])
+        self.assertIn("restore", cov["covered"])
+        self.assertIn("switch", cov["covered"])
         self.assertIn("config", cov["excluded"])
         self.assertIn("completions", cov["excluded"])
-        self.assertIn("cherry-pick", cov["excluded"])
+        self.assertEqual(cov["static_only_commands"], {})
+        self.assertEqual(cov["static_only_subcommands"], {})
         self.assertEqual(cov["uncategorized_subcommand_count"], 0)
         self.assertEqual(cov["subcommand_uncategorized"], [])
         self.assertEqual(cov["stale_subcommand_exclusions"], [])
+        self.assertIn("review", cov["subcommand_covered"]["agent"])
+        self.assertIn("checkpoint", cov["subcommand_covered"]["agent"])
+        self.assertIn("rollback", cov["subcommand_covered"]["agent"])
+        self.assertIn("watch", cov["subcommand_covered"]["agent"])
+        self.assertIn("comments", cov["subcommand_covered"]["pr"])
+        self.assertIn("plan", cov["subcommand_covered"]["rehearse"])
+        self.assertIn("create", cov["subcommand_covered"]["proof"])
+        self.assertIn("colocate", cov["subcommand_covered"]["git"])
+        self.assertEqual(
+            set(cov["subcommand_covered"]["branch"]),
+            {"create", "delete", "list", "set"},
+        )
+        self.assertEqual(
+            set(cov["subcommand_covered"]["tag"]),
+            {"delete", "list", "set"},
+        )
         self.assertEqual(
             set(cov["subcommand_covered"]["key"]),
             {"export", "export-manifest", "import", "rotate", "revoke", "list", "label", "trust", "untrust"},
@@ -164,6 +189,25 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         )
         self.assertFalse(cov["passed"])
         self.assertIn("key rotate", cov["stale_subcommand_exclusions"])
+
+    def test_cli_coverage_rejects_static_docs_and_fixture_only_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "index.html").write_text("<p>ord status</p><p>ord proof verify</p><p>ord pr list</p>", encoding="utf-8")
+            (tmp / "TryIt.html").write_text("<p>ord verify --strict</p>", encoding="utf-8")
+            (tmp / "HowItWorks.html").write_text("<p>ord proof create</p>", encoding="utf-8")
+            (tmp / "fixtures.js").write_text("const x = 'ord init';", encoding="utf-8")
+            (tmp / "README.md").write_text("Run `ord who` and `ord pr comments 1`", encoding="utf-8")
+            cov = audit_cli_family_prototype_coverage(tmp, CLI_RS, CLI_COMMAND_DIRS)
+            self.assertFalse(cov["passed"])
+            self.assertNotIn("verify", cov["covered"])
+            self.assertNotIn("init", cov["covered"])
+            self.assertNotIn("who", cov["covered"])
+            self.assertIn("verify", cov["static_only_commands"])
+            self.assertIn("init", cov["static_only_commands"])
+            self.assertIn("who", cov["static_only_commands"])
+            self.assertIn("proof create", cov["static_only_subcommands"])
+            self.assertIn("pr comments", cov["static_only_subcommands"])
 
     def test_pr_workbench_playwright_end_to_end(self) -> None:
         try:

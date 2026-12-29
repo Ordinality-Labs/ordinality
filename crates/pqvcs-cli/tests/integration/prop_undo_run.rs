@@ -7,40 +7,43 @@
 //! The compiled CLI records interleaved device work, saves as the agent,
 //! closes dead runs, and performs the undo and checkout.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex, PendingOp};
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::scan;
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretText};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{
+    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
+};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::fixture::{
-    disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
-};
+use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
 use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 use pqvcs_cli_test_support::{
-    self as common, agent_signer_with_key, inspect_read_only, key_store, load_view, run_ok,
-    with_write_repo, write_work, OrdHarness, Rng,
+    self as common, agent_signer_with_key, inspect_read_only, join, key_store, load_view, run_ok,
+    write_work, OrdHarness, Rng,
 };
 
 struct ShardTemplate {
     repo: RepoTemplate,
     initial: Vec<IndexedOp>,
+    device: Signer,
     device_key: KeyId,
     agent: Signer,
     agent_secret_text: SecretText,
@@ -96,7 +99,17 @@ fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
             )
             .unwrap();
 
-            let initial = verify_model(ord, &repo, &idx, &FileState::new(), "init");
+            let empty = FileState::new();
+            assert_eq!(disk_files(&ord.work()), empty, "disk after init");
+            let mut cache = ViewObjectCache::default();
+            assert_files_in_view(
+                &repo,
+                idx.current_view().unwrap(),
+                &empty,
+                &mut cache,
+                "init",
+            );
+            let initial = idx.ops().to_vec();
             let [init] = initial.as_slice() else {
                 panic!("expected one init Operation");
             };
@@ -111,12 +124,13 @@ fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
                 b"local:undo-run-property",
                 true,
             );
-            built = Some((initial, device_key, agent));
+            built = Some((initial, signer, device_key, agent));
         });
-    let (initial, device_key, agent) = built.unwrap();
+    let (initial, device, device_key, agent) = built.unwrap();
     ShardTemplate {
         repo,
         initial,
+        device,
         device_key,
         agent,
         agent_secret_text,
@@ -159,80 +173,170 @@ fn disk_files(root: &Path) -> FileState {
     read_disk_files(root, DiskSkip::RootOrd)
 }
 
-pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
-    read_tree_in_view(
-        repo,
-        view_id,
-        Side::File,
-        Side::Directory,
-        |base, current, other| ModelConflict {
-            base,
-            current,
-            other,
-        },
-        |files, conflicts| ResultTree { files, conflicts },
-    )
+#[derive(Default)]
+struct ViewObjectCache {
+    trees: HashMap<ObjectId, Rc<Tree>>,
+    files: HashMap<ObjectId, Vec<u8>>,
+}
+
+impl ViewObjectCache {
+    fn tree(&mut self, repo: &Repo, id: &ObjectId) -> Rc<Tree> {
+        if let Some(tree) = self.trees.get(id) {
+            return Rc::clone(tree);
+        }
+        let tree = Rc::new(Tree::decode(&repo.store().get(id).unwrap()).unwrap());
+        self.trees.insert(id.clone(), Rc::clone(&tree));
+        tree
+    }
+
+    fn file(&mut self, repo: &Repo, id: &ObjectId) -> Vec<u8> {
+        if let Some(bytes) = self.files.get(id) {
+            return bytes.clone();
+        }
+        let bytes = read_file(repo.store(), id).unwrap();
+        self.files.insert(id.clone(), bytes.clone());
+        bytes
+    }
+}
+
+fn tree_in_loaded_view(repo: &Repo, view: &View, cache: &mut ViewObjectCache) -> ResultTree {
+    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let mut files = FileState::new();
+    let mut conflicts = BTreeMap::new();
+    flatten_view_tree(repo, &change.tree, b"", cache, &mut files, &mut conflicts);
+    ResultTree { files, conflicts }
+}
+
+fn flatten_view_tree(
+    repo: &Repo,
+    tree_id: &ObjectId,
+    prefix: &[u8],
+    cache: &mut ViewObjectCache,
+    files: &mut FileState,
+    conflicts: &mut BTreeMap<Vec<u8>, ModelConflict>,
+) {
+    let tree = cache.tree(repo, tree_id);
+    assert!(prefix.is_empty() || !tree.entries().is_empty());
+    for entry in tree.entries() {
+        let path = join(prefix, &entry.name);
+        match entry.kind {
+            EntryKind::Directory => {
+                flatten_view_tree(repo, &entry.target, &path, cache, files, conflicts);
+            }
+            EntryKind::File => {
+                files.insert(path, cache.file(repo, &entry.target));
+            }
+            EntryKind::Conflict => {
+                let conflict = Conflict::decode(&repo.store().get(&entry.target).unwrap()).unwrap();
+                assert_eq!(conflict.origin, ConflictOrigin::UndoRun);
+                conflicts.insert(
+                    path,
+                    ModelConflict {
+                        base: read_side(repo, &conflict.base, cache),
+                        current: read_side(repo, &conflict.current, cache),
+                        other: read_side(repo, &conflict.other, cache),
+                    },
+                );
+            }
+            other => panic!("the generated trees contain no {other:?} entries"),
+        }
+    }
+}
+
+fn read_side(repo: &Repo, side: &ConflictSide, cache: &mut ViewObjectCache) -> Option<Side> {
+    match (side.kind, &side.target) {
+        (None, None) => None,
+        (Some(EntryKind::File), Some(target)) => Some(Side::File(cache.file(repo, target))),
+        (Some(EntryKind::Directory), Some(target)) => {
+            let mut files = FileState::new();
+            let mut conflicts = BTreeMap::new();
+            flatten_view_tree(repo, target, b"", cache, &mut files, &mut conflicts);
+            assert!(conflicts.is_empty());
+            assert!(!files.is_empty());
+            Some(Side::Directory(files))
+        }
+        _ => panic!("unexpected conflict side: {side:?}"),
+    }
+}
+
+enum ObjectKind {
+    Loose(ObjectId),
+    Other(Vec<u8>),
 }
 
 struct ObjectSnapshot {
     len: u64,
     modified: Option<SystemTime>,
-    bytes: Vec<u8>,
+    kind: ObjectKind,
+}
+
+fn parse_loose_object_id(objects_root: &Path, path: &Path) -> Option<ObjectId> {
+    let rel = path.strip_prefix(objects_root).ok()?;
+    let mut parts = rel.components();
+    let alg = parts.next()?.as_os_str().to_str()?;
+    let dir = parts.next()?.as_os_str().to_str()?;
+    let file = parts.next()?.as_os_str().to_str()?;
+    if parts.next().is_some() || dir.len() != 2 {
+        return None;
+    }
+    ObjectId::parse(&format!("{alg}:{dir}{file}")).ok()
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, ObjectSnapshot> {
     let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
-    collect_objects(&objects, &mut out);
+    collect_objects(&objects, &objects, &mut out);
     out
 }
 
-fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, ObjectSnapshot>) {
+fn collect_objects(objects_root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, ObjectSnapshot>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
         if entry.file_type().unwrap().is_dir() {
-            collect_objects(&path, out);
+            collect_objects(objects_root, &path, out);
         } else {
             let meta = entry.metadata().unwrap();
-            let bytes = fs::read(&path).unwrap();
+            let kind = match parse_loose_object_id(objects_root, &path) {
+                Some(id) => ObjectKind::Loose(id),
+                None => ObjectKind::Other(fs::read(&path).unwrap()),
+            };
             out.insert(
                 path,
                 ObjectSnapshot {
                     len: meta.len(),
                     modified: meta.modified().ok(),
-                    bytes,
+                    kind,
                 },
             );
         }
     }
 }
 
-fn verify_model(
-    ord: &OrdHarness,
+fn assert_files_in_loaded_view(
     repo: &Repo,
-    idx: &OpIndex,
+    view: &View,
     expected: &FileState,
+    cache: &mut ViewObjectCache,
     context: &str,
-) -> Vec<IndexedOp> {
-    assert_eq!(&disk_files(&ord.work()), expected, "disk after {context}");
-    assert_files_in_view(repo, idx.current_view().unwrap(), expected, context);
-    idx.ops().to_vec()
-}
-
-fn sync_model(ord: &OrdHarness, expected: &FileState, context: &str) -> Vec<IndexedOp> {
-    inspect_read_only(ord, |repo, idx| {
-        verify_model(ord, repo, idx, expected, context)
-    })
-}
-
-fn assert_files_in_view(repo: &Repo, view: &ObjectId, expected: &FileState, context: &str) {
-    let actual = tree_in_view(repo, view);
+) {
+    let actual = tree_in_loaded_view(repo, view, cache);
     assert!(
         actual.conflicts.is_empty(),
         "unexpected conflict in {context}"
     );
     assert_eq!(&actual.files, expected, "view tree after {context}");
+}
+
+fn assert_files_in_view(
+    repo: &Repo,
+    view_id: &ObjectId,
+    expected: &FileState,
+    cache: &mut ViewObjectCache,
+    context: &str,
+) {
+    let view = load_view(repo, view_id);
+    assert_files_in_loaded_view(repo, &view, expected, cache, context);
 }
 
 fn appended<'a>(before: &[IndexedOp], after: &'a [IndexedOp]) -> &'a [IndexedOp] {
@@ -454,9 +558,13 @@ fn run_case(case: u64, template: &ShardTemplate) {
     let run_hex = template.run_hex.as_str();
     let mut model = UndoRunModel::new(&scenario.before);
 
-    let (active, started, start_op_id) = with_write_repo(&ord, |repo, idx, device| {
+    let active = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
         edit_work(&ord, &FileState::new(), &scenario.before);
-        assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
+        assert!(scan::snapshot(&repo, &mut idx, &template.device)
+            .unwrap()
+            .is_some());
         let active = OpenOptions::new()
             .read(true)
             .write(true)
@@ -464,27 +572,11 @@ fn run_case(case: u64, template: &ShardTemplate) {
             .open(repo.dir().join("runs").join(run_hex).join("active"))
             .unwrap();
         active.lock().unwrap();
-        record_boundary(repo, idx, agent, op_type::RUN_START);
+        record_boundary(&repo, &mut idx, agent, op_type::RUN_START);
         edit_work(&ord, &scenario.before, &scenario.first_agent);
-        assert!(scan::snapshot(repo, idx, agent).unwrap().is_some());
-        let started = verify_model(
-            &ord,
-            repo,
-            idx,
-            &scenario.first_agent,
-            "first agent snapshot",
-        );
-        let [baseline, start, first] = appended(initial, &started) else {
-            panic!("expected baseline, run start and first agent snapshot");
-        };
-        assert_op(baseline, op_type::SNAPSHOT, device_key, None, None, 1);
-        assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
-        assert_eq!(baseline.output_view, start.output_view);
-        assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-        assert_files_in_view(repo, &baseline.output_view, &scenario.before, "run start");
-        let start_op_id = start.op_id.clone();
-        (active, started, start_op_id)
-    });
+        assert!(scan::snapshot(&repo, &mut idx, agent).unwrap().is_some());
+        active
+    };
     model.record(OpKind::Agent, &scenario.first_agent);
 
     edit_work(&ord, &scenario.first_agent, &scenario.device);
@@ -493,11 +585,6 @@ fn run_case(case: u64, template: &ShardTemplate) {
         "ord status with active lock held",
     );
     model.record(OpKind::Device, &scenario.device);
-    let interleaved = sync_model(&ord, &scenario.device, "interleaved device status");
-    let [snapshot] = appended(&started, &interleaved) else {
-        panic!("an active run must not be closed by the device command");
-    };
-    assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
     edit_work(&ord, &scenario.device, &scenario.saved);
     run_ok(
@@ -515,38 +602,20 @@ fn run_case(case: u64, template: &ShardTemplate) {
         "agent-signed ord save",
     );
     model.record(OpKind::Agent, &scenario.saved);
-    let (saved, main) = inspect_read_only(&ord, |repo, idx| {
-        let saved = verify_model(&ord, repo, idx, &scenario.saved, "agent save");
-        let [snapshot, save] = appended(&interleaved, &saved) else {
-            panic!("expected an agent snapshot and save");
-        };
-        assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-        assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
-        let view = load_view(repo, &save.output_view);
-        assert_eq!(view.branch(b"main"), save.created.first());
-        let main = view.branches().to_vec();
-        (saved, main)
-    });
 
     edit_work(&ord, &scenario.saved, &scenario.after);
     let mut live = Some(active);
-    let history = match scenario.ending {
+    match scenario.ending {
         Ending::Normal => {
             let active = live.take().unwrap();
-            let ended = with_write_repo(&ord, |repo, idx, _| {
-                assert!(scan::snapshot(repo, idx, agent).unwrap().is_some());
-                record_boundary(repo, idx, agent, op_type::RUN_END);
-                verify_model(&ord, repo, idx, &scenario.after, "normal run end")
-            });
+            {
+                let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+                let (mut idx, _) = OpIndex::open(&repo).unwrap();
+                assert!(scan::snapshot(&repo, &mut idx, agent).unwrap().is_some());
+                record_boundary(&repo, &mut idx, agent, op_type::RUN_END);
+            }
             drop(active);
             model.record(OpKind::Agent, &scenario.after);
-            let [snapshot, end] = appended(&saved, &ended) else {
-                panic!("expected an agent end snapshot and run end");
-            };
-            assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-            assert_op(end, op_type::RUN_END, agent_key, agent_run, None, 0);
-            assert_eq!(snapshot.output_view, end.output_view);
-            ended
         }
         Ending::Dead => {
             drop(live.take());
@@ -555,22 +624,9 @@ fn run_case(case: u64, template: &ShardTemplate) {
                 "ord status after wrapper death",
             );
             model.record(OpKind::RunClosed, &scenario.after);
-            let closed = sync_model(&ord, &scenario.after, "dead run closure");
-            let [close] = appended(&saved, &closed) else {
-                panic!("expected a single run closed Operation before the status snapshot");
-            };
-            assert_op(
-                close,
-                op_type::RUN_CLOSED,
-                device_key,
-                None,
-                Some(&start_op_id),
-                1,
-            );
-            closed
         }
-        Ending::Live => saved,
-    };
+        Ending::Live => {}
+    }
 
     edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
@@ -583,14 +639,131 @@ fn run_case(case: u64, template: &ShardTemplate) {
     );
     drop(live);
     inspect_read_only(&ord, |repo, idx| {
-        let [snapshot, undo] = appended(&history, idx.ops()) else {
-            panic!("expected the later device snapshot and one undo-by-run Operation");
+        let ops = appended(initial, idx.ops());
+        let mut cache = ViewObjectCache::default();
+
+        let [baseline, start, first, rest @ ..] = ops else {
+            panic!(
+                "expected baseline, run start and first agent snapshot; got {} ops: {ops:?}",
+                ops.len()
+            );
+        };
+        assert_op(baseline, op_type::SNAPSHOT, device_key, None, None, 1);
+        assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
+        assert_eq!(baseline.output_view, start.output_view);
+        assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
+        assert_files_in_view(
+            repo,
+            &baseline.output_view,
+            &scenario.before,
+            &mut cache,
+            "run start",
+        );
+        assert_files_in_view(
+            repo,
+            &first.output_view,
+            &scenario.first_agent,
+            &mut cache,
+            "first agent snapshot",
+        );
+        let start_op_id = &start.op_id;
+
+        let [interleaved, rest @ ..] = rest else {
+            panic!(
+                "expected interleaved device status snapshot after first agent snapshot; got {ops:?}"
+            );
+        };
+        assert_eq!(
+            interleaved.op_type,
+            op_type::SNAPSHOT,
+            "an active run must not be closed by the device command; ops: {ops:?}"
+        );
+        assert_op(interleaved, op_type::SNAPSHOT, device_key, None, None, 1);
+        assert_files_in_view(
+            repo,
+            &interleaved.output_view,
+            &scenario.device,
+            &mut cache,
+            "interleaved device status",
+        );
+
+        let [save_snapshot, save, rest @ ..] = rest else {
+            panic!("expected an agent snapshot and save; remaining ops: {rest:?}");
+        };
+        assert_op(
+            save_snapshot,
+            op_type::SNAPSHOT,
+            agent_key,
+            agent_run,
+            None,
+            1,
+        );
+        assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
+        let save_view = load_view(repo, &save.output_view);
+        assert_eq!(save_view.branch(b"main"), save.created.first());
+        assert_files_in_loaded_view(repo, &save_view, &scenario.saved, &mut cache, "agent save");
+
+        let rest = match scenario.ending {
+            Ending::Normal => {
+                let [end_snapshot, end, rest @ ..] = rest else {
+                    panic!("expected an agent end snapshot and run end; remaining ops: {rest:?}");
+                };
+                assert_op(
+                    end_snapshot,
+                    op_type::SNAPSHOT,
+                    agent_key,
+                    agent_run,
+                    None,
+                    1,
+                );
+                assert_op(end, op_type::RUN_END, agent_key, agent_run, None, 0);
+                assert_eq!(end_snapshot.output_view, end.output_view);
+                assert_files_in_view(
+                    repo,
+                    &end.output_view,
+                    &scenario.after,
+                    &mut cache,
+                    "normal run end",
+                );
+                rest
+            }
+            Ending::Dead => {
+                let [close, rest @ ..] = rest else {
+                    panic!(
+                        "expected a single run closed Operation before the status snapshot; remaining ops: {rest:?}"
+                    );
+                };
+                assert_op(
+                    close,
+                    op_type::RUN_CLOSED,
+                    device_key,
+                    None,
+                    Some(start_op_id),
+                    1,
+                );
+                assert_files_in_view(
+                    repo,
+                    &close.output_view,
+                    &scenario.after,
+                    &mut cache,
+                    "dead run closure",
+                );
+                rest
+            }
+            Ending::Live => rest,
+        };
+
+        let [snapshot, undo] = rest else {
+            panic!(
+                "expected the later device snapshot and one undo-by-run Operation; remaining ops: {rest:?}"
+            );
         };
         assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
         assert_files_in_view(
             repo,
             &snapshot.output_view,
             &scenario.later,
+            &mut cache,
             "pre-undo snapshot",
         );
         assert_op(
@@ -598,20 +771,51 @@ fn run_case(case: u64, template: &ShardTemplate) {
             op_type::UNDO_RUN,
             device_key,
             None,
-            Some(&start_op_id),
+            Some(start_op_id),
             1,
         );
-        let view = load_view(repo, &undo.output_view);
+        let undo_view = load_view(repo, &undo.output_view);
         assert_eq!(
             undo.created.as_slice(),
-            std::slice::from_ref(&view.working_copy)
+            std::slice::from_ref(&undo_view.working_copy)
         );
-        assert_eq!(view.branches(), main.as_slice(), "undo moved a branch");
         assert_eq!(
-            tree_in_view(repo, &undo.output_view),
+            undo_view.branches(),
+            save_view.branches(),
+            "undo moved a branch"
+        );
+        assert_eq!(
+            tree_in_loaded_view(repo, &undo_view, &mut cache),
             expected,
             "undo tree and conflict sides"
         );
+
+        for (path, snap) in objects {
+            let meta =
+                fs::metadata(&path).unwrap_or_else(|e| panic!("undo removed object {path:?}: {e}"));
+            assert!(
+                meta.is_file(),
+                "undo replaced object {path:?} with non-file"
+            );
+            assert_eq!(meta.len(), snap.len, "undo changed object {path:?}");
+            let mtime_unchanged = snap.modified.is_some() && meta.modified().ok() == snap.modified;
+            if !mtime_unchanged {
+                match snap.kind {
+                    ObjectKind::Loose(id) => {
+                        repo.store().get(&id).unwrap_or_else(|e| {
+                            panic!("undo corrupted loose object {path:?} ({id}): {e}")
+                        });
+                    }
+                    ObjectKind::Other(bytes) => {
+                        assert_eq!(
+                            fs::read(&path).unwrap(),
+                            bytes,
+                            "undo changed object {path:?}"
+                        );
+                    }
+                }
+            }
+        }
     });
     let expected_disk = expected.disk();
     assert_eq!(disk_files(&ord.work()), expected_disk, "undo checkout");
@@ -625,20 +829,6 @@ fn run_case(case: u64, template: &ShardTemplate) {
         fs::read(log_path).unwrap().starts_with(&log_before),
         "undo rewrote the signed log"
     );
-    for (path, snap) in objects {
-        let meta =
-            fs::metadata(&path).unwrap_or_else(|e| panic!("undo removed object {path:?}: {e}"));
-        let unchanged = meta.len() == snap.len
-            && snap.modified.is_some()
-            && meta.modified().ok() == snap.modified;
-        if !unchanged {
-            assert_eq!(
-                fs::read(&path).unwrap(),
-                snap.bytes,
-                "undo changed object {path:?}"
-            );
-        }
-    }
 }
 
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
