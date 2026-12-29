@@ -41,7 +41,7 @@ pub fn fast_files_state_with_mapping(
         git_dir,
         common_dir,
         format,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         mapping,
         sync_point,
     ) {
