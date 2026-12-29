@@ -58,6 +58,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
         self.assertGreater(len(cli_commands), 0)
         self.assertEqual(set(visible_surface) | hidden_commands, set(cli_commands))
+        self.assertIn("fix", cli_commands)
         self.assertTrue(set(visible_surface).isdisjoint(hidden_commands))
         self.assertEqual(
             len(visible_surface),

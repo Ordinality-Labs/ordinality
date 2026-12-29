@@ -595,6 +595,19 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
         }"""
     )
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
+    # Opening <details> programmatically only queues the `toggle` task that pushes the overlay onto the
+    # shared Escape stack, and Chromium may service a queued keydown input task ahead of it. Wait for the
+    # registration instead of assuming the ordering, so Escape is not delivered to an unregistered overlay.
+    page.wait_for_function(
+        """() => {
+            const state = window.OrdAriaState;
+            const stack = state && typeof state.getOverlayStack === 'function'
+                ? state.getOverlayStack()
+                : null;
+            return Boolean(stack && stack.indexOf('more-views-menu') !== -1);
+        }""",
+        timeout=5000,
+    )
     assert get_active_info(page)["id"] == "proof-link-change-id"
     pre_vis = is_element_unobscured("a#proof-link-change-id")
     assert not pre_vis["unobscured"], (
