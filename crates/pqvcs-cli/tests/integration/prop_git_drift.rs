@@ -523,7 +523,7 @@ fn run_race(
 ) -> Result<(), TestCaseError> {
     let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = SaveArgs {
-        message: Some(prepared.subject.clone()),
+        message: (Some(prepared.subject.clone())).into(),
         include: Vec::new(),
         allow_empty: false,
         amend: false,

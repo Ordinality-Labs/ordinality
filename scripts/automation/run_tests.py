@@ -172,6 +172,7 @@ def select_modules_for_paths(
 
         if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
             mapped = (
+                "test_bencher_paths",
                 "test_ci_scope",
                 "test_enterprise_license_manifests",
                 "test_manifest_bench_harness",

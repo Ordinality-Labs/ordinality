@@ -292,7 +292,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             pulumi=false
             site=false
             fail_open=false
-        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
+        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --staged 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
             parsed_rust_compile=""
             parsed_linux_rust=""
