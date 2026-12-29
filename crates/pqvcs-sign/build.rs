@@ -1,0 +1,15 @@
+//! Build script for `pqvcs-sign`.
+//!
+//! On Windows MSVC targets, delay-load `ws2_32.dll` for the `pqvcs-sign` binary
+//! so local offline signing commands (such as `pqvcs-sign git-signer`) do not
+//! eagerly load Winsock (`WS2_32.dll`) at process startup.
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "windows" && target_env == "msvc" {
+        println!("cargo:rustc-link-arg-bin=pqvcs-sign=/DELAYLOAD:ws2_32.dll");
+        println!("cargo:rustc-link-arg-bin=pqvcs-sign=delayimp.lib");
+    }
+}
