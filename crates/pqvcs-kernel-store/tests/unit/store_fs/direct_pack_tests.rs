@@ -352,6 +352,63 @@ fn direct_pack_works_with_same_mount_publish_and_phase1_publish() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_pack_works_with_two_phase_same_mount_publish() {
+    for promoted in [false, true] {
+        let dir = TestDir::new(if promoted {
+            "direct-pack-two-phase-promoted"
+        } else {
+            "direct-pack-two-phase-unpromoted"
+        });
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = if promoted {
+            store.batch_with_pack_config(BatchPackConfig {
+                object_threshold: 4,
+                byte_threshold: 0,
+            })
+        } else {
+            store.batch()
+        };
+
+        let mut bulk = Vec::new();
+        let count = if promoted { 10 } else { 5 };
+        for i in 0..count {
+            let bytes = encoded_blob(format!("two-phase-{promoted}-{i:02}").as_bytes());
+            let id = batch.put(&bytes).unwrap();
+            bulk.push((id, bytes));
+        }
+
+        let mut phase1_called = false;
+        let mut phase2_called = false;
+        let used_syncfs = batch
+            .finish_two_phase_with_same_mount_publish::<KernelError, _, _>(
+                true,
+                || {
+                    phase1_called = true;
+                    Ok(())
+                },
+                true,
+                || {
+                    phase2_called = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(used_syncfs);
+        assert!(phase1_called);
+        assert!(phase2_called);
+        assert_eq!(
+            count_pack_files_with_ext(&store, "idx"),
+            usize::from(promoted)
+        );
+        for (id, bytes) in &bulk {
+            assert_eq!(&store.get(id).unwrap(), bytes);
+        }
+        assert_no_temp_files(dir.path());
+    }
+}
+
 #[test]
 fn direct_pack_default_writes_zero_loose_temp_files_before_promotion() {
     let dir = TestDir::new("direct-pack-zero-loose-temps");

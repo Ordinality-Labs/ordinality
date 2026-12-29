@@ -379,6 +379,7 @@ impl<'a> FsStoreBatch<'a> {
         F1: FnOnce() -> Result<(), E>,
         F2: FnOnce() -> Result<(), E>,
     {
+        self.prepare_for_publish().map_err(E::from)?;
         let (pack_writer, staged, touched_dirs, parents) = self.take_staged_linux();
         finish_two_phase_same_mount_linux(
             self.store,
