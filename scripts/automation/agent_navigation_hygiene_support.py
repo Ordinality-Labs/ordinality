@@ -102,6 +102,10 @@ FORBIDDEN_AGENT_GUIDE_PHRASES: tuple[str, ...] = (
     "one failure does not retire the tool",
     "run it before deciding the task does not need it",
 )
+EAGER_ENTIRE_INCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])@(?:\./)?\.entire/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",
+    re.IGNORECASE,
+)
 
 
 def _iter_hook_maps(payload: Any) -> list[dict[str, Any]]:
@@ -420,7 +424,7 @@ def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
 
 
 def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate .claude/settings.json tool/stop hooks are async and command hooks are bounded."""
+    """Validate .claude/settings.json tool/stop/prompt hooks are async and command hooks are bounded."""
     violations: list[str] = []
     hooks_map = payload.get("hooks")
     if not isinstance(hooks_map, dict):
@@ -436,6 +440,7 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
         if not isinstance(event_name, str) or not isinstance(entries, list):
             continue
         is_stop_event = event_name in CLAUDE_STOP_HOOK_EVENTS
+        is_prompt_submit_event = event_name == "UserPromptSubmit"
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
@@ -502,6 +507,11 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
                         f"{source}: {loc} {event_name} hook must set 'async': true "
                         f"(got {hook.get('async')!r})"
                     )
+                if is_prompt_submit_event and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
 
     if not saw_edit_pretool_hook:
         violations.append(
@@ -511,9 +521,15 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
 
 
 def find_entire_guide_hygiene_violations(guide_texts: dict[str, str]) -> list[str]:
-    """Validate Entire guides are capability-gated and allow session retirement on failure."""
+    """Validate Entire guides are capability-gated, allow retirement, and avoid eager @.entire/ includes."""
     violations: list[str] = []
     for rel_path, text in guide_texts.items():
+        if rel_path in {"AGENTS.md", "CLAUDE.md"}:
+            for match in EAGER_ENTIRE_INCLUDE_RE.finditer(text):
+                violations.append(
+                    f"{rel_path}: contains eager Entire include {match.group(0)!r}; "
+                    f"use a plain-text pointer instead of an @-include"
+                )
         normalized = " ".join(text.lower().split())
         if rel_path == ".entire/agent-guide.md":
             forbidden = FORBIDDEN_AGENT_GUIDE_PHRASES
