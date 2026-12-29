@@ -811,16 +811,18 @@ fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
 
 #[test]
 fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
+    use pqvcs_cli_test_support::git::{ok, ord_command};
+
     let ord = colocated_repo("ws-export-pending-isolation");
     fs::write(ord.work().join("shared.txt"), b"base\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
     // Create a secondary colocated linked worktree workspace `wt1`.
     let wt1 = ord.work().parent().unwrap().join("wt1");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &["workspace", "add", wt1.to_str().unwrap(), "--name", "wt1"],
-    ));
+    );
 
     let git_in = |dir: &std::path::Path, args: &[&str]| {
         let mut cmd = std::process::Command::new("git");
@@ -845,7 +847,8 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
     // Run a write command in `wt1` while `wt1`'s `index.lock` is held; the
     // bridge must defer the index update into `wt1/.ord/git/export-pending`.
     fs::write(wt1.join("wt1_note.txt"), b"deferred in wt1\n").unwrap();
-    let mut wt1_save = ord_in(&ord, &wt1, &["save", "-m", "wt1 deferred save"]);
+    let mut wt1_save = ord_command(&ord, &["save", "-m", "wt1 deferred save"]);
+    wt1_save.current_dir(&wt1);
     #[cfg(debug_assertions)]
     wt1_save.env(pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV, "0");
     ok(wt1_save);
@@ -879,12 +882,12 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
 
     // `ord status` in primary must be clean; `ord status` in `wt1` must flag
     // the pending index update.
-    let primary_status = stdout(&ok(ord_command(&ord, &["status"])));
+    let primary_status = stdout(&ok_ord_in_process(&ord, &["status"]));
     assert!(
         !primary_status.contains("index update: pending"),
         "primary status must not show wt1 pending index update:\n{primary_status}"
     );
-    let wt1_status = stdout(&ok(ord_in(&ord, &wt1, &["status"])));
+    let wt1_status = stdout(&ok_ord_in_process_in(&ord, &wt1, &["status"]));
     assert!(
         wt1_status.contains("index update: pending"),
         "wt1 status must show its own pending index update:\n{wt1_status}"
@@ -893,7 +896,7 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
     // A write command in primary must not touch `wt1`'s marker or leave
     // primary's Git index dirty.
     fs::write(ord.work().join("primary_only.txt"), b"primary ok\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "primary write"]));
+    ok_ord_in_process(&ord, &["save", "-m", "primary write"]);
     assert!(
         !primary_marker.exists(),
         "primary write must not leave primary export-pending"
@@ -913,7 +916,7 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
 
     // While the rebase is still active in `wt1`, `ord git sync` in `wt1`
     // leaves `wt1/.ord/git/export-pending` intact.
-    ok(ord_in(&ord, &wt1, &["git", "sync"]));
+    ok_ord_in_process_in(&ord, &wt1, &["git", "sync"]);
     assert!(
         wt1_marker.is_file(),
         "wt1 marker must remain while rebase is still active"
@@ -922,7 +925,7 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
     // Finish/abort the rebase in `wt1` and run `ord git sync` in `wt1` to
     // complete the deferred index update and remove `wt1`'s local marker.
     fs::remove_dir_all(&wt1_rebase_dir).unwrap();
-    ok(ord_in(&ord, &wt1, &["git", "sync"]));
+    ok_ord_in_process_in(&ord, &wt1, &["git", "sync"]);
     assert!(
         !wt1_marker.exists(),
         "ord git sync in wt1 must remove wt1/.ord/git/export-pending"
@@ -933,7 +936,7 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
         wt1_staged.stdout, b"deferred in wt1\n",
         "deferred index update in wt1 must have applied"
     );
-    let wt1_status_after = stdout(&ok(ord_in(&ord, &wt1, &["status"])));
+    let wt1_status_after = stdout(&ok_ord_in_process_in(&ord, &wt1, &["status"]));
     assert!(
         !wt1_status_after.contains("index update: pending"),
         "wt1 status must be clear after git sync:\n{wt1_status_after}"
@@ -944,7 +947,7 @@ fn colocated_export_pending_marker_isolated_per_workspace_and_swept_by_gc() {
     let wt1_orphan_tmp = wt1.join(".ord/git/export-pending.tmp-999-1");
     fs::create_dir_all(wt1_orphan_tmp.parent().unwrap()).unwrap();
     fs::write(&wt1_orphan_tmp, b"orphaned temp").unwrap();
-    ok(ord_in(&ord, &wt1, &["gc"]));
+    ok_ord_in_process_in(&ord, &wt1, &["gc"]);
     assert!(
         !wt1_orphan_tmp.exists(),
         "ord gc in secondary workspace must sweep wt1/.ord/git/export-pending.tmp-*"
