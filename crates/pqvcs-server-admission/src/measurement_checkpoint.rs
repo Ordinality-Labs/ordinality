@@ -18,8 +18,15 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
+use crate::checkpoint_common::{
+    find_prerequisite, normalize_error_lists, validate_mutants, validate_platform_pair,
+    MutantErrorSink, PlatformPairDigests,
+};
+pub use crate::checkpoint_common::{
+    CheckpointArchiveBinding as ArchiveBinding,
+    CheckpointMutantEvidence as MeasurementMutantEvidence,
+};
 use crate::real_crash_matrix::REAL_CRASH_TOTAL_ROWS;
-use pqvcs_server_governance::evidence_operations_checkpoint::EvidenceCoordinateKind;
 use pqvcs_server_ops::checkpoint_validation::{
     push_sha, valid_bounded_text, valid_object_id, valid_selector,
 };
@@ -53,47 +60,6 @@ pub const REQUIRED_PASS_BAR_TARGETS: [PassBarTarget; 6] = [
 pub const MAX_CHECKPOINT_ROWS: usize = 256;
 /// Maximum bounded text length accepted in checkpoint evidence.
 pub const MAX_TEXT_LEN: usize = 256;
-
-/// Immutable archive coordinate and exact hash binding for one evidence row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArchiveBinding<'a> {
-    /// SHA-256 of the complete immutable evidence artifact.
-    pub artifact_sha256: &'a str,
-    /// SHA-256 of the exact validated report or checker output.
-    pub report_sha256: &'a str,
-    /// Evidence-coordinate provenance kind. Measurement closure accepts only
-    /// immutable-object or immutable repository commit/path coordinates.
-    pub coordinate_kind: EvidenceCoordinateKind,
-    /// Externally verified immutable-archive fact.
-    pub immutable_coordinate_verified: bool,
-    /// Whether provenance was inferred from content equality. This must be false.
-    pub provenance_inferred_from_content: bool,
-}
-
-impl ArchiveBinding<'_> {
-    fn validate(&self, prefix: &str, errors: &mut Vec<String>) {
-        push_sha(errors, format!("{prefix}.artifact"), self.artifact_sha256);
-        push_sha(errors, format!("{prefix}.report"), self.report_sha256);
-        if !matches!(
-            self.coordinate_kind,
-            EvidenceCoordinateKind::ImmutableObject | EvidenceCoordinateKind::RepositoryCommitPath
-        ) {
-            errors.push(format!(
-                "{prefix}.coordinate-kind: expected immutable-object or repository-commit-path"
-            ));
-        }
-        if !self.immutable_coordinate_verified {
-            errors.push(format!(
-                "{prefix}.immutable-coordinate: archive coordinate was not externally verified"
-            ));
-        }
-        if self.provenance_inferred_from_content {
-            errors.push(format!(
-                "{prefix}.provenance: content equality must not establish measurement provenance"
-            ));
-        }
-    }
-}
 
 /// One exact row classification within a canonical measurement case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -571,31 +537,6 @@ pub struct MeasurementPositiveEvidence<'a> {
     pub production_profile_granted: bool,
 }
 
-/// Intended-mutant outcome evidence for one canonical mutant case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MeasurementMutantEvidence<'a> {
-    /// Inventory-scoped mutant identifier.
-    pub mutant_id: &'a str,
-    /// Exact test or execution selector archived by the runner.
-    pub selector: &'a str,
-    /// Whether the intended mutant was detected.
-    pub detected: bool,
-    /// Expected exact error token or stable error encoding.
-    pub expected_error: &'a str,
-    /// Actual exact error token or stable error encoding.
-    pub actual_error: &'a str,
-    /// Expected logical/wire position recorded by the test oracle.
-    pub expected_position: u64,
-    /// Actual logical/wire position recorded by the test oracle.
-    pub actual_position: u64,
-    /// SHA-256 of durable refusal state before the mutation attempt.
-    pub durable_state_before_sha256: &'a str,
-    /// SHA-256 of durable refusal state after the mutation attempt.
-    pub durable_state_after_sha256: &'a str,
-    /// SHA-256 of the immutable raw mutant transcript.
-    pub artifact_sha256: &'a str,
-}
-
 /// Evidence rows submitted for one canonical measurement case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasurementCaseEvidence<'a> {
@@ -709,8 +650,22 @@ impl MeasurementCheckpointIncomplete {
             .saturating_add(usize::from(self.wrong_freeze_binding))
     }
 
+    fn mutant_error_sink(&mut self) -> MutantErrorSink<'_> {
+        MutantErrorSink {
+            unknown_mutant_cases: &mut self.unknown_mutant_cases,
+            duplicate_mutant_cases: &mut self.duplicate_mutant_cases,
+            invalid_text_fields: &mut self.invalid_text_fields,
+            undetected_mutants: &mut self.undetected_mutants,
+            inexact_error_mutants: &mut self.inexact_error_mutants,
+            inexact_position_mutants: &mut self.inexact_position_mutants,
+            changed_refusal_state_mutants: &mut self.changed_refusal_state_mutants,
+            invalid_archive_digests: &mut self.invalid_archive_digests,
+            missing_mutant_cases: &mut self.missing_mutant_cases,
+        }
+    }
+
     fn normalize(&mut self) {
-        for values in [
+        normalize_error_lists([
             &mut self.invalid_freeze_ids,
             &mut self.invalid_archive_digests,
             &mut self.invalid_text_fields,
@@ -734,10 +689,7 @@ impl MeasurementCheckpointIncomplete {
             &mut self.non_independent_platform_pairs,
             &mut self.cross_binding_failures,
             &mut self.invalid_inventory_rows,
-        ] {
-            values.sort();
-            values.dedup();
-        }
+        ]);
     }
 }
 
@@ -905,13 +857,6 @@ fn validate_prerequisites(
     }
 }
 
-fn prerequisite<'a>(
-    packet: &'a MeasurementCheckpointPacket<'_>,
-    task: &str,
-) -> Option<&'a PrerequisiteEvidence<'a>> {
-    packet.prerequisites.iter().find(|row| row.task == task)
-}
-
 fn validate_positive(
     packet: &MeasurementCheckpointPacket<'_>,
     incomplete: &mut MeasurementCheckpointIncomplete,
@@ -1003,9 +948,11 @@ fn validate_positive(
             spec.case_id
         ));
     }
-    positive
-        .archive
-        .validate(&prefix, &mut incomplete.invalid_archive_digests);
+    positive.archive.validate(
+        &prefix,
+        "measurement",
+        &mut incomplete.invalid_archive_digests,
+    );
     for (name, value) in [
         ("owning-task-bundle", positive.owning_task_bundle_sha256),
         ("owning-task-report", positive.owning_task_report_sha256),
@@ -1146,112 +1093,14 @@ fn validate_positive(
         ));
     }
     if REQUIRED_PREREQUISITE_TASKS.contains(&positive.owning_task)
-        && let Some(task) = prerequisite(packet, positive.owning_task)
+        && let Some(task) =
+            find_prerequisite(&packet.prerequisites, positive.owning_task, |row| row.task)
         && (task.artifact_sha256 != positive.owning_task_bundle_sha256
             || task.report_sha256 != positive.owning_task_report_sha256)
     {
         incomplete.cross_binding_failures.push(format!(
             "{prefix}.owning-task-binding: artifact/report does not match task {}",
             positive.owning_task
-        ));
-    }
-}
-
-fn validate_mutants(
-    incomplete: &mut MeasurementCheckpointIncomplete,
-    index: usize,
-    spec: &MeasurementCaseSpec,
-    mutants: &[MeasurementMutantEvidence<'_>],
-) {
-    let prefix = format!("cases[{index}]");
-    let mut seen = BTreeSet::new();
-    for (mutant_index, mutant) in mutants.iter().enumerate() {
-        let field = format!("{prefix}.mutants[{mutant_index}]");
-        if !spec.mutant_cases.contains(&mutant.mutant_id) {
-            incomplete.unknown_mutant_cases.push(format!(
-                "{field}.mutant-id: unknown mutant {}",
-                mutant.mutant_id
-            ));
-        }
-        if !seen.insert(mutant.mutant_id) {
-            incomplete.duplicate_mutant_cases.push(format!(
-                "{field}.mutant-id: duplicate mutant {}",
-                mutant.mutant_id
-            ));
-        }
-        if !valid_selector(mutant.selector, MAX_TEXT_LEN)
-            || !valid_bounded_text(mutant.expected_error, MAX_TEXT_LEN)
-            || !valid_bounded_text(mutant.actual_error, MAX_TEXT_LEN)
-        {
-            incomplete
-                .invalid_text_fields
-                .push(format!("{field}: invalid selector or bounded error text"));
-        }
-        if !mutant.detected {
-            incomplete.undetected_mutants.push(field.clone());
-        }
-        if mutant.actual_error != mutant.expected_error {
-            incomplete.inexact_error_mutants.push(format!(
-                "{field}: expected exact error {}, got {}",
-                mutant.expected_error, mutant.actual_error
-            ));
-        }
-        if mutant.actual_position != mutant.expected_position {
-            incomplete.inexact_position_mutants.push(format!(
-                "{field}: expected position {}, got {}",
-                mutant.expected_position, mutant.actual_position
-            ));
-        }
-        if mutant.durable_state_before_sha256 != mutant.durable_state_after_sha256 {
-            incomplete.changed_refusal_state_mutants.push(field.clone());
-        }
-        for (name, value) in [
-            ("state-before", mutant.durable_state_before_sha256),
-            ("state-after", mutant.durable_state_after_sha256),
-            ("artifact", mutant.artifact_sha256),
-        ] {
-            push_sha(
-                &mut incomplete.invalid_archive_digests,
-                format!("{field}.{name}"),
-                value,
-            );
-        }
-    }
-    for required in spec.mutant_cases {
-        if !seen.contains(required) {
-            incomplete
-                .missing_mutant_cases
-                .push(format!("{prefix}.mutants[{required}]: missing"));
-        }
-    }
-}
-
-fn validate_platform_pair(
-    incomplete: &mut MeasurementCheckpointIncomplete,
-    packet: &MeasurementCheckpointPacket<'_>,
-    left_id: &'static str,
-    right_id: &'static str,
-) {
-    let Some(left) = packet
-        .cases
-        .iter()
-        .find(|case| case.positive.case_id == left_id)
-    else {
-        return;
-    };
-    let Some(right) = packet
-        .cases
-        .iter()
-        .find(|case| case.positive.case_id == right_id)
-    else {
-        return;
-    };
-    if left.positive.archive.artifact_sha256 == right.positive.archive.artifact_sha256
-        || left.positive.archive.report_sha256 == right.positive.archive.report_sha256
-        || left.positive.output_sha256 == right.positive.output_sha256
-    {
-        incomplete.non_independent_platform_pairs.push(format!(
-            "{left_id}/{right_id}: paired platform artifacts must be independently produced"
         ));
     }
 }
@@ -1306,7 +1155,13 @@ pub fn evaluate_measurement_checkpoint(
                 .push(format!("cases[{index}]: {case_id}"));
         }
         validate_positive(packet, &mut incomplete, index, spec, &case.positive);
-        validate_mutants(&mut incomplete, index, spec, &case.mutants);
+        validate_mutants(
+            &mut incomplete.mutant_error_sink(),
+            index,
+            spec.mutant_cases,
+            &case.mutants,
+            MAX_TEXT_LEN,
+        );
     }
     for spec in MEASUREMENT_CASES {
         if !seen_cases.contains(spec.case_id) {
@@ -1315,7 +1170,19 @@ pub fn evaluate_measurement_checkpoint(
                 .push(format!("cases[{}]: missing", spec.case_id));
         }
         if let Some(pair) = spec.paired_case {
-            validate_platform_pair(&mut incomplete, packet, spec.case_id, pair);
+            validate_platform_pair(
+                &mut incomplete.non_independent_platform_pairs,
+                &packet.cases,
+                spec.case_id,
+                pair,
+                |case| case.positive.case_id,
+                |case| {
+                    PlatformPairDigests::new(
+                        &case.positive.archive,
+                        Some(case.positive.output_sha256),
+                    )
+                },
+            );
         }
     }
 
