@@ -21,6 +21,7 @@ try:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_MANIFEST_BYTES,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -37,6 +38,7 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_MANIFEST_BYTES,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
@@ -379,3 +381,29 @@ class AgentIgnoreHygieneMixin:
             )
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
+
+    def test_searchable_manifest_uses_bounded_manifest_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            manifest = tmp_root / "editors" / "vscode" / "package.json"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            # Between 16 KiB and 32 KiB: allowed for the searchable extension manifest.
+            manifest.write_bytes(b"{" + b" " * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 256) + b"}")
+
+            other_json = tmp_root / "editors" / "vscode" / "generated.json"
+            other_json.write_bytes(b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1))
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [("editors/vscode/generated.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)],
+            )
+
+            # Above 32 KiB: still flagged to prevent unbounded manifest bloat.
+            manifest.write_bytes(b"{" + b" " * MAX_UNIGNORED_MANIFEST_BYTES + b"}")
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [
+                    ("editors/vscode/generated.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1),
+                    ("editors/vscode/package.json", MAX_UNIGNORED_MANIFEST_BYTES + 2),
+                ],
+            )
