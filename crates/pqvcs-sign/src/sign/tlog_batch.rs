@@ -235,10 +235,12 @@ pub(super) fn publish_tlog_outcomes<'a>(
         return Err(err);
     }
 
-    if mode == OutputMode::Human {
+    if mode.is_human() {
+        let style = mode.stdout_style();
         for (proof_path, verified) in succeeded {
             out.line(format_args!(
-                "  tlog {} (index {}, tree_size {})",
+                "  {} {} (index {}, tree_size {})",
+                style.label("tlog"),
                 proof_path.display(),
                 verified.log_index,
                 verified.tree_size
