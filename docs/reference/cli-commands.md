@@ -1,12 +1,14 @@
 # Ordinality (`ord`) CLI command reference
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development with no server, no background daemon, and no multi-user
-> landing service. File formats are drafts and not frozen, Git author and
-> committer identities are unverified claims, and neither the default composite
-> profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
-> compliant, with no FIPS-validated build or cryptographic certification
-> offered.
+> **Early developer preview.** Default `ord` is local-first preview software
+> under active development with zero hosted network calls, no background daemon,
+> and no hosted multi-tenant SaaS or multi-user landing service (an opt-in
+> self-hosted single-tenant governance appliance for `--features hosted-client`
+> builds is packaged separately under `deploy/appliance/`). File formats are
+> drafts and not frozen, Git author and committer identities are unverified
+> claims, and neither the default composite profile nor the strict ML-DSA-87
+> profile is represented as CNSA 2.0 compliant, with no FIPS-validated build or
+> cryptographic certification offered.
 
 For installation, quickstart examples, and overview, see the
 [repository README](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md) or the [documentation hub](../README.md).

@@ -1,12 +1,17 @@
 # Starter GitHub Actions workflow for signing release artifacts with `pqvcs-sign`.
 #
-# Early developer preview: Ordinality is local-first preview software with no
-# server, no daemon, no numbered stable release, and no GitHub Marketplace
-# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux,
-# macOS, and Windows binaries, while file formats remain drafts and not frozen,
-# neither the default composite profile nor the strict ML-DSA-87 profile is
-# represented as CNSA 2.0 compliant, and no FIPS-validated build or
-# hardware-backed key is offered. Tested on Linux runners (`ubuntu-latest`) only.
+# Early developer preview: Default `ord` is local-first preview software with
+# zero hosted network calls, no background daemon, no hosted multi-tenant SaaS,
+# no numbered stable release, and no GitHub Marketplace listings (an opt-in
+# self-hosted governance appliance is packaged separately under
+# `deploy/appliance/`). Preview prereleases (`v0.1.0-preview.N`) ship
+# checksummed Linux, macOS, and Windows binaries, while file formats remain
+# drafts and not frozen, neither the default composite profile nor the strict
+# ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
+# build or hardware-backed key is offered. The composite action runs on Linux
+# (`ubuntu-latest`) in CI, `scripts/onramp-action-test.sh` smoke-tests
+# `default` and `strict` on Apple Silicon macOS (`macos-15`) when Bash 4+ and
+# `jq` are available, and Windows runners are untested.
 #
 # Setup:
 # 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):
