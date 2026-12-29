@@ -110,6 +110,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
+        self.assertIn(
+            "      - name: Build Windows PR core E5 nextest archive\n"
+            "        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'\n"
+            "        shell: pwsh\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            build_body,
+        )
+        self.assertIn("name: windows-pr-core-e5-archive", build_body)
+        self.assertIn("${{ runner.temp }}/windows-pr-core-e5-archive.tar.zst", build_body)
+        self.assertIn("name: windows-pr-core-e5-test-adapter", build_body)
+        self.assertIn("path: target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
         self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
@@ -181,6 +193,29 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             "Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot -runnerThreads $shardRunnerThreads",
             text,
         )
+        self.assertIn(
+            '$isLaneArchiveBuild = ($CiBuild -and ($isArchiveCapableLane -or $CiLane -eq "E5"))',
+            text,
+        )
+        self.assertIn('} elseif ($CiLane -eq "E5") {', text)
+        self.assertIn(
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
+            text,
+        )
+        self.assertIn(
+            'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
+            text,
+        )
+        adapter_src = (ROOT / "crates" / "pqvcs-e5-test-adapter" / "src" / "lib.rs").read_text(encoding="utf-8")
+        adapter_pkgs_match = re.search(r"const PACKAGES: &\[&str\] = &\[(.*?)\];", adapter_src, flags=re.DOTALL)
+        self.assertIsNotNone(adapter_pkgs_match, "missing PACKAGES in pqvcs-e5-test-adapter/src/lib.rs")
+        assert adapter_pkgs_match is not None
+        adapter_pkgs = re.findall(r'"(pqvcs-server-[^"]+)"', adapter_pkgs_match.group(1))
+        e5_line_match = re.search(r"^\s*\$e5Packages = @\(([^\n]+)\)$", text, flags=re.MULTILINE)
+        self.assertIsNotNone(e5_line_match, "missing $e5Packages in scripts/check.ps1")
+        assert e5_line_match is not None
+        ps1_e5_pkgs = re.findall(r'"(pqvcs-server-[^"]+)"', e5_line_match.group(1))
+        self.assertEqual(ps1_e5_pkgs, adapter_pkgs)
         self.assertIn('-LogLabel "PR core shard"', text)
 
     def test_nextest_ci_windows_shard_prioritizes_and_bounds_heavy_non_property_suites(self) -> None:
