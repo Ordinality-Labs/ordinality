@@ -27,9 +27,9 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks copilot-cli session-start'",
+        "bash": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; if ! entire --version </dev/null >/dev/null 2>&1; then exit 0; fi; exec entire hooks copilot-cli session-start'",
         "comment": "Entire CLI",
-        "timeoutSec": 10
+        "timeoutSec": 5
       }
     ],
     "subagentStart": [

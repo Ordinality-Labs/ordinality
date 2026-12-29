@@ -31,6 +31,19 @@ jobs:
         with:
           fetch-depth: 1
       - name: Verify live GitHub ruleset 29454572
+        id: verify-ruleset
         env:
           RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
         run: python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN
+      - name: Write remediation summary on failure
+        if: failure() && steps.verify-ruleset.outcome == 'failure'
+        run: |
+          {
+            echo "## Ruleset 29454572 Drift Audit Failed"
+            echo ""
+            echo "Live GitHub ruleset \`29454572\` verification failed against \`scripts/automation/ruleset_sync.py\`."
+            echo ""
+            echo "### Remediation"
+            echo "1. Ensure the protected \`ruleset-remediation\` GitHub Environment and environment-scoped \`RULESET_SYNC_TOKEN\` secret are configured per [\`docs/github-storefront-and-branch-hygiene.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/github-storefront-and-branch-hygiene.md#one-time-ruleset-remediation-environment-setup)."
+            echo "2. Dispatch **Actions -> Ruleset Sync Remediation** (\`.github/workflows/ruleset-sync.yml\`) with \`apply: true\`, review the \`ruleset-sync-dry-run-plan\` artifact, and approve the \`ruleset-remediation\` environment gate."
+          } >> "${GITHUB_STEP_SUMMARY}"

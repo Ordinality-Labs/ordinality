@@ -1,0 +1,176 @@
+<section class="wrap intro">
+  <div class="micro">Windows &amp; Linux</div>
+  <h1>Try <em>Ordinality.</em></h1>
+  <p>Build the command-line tools, sign your first save and check a change someone else made.</p>
+</section>
+<section class="wrap narrow panel build" id="build">
+  <div class="micro kicker">01 / Setup</div>
+  <h2>Build from <em>source.</em></h2>
+  <p>Download the source from GitHub and install <a href="https://rustup.rs/">rustup</a>. On Windows, install the Visual Studio 2022 Build Tools with Desktop development with C++.</p>
+  <div class="snippet">
+    <div class="row"><span class="micro">From the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
+    <pre><code id="build-command">rustup toolchain install
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
+    <p role="status" id="copy-note"></p>
+  </div>
+  <p>Start each example from the repository root. The commands use the copy of <code>ord</code> you just built in <code>target/release</code>.</p>
+</section>
+<section class="paper" id="quickstart">
+  <div class="wrap chapter split lab">
+    <div>
+      <div class="micro kicker">02 / Quickstart</div>
+      <h2>Your first <em>signed change.</em></h2>
+      <p>Run the script in a terminal. It creates a temporary project, saves a text file and checks the signature on that save.</p>
+      <figure class="reference-example">
+        <b>notes.txt → Signed save → Signature check</b>
+        <figcaption>Both examples use Ordinality on its own. The script prints the temporary folder containing your project and its signing key.</figcaption>
+      </figure>
+    </div>
+    <div>
+      <div class="system-picker switch" role="group" aria-label="Quickstart platform" hidden>
+        <button value="windows" aria-pressed="true">Windows</button>
+        <button value="linux" aria-pressed="false">Linux</button>
+      </div>
+      <div class="panel snippet" data-system="windows">
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
+        <pre><code>&amp; {
+  $ErrorActionPreference = 'Stop'
+  $Ord = (Resolve-Path 'target\release\ord.exe').Path
+  $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
+  Write-Output $Demo
+  New-Item -ItemType Directory -Path "$Demo\repo" | Out-Null
+  $Prior = $env:PQVCS_KEY_DIR
+  Push-Location -LiteralPath "$Demo\repo"
+  try {
+    $env:PQVCS_KEY_DIR = "$Demo\ord-keys"
+    &amp; $Ord init --no-git
+    Set-Content notes.txt 'standalone draft'
+    &amp; $Ord status
+    &amp; $Ord save -m 'first signed change'
+    &amp; $Ord verify
+  } finally {
+    Pop-Location
+    $env:PQVCS_KEY_DIR = $Prior
+  }
+}</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="$PWD/target/release/ord"
+  DEMO="$(mktemp -d)"
+  echo "$DEMO"
+  export PQVCS_KEY_DIR="$DEMO/ord-keys"
+  mkdir "$DEMO/repo"
+  cd "$DEMO/repo"
+  "$ORD" init --no-git
+  printf 'first draft\n' &gt; notes.txt
+  "$ORD" status
+  "$ORD" save -m 'first signed change'
+  "$ORD" verify
+)</code></pre>
+        <p role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section id="verify" class="paper">
+  <div class="wrap chapter split ruled lab">
+    <div>
+      <div class="micro kicker">03 / Review a change</div>
+      <h2>Check a <em>proof.</em></h2>
+      <p>Imagine a teammate sends you a file called <code>change.ocp</code>. You want to know whether their agent had permission to make the recorded edit.</p>
+      <p>This script copies a sample proof into an empty folder and checks it there. The signatures and permissions are in the file, so you can run the check offline.</p>
+      <figure class="reference-example">
+        <code>"accepted": true &nbsp; "code": "OK"</code>
+        <figcaption>Look for these two fields. They mean the signed evidence checked out and the recorded change was authorized. You still review the code itself.</figcaption>
+      </figure>
+    </div>
+    <div>
+      <div class="system-picker switch" role="group" aria-label="Proof verification platform" hidden>
+        <button value="windows" aria-pressed="true">Windows</button>
+        <button value="linux" aria-pressed="false">Linux</button>
+      </div>
+      <div class="panel snippet" data-system="windows">
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
+        <pre><code>&amp; {
+  $ErrorActionPreference = 'Stop'
+  $Ord = (Resolve-Path 'target\release\ord.exe').Path
+  $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $Check | Out-Null
+  $Fixtures = 'crates\pqvcs-cli\tests\fixtures'
+  Copy-Item "$Fixtures\positive-agent-change.ocp" "$Check\change.ocp"
+  Push-Location -LiteralPath $Check
+  try { &amp; $Ord proof verify change.ocp --json }
+  finally { Pop-Location }
+}</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="$PWD/target/release/ord"
+  CHECK="$(mktemp -d)"
+  FIXTURES="crates/pqvcs-cli/tests/fixtures"
+  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
+  cd "$CHECK"
+  "$ORD" proof verify change.ocp --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="wrap narrow chapter" id="commands">
+  <div class="micro kicker">04 / Command explorer</div>
+  <h2>Get to know <em>ord.</em></h2>
+  <p>Choose a command to see an example and what it does.</p>
+  <div class="panel explorer">
+    <div class="families" role="group" aria-label="Command family" hidden>
+      <button aria-pressed="true">History</button>
+      <button>Agents</button>
+      <button>Proofs</button>
+      <button>Setup</button>
+    </div>
+    <div class="commands" role="group" aria-label="CLI examples" hidden>
+      <div>
+        <button data-example="ord init --no-git" data-note="Start a standalone Ordinality repository in the current folder.">init</button>
+        <button data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
+        <button data-example="ord save -m &quot;Add CSV export&quot;" data-note="Save your export feature with a description you can find later.">save</button>
+        <button data-example="ord restore --help" data-note="Review the options for restoring files from a revision before you change the working copy.">restore</button>
+        <button data-example="ord log" data-note="Read the revision history. Add --ops to see the individual recorded operations.">log</button>
+        <button data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
+        <button data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
+      </div>
+      <div>
+        <button data-example="ord agent --name agent -- ./update-chart" data-note="Replace ./update-chart with the command you use to launch your agent. Ordinality records its work under this run.">agent</button>
+        <button data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
+        <button data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
+        <button data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
+        <button data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
+      </div>
+      <div>
+        <button data-example="ord proof verify change.ocp --json" data-note="Check the signatures and permissions in a proof someone shared with you.">proof verify</button>
+        <button data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. This command needs the full run ID and an output path.">proof warrant</button>
+        <button data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+        <button data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
+        <button data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
+      </div>
+      <div>
+        <button data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
+        <button data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
+        <button data-example="ord git colocate" data-note="Optional: connect an existing Ordinality repository to Git.">git colocate</button>
+        <button data-example="ord git sync" data-note="Import and export changes between Ordinality and Git on your computer.">git sync</button>
+        <button data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
+      </div>
+    </div>
+    <div class="example" aria-live="polite" aria-atomic="true">
+      <code id="example">ord init --no-git</code>
+      <p id="note">Start a standalone Ordinality repository in the current folder.</p>
+    </div>
+    <noscript><p>Read the <a href="/docs/">command guides</a> for examples without JavaScript.</p></noscript>
+  </div>
+</section>

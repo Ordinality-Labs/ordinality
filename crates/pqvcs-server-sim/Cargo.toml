@@ -13,10 +13,6 @@ bench = false
 doctest = false
 
 [[test]]
-name = "unit"
-path = "tests/unit/main.rs"
-
-[[test]]
 name = "integration"
 path = "tests/integration/main.rs"
 
@@ -45,7 +41,12 @@ pqvcs-server-proofs.workspace = true
 pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` for Unix dev/test builds.
+libc.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
@@ -56,6 +57,7 @@ pqvcs-server-qualification.workspace = true
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 pqvcs-kernel.workspace = true
+pqvcs-kernel-store.workspace = true
 aws-lc-rs.workspace = true
 getrandom.workspace = true
 

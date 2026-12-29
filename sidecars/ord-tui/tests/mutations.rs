@@ -176,7 +176,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         "refresh_all should mark Log dirty so visiting it loads newly saved commit"
     );
 
-    // 4. Describe on Log tab
+    // 4. Describe on Log tab (pre-populated with existing description, empty rejected)
     let idx = app
         .log
         .revisions
@@ -185,6 +185,16 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         .expect("find second commit");
     app.log_selected = idx;
     send_key(&mut app, KeyCode::Char('d'));
+    let prefilled_len = match app.modal {
+        Some(ActiveModal::TextPrompt(ref prompt)) => {
+            assert_eq!(prompt.input, "second commit");
+            prompt.input.len()
+        }
+        _ => panic!("expected TextPrompt modal for describe"),
+    };
+    for _ in 0..prefilled_len {
+        send_key(&mut app, KeyCode::Backspace);
+    }
     type_text(&mut app, "renamed second commit");
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -193,7 +203,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         .log
         .revisions
         .iter()
-        .any(|r| r.description.contains("renamed second commit")));
+        .any(|r| r.description == "renamed second commit"));
 
     // 5. Log revset filter ('/') and invalid revset error banner
     send_key(&mut app, KeyCode::Char('/'));
@@ -531,17 +541,33 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
         "expected 1 active conflict after conflicting rebase"
     );
 
-    // 1. Resolve via 't' (ConflictSide picker -> choose 'current' -> Enter)
+    // 1. Resolve via 't' (ConflictSide picker -> choose 'current' -> dry-run confirm -> Esc cancels, then 'y' applies)
     send_key(&mut app, KeyCode::Char('t'));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
     let take_screen = render_to_string(&app);
     assert!(take_screen.contains("Resolve Conflict (--take)"));
     send_key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    let take_confirm_screen = render_to_string(&app);
+    assert!(take_confirm_screen.contains("Dry-Run Preview: ord resolve --take current"));
+    // Cancel leaves conflict untouched
+    send_key(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.conflicts.conflicts.len(),
+        1,
+        "canceling --take confirmation must leave conflict untouched"
+    );
+    // Confirming with 'y' executes the resolution
+    send_key(&mut app, KeyCode::Char('t'));
+    send_key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         app.conflicts.conflicts.is_empty(),
-        "conflict should be resolved after --take current, banner: {:?}",
+        "conflict should be resolved after confirmed --take current, banner: {:?}",
         app.banner
     );
 
