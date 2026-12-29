@@ -796,7 +796,7 @@ pub fn render_tlog_proof_json(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{verify_tlog_proof_file, verify_tlog_proof_json, Path};
 
     #[test]
     fn offline_tlog_verification_requires_pinned_trust_anchor() {

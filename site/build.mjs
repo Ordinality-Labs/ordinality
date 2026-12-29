@@ -92,5 +92,8 @@ for (const name of protoFiles) {
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
-writeFileSync(file('dist/worker.mjs'), `const data=${JSON.stringify(assets)};\n${read('handler.mjs')}`);
+writeFileSync(
+  file('dist/worker.mjs'),
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+);
 console.log('Packaged', Object.keys(assets).join(' '));
