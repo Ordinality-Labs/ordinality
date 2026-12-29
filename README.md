@@ -152,7 +152,7 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 52 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 53 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
