@@ -1,3 +1,5 @@
+import json
+import os
 import re
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from ci_scope_test_support import (
     parse_kv,
 )
 from scripts import ci_scope_workflow_diff as wf_diff
+from scripts.automation import path_maps, run_tests
 
 
 class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
@@ -197,6 +200,11 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             },
         )
 
+        expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
+        discovered_count = len(run_tests.discover_test_modules())
+        self.assertGreater(len(expected_check_modules.split(",")), 0)
+        self.assertLess(len(expected_check_modules.split(",")), discovered_count)
+
         for event_name, b_sha in (("pull_request", advanced_main), ("push", base_sha)):
             with self.subTest(job="linux_pulumi", event_name=event_name):
                 out = self.run_gha_mode(
@@ -208,6 +216,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
                 self.assertEqual(out["pulumi"], "true")
                 self.assertEqual(out["actions"], "true")
                 self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["automation_modules"], expected_check_modules)
                 self.assertEqual(out["tier"], "automation")
                 for false_key in (
                     "rust",
@@ -242,6 +251,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertEqual(app_out["appliance_container"], "true")
         self.assertEqual(app_out["actions"], "true")
         self.assertEqual(app_out["automation"], "true")
+        self.assertEqual(app_out["automation_modules"], expected_check_modules)
         for false_key in ("rust", "linux_rust", "windows_rust", "macos_rust", "pulumi", "prototype_browser", "sentry_sidecar"):
             self.assertEqual(app_out[false_key], "false", f"{false_key} should be false")
 
@@ -341,6 +351,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
                     include_metadata=True,
                 )
                 self.assertEqual(out["tier"], "high-risk-core")
+                self.assertEqual(out["automation_modules"], "all", f"{label}: expected automation_modules=all")
                 for expected_true in (
                     "rust",
                     "linux_rust",
@@ -447,6 +458,139 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             "appliance_container",
         ):
             self.assertEqual(out[expected_true], "true", f"classify-stdin must keep {expected_true}=true")
+
+    def test_combined_workflow_and_script_edit_targets_union_of_automation_modules(self) -> None:
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        head_sha = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "pr-pulumi-plus-ci-scope",
+            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
+            extra_files={"scripts/ci-scope.sh": "#!/usr/bin/env bash\n# touched\n"},
+        )
+        out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            mode="check",
+            include_metadata=True,
+        )
+        discovered = run_tests.discover_test_modules()
+        expected_union = run_tests.format_selected_modules(
+            run_tests.select_modules_for_paths([".github/workflows/check.yml", "scripts/ci-scope.sh"], discovered),
+            discovered,
+        )
+        self.assertEqual(out["pulumi"], "true")
+        self.assertEqual(out["actions"], "true")
+        self.assertEqual(out["automation"], "true")
+        self.assertEqual(out["automation_modules"], expected_union)
+        self.assertNotEqual(out["automation_modules"], "all")
+        selected_set = set(out["automation_modules"].split(","))
+        self.assertTrue(set(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]).issubset(selected_set))
+        self.assertTrue(set(path_maps.EXACT_PATH_MODULES["scripts/ci-scope.sh"]).issubset(selected_set))
+
+    def test_linux_automation_job_edit_falls_back_to_all_automation_modules(self) -> None:
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        head_sha = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "pr-linux-automation",
+            self._inject_comment_in_job(workflow_text, "linux_automation"),
+        )
+        cli_proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
+                "--repo-root",
+                str(repo),
+                "--base-sha",
+                base_sha,
+                "--head-sha",
+                head_sha,
+                "--event-name",
+                "pull_request",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(
+            parse_kv(cli_proc.stdout),
+            {
+                "fail_closed": "false",
+                "actions": "true",
+                "action_pins": "true",
+                "automation": "true",
+                "automation_all": "true",
+                "m8_lab": "true",
+            },
+        )
+
+        out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": head_sha},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(out["actions"], "true")
+        self.assertEqual(out["automation"], "true")
+        self.assertEqual(out["m8_lab"], "true")
+        self.assertEqual(out["automation_modules"], "all")
+        for false_key in ("rust", "linux_rust", "windows_rust", "macos_rust", "pulumi", "appliance_container"):
+            self.assertEqual(out[false_key], "false", f"{false_key} should stay false for linux_automation edit")
+
+    def test_prior_linux_automation_failure_forces_all_modules_on_scoped_workflow_edit(self) -> None:
+        repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()
+        head_sha = self._commit_workflow_edit(
+            repo,
+            base_sha,
+            "main",
+            self._inject_comment_in_job(workflow_text, "linux_pulumi"),
+        )
+        expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/961/jobs"
+        base_env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_API_CONFIG": str(config_path),
+            "EVENT_NAME": "push",
+            "EVENT_FORCED": "false",
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": head_sha,
+            "GH_REPO": "danielrwhitaker/ordinality",
+            "WORKFLOW_FILE": "check.yml",
+            "REF_NAME": "main",
+            "CURRENT_RUN_ID": "962",
+        }
+        config_path.write_text(
+            json.dumps({runs_key: {"json": {"workflow_runs": [
+                {"id": 960, "event": "push", "conclusion": "success", "head_sha": base_sha},
+            ]}}}),
+            encoding="utf-8",
+        )
+        scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(scoped["pulumi"], "true")
+        self.assertEqual(scoped["automation"], "true")
+        self.assertEqual(scoped["automation_modules"], expected_check_modules)
+
+        config_path.write_text(
+            json.dumps({
+                runs_key: {"json": {"workflow_runs": [
+                    {"id": 961, "event": "push", "conclusion": "failure", "head_sha": base_sha},
+                ]}},
+                jobs_key: {"json": {"total_count": 2, "jobs": [
+                    {"name": "check (linux automation)", "status": "completed", "conclusion": "failure"},
+                    {"name": "check (linux)", "status": "completed", "conclusion": "failure"},
+                ]}},
+            }),
+            encoding="utf-8",
+        )
+        forced = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(forced["pulumi"], "true")
+        self.assertEqual(forced["automation"], "true")
+        self.assertEqual(forced["m8_lab"], "true")
+        self.assertEqual(forced["automation_modules"], "all")
 
 
 if __name__ == "__main__":
