@@ -96,7 +96,7 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
     save_in_process(
         ord,
         &pqvcs_cli::commands::save::SaveArgs {
-            message: Some(message.to_owned()),
+            message: (Some(message.to_owned())).into(),
             include: Vec::new(),
             allow_empty,
             amend: false,
