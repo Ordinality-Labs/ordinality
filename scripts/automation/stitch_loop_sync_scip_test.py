@@ -168,6 +168,9 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "@sourcegraph/scip-typescript@",
             "--cwd editors/vscode",
             "@google-cloud/spannercg@0.1.19",
+            "SPANNERCG_REGISTRY_REPO_ID:",
+            "SPANNERCG_SPANNER_DATABASE:",
+            "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
             '--scip "$scip_dir"',
             ".spannercgignore",
         ):
