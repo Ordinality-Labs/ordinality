@@ -193,6 +193,7 @@ runs:
             crates/pqvcs-hosted-client \
             crates/pqvcs-hosted-net \
             crates/pqvcs-kernel \
+            crates/pqvcs-kernel-store \
             crates/pqvcs-keystore \
             crates/pqvcs-path-guard \
             crates/pqvcs-platform-signers \

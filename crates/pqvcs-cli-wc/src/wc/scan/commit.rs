@@ -4,7 +4,7 @@
 use std::fs;
 
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::FsStoreBatch;
+use pqvcs_kernel_store::FsStoreBatch;
 
 use crate::wc::state::WcState;
 use crate::wc::tree::SnapshotTreeState;

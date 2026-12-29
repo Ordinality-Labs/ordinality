@@ -228,7 +228,6 @@ class WeightedLptBatchingTest(unittest.TestCase):
             *(f"test_fast_suite.FastSuiteTest.test_case_{idx:02d}" for idx in range(16)),
             "test_ci_scope_treeless_fallback.CiScopeTreelessFallbackTest.test_treeless_git_fallback_on_300_file_compare_ceiling",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests",
-            "test_required_checks.RulesetSyncContractTest.test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events",
             "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config",
             "test_githooks_pre_push.PrePushHooksTest.test_pre_push_targets_owning_automation_module_and_fails_open",
             "test_worker_overlap.WorkerOverlapBehaviorTests.test_check_sh_worker_overlaps_static_with_clippy_propagates_failures_and_skips_naming_guard",
@@ -661,7 +660,12 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_docs)
         self.assertEqual(
             selected_docs,
-            ["test_agent_navigation_hygiene", "test_stitch_snapshot"],
+            [
+                "test_agent_navigation_hygiene",
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_stitch_snapshot",
+            ],
         )
 
         selected_workflow = run_tests.select_modules_for_paths(
@@ -671,7 +675,12 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_workflow)
         self.assertEqual(
             selected_workflow,
-            ["test_required_checks", "test_workflow_concurrency"],
+            [
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_required_checks",
+                "test_workflow_concurrency",
+            ],
         )
 
     def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
@@ -692,7 +701,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
             ["scripts/automation/run_tests.py"],
             ["scripts/automation/unmapped_helper.py"],
             ["scripts/automation/test_deleted_module.py"],
-            ["README.md"],
+            ["docs/architecture.md"],
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(

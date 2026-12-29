@@ -69,10 +69,11 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     self.assertEqual(out["automation"], "true")
                     self.assertEqual(out["appliance_container"], "true")
                     self.assertEqual(out["tier"], "automation")
-                elif docs_path == "CONTRIBUTING.md":
+                elif docs_path in ("CONTRIBUTING.md", "README.md"):
                     self.assertEqual(out["automation"], "true")
                     self.assertEqual(out["tier"], "automation")
                 else:
+                    self.assertEqual(out["automation"], "false")
                     self.assertEqual(out["tier"], "docs")
 
         for proto_path in (
@@ -132,7 +133,48 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 
         non_docs_rust = self.classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check")
         self.assertEqual(non_docs_rust["docs_static"], "false")
+        self.assertEqual(non_docs_rust["automation"], "false")
         self.assertEqual(non_docs_rust["linux_rust"], "true")
+
+    def test_cli_surface_and_docs_paths_trigger_automation_and_select_cli_docs_tests(self) -> None:
+        try:
+            from scripts.automation import run_tests
+        except ModuleNotFoundError:
+            import run_tests
+
+        discovered = run_tests.discover_test_modules(ROOT / "scripts" / "automation")
+        cli_docs_paths = (
+            "README.md",
+            "docs/README.md",
+            "docs/reference/cli-commands.md",
+        )
+        for path in cli_docs_paths:
+            with self.subTest(cli_doc_path=path):
+                out = self.classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["linux_rust"], "false")
+                selected = run_tests.select_modules_for_paths([path], discovered)
+                self.assertIn("test_cli_docs_coverage", selected)
+                self.assertIn("test_cli_docs_drift", selected)
+
+        cli_src_paths = (
+            "crates/pqvcs-cli/src/cli.rs",
+            "crates/pqvcs-cli/src/cli/help.rs",
+            "crates/pqvcs-cli/src/cli/dispatch.rs",
+            "crates/pqvcs-cli/src/commands/status.rs",
+            "crates/pqvcs-cli-inspect/src/commands/file.rs",
+            "crates/pqvcs-cli-mutate/src/commands/clean.rs",
+        )
+        for path in cli_src_paths:
+            with self.subTest(cli_src_path=path):
+                out = self.classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["linux_rust"], "true")
+                selected = run_tests.select_modules_for_paths([path], discovered)
+                self.assertIn("test_cli_docs_coverage", selected)
+                self.assertIn("test_cli_docs_drift", selected)
 
     def test_check_workflow_wires_lightweight_linux_docs_static_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
