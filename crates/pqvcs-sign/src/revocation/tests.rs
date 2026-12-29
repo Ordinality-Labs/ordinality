@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    parse_and_verify_manifest, sign_entry, EntryKind, KeyId, KeyPair, Profile, RevocationEntry,
+    RevocationManifest,
+};
 
 #[test]
 fn signed_manifest_round_trip_and_tamper_detection() {
