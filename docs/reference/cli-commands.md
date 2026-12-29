@@ -19,7 +19,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 52 local commands covering everyday version control,
+The `ord` CLI ships 53 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -78,6 +78,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, compare, promote, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, `promote`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord bundle` | Export, offline-verify, and import self-contained signed history bundles (`.ordb`) across air-gapped repositories (`create`, `verify`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |

@@ -26,6 +26,9 @@ impl NestedChild {
             Self::ProofVerify => "verify",
             Self::ProofProtect => "protect",
             Self::ProofShow => "show",
+            Self::BundleCreate => "create",
+            Self::BundleVerify => "verify",
+            Self::BundleImport => "import",
             Self::HostedPreview => "preview",
             Self::HostedEnroll => "enroll",
             Self::HostedUnenroll => "unenroll",
@@ -180,6 +183,7 @@ impl NestedChild {
                 Self::ProofProtect,
                 Self::ProofShow,
             ],
+            TopCommand::Bundle => &[Self::BundleCreate, Self::BundleVerify, Self::BundleImport],
             TopCommand::Hosted => &[
                 Self::HostedPreview,
                 Self::HostedEnroll,
@@ -284,154 +288,6 @@ impl NestedChild {
                 Self::WorkspaceUpdateStale,
             ],
             _ => &[],
-        }
-    }
-
-    pub(super) fn about(self) -> &'static str {
-        match self {
-            Self::OpLog => "List operations newest first",
-            Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
-            Self::OpDiff => "Compare repository state between two operations",
-            Self::OpRestore => "Restore the repository and working copy to a past operation's output state",
-            Self::ConfigList => "List configuration keys and values",
-            Self::ConfigGet => "Read one configuration or preference key",
-            Self::ConfigSet => "Update a mutable configuration or preference key",
-            Self::ConfigUnset => "Reset a mutable configuration key or remove a preference key",
-            Self::ConfigPath => "Print the path to the configuration or preferences file",
-            Self::ProofCreate => "Create a proof-carrying change from the working copy",
-            Self::ProofWarrant => "Issue a device-signed agent change warrant for an active agent run",
-            Self::ProofVerify => "Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups)",
-            Self::ProofProtect => "Compose a protected proof from explicit local evidence",
-            Self::ProofShow => "Show IDs and producer-reported evidence without verifying acceptance",
-            Self::HostedPreview => "Preview the exact enrollment scope and pin digest without writing anything",
-            Self::HostedEnroll => "Install the previewed pin after repeating its digest",
-            Self::HostedUnenroll => "Remove the local enrollment pin while keeping local proofs and staged policies",
-            Self::HostedStatus => "Show the installed enrollment pin and sync state",
-            Self::HostedTrustPublisher => "Validate and install a trusted policy publisher public key into `.ord/signers/`",
-            Self::HostedPolicyImport => "Verify and activate a signed policy release from a local file",
-            Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
-            Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
-            #[cfg(feature = "hosted-client")]
-            Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
-            #[cfg(feature = "hosted-client")]
-            Self::HostedPolicyPull => "Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS",
-            #[cfg(feature = "hosted-client")]
-            Self::HostedProofPush => "Push a local `.ocp` change proof bundle to the pinned appliance over TLS",
-            #[cfg(feature = "hosted-client")]
-            Self::HostedSyncStatus => "Query remote policy sync status from the pinned appliance over TLS",
-            Self::GitColocate => "Set up colocation with Git",
-            Self::GitSync => "Import from and export to colocated Git",
-            Self::GitClone => "Clone a Git repository and initialize Ordinality colocation in one step",
-            Self::GitFetch => "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality",
-            Self::GitPull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
-            }
-            Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
-            Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
-            Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
-            Self::GitSparse => "Manage Git sparse-checkout patterns in a colocated repository",
-            Self::GitMapping => "List every Git commit the Repository records, with its Revision",
-            Self::GitSetupSigning => {
-                "Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing"
-            }
-            Self::PrCheck => "Run local read-only readiness checks (verify, provenance, rehearsal, proof)",
-            Self::PrList => "List pull requests or merge requests on the detected forge",
-            Self::PrView => "View metadata and diff for a pull request or merge request",
-            Self::PrComments => {
-                "Inspect review decisions, top-level comments, and inline review threads"
-            }
-            Self::PrCreate => "Create a single or stacked pull request / merge request",
-            Self::PrSync => "Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget)",
-            Self::PrCheckout => "Check out a pull request or merge request branch locally",
-            Self::PrChecks => "Show CI check or pipeline statuses for a pull request or merge request",
-            Self::PrEdit => "Edit title, body, base branch, or labels on a pull request or merge request",
-            Self::PrClose => "Close an open pull request or merge request",
-            Self::PrReopen => "Reopen a closed pull request or merge request",
-            Self::PrReady => "Mark a draft pull request or merge request ready for review (or convert back to draft)",
-            Self::PrDiff => "Print the unified diff for a pull request or merge request",
-            Self::PrStatus => "Show pull/merge request status for the current branch and authenticated user",
-            Self::PrReview => "Submit a review (approve, comment, request changes, or inline comment) on a request",
-            Self::PrMerge => "Merge a pull request or merge request",
-            Self::FileAnnotate => "Attribute each line of a file to its originating revision and signer",
-            Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
-            Self::FileList => "List tracked files in a revision tree in sorted order",
-            Self::FileSearch => "Search tracked text files in a revision tree for a pattern",
-            Self::FileUntrack => "Stop tracking ignored files in `@` while keeping them on disk",
-            Self::FileTrack => "Snapshot untracked or oversized files into `@` without running `ord save`",
-            Self::FileCheckIgnore => {
-                "Check which ignore rule matches a path and whether it is tracked (read-only)"
-            }
-            Self::TagList => "List lightweight tags in the current view",
-            Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
-            Self::TagDelete => "Delete a lightweight tag from the current view",
-            Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
-            Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
-            Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",
-            Self::KeyRotate => "Archive the current device key and generate a fresh device keypair for the active profile",
-            Self::KeyRevoke => "Mark a signer Key_ID as revoked in the trust store without deleting repository signer files",
-            Self::KeyList => "List the active device key, repository signers, and local trust store entries",
-            Self::KeyLabel => "Assign a human-readable label to a signer Key_ID",
-            Self::KeyTrust => "Mark a signer key (by public key file or Key_ID) as locally trusted",
-            Self::KeyUntrust => "Clear local trust for a signer Key_ID without deleting repository signer files",
-            Self::RehearseInventory => "List integration candidates and their availability. Writes nothing",
-            Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
-            Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",
-            Self::RehearsePackage => "Emit a digest-bound, advice-only repair package for one conflicted candidate (`pqvcs/repair-package/v1` JSON or plain text)",
-            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
-            Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
-            Self::WorkspaceList => "List workspaces tracked in the repository View",
-            Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",
-            Self::WorkspaceRename => "Rename a secondary workspace in the View, local registry, and workspace pointer",
-            Self::WorkspaceRemove => "Remove a secondary workspace directory, registry entry, and View entry",
-            Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",
-            Self::WorkspacePrune => "Prune stale secondary workspaces whose directories no longer exist on disk",
-            Self::WorkspaceUpdateStale => "Update a stale workspace working copy to match its current revision in the View",
-            Self::ShelvePush => "Snapshot uncommitted edits into a named signed stash and restore the working copy to `@-`",
-            Self::ShelveList => "List active signed stashes and any legacy local shelves",
-            Self::ShelveShow => "Show the diff stored in a named stash or legacy shelf",
-            Self::ShelveApply => "Reapply a named stash or legacy shelf onto the working copy using 3-way merge (keeping it)",
-            Self::ShelvePop => "Reapply a named stash or legacy shelf using 3-way merge and drop it",
-            Self::ShelveDrop => "Drop a named stash or legacy shelf",
-            Self::BisectStart => "Start a bisect session between known good and bad revisions",
-            Self::BisectGood => "Mark the current (or specified) revision as good",
-            Self::BisectBad => "Mark the current (or specified) revision as bad",
-            Self::BisectSkip => "Skip the current (or specified) revision(s)",
-            Self::BisectRun => "Run a command automatically on candidate revisions to isolate the culprit",
-            Self::BisectStatus => "Show the current bisect session bounds, progress, and step history",
-            Self::BisectReset => "End the bisect session and restore the original working-copy tree",
-            Self::AgentList => "List recorded agent runs",
-            Self::AgentShow => "Show metadata and changed files for one agent run",
-            Self::AgentDiff => "Show unified diffs or file stats for one agent run",
-            Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
-            Self::AgentClose => "Explicitly close one or all dead agent runs",
-            Self::AgentWatch => {
-                "Watch an active agent run and stream live read-only working-copy changes"
-            }
-            Self::AgentReview => {
-                "Interactively review hunks from a finished agent run and optionally save"
-            }
-            Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
-            Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
-            Self::AgentCompare => "Compare two or more recorded agent runs side by side",
-            Self::AgentPromote => "Promote a finished winning agent run into the current workspace",
-            Self::BranchList => "List local branches in the current view",
-            Self::BranchCreate => "Create a new local branch pointing to a saved revision",
-            Self::BranchSet => "Create or move a local branch pointing to a saved revision",
-            Self::BranchDelete => "Delete a local branch from the current view",
-            Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
-            Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",
-            Self::StashApply => "Apply a stashed change onto the working copy without removing it from the stash stack",
-            Self::StashShow => "Show the diff stored in a stash entry",
-            Self::StashList => "List active stashes (and any legacy shelves), newest first",
-            Self::StashDrop => {
-                "Remove a stashed entry from the active stash stack without applying it"
-            }
-            Self::StashClear => "Drop all active signed stashes from the stash stack",
-            Self::SparseInit => "Initialize Git sparse-checkout in a colocated repository",
-            Self::SparseSet => "Replace the active sparse-checkout patterns or cone directories",
-            Self::SparseAdd => "Add patterns or cone directories to the active sparse-checkout list",
-            Self::SparseList => "List active sparse-checkout patterns and skip-worktree index entries",
-            Self::SparseDisable => "Disable sparse-checkout and materialize the full working tree",
         }
     }
 }
