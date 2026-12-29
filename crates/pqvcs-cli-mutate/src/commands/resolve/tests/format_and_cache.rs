@@ -142,7 +142,7 @@ fn format_cache_list_renders_utc_and_relative_ms_timestamps_and_escapes_paths() 
 
     let entries = vec![
         CachedEntryInfo {
-            key: "0123456789abcdef0123456789abcdef".to_owned(),
+            key: "a".repeat(32),
             created_at: created_ms,
             resolution: CachedResolution::Entry(Entry {
                 kind: EntryKind::File,
@@ -151,7 +151,7 @@ fn format_cache_list_renders_utc_and_relative_ms_timestamps_and_escapes_paths() 
             path_hint: Some(b"src/\x1b[31mconflict.txt".to_vec()),
         },
         CachedEntryInfo {
-            key: "fedcba9876543210fedcba9876543210".to_owned(),
+            key: "b".repeat(32),
             created_at: created_ms,
             resolution: CachedResolution::Absent,
             path_hint: None,
@@ -175,8 +175,8 @@ fn format_cache_list_renders_utc_and_relative_ms_timestamps_and_escapes_paths() 
     assert!(out_colored_utc.contains('\x1b'));
     assert_eq!(strip_ansi(&out_colored_utc), out_plain_utc);
     assert!(out_plain_utc
-        .contains("0123456789ab 2026-01-15T12:00:00Z src/\\x1b[31mconflict.txt [file] -> "));
-    assert!(out_plain_utc.contains("fedcba987654 2026-01-15T12:00:00Z [absent]\n"));
+        .contains("aaaaaaaaaaaa 2026-01-15T12:00:00Z src/\\x1b[31mconflict.txt [file] -> "));
+    assert!(out_plain_utc.contains("bbbbbbbbbbbb 2026-01-15T12:00:00Z [absent]\n"));
 
     let plain_rel = Presentation {
         color: false,
@@ -194,8 +194,8 @@ fn format_cache_list_renders_utc_and_relative_ms_timestamps_and_escapes_paths() 
     assert!(!out_plain_rel.contains('\x1b'));
     assert!(out_colored_rel.contains('\x1b'));
     assert_eq!(strip_ansi(&out_colored_rel), out_plain_rel);
-    assert!(out_plain_rel.contains("0123456789ab 5m ago src/\\x1b[31mconflict.txt [file] -> "));
-    assert!(out_plain_rel.contains("fedcba987654 5m ago [absent]\n"));
+    assert!(out_plain_rel.contains("aaaaaaaaaaaa 5m ago src/\\x1b[31mconflict.txt [file] -> "));
+    assert!(out_plain_rel.contains("bbbbbbbbbbbb 5m ago [absent]\n"));
 }
 
 #[test]
