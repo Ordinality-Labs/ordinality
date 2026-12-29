@@ -78,11 +78,13 @@ proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
 proof accepted
 $ "$ORD" agent list
-RUN       STATUS    STARTED               ENDED                 DURATION  OPS   WORKLOAD  SUMMARY
-f7a21458  finished  2026-04-01T12:00:00Z  2026-04-01T12:00:01Z  1s        1 op  coder     add helper
-$ "$ORD" undo --run f7a21458 --yes
+RUN       STATUS     STARTED               ENDED                 DURATION  OPS    WORKLOAD     SUMMARY
+b4e3fead  failed(1)  2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        2 ops  local:coder  sh -c 'mkdir -p src/secrets && printf "top-secret\\n" > src/secrets/k...
+ab448baf  ended      2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        5 ops  local:coder  sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b ...
+$ "$ORD" undo --run ab448baf --yes
 remove src/lib.rs
-undid agent run f7a2145894f13b81d18e8ab9a4331381
+1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
+undid agent run ab448baf0a2f36173dba134322695475
 ```
 
 ## How Ordinality compares
@@ -170,7 +172,7 @@ The `ord` CLI ships 55 visible commands across five workflow groups (see the ful
 
 - **Local-first preview only:** The default `ord` preview has no background daemon, no hosted network calls, no multi-user landing service, and no numbered stable release, crates.io package, or GitHub Marketplace listing. An opt-in self-hosted single-tenant governance appliance is packaged separately in [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with `--features hosted-client` builds); it is an early preview self-hosted deployment, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
-- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
+- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), opt-in native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
 - **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 

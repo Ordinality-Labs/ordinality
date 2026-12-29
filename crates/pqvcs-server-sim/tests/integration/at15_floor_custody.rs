@@ -44,15 +44,18 @@ impl SharedStorage {
 
     fn limited_reads(&self, limit: usize) -> Self {
         Self {
-            inner: Rc::clone(&self.inner),
-            read_calls: Rc::clone(&self.read_calls),
-            metadata_calls: Rc::clone(&self.metadata_calls),
             read_limit: Some(limit),
+            ..self.clone()
         }
     }
 }
 
 impl StorageFs for SharedStorage {
+    fn max_read_bytes(&self) -> usize {
+        self.read_limit
+            .unwrap_or_else(|| self.inner.borrow().max_read_bytes())
+    }
+
     fn read_at(
         &mut self,
         path: &StoragePath,
@@ -60,13 +63,10 @@ impl StorageFs for SharedStorage {
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
         self.read_calls.set(self.read_calls.get().saturating_add(1));
-        let mut storage = self.inner.borrow_mut();
-        if let Some(limit) = self.read_limit {
-            let limit = buf.len().min(limit);
-            storage.read_at(path, offset, &mut buf[..limit])
-        } else {
-            storage.read_at(path, offset, buf)
-        }
+        let limit = self.read_limit.map_or(buf.len(), |n| buf.len().min(n));
+        self.inner
+            .borrow_mut()
+            .read_at(path, offset, &mut buf[..limit])
     }
 
     fn stat(
