@@ -90,10 +90,10 @@ use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::prefs::LayeredPreferences;
+use crate::prefs::{LayeredPreferences, ScopeViolationAction};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
@@ -285,7 +285,8 @@ fn run_agent(
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
+    let (act, dir) = (policy.on_scope_violation, ctx.child_dir());
+    let mut child = match spawn_child(&resolved, operands, &run, secret, act, dir) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -447,23 +448,22 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
     })
 }
 
-/// Spawns the child with the run's two environment variables. `secret`, its text,
-/// and the `Command` copy all drop when this function returns (success or error);
-/// the child's own environment is the only copy that remains (Requirement 13.5).
+/// Spawns the child with the run's environment variables (`secret` and its text drop on return; Requirement 13.5).
 fn spawn_child(
     program: impl AsRef<OsStr>,
     operands: &[OsString],
     run: &[u8; 16],
     secret: SecretKey,
+    on_scope_violation: ScopeViolationAction,
     child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
     let program = program.as_ref();
-    let secret_text = secret.to_text()?;
     let mut cmd = crate::executable::command_for_script(program, child_dir)
         .map_err(|e| CliError::io(Path::new(program), e))?;
     cmd.args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str());
+        .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
+        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;

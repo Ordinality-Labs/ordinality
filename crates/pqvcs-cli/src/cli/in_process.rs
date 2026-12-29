@@ -3,13 +3,11 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use clap::error::ErrorKind;
-
 use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, expand_cli_aliases_with_state, help, json_command, match_fast_path,
-    run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath, StartupPrefsMode,
-    StartupState, StartupUiContext,
+    color, dispatch, early_error, expand_cli_aliases_with_state, help, json_command,
+    match_fast_path, run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath,
+    StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -235,6 +233,7 @@ where
     }
 
     let (early_color, early_json) = color::scan_color_and_json(&raw_args);
+    let early_command = early_json.then(|| early_error::infer_command(&raw_args));
     let expanded_args = match expand_cli_aliases_with_state(&mut startup_state, raw_args) {
         Ok(args) => args,
         Err(e) => {
@@ -248,9 +247,15 @@ where
                 || base_ctx.stdout_is_terminal(),
                 || base_ctx.stderr_is_terminal(),
             );
-            write_cli_error(&base_ctx.with_presentation(presentation), &e);
+            let early_ctx = base_ctx.with_presentation(presentation);
+            let code = early_error::render_alias_error(
+                &early_ctx,
+                early_json,
+                early_command.as_deref(),
+                &e,
+            );
             return InProcessOutput {
-                exit_code: 1,
+                exit_code: i32::from(code),
                 stdout: stdout_buf.take_bytes(),
                 stderr: stderr_buf.take_bytes(),
             };
@@ -272,29 +277,9 @@ where
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
-            let clap_color = color::resolve_clap_color_choice(&expanded_args);
-            let exit_code = if dispatch::targets_proof_verify(&expanded_args)
-                && !matches!(
-                    err.kind(),
-                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-                ) {
-                64
-            } else {
-                err.exit_code()
-            };
-            let is_terminal = if err.use_stderr() {
-                base_ctx.stderr_is_terminal()
-            } else {
-                base_ctx.stdout_is_terminal()
-            };
-            let rendered = color::render_clap_error_with_tty(&err, clap_color, is_terminal);
-            if err.use_stderr() {
-                base_ctx.write_stderr(&rendered);
-            } else {
-                let _ = base_ctx.write_stdout(&rendered);
-            }
+            let code = early_error::render_clap_error(&base_ctx, &expanded_args, &err);
             return InProcessOutput {
-                exit_code,
+                exit_code: i32::from(code),
                 stdout: stdout_buf.take_bytes(),
                 stderr: stderr_buf.take_bytes(),
             };
@@ -303,15 +288,12 @@ where
 
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
-    if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = dispatch::build_root_error_command(clap::ColorChoice::Never);
-        let err = cmd.error(
-            ErrorKind::ArgumentConflict,
-            "--json can't be combined with --quiet",
-        );
-        base_ctx.write_stderr(&err.to_string());
+    if cli.global.quiet
+        && let Some(command) = json_cmd
+    {
+        let code = early_error::render_json_quiet_conflict(&base_ctx, command);
         return InProcessOutput {
-            exit_code: err.exit_code(),
+            exit_code: i32::from(code),
             stdout: stdout_buf.take_bytes(),
             stderr: stderr_buf.take_bytes(),
         };

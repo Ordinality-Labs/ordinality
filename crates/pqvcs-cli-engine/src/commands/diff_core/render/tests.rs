@@ -450,6 +450,7 @@ diff --ord a/lib.rs b/lib.rs
         &diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 80 },
+        false,
         PatchRenderMode::Raw,
     );
     render_patches_with_layout(
@@ -457,6 +458,7 @@ diff --ord a/lib.rs b/lib.rs
         &diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 80 },
+        true,
         PatchRenderMode::Raw,
     );
 
@@ -508,6 +510,7 @@ diff --ord a/uneven.txt b/uneven.txt
         &diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 80 },
+        false,
         PatchRenderMode::TerminalSanitized,
     );
     render_patches_with_layout(
@@ -515,6 +518,7 @@ diff --ord a/uneven.txt b/uneven.txt
         &diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 80 },
+        true,
         PatchRenderMode::TerminalSanitized,
     );
 
@@ -546,6 +550,7 @@ diff --ord a/add.txt b/add.txt
         &add_diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 80 },
+        false,
         PatchRenderMode::TerminalSanitized,
     );
     render_patches_with_layout(
@@ -553,6 +558,7 @@ diff --ord a/add.txt b/add.txt
         &add_diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 80 },
+        true,
         PatchRenderMode::TerminalSanitized,
     );
     assert!(add_plain.contains("|   3 +new2"), "{add_plain}");
@@ -581,6 +587,7 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
         &diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 70 },
+        false,
         PatchRenderMode::Raw,
     );
     render_patches_with_layout(
@@ -588,6 +595,7 @@ fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
         &diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 70 },
+        true,
         PatchRenderMode::Raw,
     );
 
@@ -634,6 +642,7 @@ diff --ord a/narrow.rs b/narrow.rs
         PatchLayout::SideBySide {
             width: MIN_SIDE_BY_SIDE_WIDTH - 1,
         },
+        false,
         PatchRenderMode::Raw,
     );
     render_patches_styled(
@@ -660,6 +669,7 @@ Binary files a/old.bin and b/new.bin differ
         &meta_diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 80 },
+        false,
         PatchRenderMode::TerminalSanitized,
     );
     render_patches_with_layout(
@@ -667,6 +677,7 @@ Binary files a/old.bin and b/new.bin differ
         &meta_diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 80 },
+        true,
         PatchRenderMode::TerminalSanitized,
     );
     assert!(meta_plain.contains("rename from old.bin"), "{meta_plain}");
@@ -695,6 +706,7 @@ Binary files a/old.bin and b/new.bin differ
         &big_diffs,
         Style::plain(),
         PatchLayout::SideBySide { width: 80 },
+        false,
         PatchRenderMode::TerminalSanitized,
     );
     render_patches_with_layout(
@@ -702,6 +714,7 @@ Binary files a/old.bin and b/new.bin differ
         &big_diffs,
         Style::colored(),
         PatchLayout::SideBySide { width: 80 },
+        true,
         PatchRenderMode::TerminalSanitized,
     );
     assert!(big_plain.contains(" | "), "{big_plain}");
