@@ -809,7 +809,7 @@ Size limits, writing, and defensive reading:
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The canonical payload layout implemented in `crates/pqvcs-cli-core/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`; on-disk Zstd framing in `crates/pqvcs-cli-core/src/wc/state/framing.rs`):
 
 | # | Field | Encoding |
 | --- | --- | --- |
@@ -908,6 +908,42 @@ Vector `wc-state.txt`, case `mixed-fingerprints`: two paths (`a.txt` with a pres
 00000000000081a4                    ;   fp[0].mode = 0o100644
 0000000000000000                    ;   fp[1]: absent
 ```
+
+#### On-disk Zstd framing (`\0ORDWC\x01`)
+
+Canonical `pqvcs/wcstate/v1` payloads always begin with the ASCII domain tag `"pqvcs/wcstate/v1\0"` (first byte `0x70`). An on-disk `.ord/wc-state` file therefore uses its first byte as an unambiguous discriminator between raw canonical bytes and a self-describing compressed envelope (implemented in `crates/pqvcs-cli-core/src/wc/state/framing.rs`):
+
+- **Raw canonical file** (first byte is **not** `0x00`, or the file is empty): the file holds the canonical `pqvcs/wcstate/v1` payload verbatim.
+- **Compressed file** (first byte **is** `0x00`): the file begins with a fixed **12-byte header** (`WC_STATE_HEADER_LEN = 12`) followed immediately by the compressed payload:
+
+```text
+Offset  Size  Field             Value / encoding
+------  ----  ----------------  --------------------------------------------------
+0       7     magic             `\0ORDWC\x01` (hex `00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`)
+7       1     codec             u8 codec identifier (`1` = `WC_STATE_COMP_ZSTD`, Zstandard RFC 8878)
+8       4     uncompressed_len  u32 big-endian canonical `pqvcs/wcstate/v1` byte length
+12      var   payload           Zstandard-compressed canonical bytes
+```
+
+**Writer rules:** by default, `encode_wc_state_bytes` compresses the canonical payload with fast Zstandard level 1 and an embedded Zstandard content checksum (`compress_zstd_fast`), writing the 12-byte `\0ORDWC\x01` header plus compressed payload only when compression strictly reduces the on-disk file size (`12 + compressed.len() < canonical.len()`). Writers store the raw canonical bytes verbatim when:
+
+1. `ORD_WC_STATE_COMPRESSION=0` is set in the environment;
+2. `canonical.len() <= 12` (the header alone cannot beat the raw size) or `canonical.len() > u32::MAX`; or
+3. `12 + compressed.len() >= canonical.len()` (for example, small payloads such as the `empty` golden vector case).
+
+**Reader rules and decompression bounds:**
+
+1. If the first byte is not `0x00` (or the file is empty), treat the on-disk bytes as raw canonical `pqvcs/wcstate/v1` bytes directly (preserving compatibility with legacy uncompressed files).
+2. If the first byte is `0x00`, `decode_wc_state_bytes` MUST validate all of the following and reject the file as corrupt local metadata on any violation:
+   - the file is at least 12 bytes long (`WC_STATE_HEADER_LEN = 12`);
+   - bytes `0..7` equal `\0ORDWC\x01` (`00 4f 52 44 57 43 01`, `WC_STATE_MAGIC`);
+   - byte `7` equals `1` (`WC_STATE_COMP_ZSTD`);
+   - `1 <= uncompressed_len <= MAX_WC_STATE_LEN`, where `MAX_WC_STATE_LEN = 268_435_456` bytes (`256 MiB`, matching `MAX_OBJECT_LEN`);
+   - bytes `12..` are non-empty and decompress cleanly as a Zstandard frame to exactly `uncompressed_len` bytes, which are then decoded as canonical `pqvcs/wcstate/v1`.
+
+**Sibling `.ord/wc-state.journal` bindings:** when an append-only delta journal (`.ord/wc-state.journal`, `crates/pqvcs-cli-core/src/wc/state/journal.rs`, 40-byte header with magic `pqvcs/wcjrn/v1\0\0`) is bound to `.ord/wc-state`, its header fields `base_len` and `base_crc32c` are computed over the **on-disk** (possibly Zstd-framed) bytes of `.ord/wc-state` across full loads (`load_from_optional`), scoped loads (`load_scoped_from_optional`), base writes (`save_base_to`), and lazy journal creation (`resolve_base_crc32c`). Journal compaction compares the projected journal size against `base_uncompressed_len.max(base_len)` so compressing the base file does not prematurely trigger compaction.
+
+Golden vectors for both canonical `pqvcs/wcstate/v1` payloads (`encoding`) and Zstd-framed on-disk envelopes (`framed_encoding`) live in `crates/pqvcs-kernel/vectors/history/wc-state.txt`.
 
 An independent verifier never needs this file.
 
