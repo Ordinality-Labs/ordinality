@@ -1,0 +1,52 @@
+# Starter GitHub Actions workflow for enforcing revset-scoped Ordinality
+# signed-history trust policies offline on pull requests.
+#
+# Early developer preview: Ordinality is local-first preview software with no
+# server, no daemon, no numbered stable release, and no GitHub Marketplace
+# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux,
+# macOS, and Windows binaries, while file formats remain drafts and not frozen,
+# and Git author/committer identities remain unverified claims.
+#
+# Setup:
+# 1. Copy this file to `.github/workflows/verify-provenance.yml` in your repository.
+# 2. Keep the action pinned to a full 40-character commit SHA from
+#    https://github.com/Ordinality-Labs/ordinality.
+# 3. For incremental rollout (block revoked keys first without blocking unrevoked
+#    untrusted keys), set `require-trusted: "false"` and `fail-on-revoked: "true"`.
+
+name: verify-provenance
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify pull request signed-history provenance offline
+        id: provenance
+        # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
+        uses: Ordinality-Labs/ordinality/actions/verify-provenance@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        with:
+          # Defaults to `<github.base_ref>..@` on pull_request events; override
+          # with any Ordinality revset expression (for example `main..@`).
+          require-trusted: "true"
+          local-trust-only: "true"
+          # For incremental rollout, block only revoked signers first:
+          # require-trusted: "false"
+          # fail-on-revoked: "true"
+          build-from-source: "false"
+          cache: "true"
+
+      - name: Print provenance verification verdict
+        if: always()
+        env:
+          STATUS: ${{ steps.provenance.outputs.status }}
+        run: echo "Ordinality provenance verification status=$STATUS"

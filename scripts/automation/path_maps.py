@@ -32,7 +32,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    "CONTRIBUTING.md": ("test_required_checks",),
+    "CONTRIBUTING.md": ("test_check_static_workers", "test_required_checks"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -336,6 +336,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "docs/agent-context/conventions.md": (
         "test_agent_navigation_hygiene",
+        "test_check_static_workers",
         "test_ci_scope_workflow_contracts",
         "test_stitch_snapshot",
     ),
@@ -353,6 +354,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/automation/stitch_snapshot_cli.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_snapshot_support.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map_test.py": ("test_stitch_snapshot",),
@@ -366,11 +368,17 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/stitch_loop_sync_http.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
     "scripts/automation/stitch_loop_sync_support.py": (
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
@@ -378,6 +386,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
+    "scripts/automation/check_ps1_pr_core_parity_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
@@ -407,6 +416,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_worker_overlap",
     ),
     "scripts/automation/workflow_cache_keys_support.py": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
+    "scripts/automation/workflow_linker_hash_support.py": ("test_workflow_cache_keys",),
     "scripts/automation/harness_helpers.py": (
         "test_check_action_pins",
         "test_check_debuginfo",
@@ -446,6 +456,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
+    ("site/", ("test_site_audit",)),
 )
 
 GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (

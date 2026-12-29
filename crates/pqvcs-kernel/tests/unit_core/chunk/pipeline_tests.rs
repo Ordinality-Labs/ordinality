@@ -860,7 +860,9 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     }
     assert_eq!(read_file(&mem, &expected_id).unwrap(), dup_heavy);
 
-    // Direct put_prepared_batch_reclaim leaves MemoryStore on the default no-reclaim implementation.
+    // Direct put_prepared_batch_reclaim returns no reclaimed buffers for fresh
+    // inserts (MemoryStore takes ownership) and returns cleared buffers with
+    // preserved capacity for duplicate objects already in the map.
     let make_prepared = || {
         (0..4usize)
             .map(|i| prepare_chunk(HashAlgorithm::Sha384, &vec![i as u8 + 1; 4_096]).unwrap())
@@ -869,4 +871,15 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     let (mem_ids, mem_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
     assert_eq!(mem_ids.len(), 4);
     assert!(mem_reclaimed.is_empty());
+
+    let (dup_ids, dup_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
+    assert_eq!(dup_ids, mem_ids);
+    assert_eq!(dup_reclaimed.len(), 4);
+    for buf in &dup_reclaimed {
+        assert!(buf.is_empty(), "reclaimed buffer must be cleared");
+        assert!(
+            buf.capacity() >= 4_096,
+            "reclaimed buffer must retain capacity"
+        );
+    }
 }
