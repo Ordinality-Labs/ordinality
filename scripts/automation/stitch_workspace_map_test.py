@@ -67,10 +67,11 @@ class StitchWorkspaceMapTest(unittest.TestCase):
             self.assertEqual(entry["buildDependencies"], sorted(entry["buildDependencies"]))
 
         self.assertEqual(payload["sidecarCount"], len(payload["sidecars"]))
-        self.assertEqual(payload["sidecarCount"], 2)
+        self.assertEqual(payload["sidecarCount"], 3)
         self.assertEqual(
             [(s["path"], s["name"]) for s in payload["sidecars"]],
             [
+                ("sidecars/ord-mcp", "ord-mcp"),
                 ("sidecars/ord-tui", "ord-tui"),
                 ("sidecars/sentry-telemetry", "ord-sentry-sidecar"),
             ],
