@@ -142,6 +142,15 @@ pub struct PrCheckArgs {
     /// Override the Git remote name used when resolving the default trunk branch.
     #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is untrusted or revoked.
+    #[arg(long)]
+    pub require_trusted: bool,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is revoked.
+    #[arg(long)]
+    pub fail_on_revoked: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long)]
+    pub local_trust_only: bool,
 }
 
 /// Shared forge override flags for self-hosted GitHub Enterprise / GitLab instances.

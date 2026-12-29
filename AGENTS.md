@@ -1,6 +1,5 @@
 <!-- entire-agent:begin -->
-Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
-@.entire/agent-guide.md
+Read .entire/agent-guide.md only when `entire` is on `PATH` for Entire Brain workflow, source inspection, and verification guidance.
 <!-- entire-agent:end -->
 
 ## Context index
@@ -46,5 +45,4 @@ Note: `entire stream init-agents` overwrites this managed block in `AGENTS.md`
 and `CLAUDE.md`; `scripts/automation/test_agent_navigation_hygiene.py` enforces
 this capability-gated wording in CI.
 The whole guide: .entire/stream-guide.md
-@.entire/stream-guide.md
 <!-- entire-stream:end -->
