@@ -416,6 +416,28 @@ impl BridgeProvider for GitBridgeProvider {
         String::from_utf8(bytes).ok()
     }
 
+    fn read_colocated_git_commit_template(&self, repo: &Repo) -> Option<std::path::PathBuf> {
+        if !colocate::is_colocated(repo) {
+            return None;
+        }
+        let Ok(FoundGitConfig::Ready(_, git_config)) = config::find_and_read_read_only(repo) else {
+            return None;
+        };
+        git_config.commit_template
+    }
+
+    fn read_colocated_git_identity(&self, repo: &Repo) -> Option<(Option<String>, Option<String>)> {
+        if !colocate::is_colocated(repo) {
+            return None;
+        }
+        let Ok(FoundGitConfig::Ready(_, git_config)) = config::find_and_read_read_only(repo) else {
+            return None;
+        };
+        let name = git_config.name.and_then(|b| String::from_utf8(b).ok());
+        let email = git_config.email.and_then(|b| String::from_utf8(b).ok());
+        Some((name, email))
+    }
+
     fn current_remote_branches(
         &self,
         repo: &Repo,

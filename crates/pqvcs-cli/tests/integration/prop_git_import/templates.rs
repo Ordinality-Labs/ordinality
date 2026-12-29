@@ -1,6 +1,8 @@
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::{git_ok, init_git, rebase_config_cache, GitProbe, RepoTemplate};
+use pqvcs_cli_test_support::git::{
+    git_ok, init_git, rebase_config_cache_paths, GitProbe, RepoTemplate,
+};
 
 use super::{head_hex, write_worktree, BASE_CONTENT};
 
@@ -12,38 +14,51 @@ pub(super) struct ShardTemplates {
     pub(super) exported_tip: String,
 }
 
+fn encode_string(value: &String) -> Vec<u8> {
+    value.as_bytes().to_vec()
+}
+
+fn decode_string(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 impl ShardTemplates {
     pub(super) fn new() -> Self {
-        let mut base_tip = None;
-        let raw = RepoTemplate::new("git-import-template", |ord| {
-            init_git(ord, "false");
-            let probe = GitProbe::new(ord);
-            probe.init_default_in_process(ord);
-            write_worktree(ord, "base.txt", BASE_CONTENT);
-            git_ok(ord, &["add", "--", "base.txt"]);
-            git_ok(ord, &["commit", "-q", "-m", "base"]);
-            base_tip = Some(head_hex(ord));
-        });
-        let base_tip = base_tip.expect("base template recorded HEAD");
-
-        let imported =
-            RepoTemplate::sharing_keys("git-import-template-imported", raw.ord(), |ord| {
-                copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                rebase_config_cache(raw.ord(), ord);
+        let (raw, base_tip) = RepoTemplate::cached_with_metadata(
+            "prop-git-import-raw",
+            |ord| {
+                init_git(ord, "false");
                 let probe = GitProbe::new(ord);
-                probe.status_in_process(ord);
-            });
+                probe.init_default_in_process(ord);
+                write_worktree(ord, "base.txt", BASE_CONTENT);
+                git_ok(ord, &["add", "--", "base.txt"]);
+                git_ok(ord, &["commit", "-q", "-m", "base"]);
+                head_hex(ord)
+            },
+            encode_string,
+            decode_string,
+        );
 
-        let mut exported_tip = None;
-        let exported =
-            RepoTemplate::sharing_keys("git-import-template-exported", raw.ord(), |ord| {
-                copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                rebase_config_cache(raw.ord(), ord);
+        let imported = RepoTemplate::cached_sharing_keys("prop-git-import-imported", &raw, |ord| {
+            let raw_work = raw.work();
+            copy_dir_linking_objects(&raw_work, &ord.work());
+            rebase_config_cache_paths(&raw_work, &ord.work(), raw.dir(), ord.dir());
+            let probe = GitProbe::new(ord);
+            probe.status_in_process(ord);
+        });
+
+        let (exported, exported_tip) = RepoTemplate::cached_with_metadata_sharing_keys(
+            "prop-git-import-exported",
+            &raw,
+            |ord| {
+                let raw_work = raw.work();
+                copy_dir_linking_objects(&raw_work, &ord.work());
+                rebase_config_cache_paths(&raw_work, &ord.work(), raw.dir(), ord.dir());
                 let probe = GitProbe::new(ord);
                 probe.save_in_process(
                     ord,
                     &SaveArgs {
-                        message: Some("setup export".to_owned()),
+                        message: (Some("setup export".to_owned())).into(),
                         include: Vec::new(),
                         allow_empty: true,
                         amend: false,
@@ -55,9 +70,11 @@ impl ShardTemplates {
                         paths: Vec::new(),
                     },
                 );
-                exported_tip = Some(head_hex(ord));
-            });
-        let exported_tip = exported_tip.expect("exported template recorded HEAD");
+                head_hex(ord)
+            },
+            encode_string,
+            decode_string,
+        );
 
         Self {
             raw,
