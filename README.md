@@ -77,11 +77,13 @@ proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
 proof accepted
 $ "$ORD" agent list
-RUN       STATUS    STARTED               ENDED                 DURATION  OPS   WORKLOAD  SUMMARY
-f7a21458  finished  2026-04-01T12:00:00Z  2026-04-01T12:00:01Z  1s        1 op  coder     add helper
-$ "$ORD" undo --run f7a21458 --yes
+RUN       STATUS     STARTED               ENDED                 DURATION  OPS    WORKLOAD     SUMMARY
+b4e3fead  failed(1)  2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        2 ops  local:coder  sh -c 'mkdir -p src/secrets && printf "top-secret\\n" > src/secrets/k...
+ab448baf  ended      2026-12-29T08:14:25Z  2026-12-29T08:14:25Z  0s        5 ops  local:coder  sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b ...
+$ "$ORD" undo --run ab448baf --yes
 remove src/lib.rs
-undid agent run f7a2145894f13b81d18e8ab9a4331381
+1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
+undid agent run ab448baf0a2f36173dba134322695475
 ```
 
 ## How Ordinality compares
