@@ -412,7 +412,7 @@ impl BridgeProvider for GitBridgeProvider {
         store: &dyn ObjectStore,
         idx: &OpIndex,
     ) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
-        let Some(latest_sync_id) = idx.git_syncs().last() else {
+        let Some(latest_sync_id) = idx.last_git_sync() else {
             return Ok(BTreeMap::new());
         };
         let latest_sync =

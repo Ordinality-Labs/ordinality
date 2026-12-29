@@ -237,11 +237,12 @@ fn scan_from<T>(
     file: &File,
     file_len: u64,
     start_offset: u64,
+    base_index: u64,
     mut frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-    if start_offset > 0 && start_offset < file_len {
+    if start_offset < file_len {
         reader.seek(SeekFrom::Start(start_offset))?;
     }
     let mut bodies = Vec::new();
@@ -249,7 +250,7 @@ fn scan_from<T>(
     let mut corruption = None;
     let mut pos: u64 = start_offset;
     loop {
-        let index = frame_index(&frames);
+        let index = base_index.saturating_add(frame_index(&frames));
         let remaining = file_len.saturating_sub(pos);
         if remaining < PREFIX_LEN {
             break;
@@ -517,10 +518,18 @@ pub(super) fn scan_checked_from<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from(file, file_len, start_offset, prefix_frames, decode)?;
+    let mut scanned = scan_from(
+        file,
+        file_len,
+        start_offset,
+        base_index,
+        prefix_frames,
+        decode,
+    )?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -529,7 +538,7 @@ pub(super) fn scan_checked_from<T>(
         && file_len > scanned.end
         && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
     {
-        scanned.corruption = Some(frame_index(&scanned.frames));
+        scanned.corruption = Some(base_index.saturating_add(frame_index(&scanned.frames)));
     }
     Ok(scanned)
 }
@@ -542,7 +551,7 @@ fn scan_file<T>(
 ) -> Result<(File, Scan<T>, u64), KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     let file_len = metadata.len();
-    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     Ok((file, scan, file_len))
 }
 
@@ -653,7 +662,8 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_verified, open_verified_chunked, read_from, read_verified, refresh_from,
+    open_from, open_verified, open_verified_chunked, read_from, read_from_boundary,
+    read_from_open_file, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every

@@ -33,6 +33,7 @@ mod frames_resume;
 pub mod memory;
 #[doc(hidden)]
 pub mod oplog;
+mod oplog_resume;
 
 pub use action_log::{
     ActionLog, ConcurrentActionLog, KeyPresence, KeyResolver, LogConfig, LogKind,

@@ -51,7 +51,7 @@ pub const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 
 /// Strict tail rule for the Operation_Log: at most one maximum frame and no
 /// hidden `StoredRecord` frame with a valid CRC32C.
-const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
+pub(super) const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
     max_tail: MAX_TAIL,
     body_prefix: STORED_RECORD_PREFIX,
 };
@@ -181,7 +181,7 @@ fn decode_signed_operation_entry(body: &[u8]) -> Option<DecodedOpLogEntry> {
 /// on disk and that its canonical payload satisfies `expected_last_payload`.
 /// Returns `Ok(false)` on any boundary mismatch or frame-level discrepancy so
 /// callers can fall back transparently to a full byte-0 scan.
-fn verify_boundary_frame(
+pub(super) fn verify_boundary_frame(
     file: &File,
     start_offset: u64,
     prefix_frames: &[Frame],
@@ -909,6 +909,20 @@ impl OpLogFile {
         StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body)
             .map(|(_, payload)| payload.record)
             .map_err(|_| KernelError::Corrupt { index })
+    }
+
+    /// Constructs a read-only [`OpLogFile`] from an already-opened file handle
+    /// and verified frame table.
+    #[doc(hidden)]
+    pub fn from_read_only_parts(path: PathBuf, file: File, frames: Vec<Frame>, end: u64) -> Self {
+        Self {
+            path,
+            file: Some(file),
+            writable: false,
+            frames,
+            end,
+            append_state: AppendState::default(),
+        }
     }
 
     /// Reads every acknowledged [`StoredRecord`] sequentially from disk in log

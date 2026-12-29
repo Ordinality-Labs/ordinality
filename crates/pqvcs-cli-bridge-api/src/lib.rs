@@ -724,7 +724,7 @@ pub fn current_remote_branches(
     if let Some(p) = provider() {
         return p.current_remote_branches(repo, store, idx);
     }
-    let Some(latest_sync_id) = idx.git_syncs().last() else {
+    let Some(latest_sync_id) = idx.last_git_sync() else {
         return Ok(BTreeMap::new());
     };
     let latest_sync =
