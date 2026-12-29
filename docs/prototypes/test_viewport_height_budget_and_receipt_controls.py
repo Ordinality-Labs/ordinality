@@ -3,14 +3,12 @@
 
 from __future__ import annotations
 
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-import threading
-
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
 
 ALL_VIEWS = (
     "working-copy",
@@ -27,18 +25,8 @@ ALL_VIEWS = (
 )
 
 
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
 def run_suite() -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=str(ROOT)))
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
 
@@ -147,8 +135,6 @@ def run_suite() -> None:
                 narrow.close()
 
             browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":
