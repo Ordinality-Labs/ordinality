@@ -379,3 +379,27 @@ class AgentIgnoreHygieneMixin:
             )
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
+
+    def test_source_manifests_use_source_cap_not_generated_data_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            above_data_cap = b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024)
+            above_source_cap = b"y" * (MAX_UNIGNORED_DOCS_BYTES + 1)
+
+            for rel, payload in (
+                ("editors/vscode/package.json", above_data_cap),
+                ("sidecars/ord-tui/Cargo.toml", above_data_cap),
+                ("editors/vscode/generated-dump.json", above_data_cap),
+                ("infra/oversized/package.json", above_source_cap),
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payload)
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [
+                    ("editors/vscode/generated-dump.json", len(above_data_cap)),
+                    ("infra/oversized/package.json", len(above_source_cap)),
+                ],
+            )
