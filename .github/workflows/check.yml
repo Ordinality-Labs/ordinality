@@ -4903,10 +4903,10 @@ jobs:
             Write-Error "Missing downloaded target/debug/ord.exe"
             exit 1
           }
-      - name: Cache ord binary (standalone)
+      - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.windows_build.result != 'success'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord.exe
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
@@ -4944,6 +4944,13 @@ jobs:
         if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
       - name: Restore ord-tui target cache
         id: ord_tui_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -5015,10 +5022,10 @@ jobs:
             Write-Error "Missing downloaded target/debug/ord.exe"
             exit 1
           }
-      - name: Cache ord binary (standalone)
+      - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.windows_build.result != 'success'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord.exe
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
@@ -5072,6 +5079,13 @@ jobs:
         if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
       - name: Test and package VS Code extension
         working-directory: editors/vscode
         shell: pwsh
@@ -6169,10 +6183,10 @@ jobs:
         run: |
           chmod +x target/debug/ord
           test -x target/debug/ord
-      - name: Cache ord binary (standalone)
+      - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.macos_build.result != 'success'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
@@ -6207,6 +6221,13 @@ jobs:
         if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
       - name: Restore ord-tui target cache
         id: ord_tui_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -6273,10 +6294,10 @@ jobs:
         run: |
           chmod +x target/debug/ord
           test -x target/debug/ord
-      - name: Cache ord binary (standalone)
+      - name: Restore ord binary cache (standalone)
         id: ord_cache
         if: needs.macos_build.result != 'success'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/ord
           key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'crates/**') }}
@@ -6326,6 +6347,13 @@ jobs:
         if: needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.macos_build.result != 'success' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
       - name: Test and package VS Code extension
         working-directory: editors/vscode
         shell: bash
