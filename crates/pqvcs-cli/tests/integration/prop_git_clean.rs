@@ -536,7 +536,7 @@ fn compare_file(
     let (expected_id, expected_bytes) = match cleaned {
         Cleaned::Bytes(bytes) => {
             let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, &bytes);
-            (hex::encode(id.bytes()), Some(bytes))
+            (hex::encode(id.bytes()), Some(bytes.into_owned()))
         }
         Cleaned::AskGit => (hash_with_git(ord, &file.path, &file.bytes), None),
     };
