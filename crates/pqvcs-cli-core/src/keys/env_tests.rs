@@ -2,7 +2,9 @@ use std::sync::{Arc, Barrier};
 
 use pqvcs_keystore::file::DEVICE_KEY_DIR_VAR;
 
-use super::*;
+use super::{
+    device_key_store, ensure_key_store_outside_repo, OsString, AGENT_KEY_VAR, AGENT_RUN_VAR,
+};
 use crate::env::EnvGuard;
 
 #[test]

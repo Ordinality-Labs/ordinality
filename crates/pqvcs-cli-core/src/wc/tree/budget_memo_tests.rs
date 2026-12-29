@@ -1,8 +1,13 @@
 use super::tests::{put_tree, CountingStore};
-use super::*;
+use super::{
+    flatten, BTreeMap, BTreeSet, Blob, CliError, DecodeError, EmptyDirs, EntryKind, KernelError,
+    ObjectId, Tree, TreeBudget, TreeCache, TreeStats, MAX_DEPTH,
+};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::TreeEntry;
 use pqvcs_kernel::store::MemoryStore;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn tree_budget_charge_stats_enforces_depth_entries_and_path_bytes() {
