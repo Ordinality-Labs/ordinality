@@ -20,7 +20,7 @@ use crate::commands::file::{
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
-    SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
+    RemoteArgs, SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -105,6 +105,7 @@ pub(in crate::cli) enum NestedChild {
     GitFetch,
     GitPull,
     GitPush,
+    GitRemote,
     GitLfs,
     GitSubmodule,
     GitSparse,
@@ -237,6 +238,7 @@ impl NestedChild {
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "pull") => Some(Self::GitPull),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "remote") => Some(Self::GitRemote),
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "sparse") => Some(Self::GitSparse),
@@ -374,6 +376,7 @@ impl NestedChild {
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPull => PullArgs::augment_args(ClapCommand::new("pull")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitRemote => RemoteArgs::augment_args(ClapCommand::new("remote")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitSparse => GitSparseArgs::augment_args(ClapCommand::new("sparse")),
@@ -519,6 +522,7 @@ impl NestedChild {
                 "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
+            Self::GitRemote => "List, add, remove, rename, update URLs, or inspect Git remotes in a colocated repository",
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
             Self::GitSparse => "Manage Git sparse-checkout patterns in a colocated repository",
@@ -711,6 +715,9 @@ impl NestedChild {
             }
             Self::GitPull => Command::Git(GitCommand::Pull(PullArgs::from_arg_matches(matches)?)),
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitRemote => {
+                Command::Git(GitCommand::Remote(RemoteArgs::from_arg_matches(matches)?))
+            }
             Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
             Self::GitSubmodule => Command::Git(GitCommand::Submodule(
                 SubmoduleArgs::from_arg_matches(matches)?,
@@ -914,59 +921,39 @@ impl NestedChild {
             Self::AgentRollback => agent_subcommand(AgentCommand::Rollback(
                 AgentRollbackArgs::from_arg_matches(matches)?,
             )),
-            Self::BranchList => Command::Branch(BranchArgs {
-                subcommand: Some(BranchCommand::List(BranchListArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::BranchCreate => Command::Branch(BranchArgs {
-                subcommand: Some(BranchCommand::Create(BranchCreateArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::BranchSet => Command::Branch(BranchArgs {
-                subcommand: Some(BranchCommand::Set(BranchSetArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::BranchDelete => Command::Branch(BranchArgs {
-                subcommand: Some(BranchCommand::Delete(BranchDeleteArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashPush => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Push(StashPushArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashShow => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashApply => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Apply(StashApplyArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashPop => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
-            }),
-            Self::StashList => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::List(StashListArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashDrop => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Drop(StashDropArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
-            Self::StashClear => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Clear(StashClearArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
+            Self::BranchList => branch_subcommand(BranchCommand::List(
+                BranchListArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchCreate => branch_subcommand(BranchCommand::Create(
+                BranchCreateArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchSet => branch_subcommand(BranchCommand::Set(
+                BranchSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchDelete => branch_subcommand(BranchCommand::Delete(
+                BranchDeleteArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashPush => stash_subcommand(StashCommand::Push(
+                StashPushArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashShow => stash_subcommand(StashCommand::Show(
+                StashShowArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashApply => stash_subcommand(StashCommand::Apply(
+                StashApplyArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashPop => {
+                stash_subcommand(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?))
+            }
+            Self::StashList => stash_subcommand(StashCommand::List(
+                StashListArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashDrop => stash_subcommand(StashCommand::Drop(
+                StashDropArgs::from_arg_matches(matches)?,
+            )),
+            Self::StashClear => stash_subcommand(StashCommand::Clear(
+                StashClearArgs::from_arg_matches(matches)?,
+            )),
             Self::SparseInit => Command::Sparse(SparseCommand::Init(
                 SparseInitArgs::from_arg_matches(matches)?,
             )),
@@ -990,5 +977,17 @@ fn agent_subcommand(subcommand: AgentCommand) -> Command {
     Command::Agent(AgentArgs {
         subcommand: Some(subcommand),
         ..AgentArgs::for_command(Vec::new())
+    })
+}
+
+fn branch_subcommand(subcommand: BranchCommand) -> Command {
+    Command::Branch(BranchArgs {
+        subcommand: Some(subcommand),
+    })
+}
+
+fn stash_subcommand(subcommand: StashCommand) -> Command {
+    Command::Stash(StashArgs {
+        subcommand: Some(subcommand),
     })
 }
