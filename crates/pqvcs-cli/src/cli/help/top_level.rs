@@ -500,6 +500,7 @@ History editing and conflict resolution:
 Agent control, proofs, and verification:
   agent        Run a command (a coding agent) under its own key
   proof        Create, warrant, verify, protect, or show proof bundles
+  bundle       Create, verify, or import signed offline history bundles
   verify       Check the whole repository offline
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path
@@ -684,6 +685,7 @@ macro_rules! long_categories_body_ansi {
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m
   \x1b[1magent\x1b[0m        Run a command (a coding agent) under its own key
   \x1b[1mproof\x1b[0m        Create, warrant, verify, protect, or show proof bundles
+  \x1b[1mbundle\x1b[0m       Create, verify, or import signed offline history bundles
   \x1b[1mverify\x1b[0m       Check the whole repository offline
   \x1b[1mprovenance\x1b[0m   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   \x1b[1mwho\x1b[0m          Show this computer's key, or who changed a path
