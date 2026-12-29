@@ -2,13 +2,13 @@
 """Deterministic Longest Processing Time (LPT) weighted shard selector for macOS CI.
 
 Reads a precomputed ``cargo nextest list --message-format json`` file and a
-schema-version-1 shard weights manifest (default ``.config/linux-shard-weights.json``),
+schema-version-1 shard weights manifest (default ``.config/macos-shard-weights.json``),
 partitions 100% of listed tests across ``1..shard_count`` with zero duplicates and
 zero omissions, and writes a temporary nextest TOML config file inheriting from
 ``.config/nextest.toml`` with ``default-filter`` set to the assigned shard's tests.
 
-Fails closed on malformed JSON, invalid weights, missing tests, or partition
-verification errors.
+Fails closed on malformed JSON, invalid weights or shard overheads, missing tests,
+or partition verification errors.
 """
 
 from __future__ import annotations
@@ -18,11 +18,11 @@ import json
 import math
 import os
 import sys
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_WEIGHTS_FILE = Path(".config/linux-shard-weights.json")
+DEFAULT_WEIGHTS_FILE = Path(".config/macos-shard-weights.json")
 DEFAULT_BASE_CONFIG = Path(".config/nextest.toml")
 DEFAULT_PARENT_PROFILE = "ci"
 DEFAULT_PROFILE_NAME = "ci-weighted-shard"
@@ -51,6 +51,7 @@ class ShardWeights:
     test_weights_ms: dict[str, int]
     module_weights_ms: dict[str, int]
     binary_weights_ms: dict[str, int]
+    shard_overhead_ms: dict[int, int] = field(default_factory=dict)
 
     def lookup_weight_ms(self, test: ListedTest) -> int | None:
         test_id = test.test_id
@@ -123,6 +124,55 @@ def _parse_weight_map(root: dict[str, object], key: str) -> dict[str, int]:
     return parsed
 
 
+def _non_negative_seconds_to_ms(value: object, *, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ShardSelectionError(f"{label} must be a non-negative finite number, got {value!r}")
+    secs = float(value)
+    if not math.isfinite(secs) or secs < 0.0:
+        raise ShardSelectionError(f"{label} must be a non-negative finite number, got {value!r}")
+    return int(round(secs * 1000.0))
+
+
+def _parse_shard_index(raw: object, *, label: str) -> int:
+    if not isinstance(raw, str) or not raw or not raw.isascii() or not raw.isdigit():
+        raise ShardSelectionError(f"{label} must be a positive integer shard index, got {raw!r}")
+    shard_idx = int(raw)
+    if shard_idx < 1 or str(shard_idx) != raw:
+        raise ShardSelectionError(f"{label} must be a canonical positive integer shard index, got {raw!r}")
+    return shard_idx
+
+
+def _parse_shard_overhead_map(root: dict[str, object]) -> dict[int, int]:
+    raw = root.get("shard_overhead_secs")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ShardSelectionError("weights field 'shard_overhead_secs' must be a JSON object")
+    parsed: dict[int, int] = {}
+    for entry_key, entry_val in raw.items():
+        shard_idx = _parse_shard_index(entry_key, label="shard_overhead_secs key")
+        parsed[shard_idx] = _non_negative_seconds_to_ms(
+            entry_val,
+            label=f"shard_overhead_secs[{entry_key!r}]",
+        )
+    return parsed
+
+
+def parse_shard_overhead_arg(raw: str) -> tuple[int, int]:
+    """Parse a CLI ``SHARD=SECONDS`` overhead override into ``(shard_idx, overhead_ms)``."""
+    if "=" not in raw:
+        raise ShardSelectionError(f"--shard-overhead-secs expects SHARD=SECONDS, got {raw!r}")
+    shard_str, secs_str = raw.split("=", 1)
+    shard_idx = _parse_shard_index(shard_str.strip(), label="--shard-overhead-secs shard")
+    try:
+        secs = float(secs_str.strip())
+    except ValueError as exc:
+        raise ShardSelectionError(
+            f"--shard-overhead-secs seconds must be a non-negative finite number, got {secs_str!r}"
+        ) from exc
+    return shard_idx, _non_negative_seconds_to_ms(secs, label=f"--shard-overhead-secs[{shard_idx}]")
+
+
 def load_shard_weights(path: Path) -> ShardWeights:
     """Load and validate a schema_version=1 shard weights JSON file (fail-closed)."""
     try:
@@ -147,6 +197,7 @@ def load_shard_weights(path: Path) -> ShardWeights:
     test_weights_ms = _parse_weight_map(data, "test_weights_secs")
     module_weights_ms = _parse_weight_map(data, "module_weights_secs")
     binary_weights_ms = _parse_weight_map(data, "binary_weights_secs")
+    shard_overhead_ms = _parse_shard_overhead_map(data)
 
     if not (test_weights_ms or module_weights_ms or binary_weights_ms):
         raise ShardSelectionError(
@@ -158,6 +209,7 @@ def load_shard_weights(path: Path) -> ShardWeights:
         test_weights_ms=test_weights_ms,
         module_weights_ms=module_weights_ms,
         binary_weights_ms=binary_weights_ms,
+        shard_overhead_ms=shard_overhead_ms,
     )
 
 
@@ -261,22 +313,39 @@ def partition_tests_lpt(
     tests: Sequence[ListedTest],
     shard_count: int,
     weights: ShardWeights,
+    shard_overhead_ms: Mapping[int, int] | None = None,
 ) -> PartitionPlan:
     """Partition ``tests`` across ``shard_count`` shards via deterministic LPT.
 
-    Executable tests are assigned in descending weight order (using looked-up
-    duration weights and ``weights.default_weight_ms`` for unseen tests) to the
-    shard with the lowest accumulated load (breaking ties by lowest shard index).
-    Ignored tests are assigned via deterministic FNV-1a hash so they do not skew
-    active load estimates while keeping 100% of listed tests covered.
+    Shard loads are initialized with any configured per-shard overhead offsets
+    (from ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
+    overrides). Executable tests are assigned in descending weight order (using
+    looked-up duration weights and ``weights.default_weight_ms`` for unseen tests)
+    to the shard with the lowest accumulated load (breaking ties by lowest shard
+    index). Ignored tests are assigned via deterministic FNV-1a hash so they do
+    not skew active load estimates while keeping 100% of listed tests covered.
     """
     if shard_count < 1:
         raise ShardSelectionError(f"shard_count must be >= 1, got {shard_count}")
     if not tests:
         raise ShardSelectionError("cannot partition an empty test list")
 
+    effective_overheads: dict[int, int] = dict(weights.shard_overhead_ms)
+    if shard_overhead_ms is not None:
+        effective_overheads.update(shard_overhead_ms)
+
     buckets: list[list[ListedTest]] = [[] for _ in range(shard_count)]
     shard_loads = [0] * shard_count
+    for shard_idx, overhead_ms in effective_overheads.items():
+        if isinstance(shard_idx, bool) or not isinstance(shard_idx, int) or shard_idx < 1 or shard_idx > shard_count:
+            raise ShardSelectionError(
+                f"shard overhead index {shard_idx!r} is outside valid range 1..{shard_count}"
+            )
+        if isinstance(overhead_ms, bool) or not isinstance(overhead_ms, int) or overhead_ms < 0:
+            raise ShardSelectionError(
+                f"shard overhead for shard {shard_idx} must be a non-negative integer ms, got {overhead_ms!r}"
+            )
+        shard_loads[shard_idx - 1] = overhead_ms
 
     runnable: list[tuple[int, str, ListedTest]] = []
     ignored_tests: list[ListedTest] = []
@@ -454,6 +523,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_PROFILE_NAME,
         help=f"Generated nextest profile name (default: {DEFAULT_PROFILE_NAME}).",
     )
+    parser.add_argument(
+        "--shard-overhead-secs",
+        action="append",
+        default=[],
+        metavar="SHARD=SECONDS",
+        help=(
+            "Override per-shard serial overhead in seconds before LPT assignment "
+            "(repeatable; e.g. --shard-overhead-secs 4=12.0)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -467,9 +546,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"--shard must be between 1 and {args.shard_count}, got {args.shard}"
             )
 
+        cli_overheads: dict[int, int] = {}
+        for raw_overhead in args.shard_overhead_secs:
+            shard_idx, overhead_ms = parse_shard_overhead_arg(raw_overhead)
+            cli_overheads[shard_idx] = overhead_ms
+
         tests = load_nextest_list(args.test_list_json)
         weights = load_shard_weights(args.weights_file)
-        plan = partition_tests_lpt(tests, args.shard_count, weights)
+        plan = partition_tests_lpt(
+            tests,
+            args.shard_count,
+            weights,
+            shard_overhead_ms=cli_overheads or None,
+        )
         assigned = plan.buckets[args.shard - 1]
         write_weighted_nextest_config(
             output_path=args.output_config,
