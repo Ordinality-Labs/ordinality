@@ -52,12 +52,12 @@ firewall_graph_json=
 evidence_dir=
 active_units_file=
 active_units_file_set=0
-ci_static_scope_linux_rust="true"
-ci_static_scope_linux_rust_set=0
-ci_static_scope_fault="true"
-ci_static_scope_fault_set=0
-ci_static_scope_no_default="true"
-ci_static_scope_no_default_set=0
+ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
+ci_static_scope_fault="true"; ci_static_scope_fault_set=0
+ci_static_scope_no_default="true"; ci_static_scope_no_default_set=0
+ci_static_scope_sign_https="true"; ci_static_scope_sign_https_set=0
+ci_static_scope_firewall_provenance="true"; ci_static_scope_firewall_provenance_set=0
+ci_static_scope_clippy_packages="workspace"; ci_static_scope_clippy_packages_set=0
 positional=()
 
 while [[ "${1:-}" = --with-debuginfo ]]; do
@@ -192,21 +192,18 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
-            --scope-linux-rust)
-                if [[ $# -lt 2 ]]; then echo "--scope-linux-rust requires true or false." >&2; exit 2; fi
-                ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
-            --scope-linux-rust=*)
-                ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${1#--scope-linux-rust=}"; shift ;;
-            --scope-fault)
-                if [[ $# -lt 2 ]]; then echo "--scope-fault requires a value argument." >&2; exit 2; fi
-                ci_static_scope_fault_set=1; ci_static_scope_fault="${2:-}"; shift 2 ;;
-            --scope-fault=*)
-                ci_static_scope_fault_set=1; ci_static_scope_fault="${1#--scope-fault=}"; shift ;;
-            --scope-no-default)
-                if [[ $# -lt 2 ]]; then echo "--scope-no-default requires a value argument." >&2; exit 2; fi
-                ci_static_scope_no_default_set=1; ci_static_scope_no_default="${2:-}"; shift 2 ;;
-            --scope-no-default=*)
-                ci_static_scope_no_default_set=1; ci_static_scope_no_default="${1#--scope-no-default=}"; shift ;;
+            --scope-linux-rust) [[ $# -lt 2 ]] && { echo "--scope-linux-rust requires true or false." >&2; exit 2; }; ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
+            --scope-linux-rust=*) ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${1#--scope-linux-rust=}"; shift ;;
+            --scope-fault) [[ $# -lt 2 ]] && { echo "--scope-fault requires a value argument." >&2; exit 2; }; ci_static_scope_fault_set=1; ci_static_scope_fault="${2:-}"; shift 2 ;;
+            --scope-fault=*) ci_static_scope_fault_set=1; ci_static_scope_fault="${1#--scope-fault=}"; shift ;;
+            --scope-no-default) [[ $# -lt 2 ]] && { echo "--scope-no-default requires a value argument." >&2; exit 2; }; ci_static_scope_no_default_set=1; ci_static_scope_no_default="${2:-}"; shift 2 ;;
+            --scope-no-default=*) ci_static_scope_no_default_set=1; ci_static_scope_no_default="${1#--scope-no-default=}"; shift ;;
+            --scope-sign-https) [[ $# -lt 2 ]] && { echo "--scope-sign-https requires a value argument." >&2; exit 2; }; ci_static_scope_sign_https_set=1; ci_static_scope_sign_https="${2:-}"; shift 2 ;;
+            --scope-sign-https=*) ci_static_scope_sign_https_set=1; ci_static_scope_sign_https="${1#--scope-sign-https=}"; shift ;;
+            --scope-firewall-provenance) [[ $# -lt 2 ]] && { echo "--scope-firewall-provenance requires a value argument." >&2; exit 2; }; ci_static_scope_firewall_provenance_set=1; ci_static_scope_firewall_provenance="${2:-}"; shift 2 ;;
+            --scope-firewall-provenance=*) ci_static_scope_firewall_provenance_set=1; ci_static_scope_firewall_provenance="${1#--scope-firewall-provenance=}"; shift ;;
+            --scope-clippy-packages) [[ $# -lt 2 ]] && { echo "--scope-clippy-packages requires a value argument." >&2; exit 2; }; ci_static_scope_clippy_packages_set=1; ci_static_scope_clippy_packages="${2:-}"; shift 2 ;;
+            --scope-clippy-packages=*) ci_static_scope_clippy_packages_set=1; ci_static_scope_clippy_packages="${1#--scope-clippy-packages=}"; shift ;;
             --active-units-file)
                 if [[ $# -lt 2 ]]; then
                     echo "--active-units-file requires a path argument." >&2
@@ -290,8 +287,8 @@ if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
     exit 2
 fi
-if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 ) && -z "$ci_static" ]]; then
-    echo "--scope-linux-rust, --scope-fault, and --scope-no-default require --ci-static." >&2
+if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 || "$ci_static_scope_sign_https_set" -eq 1 || "$ci_static_scope_firewall_provenance_set" -eq 1 || "$ci_static_scope_clippy_packages_set" -eq 1 ) && -z "$ci_static" ]]; then
+    echo "--scope-linux-rust, --scope-fault, --scope-no-default, --scope-sign-https, --scope-firewall-provenance, and --scope-clippy-packages require --ci-static." >&2
     exit 2
 fi
 if [[ "$ci_static_scope_linux_rust_set" -eq 1 && "$ci_static_scope_linux_rust" != "true" && "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -1027,20 +1024,17 @@ if [[ -n "$ci_static" ]]; then
 
     fg_rc=0
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
-        record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-        # The default pass above already lints every workspace target (including
-        # pqvcs-hosted-client). Secondary feature passes only lint targets affected
-        # by each feature configuration:
-        # - fault-injection: additive optional feature on pqvcs-cli-core and
-        #   pqvcs-cli (lib hooks and fault_integration).
-        # - --no-default-features: the three mldsa-context-gated crates
-        #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
-        #   their integration tests (kept in one Cargo invocation so dependency
-        #   features remain unified). The four CLI crates have no mldsa-context cfg
-        #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and are still built
-        #   and tested with --no-default-features in NoDefaultBackend.
-        # Extend these target lists if new fault-injection or mldsa-context-gated
-        # binaries, crates, or integration tests are added.
+        ci_static_clippy_pkg_args=(--workspace)
+        if [[ "$ci_static_scope_clippy_packages" != "workspace" && "$ci_static_scope_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+            IFS=',' read -r -a _raw_clippy_pkgs <<< "$ci_static_scope_clippy_packages"
+            ci_static_clippy_pkg_args=()
+            for _pkg in "${_raw_clippy_pkgs[@]}"; do ci_static_clippy_pkg_args+=(-p "$_pkg"); done
+        fi
+
+        record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${ci_static_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        # Secondary feature passes lint targets affected by each feature config (fault-injection,
+        # --no-default-features on mldsa-context-gated crates, pqvcs-sign https-transport, and
+        # pqvcs-build-firewall provenance); omitted or invalid scope flags fail closed to enabled.
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_fault" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (fault-injection)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
@@ -1051,12 +1045,18 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (no default features)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
             else
                 printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
             fi
         fi
-        if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
+        if [[ "$fg_rc" -eq 0 ]]; then
+            if [[ "$ci_static_scope_sign_https" != "false" ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+            else printf '\033[36m==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)\033[0m\n'; fi
+        fi
+        if [[ "$fg_rc" -eq 0 ]]; then
+            if [[ "$ci_static_scope_firewall_provenance" != "false" ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+            else printf '\033[36m==> cargo clippy (pqvcs-build-firewall provenance) (skipped; outside firewall_provenance closure)\033[0m\n'; fi
+        fi
 
         if [[ "$fg_rc" -eq 0 ]]; then run_adapter_lib_tests_rc || fg_rc=$?; fi
         if [[ "$fg_rc" -eq 0 ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; fi
