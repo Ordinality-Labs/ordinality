@@ -276,3 +276,66 @@ class PruneGhaBuildkitMixin:
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9951", "9953"})
         self.assertIn("family=ord-tui-target: keeping 1 (", live.stdout)
+
+    def test_ord_replay_classification_main_pruning_and_immediate_pr_purge(self) -> None:
+        mod = _prune_gha_target_caches
+        self.assertIn("ord-replay", mod.FAMILY_ORDER)
+        self.assertNotIn("ord-replay", mod.AGE_ONLY_FAMILIES)
+        self.assertIn("ord-replay-", mod.PR_IMMEDIATE_PURGE_PREFIXES)
+
+        for key, expected in (
+            ("ord-replay-Linux-X64-abcdef012345", ("ord-replay", "ord-replay-Linux-X64")),
+            ("ord-replay-Linux-X64-tc1-lock1-crates1", ("ord-replay", "ord-replay-Linux-X64")),
+            ("ord-replay-Windows-X64-deadbeef", ("ord-replay", "ord-replay-Windows-X64")),
+            ("ord-replay-macOS-ARM64-01234567", ("ord-replay", "ord-replay-macOS-ARM64")),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), expected, key)
+
+        for unmanaged in (
+            "ord-replay-",
+            "ord-replay-Linux-X64",
+            "ord-replay-FreeBSD-X64-abc",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+
+        caches = [
+            # Linux X64 on main: 2 entries (keep newest 9962, delete superseded 9961)
+            self._cache_entry(9961, "refs/heads/main", "ord-replay-Linux-X64-tc1-lock1-old", "2026-12-27T10:00:00Z", "2026-12-27T10:00:00Z", 16_000_000),
+            self._cache_entry(9962, "refs/heads/main", "ord-replay-Linux-X64-newclosurehash", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 16_500_000),
+            # macOS ARM64 on main: independent OS/arch group -> kept
+            self._cache_entry(9963, "refs/heads/main", "ord-replay-macOS-ARM64-newclosurehash", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 17_000_000),
+            # Open recent PR ord-replay entries -> immediately purged
+            self._cache_entry(9964, "refs/pull/3947/merge", "ord-replay-Linux-X64-prhash1", "2026-12-28T11:00:00Z", "2026-12-28T11:00:00Z", 16_100_000),
+            self._cache_entry(9965, "refs/pull/3947/merge", "ord-replay-Linux-X64-prhash2", "2026-12-28T11:30:00Z", "2026-12-28T11:30:00Z", 16_100_000),
+        ]
+        plan = mod.plan_cache_pruning(
+            caches,
+            target_ref="refs/heads/main",
+            keep=1,
+            pr_states={3947: "open"},
+            now=mod.parse_iso_timestamp("2026-12-28T12:00:00Z"),
+        )
+        self.assertEqual({e["id"] for e in plan.kept}, {9962, 9963})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9961, 9964, 9965})
+        reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
+        families = {a.entry["id"]: a.family for a in plan.to_delete}
+        self.assertEqual(families[9961], "ord-replay")
+        self.assertEqual(reasons[9961], "superseded in ord-replay-Linux-X64")
+        self.assertEqual(families[9964], "stale-pr")
+        self.assertEqual(reasons[9964], "PR ord-replay entry on PR #3947")
+        self.assertEqual(families[9965], "stale-pr")
+        self.assertEqual(reasons[9965], "PR ord-replay entry on PR #3947")
+
+        env, deleted_log = self.make_gh_stub(caches, pr_states={3947: "open"})
+        live = self.run_script(
+            env,
+            "--ref",
+            "refs/heads/main",
+            "--keep",
+            "1",
+            "--now",
+            "2026-12-28T12:00:00Z",
+        )
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9961", "9964", "9965"})
+        self.assertIn("family=ord-replay: keeping 2 (", live.stdout)
