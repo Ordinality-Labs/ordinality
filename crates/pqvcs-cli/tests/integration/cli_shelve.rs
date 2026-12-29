@@ -320,7 +320,9 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     }
     ok(ord.run_in_process(["shelve", "drop", "legacy-drop"]));
     assert!(!legacy_manifest.exists());
-    let gc_out = ok(ord.run_in_process(["gc", "--force", "--json"]));
+    // Use `--full` because the dropped legacy shelf accounts for < 20% of the
+    // already-packed base packfile and routine geometric GC defers rewriting it.
+    let gc_out = ok(ord.run_in_process(["gc", "--full", "--force", "--json"]));
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     assert!(
         repo.store().get(&legacy_tree).is_err(),

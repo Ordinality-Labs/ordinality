@@ -2,7 +2,6 @@
 //! `PackIndexSnapshot::reachable_objects_exclusive_to_packs`.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -56,7 +55,7 @@ fn consolidate_pack_subset_merges_only_selected_packs_and_preserves_retained_pac
     #[cfg(unix)]
     let base_ino_before = {
         use std::os::unix::fs::MetadataExt;
-        fs::metadata(&base_summary.pack_path).unwrap().ino()
+        std::fs::metadata(&base_summary.pack_path).unwrap().ino()
     };
 
     let all_packs = store.list_packs().unwrap();
@@ -103,7 +102,7 @@ fn consolidate_pack_subset_merges_only_selected_packs_and_preserves_retained_pac
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let base_ino_after = fs::metadata(&base_summary.pack_path).unwrap().ino();
+        let base_ino_after = std::fs::metadata(&base_summary.pack_path).unwrap().ino();
         assert_eq!(
             base_ino_after, base_ino_before,
             "retained base pack inode must remain unchanged"
