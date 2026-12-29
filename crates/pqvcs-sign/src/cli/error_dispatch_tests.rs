@@ -4,7 +4,7 @@ use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use super::{
     build_scoped_command, build_shallow_error_command, parse_cli_from, scan_stage_one,
-    validate_cli, Cli, KeyChild, KeyDispatch, StageOneMatch, TopCommand,
+    top_level_usage, validate_cli, Cli, KeyChild, KeyDispatch, StageOneMatch, TopCommand,
 };
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
@@ -18,7 +18,7 @@ fn count_subcommands(cmd: &ClapCommand) -> usize {
 }
 
 fn parse_full_cli(args: &[OsString]) -> Result<Cli, clap::Error> {
-    let mut cmd = Cli::command();
+    let mut cmd = Cli::command().override_usage(top_level_usage());
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
     validate_cli(&cli, &mut cmd)?;
@@ -72,10 +72,12 @@ fn assert_parse_os_matches_full_cli(full_args: &[OsString]) {
 }
 
 fn assert_parse_matches_full_cli(args: &[&str]) {
-    let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
-    full_args.push(OsString::from("pqvcs-sign"));
-    full_args.extend(args.iter().map(OsString::from));
-    assert_parse_os_matches_full_cli(&full_args);
+    for bin in ["pqvcs-sign", "pqvcs-sign.exe"] {
+        let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
+        full_args.push(OsString::from(bin));
+        full_args.extend(args.iter().map(OsString::from));
+        assert_parse_os_matches_full_cli(&full_args);
+    }
 }
 
 #[test]

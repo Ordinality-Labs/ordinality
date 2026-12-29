@@ -11,7 +11,7 @@ fn count_subcommands(cmd: &ClapCommand) -> usize {
 }
 
 fn parse_full_cli(args: &[OsString]) -> Result<Cli, clap::Error> {
-    let mut cmd = Cli::command();
+    let mut cmd = Cli::command().override_usage(top_level_usage());
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
     validate_cli(&cli, &mut cmd)?;
@@ -846,107 +846,82 @@ fn static_top_level_help_matches_shallow_and_full_cli_byte_for_byte() {
         TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
-    let mut full = Cli::command();
+    let mut full = Cli::command().override_usage(top_level_usage());
     let mut shallow = build_shallow_top_level_command();
 
-    assert_eq!(TOP_LEVEL_SHORT_HELP_PLAIN, full.render_help().to_string());
-    assert_eq!(
-        TOP_LEVEL_SHORT_HELP_PLAIN,
-        shallow.render_help().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_LONG_HELP_PLAIN,
-        full.render_long_help().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_LONG_HELP_PLAIN,
-        shallow.render_long_help().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_SHORT_HELP_ANSI,
-        full.render_help().ansi().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_SHORT_HELP_ANSI,
-        shallow.render_help().ansi().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_LONG_HELP_ANSI,
-        full.render_long_help().ansi().to_string()
-    );
-    assert_eq!(
-        TOP_LEVEL_LONG_HELP_ANSI,
-        shallow.render_long_help().ansi().to_string()
-    );
+    for cmd in [&mut full, &mut shallow] {
+        assert_eq!(TOP_LEVEL_SHORT_HELP_PLAIN, cmd.render_help().to_string());
+        assert_eq!(
+            TOP_LEVEL_LONG_HELP_PLAIN,
+            cmd.render_long_help().to_string()
+        );
+        assert_eq!(
+            TOP_LEVEL_SHORT_HELP_ANSI,
+            cmd.render_help().ansi().to_string()
+        );
+        assert_eq!(
+            TOP_LEVEL_LONG_HELP_ANSI,
+            cmd.render_long_help().ansi().to_string()
+        );
+    }
 
-    for (args, expected_stream, expected_code, expected_text) in [
+    let cases: &[(&[&str], TopLevelHelpStream, u8, bool)] = &[
+        (&[], TopLevelHelpStream::Stderr, 2, false),
+        (&["-h"], TopLevelHelpStream::Stdout, 0, false),
+        (&["--help"], TopLevelHelpStream::Stdout, 0, true),
+        (&["help"], TopLevelHelpStream::Stdout, 0, true),
         (
-            &["pqvcs-sign"][..],
-            TopLevelHelpStream::Stderr,
-            2u8,
-            TOP_LEVEL_SHORT_HELP_PLAIN,
-        ),
-        (
-            &["pqvcs-sign", "-h"],
+            &["--color=never", "-h"],
             TopLevelHelpStream::Stdout,
             0,
-            TOP_LEVEL_SHORT_HELP_PLAIN,
+            false,
         ),
-        (
-            &["pqvcs-sign", "--help"],
-            TopLevelHelpStream::Stdout,
-            0,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-        ),
-        (
-            &["pqvcs-sign", "help"],
-            TopLevelHelpStream::Stdout,
-            0,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-        ),
-        (
-            &["pqvcs-sign", "--color=never", "-h"],
-            TopLevelHelpStream::Stdout,
-            0,
-            TOP_LEVEL_SHORT_HELP_PLAIN,
-        ),
-        (
-            &["pqvcs-sign", "--json", "help"],
-            TopLevelHelpStream::Stdout,
-            0,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-        ),
-        (
-            &["pqvcs-sign", "-q", "--help"],
-            TopLevelHelpStream::Stdout,
-            0,
-            TOP_LEVEL_LONG_HELP_PLAIN,
-        ),
-    ] {
-        let os = os_args(args);
-        let resolved = resolve_top_level_help(&os, || false, || false)
-            .unwrap_or_else(|| panic!("expected static help match for {args:?}"));
-        assert_eq!(resolved.stream, expected_stream, "args={args:?}");
-        assert_eq!(resolved.exit_code, expected_code, "args={args:?}");
-        assert_eq!(resolved.text, expected_text, "args={args:?}");
+        (&["--json", "help"], TopLevelHelpStream::Stdout, 0, true),
+        (&["-q", "--help"], TopLevelHelpStream::Stdout, 0, true),
+    ];
 
-        let clap_err =
-            parse_full_cli(&os).expect_err(&format!("expected clap help error for {args:?}"));
-        assert_eq!(
-            clap_err.use_stderr(),
-            resolved.stream == TopLevelHelpStream::Stderr,
-            "args={args:?}"
-        );
-        assert_eq!(
-            clap_err.exit_code(),
-            i32::from(resolved.exit_code),
-            "args={args:?}"
-        );
-        assert_eq!(
-            clap_err.render().to_string(),
-            resolved.text,
-            "args={args:?}"
-        );
+    for bin in ["pqvcs-sign", "pqvcs-sign.exe"] {
+        for &(tail, expected_stream, expected_code, is_long) in cases {
+            let (expected_plain, expected_ansi) = if is_long {
+                (TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_LONG_HELP_ANSI)
+            } else {
+                (TOP_LEVEL_SHORT_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI)
+            };
+            let mut argv = Vec::with_capacity(tail.len() + 1);
+            argv.push(bin);
+            argv.extend_from_slice(tail);
+            let os = os_args(&argv);
+            let resolved = resolve_top_level_help(&os, || false, || false)
+                .unwrap_or_else(|| panic!("expected static help match for {argv:?}"));
+            assert_eq!(
+                (resolved.stream, resolved.exit_code, resolved.text),
+                (expected_stream, expected_code, expected_plain),
+                "args={argv:?}"
+            );
+            for (label, clap_err) in [
+                ("shallow", parse_cli_from(&os).unwrap_err()),
+                ("full", parse_full_cli(&os).unwrap_err()),
+            ] {
+                assert_eq!(
+                    (clap_err.use_stderr(), clap_err.exit_code()),
+                    (
+                        resolved.stream == TopLevelHelpStream::Stderr,
+                        i32::from(resolved.exit_code)
+                    ),
+                    "{label} args={argv:?}"
+                );
+                assert_eq!(
+                    clap_err.render().to_string(),
+                    expected_plain,
+                    "{label} plain args={argv:?}"
+                );
+                assert_eq!(
+                    clap_err.render().ansi().to_string(),
+                    expected_ansi,
+                    "{label} ansi args={argv:?}"
+                );
+            }
+        }
     }
 }
 

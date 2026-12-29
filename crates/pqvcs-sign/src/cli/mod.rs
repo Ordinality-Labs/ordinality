@@ -334,6 +334,13 @@ fn add_version_arg(cmd: ClapCommand) -> ClapCommand {
     )
 }
 
+fn top_level_usage() -> clap::builder::StyledStr {
+    let literal = *clap::builder::Styles::default().get_literal();
+    clap::builder::StyledStr::from(format!(
+        "{literal}pqvcs-sign{literal:#} [OPTIONS] [COMMAND]"
+    ))
+}
+
 fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = add_version_arg(
         ClapCommand::new("pqvcs-sign")
@@ -342,7 +349,8 @@ fn build_shallow_top_level_command() -> ClapCommand {
     );
     root = GlobalArgs::augment_args(root)
         .about(CLI_ABOUT)
-        .long_about(CLI_LONG_ABOUT);
+        .long_about(CLI_LONG_ABOUT)
+        .override_usage(top_level_usage());
     for top in TopCommand::ALL {
         root = root.subcommand(top.apply_about(ClapCommand::new(top.cli_name())));
     }
@@ -355,7 +363,9 @@ fn build_shallow_error_command() -> ClapCommand {
             .disable_version_flag(true)
             .arg_required_else_help(true),
     );
-    root = GlobalArgs::augment_args(root).mut_args(|arg| arg.global(false));
+    root = GlobalArgs::augment_args(root)
+        .mut_args(|arg| arg.global(false))
+        .override_usage(top_level_usage());
     for top in TopCommand::ALL {
         root = root.subcommand(ClapCommand::new(top.cli_name()).disable_help_flag(true));
     }
@@ -376,7 +386,7 @@ fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
     if !keep_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
-    let root = GlobalArgs::augment_args(root);
+    let root = GlobalArgs::augment_args(root).override_usage(top_level_usage());
     root.subcommand(build_top_subcommand(stage_one))
 }
 
@@ -519,7 +529,7 @@ pub(crate) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         Err(_) => {}
     }
 
-    let mut cmd = Cli::command();
+    let mut cmd = Cli::command().override_usage(top_level_usage());
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
     validate_cli(&cli, &mut cmd)?;
