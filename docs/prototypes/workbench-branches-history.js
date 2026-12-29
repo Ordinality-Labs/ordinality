@@ -109,6 +109,20 @@
         host.setCommandOutput('Set tag "' + tName + '" -> ' + revId + '.', 0, 'Set tag ' + tName + ' at ' + revId + '.');
         return true;
       }
+      if (tSub === 'show' || tSub === 'verify') {
+        var tagName = args[1];
+        var tag = ws.tags.find(function (t) { return t.name === tagName; });
+        if (!tagName) {
+          host.setCommandOutput('A tag name is required.', 1);
+        } else if (!tag) {
+          host.setCommandOutput('Tag "' + tagName + '" does not exist.', 1);
+        } else if (tSub === 'show') {
+          host.setCommandOutput('tag ' + tag.name + '\ntype: lightweight\ntarget: ' + tag.rev, 0, 'Displayed tag ' + tag.name + '.');
+        } else {
+          host.setCommandOutput('Tag "' + tag.name + '" is lightweight and has no signature.', 1);
+        }
+        return true;
+      }
       if (tSub === 'delete') {
         var tDel = args[1];
         ws.tags = ws.tags.filter(function (t) { return t.name !== tDel; });
@@ -246,11 +260,23 @@
           '<li class="wc-ref-row">' +
             '<span class="wc-ref-name">' + escapeHtml(t.name + ' (' + t.rev + ')') + '</span>' +
             '<span class="wc-ref-actions">' +
+              '<button type="button" class="wb-link-btn" data-tag-show="' + escapeHtml(t.name) + '">Show</button>' +
+              '<button type="button" class="wb-link-btn" data-tag-verify="' + escapeHtml(t.name) + '">Verify</button>' +
               '<button type="button" class="wb-link-btn" data-tag-del="' + escapeHtml(t.name) + '">Del</button>' +
             '</span>' +
           '</li>'
         );
       }).join('');
+      tagList.querySelectorAll('[data-tag-show]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          h.executeCommand('ord tag show ' + btn.getAttribute('data-tag-show'));
+        });
+      });
+      tagList.querySelectorAll('[data-tag-verify]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          h.executeCommand('ord tag verify ' + btn.getAttribute('data-tag-verify'));
+        });
+      });
       tagList.querySelectorAll('[data-tag-del]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           h.executeCommand('ord tag delete ' + btn.getAttribute('data-tag-del'));

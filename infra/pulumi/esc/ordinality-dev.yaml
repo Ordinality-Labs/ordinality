@@ -1,6 +1,7 @@
 values:
   environmentVariables:
     STITCH_API_KEY: "PASTE_STITCH_API_KEY_HERE"
+    STITCH_API_URL: "https://stitch.example/v1/snapshots"
     SPANNERCG_PROJECT: "ordinality-spannercg"
     SPANNERCG_INSTANCE: "spannercg-free"
     SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"

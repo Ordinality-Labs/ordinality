@@ -74,6 +74,10 @@ jobs:
       macos_no_default: ${{ steps.scope.outputs.macos_no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       doctest: ${{ steps.scope.outputs.doctest }}
+      static_clippy_packages: ${{ steps.scope.outputs.static_clippy_packages }}
+      no_default_clippy: ${{ steps.scope.outputs.no_default_clippy }}
+      sign_https_clippy: ${{ steps.scope.outputs.sign_https_clippy }}
+      firewall_provenance_clippy: ${{ steps.scope.outputs.firewall_provenance_clippy }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       macos_secondary_lanes: ${{ steps.scope.outputs.macos_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
@@ -708,7 +712,9 @@ jobs:
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Stage cargo-nextest for archive artifact
         run: |
           nextest_bin="$(command -v cargo-nextest)"
@@ -733,6 +739,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload Linux E5 test adapter
+        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-e5-test-adapter
@@ -912,9 +919,12 @@ jobs:
       - name: Run Linux static checks
         env:
           SCOPE_LINUX_RUST: ${{ (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && 'true' || 'false' }}
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
+        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Run Linux doctests
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
@@ -3360,7 +3370,9 @@ jobs:
           echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
@@ -3380,7 +3392,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Upload Windows E5 test adapter
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-e5-test-adapter
@@ -3569,9 +3581,11 @@ jobs:
       - name: Run Windows static checks
         shell: pwsh
         env:
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Run Windows doctests
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
         shell: pwsh
