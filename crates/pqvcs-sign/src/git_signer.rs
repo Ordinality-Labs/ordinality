@@ -336,7 +336,7 @@ fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolErr
         args.ca_bundle.as_deref(),
         profile,
         |name| std::env::var_os(name),
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )?;
     let payload_path = args.files.first().map(PathBuf::as_path);
     let payload = read_input_bytes(payload_path, MAX_GIT_PAYLOAD_LEN)?;
@@ -428,7 +428,7 @@ fn resolve_verify_pins(args: &GitSignerArgs) -> Result<Vec<KeyId>, ToolError> {
             args.ca_bundle.as_deref(),
             profile,
             |name| std::env::var_os(name),
-            OutputMode::Quiet,
+            OutputMode::QUIET,
         )?;
         pins.push(key_id);
     }
@@ -619,7 +619,7 @@ fn write_companion_pqsig(
         opts.ca_bundle,
         opts.profile,
         |name| std::env::var_os(name),
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )?;
     let mut reader = payload;
     let (digest, length) =
