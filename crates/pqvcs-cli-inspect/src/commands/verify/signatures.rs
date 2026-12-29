@@ -56,6 +56,7 @@ impl<'a> Verify<'a> {
         let (signers, agent_delegations) = self.check_signatures(ops, keys)?;
         self.check_chain(ops);
         let walk = self.check_objects(ops)?;
+        self.check_tags(&walk, keys);
         Ok((signers, agent_delegations, walk))
     }
 
@@ -98,6 +99,7 @@ impl<'a> Verify<'a> {
         if let Some((pos, reason)) = obj_out.1 {
             self.fail(pos, reason);
         }
+        self.check_tags(&walk, keys);
         Ok((signers, agent_delegations, walk))
     }
 

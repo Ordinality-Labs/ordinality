@@ -73,6 +73,7 @@ impl View {
             branches,
             tags: self.tags.clone(),
             workspaces: self.workspaces.clone(),
+            tag_objects: self.tag_objects.clone(),
         })
     }
 
@@ -99,6 +100,7 @@ impl View {
             branches,
             tags: self.tags.clone(),
             workspaces,
+            tag_objects: self.tag_objects.clone(),
         }
     }
 
@@ -120,6 +122,7 @@ impl View {
             branches: self.branches.clone(),
             tags: self.tags.clone(),
             workspaces,
+            tag_objects: self.tag_objects.clone(),
         }
     }
 
@@ -136,6 +139,7 @@ impl View {
                 branches: self.branches.clone(),
                 tags: self.tags.clone(),
                 workspaces: self.workspaces.clone(),
+                tag_objects: self.tag_objects.clone(),
             });
         }
         if name.is_empty() {
@@ -155,6 +159,7 @@ impl View {
             branches: self.branches.clone(),
             tags: self.tags.clone(),
             workspaces,
+            tag_objects: self.tag_objects.clone(),
         })
     }
 
@@ -176,6 +181,7 @@ impl View {
             branches: self.branches.clone(),
             tags: self.tags.clone(),
             workspaces,
+            tag_objects: self.tag_objects.clone(),
         })
     }
 }
