@@ -86,7 +86,8 @@ crates/*-test-support/**
 **/*.test.ts
 **/*.spec.ts
 
-# Exclude static site binary media and icon assets while keeping HTML/CSS/JS sources searchable.
+# Exclude static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable.
+site/dist/**
 site/**/*.jpg
 site/**/*.jpeg
 site/**/*.png
