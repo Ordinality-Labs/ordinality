@@ -5,10 +5,11 @@ use crate::tools::{build_ord_args, catalog};
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 19);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     for required in [
+        "ord_context",
         "ord_status",
         "ord_diff",
         "ord_log",
@@ -84,5 +85,35 @@ fn resolve_apply_validates_mutually_exclusive_modes() {
     assert_eq!(
         args,
         vec!["resolve", "--take", "ours", "--dry-run", "--", "a.txt"]
+    );
+}
+
+#[test]
+fn context_builds_expected_cli_args() {
+    let args = build_ord_args(
+        "ord_context",
+        Some(&json!({
+            "max_bytes": 4096,
+            "log_limit": 5,
+            "sections": ["status", "diffstat"],
+            "profile": "strict"
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        vec![
+            "context",
+            "--max-bytes",
+            "4096",
+            "--log-limit",
+            "5",
+            "--section",
+            "status",
+            "--section",
+            "diffstat",
+            "--profile",
+            "strict",
+        ]
     );
 }

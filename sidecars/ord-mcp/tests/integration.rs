@@ -162,6 +162,10 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     assert_eq!(init_resp["id"], 1);
     assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "ord-mcp");
+    assert!(
+        init_resp["result"]["capabilities"]["resources"].is_object(),
+        "expected capabilities.resources to be advertised: {init_resp}"
+    );
 
     // 2. notifications/initialized
     mcp.send(&json!({
@@ -180,7 +184,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 19);
     for tool in tools {
         assert!(tool["name"].as_str().is_some());
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -203,6 +207,11 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
         (16, "ord_doctor", json!({})),
         (17, "ord_verify", json!({})),
         (18, "ord_rehearse_plan", json!({ "base": "@-" })),
+        (
+            19,
+            "ord_context",
+            json!({ "max_bytes": 16384, "log_limit": 5 }),
+        ),
     ] {
         mcp.send(&json!({
             "jsonrpc": "2.0",
@@ -219,7 +228,75 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
         );
         assert_eq!(payload["schema"], "ordinality.cli.v1");
         assert_eq!(payload["ok"], true);
+        if name == "ord_context" {
+            assert_eq!(payload["command"], "context");
+            assert!(payload["data"]["budget"]["used_bytes"].as_u64().unwrap() <= 16384);
+            for section in [
+                "status",
+                "diffstat",
+                "branches",
+                "log",
+                "agent",
+                "workspaces",
+            ] {
+                assert!(
+                    payload["data"].get(section).is_some(),
+                    "missing section {section} in ord_context response: {payload}"
+                );
+            }
+        }
     }
+
+    // 4b. resources/list & resources/read for ord://context
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 190,
+        "method": "resources/list"
+    }));
+    let res_list = mcp.recv();
+    assert_eq!(res_list["id"], 190);
+    let resources = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources array");
+    assert!(
+        resources
+            .iter()
+            .any(|r| r["uri"] == "ord://context" && r["mimeType"] == "application/json"),
+        "expected ord://context resource in resources/list: {res_list}"
+    );
+
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 191,
+        "method": "resources/read",
+        "params": { "uri": "ord://context" }
+    }));
+    let res_read = mcp.recv();
+    assert_eq!(res_read["id"], 191);
+    let contents = res_read["result"]["contents"]
+        .as_array()
+        .expect("contents array");
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["uri"], "ord://context");
+    assert_eq!(contents[0]["mimeType"], "application/json");
+    let ctx_text = contents[0]["text"].as_str().expect("resource text");
+    let ctx_payload: Value = serde_json::from_str(ctx_text).expect("valid JSON packet");
+    assert_eq!(ctx_payload["schema"], "ordinality.cli.v1");
+    assert_eq!(ctx_payload["command"], "context");
+    assert_eq!(ctx_payload["ok"], true);
+    assert!(ctx_payload["data"]["budget"]["max_bytes"]
+        .as_u64()
+        .is_some());
+
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 192,
+        "method": "resources/read",
+        "params": { "uri": "ord://nonexistent" }
+    }));
+    let res_missing = mcp.recv();
+    assert_eq!(res_missing["id"], 192);
+    assert_eq!(res_missing["error"]["code"], -32002);
 
     // 5. Write tool calls: ord_save, ord_describe, ord_branch_create, ord_switch, ord_undo, ord_redo
     fs::write(repo.join("hello.txt"), "hello world\nsecond line\n").unwrap();
@@ -541,6 +618,179 @@ sys.exit(rc)
         runs[0]["operations"].as_u64().unwrap_or(0) >= 1,
         "expected delegated run to record at least 1 signed operation, got {}",
         runs[0]
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn large_ord_diff_exceeding_stdout_budget_returns_structured_budget_exceeded_error() {
+    use ord_mcp::client::OrdClient;
+    use ord_mcp::server::McpServer;
+
+    let ord = ord_binary();
+    let base = unique_temp_dir("budget_exceeded");
+    let repo = base.join("repo");
+    let key_dir = base.join("keys");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&key_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    // Create a ~64 KiB file so `ord diff --json` exceeds a 4 KiB stdout cap.
+    let line = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n";
+    let content = line.repeat(1000);
+    fs::write(repo.join("large.txt"), &content).unwrap();
+
+    let client = OrdClient::new(ord, repo.clone(), "10s".to_owned()).with_max_stdout_bytes(4096);
+    let server = McpServer::new(client);
+
+    struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct ChannelReader {
+        rx: std::sync::mpsc::Receiver<Vec<u8>>,
+        cur: std::io::Cursor<Vec<u8>>,
+    }
+    impl std::io::Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = self.cur.read(buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                match self.rx.recv() {
+                    Ok(chunk) => self.cur = std::io::Cursor::new(chunk),
+                    Err(_) => return Ok(0),
+                }
+            }
+        }
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let output_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let writer = SharedWriter(std::sync::Arc::clone(&output_buf));
+    let reader = std::io::BufReader::new(ChannelReader {
+        rx,
+        cur: std::io::Cursor::new(Vec::new()),
+    });
+
+    let server_handle = std::thread::spawn(move || server.run(reader, writer));
+
+    for msg in [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "test-client", "version": "0.1.0" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "ord_diff", "arguments": {} }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "ord_diff", "arguments": { "stat": true } }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "ord_context", "arguments": { "max_bytes": 2048 } }
+        }),
+    ] {
+        let mut line = serde_json::to_string(&msg).unwrap();
+        line.push('\n');
+        tx.send(line.into_bytes()).unwrap();
+    }
+
+    // Wait until all 4 JSON-RPC responses (ids 1, 2, 3, 4) have been written.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let count = {
+            let bytes = output_buf.lock().unwrap();
+            bytes.iter().filter(|&&b| b == b'\n').count()
+        };
+        if count >= 4 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for MCP responses"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(tx);
+    server_handle.join().unwrap().expect("server run");
+
+    let output = output_buf.lock().unwrap().clone();
+    let responses: Vec<Value> = String::from_utf8(output)
+        .expect("utf8 output")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid json-rpc response"))
+        .collect();
+
+    let diff_resp = responses
+        .iter()
+        .find(|r| r["id"] == 2)
+        .expect("ord_diff response");
+    let (payload, is_error) = parse_tool_payload(diff_resp);
+    assert!(is_error, "expected budget_exceeded error, got: {payload}");
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["error"]["kind"], "budget_exceeded");
+    let hint = payload["error"]["hint"]
+        .as_str()
+        .expect("budget_exceeded must include recovery hint");
+    assert!(
+        hint.contains("ord_context") && hint.contains("stat"),
+        "expected recovery hint to advise ord_context and stat: true, got: {hint}"
+    );
+
+    let stat_resp = responses
+        .iter()
+        .find(|r| r["id"] == 3)
+        .expect("ord_diff stat response");
+    let (stat_payload, stat_err) = parse_tool_payload(stat_resp);
+    assert!(!stat_err, "expected stat: true to succeed: {stat_payload}");
+    assert_eq!(stat_payload["ok"], true);
+
+    let ctx_resp = responses
+        .iter()
+        .find(|r| r["id"] == 4)
+        .expect("ord_context response");
+    let (ctx_payload, ctx_err) = parse_tool_payload(ctx_resp);
+    assert!(!ctx_err, "expected ord_context to succeed: {ctx_payload}");
+    assert_eq!(ctx_payload["ok"], true);
+    assert!(
+        ctx_payload["data"]["budget"]["used_bytes"]
+            .as_u64()
+            .unwrap()
+            <= 2048
     );
 
     let _ = fs::remove_dir_all(&base);

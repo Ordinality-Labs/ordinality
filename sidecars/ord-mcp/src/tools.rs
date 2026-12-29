@@ -38,7 +38,8 @@ fn mutation_annotations(title: &str, destructive: bool, idempotent: bool) -> Too
 /// Returns the complete catalog of typed MCP tools exposed by `ord-mcp`.
 pub fn catalog() -> Vec<ToolDefinition> {
     vec![
-        // --- Read-only tools (11) ---
+        // --- Read-only tools (12) ---
+        crate::tools_context::context_tool_definition(),
         ToolDefinition {
             name: "ord_status".to_owned(),
             description: "Inspect working-copy status read-only without taking a snapshot (`ord status --no-snapshot --json`).".to_owned(),
@@ -341,6 +342,7 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
     };
 
     match name {
+        "ord_context" => crate::tools_context::build_context_args(args),
         "ord_status" => Ok(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
         "ord_diff" => build_diff_args(args),
         "ord_log" => build_log_args(args),
@@ -363,7 +365,10 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
     }
 }
 
-fn opt_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, ToolArgsError> {
+pub(crate) fn opt_str<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, ToolArgsError> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.as_str())),
@@ -392,7 +397,7 @@ fn opt_bool(map: &Map<String, Value>, key: &str) -> Result<bool, ToolArgsError> 
     }
 }
 
-fn opt_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, ToolArgsError> {
+pub(crate) fn opt_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, ToolArgsError> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
@@ -404,28 +409,7 @@ fn opt_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, ToolArgsE
     }
 }
 
-fn opt_str_list(map: &Map<String, Value>, key: &str) -> Result<Vec<String>, ToolArgsError> {
-    match map.get(key) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                match item {
-                    Value::String(s) => out.push(s.clone()),
-                    _ => {
-                        return Err(ToolArgsError::InvalidParams(format!(
-                            "`{key}` elements must be strings"
-                        )));
-                    }
-                }
-            }
-            Ok(out)
-        }
-        Some(_) => Err(ToolArgsError::InvalidParams(format!(
-            "`{key}` must be an array of strings"
-        ))),
-    }
-}
+use crate::tools_context::opt_str_list;
 
 fn build_diff_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
     let revision = opt_str(map, "revision")?;

@@ -4,6 +4,7 @@ pub mod bisect;
 pub(crate) mod bridge_config;
 pub mod bugreport;
 pub mod config;
+pub mod context;
 pub mod diff;
 pub mod doctor;
 pub mod evolog;
