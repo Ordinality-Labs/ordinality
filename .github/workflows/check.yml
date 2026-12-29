@@ -470,6 +470,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1246,9 +1248,9 @@ jobs:
             exit 1
           fi
 
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
           if [[ ! -x "$pqvcs_sign_bin" ]]; then
-            echo "Expected release-dist pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
             exit 1
           fi
 
@@ -1278,13 +1280,13 @@ jobs:
           rm -f "$keygen_file"
           keygen_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
           if [[ "$keygen_key" != pqvcs-secret-key-v1:* || ! "$keygen_id" =~ ^[0-9a-f]{96}$ ]]; then
-            echo "Failed to verify pqvcs-sign keygen with release-dist binary." >&2
+            echo "Failed to verify pqvcs-sign keygen with release binary." >&2
             exit 1
           fi
       - name: Run onramp-action-test.sh (default and strict)
         shell: bash
         env:
-          PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign
+          PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign
         run: |
           set -euo pipefail
           bash scripts/onramp-action-test.sh default
@@ -1365,7 +1367,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
           [[ -x "$pqvcs_sign_bin" ]]
           "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
@@ -1443,7 +1445,7 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
           [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
-          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" || -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
@@ -2949,6 +2951,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
@@ -3046,12 +3050,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -3253,12 +3256,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Run Windows static checks
         shell: pwsh
         env:
@@ -3441,12 +3443,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Run Windows E5 checks (standalone)
         if: needs.windows_build.result != 'success'
         shell: pwsh
@@ -3572,12 +3573,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows FaultTests nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-FaultTests-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -3853,12 +3853,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows NoDefaultTests nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -CiLane NoDefaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-NoDefaultTests-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -4197,8 +4196,8 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target sidecars/sentry-telemetry/target --repo .
       - name: Prepare sidecar target cache pruning
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json"
+        shell: cmd
+        run: python scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "%RUNNER_TEMP%\sidecar-target-cache-marker.json"
       - name: Validate Sentry telemetry sidecar
         shell: bash
         run: |
@@ -4244,6 +4243,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
@@ -4335,12 +4336,11 @@ jobs:
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
         if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
-        shell: pwsh
+        shell: cmd
         run: |
-          $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
-          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
-          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
-          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
+          echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows PR core nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -4746,6 +4746,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
@@ -4828,17 +4830,39 @@ jobs:
       - name: Build tested crates on Apple Silicon macOS
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
+          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
+          macos_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_bins"
+          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS archive binary" >&2
+            exit 1
+          fi
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
           else
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests
+            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           fi
       - name: Package macOS default-feature nextest archive
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 1 --locked "${macos_pkgs[@]}"
-          cargo nextest list --locked "${macos_pkgs[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" --zstd-level 1 --locked -p pqvcs-sign --features https-transport --lib --test integration
+          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
+          macos_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_bins"
+          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS archive binary" >&2
+            exit 1
+          fi
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pqvcs-sign-https-archive.tar.zst" --zstd-level 6 --locked -p pqvcs-sign --features https-transport --lib --test integration
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi

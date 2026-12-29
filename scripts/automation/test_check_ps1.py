@@ -108,23 +108,23 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter", text)
         self.assertIn("cargo build @cargoWrapperArgs --locked", text)
 
-    def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
+    def test_check_ps1_ci_build_uses_zstd_level_6_for_nextest_archives(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
             "cargo-tee-active-units.cmd",
             "cargo-tee-active-units.sh",
             "cargo-nextest nextest archive @archiveArgs",
-            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             "cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json",
             'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
             'Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter }',
             "PQVCS_E5_TEST_ADAPTER_BIN",
             'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
             '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
-            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
-            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
-            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
         ):
             self.assertIn(needle, text)
         ci_build_end = text.index("} elseif ($CiStatic) {")
@@ -171,7 +171,7 @@ class CheckPs1ActiveUnitsTest(
             "[switch]$CiPrCore",
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $prCorePackages + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
             '"-p", "pqvcs-kernel"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
@@ -213,7 +213,12 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 3, invocations)
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[1])
+        self.assertIn("--tests", invocations[1])
+        self.assertIn("ord", invocations[1])
+        self.assertIn("pqvcs-sign", invocations[1])
+        self.assertNotIn("pqvcs-hosted-service", invocations[1])
         self.assertIn("pqvcs-test-git-shim", invocations[1])
         self.assertEqual(invocations[2][:2], ["nextest", "list"])
         self.assertEqual(invocations[2][invocations[2].index("-E") + 1], "not test(/prop_/)")
@@ -282,7 +287,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
         self.assertEqual(invocations[2], ["build", "--locked", "--message-format=json", "-p", "pqvcs-e5-test-adapter"])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -351,7 +356,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--zstd-level", invocations[1])
-        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
         self.assertIn("fault-injection", invocations[1])
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
@@ -384,7 +389,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
         self.assertEqual(invocations[1], ["build", "--locked", "-p", "pqvcs-e5-test-adapter"])
         self.assertTrue(all("--message-format=json" not in cmd for cmd in invocations), invocations)
 
