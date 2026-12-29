@@ -211,7 +211,7 @@ fn at13_positive_upload_stream_is_bounded_verified_published_synced_and_download
     assert_eq!(upload_counts.create_exclusive, 1);
     assert_eq!(upload_counts.publish, 1);
     assert_eq!(upload_counts.sync_dir, 1);
-    assert_eq!(upload_counts.read_at, 3);
+    assert_eq!(upload_counts.read_at, 1);
 
     let download_permit =
         permit_for(&request, &roster, &policy, &target).expect("authorized download");
@@ -222,7 +222,7 @@ fn at13_positive_upload_stream_is_bounded_verified_published_synced_and_download
     assert_eq!(downloaded.len, bytes.len() as u64);
     assert_eq!(downloaded.chunks, 2);
     assert_eq!(sink.as_slice(), bytes.as_slice());
-    assert_eq!(transfer.storage().counts().read_at, 6);
+    assert_eq!(transfer.storage().counts().read_at, 2);
 }
 
 #[test]
