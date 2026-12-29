@@ -683,7 +683,7 @@ Revision-mode flags (mutually exclusive with `--ops`):
 - `-G <regex>`: show only revisions with an inserted or deleted line matching `<regex>` in a changed text file.
 - `-T <template>` / `--template <template>`: format each revision using `<template>` (overrides `log.template`).
 - `--stat`: show per-revision changed-file statistics.
-- `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`).
+- `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`, plus `R` for renames reported with `--follow`).
 - `-p` / `--patch`: show unified diff patches for each listed revision.
 - `<path>...`: show only revisions where at least one requested file or directory changed relative to its parent; paths are read relative to the current directory and do not need to exist.
 
@@ -1080,15 +1080,17 @@ Subcommands:
 
 Deprecated hidden compatibility shim for `ord git sparse <init | set | add | list | disable>`. Invoking `ord sparse ...` emits a deprecation notice on stderr and delegates to the same sparse-checkout handler (without polluting `--json` stdout).
 
-### `ord tag <list | set | delete>`
+### `ord tag <list | set | show | verify | delete>`
 
-Creates, lists, or deletes lightweight tags stored in the repository view and synced with colocated Git `refs/tags/*`.
+Creates, lists, inspects, verifies, or deletes lightweight, annotated, and signed tags stored in the repository view (`pqvcs/tag/v1` + `pqvcs/view/v4` for annotated/signed tags) and synced with colocated Git `refs/tags/*`.
 
 Subcommands:
 
-- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all lightweight tags in the current view (`<name>  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags`.
-- `ord tag set <name> [-r <revision> | --revision <revision>] [-f | --force]`: opens with an exclusive write lock and creates a lightweight tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Pass `-f` / `--force` to move an existing tag. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
-- `ord tag delete <name>`: opens with an exclusive write lock, removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
+- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all tags in the current view (`<name> [annotated|signed]  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags` (including `tag_type` and `signed`).
+- `ord tag set <name> [-r <revision> | --revision <revision>] [-a | --annotate] [-m <msg> | --message <msg> | -F <path> | --file <path>] [-s | --sign | --no-sign] [-f | --force] [--dry-run]`: opens with an exclusive write lock and creates a lightweight, annotated, or signed tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Passing `-a`/`--annotate`, `-m`/`--message`, `-F`/`--file`, or `-s`/`--sign` creates a native `Tag` object (opening the configured editor when no message is supplied). In colocated repos with `tag.gpgsign = true`, annotated tags are automatically signed unless `--no-sign` is passed. Pass `-f` / `--force` to move an existing tag, or `--dry-run` to preview tag type and signing mode without writing. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
+- `ord tag show <name> [--json]`: opens with a shared read lock and displays the tag's target revision, tag type (`lightweight`, `annotated`, `signed`), tagger, timestamp, message, and signature summary.
+- `ord tag verify <name> [--json]`: opens with a shared read lock and verifies the tag's native post-quantum signature (and colocated Git signature when present); exits 0 on valid signatures and non-zero on invalid, unsigned, or lightweight tags.
+- `ord tag delete <name> [--dry-run]`: opens with an exclusive write lock, removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 

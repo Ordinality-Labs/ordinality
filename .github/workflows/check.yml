@@ -120,6 +120,7 @@ jobs:
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
       vscode_extension: ${{ steps.scope.outputs.vscode_extension }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
+      site: ${{ steps.scope.outputs.site }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -132,6 +133,10 @@ jobs:
       macos_no_default: ${{ steps.scope.outputs.macos_no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       doctest: ${{ steps.scope.outputs.doctest }}
+      static_clippy_packages: ${{ steps.scope.outputs.static_clippy_packages }}
+      no_default_clippy: ${{ steps.scope.outputs.no_default_clippy }}
+      sign_https_clippy: ${{ steps.scope.outputs.sign_https_clippy }}
+      firewall_provenance_clippy: ${{ steps.scope.outputs.firewall_provenance_clippy }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       macos_secondary_lanes: ${{ steps.scope.outputs.macos_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
@@ -451,6 +456,25 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
 
+  linux_site:
+    name: check (linux site)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Build and smoke-test site worker
+        run: |
+          set -euo pipefail
+          node site/build.mjs
+          node site/smoke.mjs
+
   linux_appliance_container:
     name: check (linux appliance container)
     needs: [scope]
@@ -707,24 +731,6 @@ jobs:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -735,12 +741,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
@@ -765,7 +771,9 @@ jobs:
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Stage cargo-nextest for archive artifact
         run: |
           nextest_bin="$(command -v cargo-nextest)"
@@ -790,6 +798,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload Linux E5 test adapter
+        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-e5-test-adapter
@@ -831,7 +840,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           marker_path="${RUNNER_TEMP}/target-cache-marker.json"
           prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
@@ -927,24 +936,6 @@ jobs:
         uses: ./actions/cargo-registry-cache
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Configure mold
-        id: linux_linker
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
@@ -957,12 +948,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -987,9 +978,12 @@ jobs:
       - name: Run Linux static checks
         env:
           SCOPE_LINUX_RUST: ${{ (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && 'true' || 'false' }}
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
+        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Run Linux doctests
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
@@ -1046,24 +1040,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -1082,12 +1058,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
@@ -1477,15 +1453,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -1863,15 +1830,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
@@ -2572,24 +2530,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -2600,12 +2540,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -2740,24 +2680,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -2768,12 +2690,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -2828,7 +2750,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2860,6 +2782,7 @@ jobs:
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
           SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
+          SCOPE_SITE: ${{ needs.scope.outputs.site }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -2873,6 +2796,7 @@ jobs:
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
           LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}
           LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}
+          LINUX_SITE_RESULT: ${{ needs.linux_site.result }}
           LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
@@ -2902,16 +2826,19 @@ jobs:
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
+          SCOPE_SITE="${SCOPE_SITE:-false}"
           LINUX_ORD_TUI_RESULT="${LINUX_ORD_TUI_RESULT:-skipped}"
           LINUX_VSCODE_EXTENSION_RESULT="${LINUX_VSCODE_EXTENSION_RESULT:-skipped}"
+          LINUX_SITE_RESULT="${LINUX_SITE_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
           echo "linux_prototype_browser result: $LINUX_PROTOTYPE_BROWSER_RESULT"
           echo "linux_pulumi result: $LINUX_PULUMI_RESULT"
+          echo "linux_site result: $LINUX_SITE_RESULT"
           echo "linux_appliance_container result: $LINUX_APPLIANCE_CONTAINER_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
@@ -3058,6 +2985,20 @@ jobs:
               linux_pulumi_ok=true
             fi
           fi
+          need_linux_site=false
+          if [[ "$SCOPE_SITE" == "true" ]]; then
+            need_linux_site=true
+          fi
+          linux_site_ok=false
+          if [[ "$need_linux_site" == "true" ]]; then
+            if [[ "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          else
+            if [[ "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          fi
           need_linux_appliance_container=false
           if [[ "$SCOPE_APPLIANCE_CONTAINER" == "true" ]]; then
             need_linux_appliance_container=true
@@ -3078,6 +3019,7 @@ jobs:
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ) &&
                   ( "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ) &&
+                  ( "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ) &&
                   ( "$LINUX_APPLIANCE_CONTAINER_RESULT" == "skipped" || "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
@@ -3175,6 +3117,7 @@ jobs:
                   "$linux_docs_static_ok" == "true" &&
                   "$prototype_browser_ok" == "true" &&
                   "$linux_pulumi_ok" == "true" &&
+                  "$linux_site_ok" == "true" &&
                   "$linux_appliance_container_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
@@ -3212,6 +3155,9 @@ jobs:
             fi
             if [[ "$linux_pulumi_ok" != "true" ]]; then
               echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            fi
+            if [[ "$linux_site_ok" != "true" ]]; then
+              echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             fi
             if [[ "$linux_appliance_container_ok" != "true" ]]; then
               echo "linux_appliance_container failed, was cancelled, or did not complete (result=$LINUX_APPLIANCE_CONTAINER_RESULT, required=$need_linux_appliance_container)."
@@ -3281,6 +3227,10 @@ jobs:
           fi
           if [[ "$linux_pulumi_ok" != "true" ]]; then
             echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            failed=1
+          fi
+          if [[ "$linux_site_ok" != "true" ]]; then
+            echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             failed=1
           fi
           if [[ "$linux_appliance_container_ok" != "true" ]]; then
@@ -3376,7 +3326,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3479,7 +3429,9 @@ jobs:
           echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
@@ -3499,7 +3451,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Upload Windows E5 test adapter
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-e5-test-adapter
@@ -3604,7 +3556,7 @@ jobs:
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3688,9 +3640,11 @@ jobs:
       - name: Run Windows static checks
         shell: pwsh
         env:
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Run Windows doctests
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
         shell: pwsh
@@ -3757,7 +3711,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3932,7 +3886,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4153,7 +4107,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4216,7 +4170,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4438,7 +4392,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4503,7 +4457,7 @@ jobs:
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4574,7 +4528,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4711,7 +4665,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4875,7 +4829,7 @@ jobs:
       PROPTEST_CASES: 32
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop

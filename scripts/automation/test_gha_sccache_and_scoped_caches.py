@@ -359,8 +359,7 @@ cat "{caches_file.as_posix()}"
         for job_name, (restore_name, cache_id) in target_cached_jobs.items():
             job_match = re.search(
                 rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
+                text, flags=re.MULTILINE | re.DOTALL,
             )
             self.assertIsNotNone(job_match, f"missing job {job_name}")
             assert job_match is not None

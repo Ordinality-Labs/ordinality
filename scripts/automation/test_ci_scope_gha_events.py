@@ -936,11 +936,9 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
 
         # Split macOS leaf failures, Windows NoDefaultTests, and combined macOS+Windows failures.
         all_lanes = (
-            "rust", "linux_rust", "windows_rust", "macos_rust", "docs_static",
-            "fault", "no_default", "linux_fault", "linux_no_default",
-            "windows_fault", "windows_no_default", "macos_fault", "macos_no_default",
-            "e5", "doctest", "pulumi", "prototype_browser", "sentry_sidecar",
-            "sign_action", "verify_proof_action",
+            "rust", "linux_rust", "windows_rust", "macos_rust", "docs_static", "fault", "no_default", "linux_fault",
+            "linux_no_default", "windows_fault", "windows_no_default", "macos_fault", "macos_no_default", "e5",
+            "doctest", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action",
         )
         scoped_cases = (
             ("macos_clippy", ["check (macos clippy)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),

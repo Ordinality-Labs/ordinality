@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::time::SystemTime;
 
+use pqvcs_cli_core::helpers::os_str_from_bytes;
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
 
 use crate::git::attributes::Attributes;
@@ -469,18 +470,6 @@ fn parse_hex_oid(format: ObjectFormat, line: &[u8]) -> Option<Vec<u8>> {
     };
     let decoded = hex::decode(trimmed).ok()?;
     (decoded.len() == expected_len).then_some(decoded)
-}
-
-fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(OsStr::from_bytes(bytes))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(bytes).ok().map(OsStr::new)
-    }
 }
 
 /// Verifies zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)

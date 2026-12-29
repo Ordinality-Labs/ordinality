@@ -219,26 +219,7 @@ pub fn frame_size(len: u32) -> u64 {
         .saturating_add(CRC_LEN)
 }
 
-/// Whether every byte from `pos` to the end of the file is zero.
-fn all_zero_from(reader: &mut BufReader<&File>, pos: u64) -> io::Result<bool> {
-    reader.seek(SeekFrom::Start(pos))?;
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        if buf.iter().take(n).any(|b| *b != 0) {
-            return Ok(false);
-        }
-    }
-}
-
-/// Whether every byte of `file` from `pos` to EOF is zero.
-pub(super) fn all_zero_from_file(file: &File, pos: u64) -> io::Result<bool> {
-    let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-    all_zero_from(&mut reader, pos)
-}
+pub(super) use super::frames_zero::all_zero_from_buffered;
 
 /// Zero-fills `len` bytes of `file` starting at `offset` in bounded chunks.
 pub(super) fn zero_range_file(file: &File, offset: u64, len: u64) -> io::Result<()> {

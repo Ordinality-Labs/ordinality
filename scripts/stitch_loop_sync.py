@@ -43,7 +43,6 @@ else:
             import stitch_snapshot
 
 TELEMETRY_SCHEMA = "ordinality.stitch.sync.telemetry.v1"
-DEFAULT_STITCH_API_URL = "https://stitch.googleapis.com/v1/snapshots"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_BASE_DELAY_S = 0.5
@@ -232,17 +231,14 @@ def validate_required_env(
         )
 
     stitch_url = env.get("STITCH_API_URL", "").strip()
-    if (
-        not dry_run
-        and stitch_url
-        and _import_support().is_placeholder_url(
-            stitch_url, hosts=PLACEHOLDER_URL_HOSTS, suffixes=PLACEHOLDER_URL_HOST_SUFFIXES
+    if not dry_run:
+        _import_support().validate_stitch_api_url(
+            stitch_url,
+            hosts=PLACEHOLDER_URL_HOSTS,
+            suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+            error_cls=SyncError,
         )
-    ):
-        raise SyncError(
-            f"STITCH_API_URL is still set to a placeholder host ({stitch_url}); "
-            "configure a real endpoint or unset STITCH_API_URL to use the default Stitch API."
-        )
+    config["STITCH_API_URL"] = stitch_url
 
     return config
 
@@ -294,6 +290,11 @@ def load_spannercg_ignore_file(
     return _import_support().load_spannercg_ignore_file(repo_root, env, sync_error_cls=SyncError)
 
 
+def load_spannercg_project_config(repo_root: str | os.PathLike[str]) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` for CLI-mode SpannerCG sync."""
+    return _import_support().load_spannercg_project_config(repo_root, sync_error_cls=SyncError)
+
+
 def fetch_spannercg_status(
     *,
     spannercg_json_path: str | os.PathLike[str] | None,
@@ -318,6 +319,7 @@ def fetch_spannercg_status(
     import json
 
     if spannercg_json_path is not None:
+        load_spannercg_project_config(repo_root)
         cg_path = os.fspath(spannercg_json_path)
         if not os.path.isfile(cg_path):
             raise SyncError(f"SpannerCG status file not found: {spannercg_json_path}")
@@ -686,7 +688,7 @@ def run_sync(
 
         if not dry_run:
             t_upload_start = time.monotonic()
-            stitch_url = env.get("STITCH_API_URL", "").strip() or DEFAULT_STITCH_API_URL
+            stitch_url = config["STITCH_API_URL"]
             _import_support().publish_snapshot_to_stitch(
                 snapshot_bytes,
                 api_url=stitch_url,

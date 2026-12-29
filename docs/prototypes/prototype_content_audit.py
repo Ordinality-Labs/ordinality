@@ -296,7 +296,7 @@ _ARG_DEFAULT_RE = re.compile(r"\bdefault_value(?:s)?(?:_os)?(?:_t)?\b")
 _ARG_COND_REQ_RE = re.compile(r"\brequired_(?:unless|if)_")
 _ARG_REQUIRED_TRUE_RE = re.compile(r"\brequired\s*=\s*true\b")
 _ARG_REQUIRED_FALSE_RE = re.compile(r"\brequired\s*=\s*false\b")
-_VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{.*\})?$", re.DOTALL)
+_VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{(.*)\})?$", re.DOTALL)
 
 
 def _parse_rust_structs_and_enums(
@@ -317,9 +317,7 @@ def _parse_rust_structs_and_enums(
             continue
         text = _strip_rust_comments(rs_path.read_text(encoding="utf-8"))
 
-        for sm in _STRUCT_DEF_RE.finditer(text):
-            struct_name = sm.group(1)
-            body = _extract_brace_block(text, sm.end() - 1)
+        def parse_struct(struct_name: str, body: str) -> None:
             flags: dict[str, bool] = {}
             has_positional = False
             positional_requires: str | None = None
@@ -451,6 +449,9 @@ def _parse_rust_structs_and_enums(
                 requires_positional=requires_positional,
             )
 
+        for sm in _STRUCT_DEF_RE.finditer(text):
+            parse_struct(sm.group(1), _extract_brace_block(text, sm.end() - 1))
+
         for em in _ENUM_DEF_RE.finditer(text):
             enum_name = em.group(1)
             body = _extract_brace_block(text, em.end() - 1)
@@ -511,7 +512,10 @@ def _parse_rust_structs_and_enums(
                 is_subcmd = bool(attr_blob and _CMD_SUBCOMMAND_RE.search(attr_blob))
 
                 payload_type: str | None = None
-                if payload_raw:
+                if vm.group(3) is not None:
+                    payload_type = f"{enum_name}::{variant_ident}"
+                    parse_struct(payload_type, vm.group(3))
+                elif payload_raw:
                     pm = _BOX_TYPE_RE.search(payload_raw)
                     if pm:
                         payload_type = pm.group(1)

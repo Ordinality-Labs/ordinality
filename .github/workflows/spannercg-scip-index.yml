@@ -43,15 +43,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
-          HAS_WIF_SA: ${{ vars.GCP_WIF_SERVICE_ACCOUNT != '' }}
+          HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}
         run: |
           set -euo pipefail
           missing=()
           if [[ "$HAS_WIF_PROVIDER" != "true" ]]; then
             missing+=("GCP_WIF_PROVIDER")
           fi
-          if [[ "$HAS_WIF_SA" != "true" ]]; then
-            missing+=("GCP_WIF_SERVICE_ACCOUNT")
+          if [[ "$HAS_WIF_INDEX_SA" != "true" ]]; then
+            missing+=("GCP_WIF_INDEX_SERVICE_ACCOUNT")
           fi
 
           if (( ${#missing[@]} == 0 )); then
@@ -95,7 +95,7 @@ jobs:
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
+          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
 
       - name: Set up pinned Rust toolchain
         if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
@@ -170,9 +170,12 @@ jobs:
           SPANNERCG_SPANNER_BACKEND: cloud
           SPANNERCG_SPANNER_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
           SPANNERCG_SPANNER_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
+          SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}
+          SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
           SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
           SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}
           SPANNERCG_NO_DAEMON: '1'
+          SPANNER_DISABLE_BUILTIN_METRICS: 'true'
         run: |
           set -euo pipefail
           trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
