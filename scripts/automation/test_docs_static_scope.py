@@ -119,11 +119,25 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "actions/verify-proof/action.yml",
             "deploy/appliance/README.md",
             "infra/pulumi/README.md",
+            "site/status.html",
+            "site/try.html",
+            "site/README.md",
+            ".github/workflows/release.yml",
+            ".github/workflows/preview-release.yml",
+            "packaging/homebrew/ordinality.rb.tmpl",
         ):
             with self.subTest(expanded_non_rust_docs_path=expanded_non_rust_docs_path):
                 out = self.classify_stdin(f"{expanded_non_rust_docs_path}\n", mode="check")
                 self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["prototype_browser"], "false")
                 self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["rust"], "false")
+                if expanded_non_rust_docs_path.startswith("site/"):
+                    self.assertEqual(out["tier"], "docs")
+                    self.assertEqual(out["automation"], "false")
+                elif expanded_non_rust_docs_path.startswith((".github/workflows/", "packaging/homebrew/")):
+                    self.assertEqual(out["tier"], "automation")
+                    self.assertEqual(out["automation"], "true")
 
         for cli_src_path in (
             "crates/pqvcs-cli/src/cli.rs",

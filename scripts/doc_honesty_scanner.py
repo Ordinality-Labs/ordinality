@@ -47,9 +47,14 @@ PUBLIC_DOC_FILES = tuple(
     Path(p)
     for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL")
 )
-PUBLIC_HTML_FILES = (
-    Path("docs/prototypes/TryIt.html"),
-    Path("docs/prototypes/index.html"),
+PUBLIC_HTML_FILES = tuple(
+    Path(p)
+    for p in (
+        "docs/prototypes/TryIt.html", "docs/prototypes/index.html",
+        "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
+        "site/home.html", "site/workflow.html", "site/try.html",
+        "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
+    )
 )
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
@@ -58,7 +63,7 @@ PUBLIC_DOC_DIRS = tuple(
     for p in (
         "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars", "site",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -82,7 +87,7 @@ FIPS_RE = re.compile(r"\bFIPS\b", re.IGNORECASE)
 
 # Explicit non-compliance phrasing for CNSA 2.0.
 CNSA_NEGATION_RE = re.compile(
-    r"(?:\bneither\b[^.\n]{0,160}\b(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
+    r"(?:\bneither\b[^.\n]{0,160}\b(?:(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0|(?:is|are)\s+CNSA\s*2\.0\s+compliant)\b"
     r"|\bnot\s+(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
     r"|\bno\s+(?:FIPS(?:\s+validation)?(?:,\s*|\s+or\s+))?CNSA\s*2\.0\s+compliance(?:\s+claim)?\b"
     r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bCNSA\s*2\.0\b)",
