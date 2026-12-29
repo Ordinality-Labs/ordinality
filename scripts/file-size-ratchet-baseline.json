@@ -69,7 +69,6 @@
     "crates/pqvcs-server-identity/src/recovery_authorization.rs": 1001,
     "crates/pqvcs-server-identity/src/run_delegation_guard.rs": 1300,
     "crates/pqvcs-server-identity/src/sign.rs": 1004,
-    "crates/pqvcs-server-ops-core/src/merge.rs": 1387,
     "crates/pqvcs-server-ops-workflows/src/m8_cutover.rs": 2389,
     "crates/pqvcs-server-ops-workflows/src/profile_promotion.rs": 1499,
     "crates/pqvcs-server-ops-workflows/src/quota.rs": 2358,
