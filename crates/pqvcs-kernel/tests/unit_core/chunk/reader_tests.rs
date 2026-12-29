@@ -154,4 +154,32 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
         4, // manifest + chunk 0 + chunk 1 + chunk 2
         "multi-chunk read_file_prefix must not fetch chunks past the requested prefix"
     );
+
+    // 6. read_file_length fetches only the manifest header and zero chunk payloads.
+    store.reset();
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file_length(&store, &id).unwrap(),
+        u64::try_from(data.len()).unwrap()
+    );
+    assert_eq!(
+        store.fetched_total.get(),
+        1,
+        "read_file_length must fetch only the manifest and no chunks"
+    );
+    assert!(store.batch_sizes.borrow().is_empty());
+
+    // 7. read_file_length also works for small Blob objects.
+    let small_id = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        b"small blob",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    store.reset();
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file_length(&store, &small_id).unwrap(),
+        10
+    );
+    assert_eq!(store.fetched_total.get(), 1);
 }

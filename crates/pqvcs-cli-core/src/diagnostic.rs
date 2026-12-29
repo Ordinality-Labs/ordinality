@@ -366,6 +366,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
         ),
+        CliError::Bundle(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord bundle verify <file>' to inspect bundle integrity and signer trust",
+        ),
         CliError::Editor(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "set VISUAL or EDITOR, or pass '-m <message>' directly",
