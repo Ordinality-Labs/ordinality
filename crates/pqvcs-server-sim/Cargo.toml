@@ -42,6 +42,7 @@ pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
@@ -52,6 +53,7 @@ pqvcs-server-qualification.workspace = true
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 pqvcs-kernel.workspace = true
+pqvcs-kernel-store.workspace = true
 aws-lc-rs.workspace = true
 getrandom.workspace = true
 

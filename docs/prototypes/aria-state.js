@@ -287,6 +287,9 @@
     var trigger = resolveElement(opts.trigger);
     var panel = resolveElement(opts.panel);
     var initialFocusEl = resolveElement(opts.initialFocusEl);
+    var toolsContainer = resolveElement(opts.toolsContainer);
+    var desktopAnchor = resolveElement(opts.desktopAnchor);
+    var desktopParent = desktopAnchor ? desktopAnchor.parentNode : null;
     var setOverlayOpen = opts.setOverlayOpen;
     var desktopBreakpoint =
       typeof opts.desktopBreakpoint === 'number' && opts.desktopBreakpoint > 0
@@ -295,6 +298,11 @@
     if (!trigger || !panel || typeof setOverlayOpen !== 'function') {
       return { close: function () {} };
     }
+    var doc = trigger.ownerDocument || document;
+    var hadFocusInTools = false;
+    doc.addEventListener('focusin', function (e) {
+      hadFocusInTools = Boolean(toolsContainer && toolsContainer.contains(e.target));
+    });
     function isOpen() {
       return panel.classList.contains('is-open');
     }
@@ -304,6 +312,30 @@
     function close() {
       if (!isOpen()) return;
       setOverlayOpen(panel, trigger, false);
+    }
+    function closeNestedOverlays(container) {
+      if (!container) return null;
+      var restoredTrigger = null;
+      var expandedControls = container.querySelectorAll('[aria-expanded="true"][aria-controls]');
+      for (var i = 0; i < expandedControls.length; i++) {
+        var btn = expandedControls[i];
+        var controlledId = btn.getAttribute('aria-controls');
+        var controlled = controlledId ? doc.getElementById(controlledId) : null;
+        if (!controlled || controlled.hidden) continue;
+        var hadFocus = controlled.contains(doc.activeElement);
+        var closeBtn = controlled.querySelector('[id$="-close-btn"]');
+        if (closeBtn && typeof closeBtn.click === 'function') {
+          closeBtn.click();
+        }
+        if (!controlled.hidden) {
+          controlled.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+        }
+        if (hadFocus) {
+          restoredTrigger = btn;
+        }
+      }
+      return restoredTrigger;
     }
     trigger.addEventListener('click', function () {
       if (isOpen()) {
@@ -317,17 +349,64 @@
         ? global.matchMedia('(min-width: ' + (desktopBreakpoint + 1) + 'px)')
         : null;
     function syncViewport() {
-      if (isOpen() && ((desktopMql && desktopMql.matches) || global.innerWidth > desktopBreakpoint)) {
+      var isDesktop = desktopMql
+        ? desktopMql.matches
+        : global.innerWidth > desktopBreakpoint;
+      if (toolsContainer && desktopParent && desktopAnchor) {
+        if (isDesktop) {
+          var needsDesktopSlot =
+            toolsContainer.parentNode !== desktopParent ||
+            toolsContainer.nextElementSibling !== desktopAnchor;
+          if (needsDesktopSlot) {
+            var activeBeforeDesktop = doc.activeElement;
+            var wasFocusInTools = Boolean(activeBeforeDesktop && toolsContainer.contains(activeBeforeDesktop));
+            var restoredBtn = closeNestedOverlays(toolsContainer);
+            desktopParent.insertBefore(toolsContainer, desktopAnchor);
+            if (isOpen()) {
+              close();
+            }
+            if (wasFocusInTools) {
+              var focusTarget = restoredBtn || activeBeforeDesktop;
+              if (
+                focusTarget &&
+                typeof focusTarget.focus === 'function' &&
+                doc.activeElement !== focusTarget
+              ) {
+                focusTarget.focus();
+              }
+            }
+          } else if (isOpen()) {
+            close();
+          }
+        } else {
+          var needsMobileSlot =
+            toolsContainer.parentNode !== panel || panel.firstElementChild !== toolsContainer;
+          if (needsMobileSlot) {
+            var activeBeforeMobile = doc.activeElement;
+            var wasFocusInDesktopTools = Boolean(
+              (activeBeforeMobile && toolsContainer.contains(activeBeforeMobile)) ||
+                (hadFocusInTools && (!activeBeforeMobile || activeBeforeMobile === doc.body))
+            );
+            closeNestedOverlays(toolsContainer);
+            panel.insertBefore(toolsContainer, panel.firstChild);
+            if (wasFocusInDesktopTools && !isOpen() && typeof trigger.focus === 'function') {
+              trigger.focus();
+              hadFocusInTools = false;
+            }
+          }
+        }
+      } else if (isDesktop && isOpen()) {
         close();
       }
     }
+    syncViewport();
     if (desktopMql && typeof desktopMql.addEventListener === 'function') {
       desktopMql.addEventListener('change', syncViewport);
     }
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('resize', syncViewport);
     }
-    return { isOpen: isOpen, open: open, close: close };
+    return { isOpen: isOpen, open: open, close: close, syncViewport: syncViewport };
   }
 
   function diffLineStatusLabel(type) {
