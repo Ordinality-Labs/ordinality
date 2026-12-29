@@ -4,17 +4,14 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
-import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
 try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
     from docs.prototypes.home_workbench_live_regions import (
         assert_aria_state_api_mounted,
         assert_live_regions_mounted,
@@ -22,17 +19,13 @@ try:
         wait_for_live_text,
     )
 except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
     from home_workbench_live_regions import (
         assert_aria_state_api_mounted,
         assert_live_regions_mounted,
         verify_other_prototypes_live_regions,
         wait_for_live_text,
     )
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
 
 
 def _new_tracked_page(browser, width: int = 1280, height: int = 800):
@@ -314,16 +307,10 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page, console_errors, page_errors = _new_tracked_page(browser)
@@ -668,9 +655,6 @@ def run_verification(screenshots_dir: Path | None) -> None:
             verify_chrome_consolidation_and_mobile_drawer(browser, port, screenshots_dir)
 
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
     assert not console_errors, f"Console errors encountered: {console_errors}"
     assert not page_errors, f"Page errors encountered: {page_errors}"

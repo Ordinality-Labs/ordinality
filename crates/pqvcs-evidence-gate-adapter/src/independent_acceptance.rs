@@ -527,6 +527,18 @@ fn parse_packet<'a>(value: &'a Value) -> Result<IndependentAcceptancePacket<'a>,
     })
 }
 
+/// Evaluates one already-parsed independent acceptance packet value against
+/// exact externally supplied freeze object IDs.
+pub fn verify_independent_acceptance_value(
+    value: &Value,
+    commit: &str,
+    tree: &str,
+) -> Result<IndependentAcceptanceVerification, AdapterError> {
+    let packet = parse_packet(value)?;
+    evaluate_independent_acceptance(FreezeTree { commit, tree }, &packet)
+        .map_err(AdapterError::IndependentAcceptance)
+}
+
 /// Parses and evaluates one immutable independent acceptance packet against
 /// exact externally supplied freeze object IDs.
 pub fn verify_independent_acceptance_packet(
@@ -535,9 +547,7 @@ pub fn verify_independent_acceptance_packet(
     tree: &str,
 ) -> Result<IndependentAcceptanceVerification, AdapterError> {
     let value = read_json_file(path)?;
-    let packet = parse_packet(&value)?;
-    evaluate_independent_acceptance(FreezeTree { commit, tree }, &packet)
-        .map_err(AdapterError::IndependentAcceptance)
+    verify_independent_acceptance_value(&value, commit, tree)
 }
 
 #[cfg(test)]
