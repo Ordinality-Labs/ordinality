@@ -597,8 +597,8 @@ mod git_tests {
         let oplog_path = f.repo.dir().join("oplog");
         let ckpt_before = std::fs::read(&ckpt_path).unwrap();
         assert!(
-            ckpt_before.starts_with(b"ORDIDX\x00\x02"),
-            "expected v2 opindex.cache magic"
+            ckpt_before.starts_with(b"ORDIDX\x00\x03"),
+            "expected v3 opindex.cache magic"
         );
 
         // Corrupt bytes inside frame 1 while keeping the final frame intact.
@@ -645,29 +645,154 @@ mod git_tests {
     }
 
     #[test]
-    fn legacy_v1_checkpoint_falls_back_once_and_rewrites_v2_on_write_open() {
+    fn legacy_v1_and_v2_checkpoints_fall_back_once_and_rewrite_v3_on_write_open() {
         let mut f = fixture();
         init(&mut f);
         let _ = snapshot(&mut f, ChangeId([52; 16]), b"snap-1");
 
         let ckpt_path = f.repo.dir().join("opindex.cache");
-        let mut v1_ckpt = std::fs::read(&ckpt_path).unwrap();
-        assert!(v1_ckpt.starts_with(b"ORDIDX\x00\x02"));
-        v1_ckpt[7] = 1;
-        std::fs::write(&ckpt_path, &v1_ckpt).unwrap();
+        for legacy_version in [1u8, 2u8] {
+            let mut legacy_ckpt = std::fs::read(&ckpt_path).unwrap();
+            assert!(
+                legacy_ckpt.starts_with(b"ORDIDX\x00\x03"),
+                "expected v3 opindex.cache before downgrading to v{legacy_version}"
+            );
+            legacy_ckpt[7] = legacy_version;
+            std::fs::write(&ckpt_path, &legacy_ckpt).unwrap();
 
-        // Read-only open falls back to byte 0 cleanly without rewriting the cache.
-        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
-        assert_eq!(ro.ops().len(), 2);
-        assert_eq!(std::fs::read(&ckpt_path).unwrap(), v1_ckpt);
+            // Read-only open falls back to byte 0 cleanly without rewriting the cache.
+            let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+            assert_eq!(ro.ops().len(), 2);
+            assert_eq!(
+                std::fs::read(&ckpt_path).unwrap(),
+                legacy_ckpt,
+                "open_read_only must not rewrite legacy v{legacy_version} opindex.cache"
+            );
 
-        // Write open falls back to byte 0 once and rewrites the v2 cache format.
-        let (rw, _) = OpIndex::open(&f.repo).unwrap();
-        assert_eq!(rw.ops().len(), 2);
-        let rewritten = std::fs::read(&ckpt_path).unwrap();
-        assert!(
-            rewritten.starts_with(b"ORDIDX\x00\x02"),
-            "expected write open to rewrite v2 opindex.cache"
+            // Write open falls back to byte 0 once and rewrites the v3 cache format.
+            let (rw, _) = OpIndex::open(&f.repo).unwrap();
+            assert_eq!(rw.ops().len(), 2);
+            let rewritten = std::fs::read(&ckpt_path).unwrap();
+            assert!(
+                rewritten.starts_with(b"ORDIDX\x00\x03"),
+                "expected write open to rewrite v3 opindex.cache after v{legacy_version} fallback"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_append_refresh_under_lock_and_record_batch_match_byte_zero_chain_digest() {
+        let mut f = fixture();
+        init(&mut f);
+        let change_a = ChangeId([53; 16]);
+        let _ = snapshot(&mut f, change_a, b"snap-a1");
+
+        // Open a second handle that lags behind subsequent appends on `f.idx`.
+        let (mut lagging_idx, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(lagging_idx.ops().len(), 2);
+
+        // Append two operations via `f.idx` so `lagging_idx` must run
+        // `refresh_under_lock` before appending its own batch.
+        let _ = snapshot(&mut f, change_a, b"snap-a2");
+        let _ = snapshot(&mut f, change_a, b"snap-a3");
+
+        // Append through `lagging_idx` using `record_batch_coalesced` (triggers
+        // `refresh_under_lock` + incremental chain advance + v3 checkpoint write).
+        let base_view = lagging_idx.current_view().unwrap().clone();
+        let wc_rev = revision(&f.repo, ChangeId([54; 16]), None, b"snap-b1");
+        let next_view = view(&wc_rev, None);
+        let pending = [pqvcs_cli_core::ops::PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: &next_view,
+            created: std::slice::from_ref(&wc_rev),
+            second_input: None,
+        }];
+        let ids = pqvcs_cli_core::ops::record_batch_coalesced(
+            &f.repo,
+            &mut lagging_idx,
+            f.device,
+            &pending,
+            None,
+            false,
+            pqvcs_cli_core::ops::CheckpointPolicy::Write,
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_ne!(lagging_idx.current_view().unwrap(), &base_view);
+        assert_eq!(lagging_idx.ops().len(), 5);
+
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let incremental_ckpt = std::fs::read(&ckpt_path).unwrap();
+        assert!(incremental_ckpt.starts_with(b"ORDIDX\x00\x03"));
+        let alg = f.repo.config().hash;
+        let digest_start = 8 + 16 + 1 + 8;
+        let digest_end = digest_start + alg.len();
+        let incremental_offset = u64::from_le_bytes(incremental_ckpt[25..33].try_into().unwrap());
+        let incremental_digest = incremental_ckpt[digest_start..digest_end].to_vec();
+
+        // Remove the cache and force a fresh byte-0 replay to compare `chain_digest`.
+        std::fs::remove_file(&ckpt_path).unwrap();
+        let (replayed, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(replayed.ops().len(), 5);
+        let replayed_ckpt = std::fs::read(&ckpt_path).unwrap();
+        assert!(replayed_ckpt.starts_with(b"ORDIDX\x00\x03"));
+        let replayed_offset = u64::from_le_bytes(replayed_ckpt[25..33].try_into().unwrap());
+        let replayed_digest = replayed_ckpt[digest_start..digest_end].to_vec();
+
+        assert_eq!(incremental_offset, replayed_offset);
+        assert_eq!(
+            incremental_digest, replayed_digest,
+            "refresh_under_lock + record_batch_coalesced must match fresh byte-0 chain_digest"
         );
+
+        // Independently verify `chain_digest` matches H(chain_{n-1} || frame_n_bytes)
+        // starting from `alg.zero()`.
+        let oplog_path = f.repo.dir().join("oplog");
+        let (ro_log, _) = pqvcs_kernel::log::OpLogFile::open_read_only(&oplog_path).unwrap();
+        let oplog_bytes = std::fs::read(&oplog_path).unwrap();
+        let mut expected_chain = alg.zero();
+        for frame in ro_log.frames() {
+            let start = usize::try_from(frame.offset).unwrap();
+            let end =
+                start + usize::try_from(pqvcs_kernel::log::frames::frame_size(frame.len)).unwrap();
+            expected_chain = alg.digest_slices(&[&expected_chain, &oplog_bytes[start..end]]);
+        }
+        assert_eq!(incremental_digest, expected_chain);
+    }
+
+    #[test]
+    fn racy_checkpoint_settle_is_deferred_from_open_until_explicit_settle() {
+        let mut f = fixture();
+        init(&mut f);
+        let _ = snapshot(&mut f, ChangeId([55; 16]), b"snap-settle");
+
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let before = std::fs::read(&ckpt_path).unwrap();
+        assert!(before.starts_with(b"ORDIDX\x00\x03"));
+
+        // Sleep past the sub-second Unix racy-stat margin (10 ms).
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        // Opening the index in write mode must NOT rewrite `.ord/opindex.cache`
+        // on its own, so commands that refuse before mutating leave `.ord/` untouched.
+        let (mut idx, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(
+            std::fs::read(&ckpt_path).unwrap(),
+            before,
+            "OpIndex::open must not rewrite an up-to-date racy checkpoint before command completion"
+        );
+
+        // Explicitly settling after a command succeeds updates `written_ns` on
+        // Unix sub-second filesystems while preserving `oplog_offset` and `chain_digest`.
+        idx.settle_checkpoint_if_needed(&f.repo);
+        let after = std::fs::read(&ckpt_path).unwrap();
+        assert!(after.starts_with(b"ORDIDX\x00\x03"));
+        let alg = f.repo.config().hash;
+        let digest_end = 8 + 16 + 1 + 8 + alg.len();
+        assert_eq!(after[..digest_end], before[..digest_end]);
+
+        // A second settle call on the same handle must be a no-op.
+        idx.settle_checkpoint_if_needed(&f.repo);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), after);
     }
 }

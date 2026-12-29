@@ -184,13 +184,14 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
 
     def test_appends_debug_none_on_windows_when_dev_or_test_debug_is_zero(self):
         bin_dir = self.make_stub_bin("bin_debug_none", with_lld_link=True)
+        default_flags = "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF"
         cases = (
-            ("dev_zero_unset_rustflags", {"CARGO_PROFILE_DEV_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
-            ("test_zero_unset_rustflags", {"CARGO_PROFILE_TEST_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
+            ("dev_zero_unset_rustflags", {"CARGO_PROFILE_DEV_DEBUG": "0"}, default_flags),
+            ("test_zero_unset_rustflags", {"CARGO_PROFILE_TEST_DEBUG": "0"}, default_flags),
             (
                 "test_zero_with_nonzero_dev",
                 {"CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "0"},
-                "-C link-arg=/DEBUG:NONE",
+                default_flags,
             ),
             (
                 "append_to_existing_flags",
@@ -198,7 +199,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                     "CARGO_PROFILE_DEV_DEBUG": "0",
                     "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C target-feature=+crt-static",
                 },
-                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE",
+                f"-C target-feature=+crt-static {default_flags}",
             ),
             (
                 "non_debug_prefix_still_appends",
@@ -206,7 +207,15 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                     "CARGO_PROFILE_DEV_DEBUG": "0",
                     "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/DEBUGTYPE:CV",
                 },
-                "-C link-arg=/DEBUGTYPE:CV -C link-arg=/DEBUG:NONE",
+                f"-C link-arg=/DEBUGTYPE:CV {default_flags}",
+            ),
+            (
+                "non_opt_prefix_still_appends",
+                {
+                    "CARGO_PROFILE_DEV_DEBUG": "0",
+                    "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/OPTIC:1",
+                },
+                f"-C link-arg=/OPTIC:1 {default_flags}",
             ),
             (
                 "nonzero_debug_leaves_unset",
@@ -239,6 +248,26 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                 )
                 self.assertEqual(rustflags, existing)
 
+    def test_preserves_existing_case_insensitive_opt_flag(self):
+        bin_dir = self.make_stub_bin("bin_opt_preserve", with_lld_link=True)
+        for existing in (
+            "-C link-arg=/OPT:REF",
+            "-C link-arg=/opt:icf",
+            "-C link-arg=/Opt:NoRef",
+            "-C link-arg=/Opt",
+            "/OPT",
+        ):
+            with self.subTest(existing=existing):
+                _, rustflags = self.source_cargo_env_vars(
+                    bin_dir,
+                    extra_env={
+                        "CARGO_PROFILE_DEV_DEBUG": "0",
+                        "CARGO_PROFILE_TEST_DEBUG": "0",
+                        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": existing,
+                    },
+                )
+                self.assertEqual(rustflags, f"{existing} -C link-arg=/DEBUG:NONE")
+
     def test_non_windows_does_not_append_msvc_debug_none(self):
         bin_dir = self.make_stub_bin("bin_linux_debug_none", uname_s="Linux")
         _, rustflags = self.source_cargo_env_vars(
@@ -247,13 +276,14 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         )
         self.assertEqual(rustflags, "<unset>")
 
-    def _source_aws_lc_cc(self, bin_dir, *, extra_env=None):
+    def _source_cc_vars(self, bin_dir, *, extra_env=None):
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
         if extra_env:
             env.update(extra_env)
         script = (
             "set -eu\n"
             f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
+            'printf \'CC=%s\\n\' "${CC-<unset>}"\n'
             'printf \'AWS_LC_SYS_CC=%s\\n\' "${AWS_LC_SYS_CC-<unset>}"\n'
             "if command -v _cargo_env_sccache_live >/dev/null 2>&1; then\n"
             "  printf 'LEAKED_FN=_cargo_env_sccache_live\\n'\n"
@@ -269,9 +299,12 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         header, _, vars_dump = result.stdout.partition("===VARS===\n")
+        cc = None
         aws_lc_cc = None
         for line in header.splitlines():
-            if line.startswith("AWS_LC_SYS_CC="):
+            if line.startswith("CC="):
+                cc = line.split("=", 1)[1]
+            elif line.startswith("AWS_LC_SYS_CC="):
                 aws_lc_cc = line.split("=", 1)[1]
             self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
         leaked_vars = [
@@ -280,42 +313,65 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             if line.startswith("_cargo_env_")
         ]
         self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
-        return aws_lc_cc
+        return cc, aws_lc_cc
 
-    def test_exports_aws_lc_sys_cc_when_sccache_server_is_live(self):
+    def test_exports_cc_and_aws_lc_sys_cc_when_sccache_server_is_live(self):
         bin_dir = self.make_stub_bin("bin_sccache_live", uname_s="Linux")
         write_executable(bin_dir / "cc", "#!/bin/sh\nexit 0\n")
         write_executable(
             bin_dir / "sccache",
             '#!/bin/sh\nprintf \'{"effective_cache_mode":"Local"}\\n\'\n',
         )
-        self.assertEqual(self._source_aws_lc_cc(bin_dir), "sccache cc")
+        self.assertEqual(self._source_cc_vars(bin_dir), ("sccache cc", "sccache cc"))
         self.assertEqual(
-            self._source_aws_lc_cc(bin_dir, extra_env={"CC": "clang"}),
-            "sccache clang",
+            self._source_cc_vars(bin_dir, extra_env={"CC": "clang"}),
+            ("clang", "sccache clang"),
         )
         self.assertEqual(
-            self._source_aws_lc_cc(bin_dir, extra_env={"CC": "sccache gcc"}),
-            "sccache gcc",
+            self._source_cc_vars(bin_dir, extra_env={"CC": ""}),
+            ("", "sccache cc"),
         )
         self.assertEqual(
-            self._source_aws_lc_cc(bin_dir, extra_env={"AWS_LC_SYS_CC": "clang"}),
-            "clang",
+            self._source_cc_vars(bin_dir, extra_env={"CC": "sccache gcc"}),
+            ("sccache gcc", "sccache gcc"),
         )
         self.assertEqual(
-            self._source_aws_lc_cc(bin_dir, extra_env={"AWS_LC_SYS_CC": ""}),
-            "",
+            self._source_cc_vars(bin_dir, extra_env={"AWS_LC_SYS_CC": "clang"}),
+            ("sccache cc", "clang"),
         )
         self.assertEqual(
-            self._source_aws_lc_cc(bin_dir, extra_env={"RUSTC_WRAPPER": ""}),
-            "<unset>",
+            self._source_cc_vars(bin_dir, extra_env={"AWS_LC_SYS_CC": ""}),
+            ("sccache cc", ""),
+        )
+        self.assertEqual(
+            self._source_cc_vars(bin_dir, extra_env={"RUSTC_WRAPPER": ""}),
+            ("<unset>", "<unset>"),
+        )
+        self.assertEqual(
+            self._source_cc_vars(bin_dir, extra_env={"CARGO_BUILD_RUSTC_WRAPPER": ""}),
+            ("<unset>", "<unset>"),
+        )
+        spaced_dir = self.tmp_root / "path with spaces"
+        spaced_dir.mkdir()
+        spaced_sccache = spaced_dir / "sccache"
+        write_executable(
+            spaced_sccache,
+            '#!/bin/sh\nprintf \'{"effective_cache_mode":"Local"}\\n\'\n',
+        )
+        self.assertEqual(
+            self._source_cc_vars(bin_dir, extra_env={"RUSTC_WRAPPER": str(spaced_sccache)}),
+            ("sccache cc", "sccache cc"),
+        )
+        self.assertEqual(
+            self._source_cc_vars(bin_dir, extra_env={"SCCACHE_GHA_ENABLED": "true"}),
+            ("<unset>", "<unset>"),
         )
 
-    def test_skips_aws_lc_sys_cc_when_sccache_is_offline(self):
+    def test_skips_cc_and_aws_lc_sys_cc_when_sccache_is_offline(self):
         bin_dir = self.make_stub_bin("bin_sccache_offline", uname_s="Linux")
         write_executable(bin_dir / "cc", "#!/bin/sh\nexit 0\n")
         write_executable(
             bin_dir / "sccache",
             '#!/bin/sh\nprintf \'{"effective_cache_mode":null}\\n\'\n',
         )
-        self.assertEqual(self._source_aws_lc_cc(bin_dir), "<unset>")
+        self.assertEqual(self._source_cc_vars(bin_dir), ("<unset>", "<unset>"))

@@ -397,6 +397,139 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
 
+    def test_pr_workbench_cli_output_keyboard_focus_and_scroll_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                for width, height in ((1280, 800), (320, 640)):
+                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                    page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+                    self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+
+                    pre = page.locator("#pr-cli-output-pre")
+                    self.assertEqual(pre.get_attribute("tabindex"), "0")
+                    self.assertEqual(pre.get_attribute("role"), "region")
+                    aria_label = (pre.get_attribute("aria-label") or "").strip()
+                    self.assertTrue(aria_label, "Expected non-empty aria-label on #pr-cli-output-pre")
+                    parent_label = (
+                        page.locator(".pr-output-strip").get_attribute("aria-label") or ""
+                    ).strip()
+                    self.assertNotEqual(
+                        aria_label,
+                        parent_label,
+                        "CLI output log aria-label should be distinct from parent section label",
+                    )
+                    self.assertIn("wb-2d-scroll", (pre.get_attribute("class") or "").split())
+
+                    # Run a command to ensure realistic CLI output, then Tab from Run Command into the log.
+                    page.locator("#pr-run-cmd-btn").click()
+                    page.locator("#pr-run-cmd-btn").focus()
+                    page.keyboard.press("Tab")
+
+                    focus_state = page.evaluate(
+                        """() => {
+                            const el = document.getElementById('pr-cli-output-pre');
+                            const cs = getComputedStyle(el);
+                            return {
+                                activeId: document.activeElement ? document.activeElement.id : null,
+                                focusVisible: el.matches(':focus-visible'),
+                                outlineStyle: cs.outlineStyle,
+                                outlineOffset: cs.outlineOffset,
+                                scrollHeight: el.scrollHeight,
+                                clientHeight: el.clientHeight,
+                                scrollWidth: el.scrollWidth,
+                                clientWidth: el.clientWidth,
+                            };
+                        }"""
+                    )
+                    self.assertEqual(
+                        focus_state["activeId"],
+                        "pr-cli-output-pre",
+                        f"Expected Tab from #pr-run-cmd-btn to focus #pr-cli-output-pre at {width}x{height}",
+                    )
+                    self.assertTrue(
+                        focus_state["focusVisible"],
+                        f"Expected :focus-visible on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    self.assertNotEqual(focus_state["outlineStyle"], "none")
+                    self.assertEqual(focus_state["outlineOffset"], "-2px")
+
+                    # Verify vertical keyboard scrolling via ArrowDown.
+                    self.assertGreater(
+                        focus_state["scrollHeight"],
+                        focus_state["clientHeight"],
+                        f"Expected vertical overflow on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    page.keyboard.press("ArrowDown")
+                    page.wait_for_function(
+                        "document.getElementById('pr-cli-output-pre').scrollTop > 0",
+                        timeout=2000,
+                    )
+                    scroll_top = page.evaluate(
+                        "document.getElementById('pr-cli-output-pre').scrollTop"
+                    )
+                    self.assertGreater(
+                        scroll_top,
+                        0,
+                        f"Expected ArrowDown to scroll #pr-cli-output-pre vertically at {width}x{height}",
+                    )
+
+                    # Verify horizontal keyboard scrolling via ArrowRight.
+                    # On 320x640 default output overflows horizontally; on 1280x800 ensure a wide line if needed.
+                    if focus_state["scrollWidth"] <= focus_state["clientWidth"]:
+                        page.evaluate(
+                            """() => {
+                                const el = document.getElementById('pr-cli-output-pre');
+                                el.textContent += '\\n' + 'proof_bundle_digest=' + 'a'.repeat(240);
+                            }"""
+                        )
+                    self.assertGreater(
+                        page.evaluate("document.getElementById('pr-cli-output-pre').scrollWidth"),
+                        page.evaluate("document.getElementById('pr-cli-output-pre').clientWidth"),
+                        f"Expected horizontal overflow on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    page.keyboard.press("ArrowRight")
+                    page.wait_for_function(
+                        "document.getElementById('pr-cli-output-pre').scrollLeft > 0",
+                        timeout=2000,
+                    )
+                    scroll_left = page.evaluate(
+                        "document.getElementById('pr-cli-output-pre').scrollLeft"
+                    )
+                    self.assertGreater(
+                        scroll_left,
+                        0,
+                        f"Expected ArrowRight to scroll #pr-cli-output-pre horizontally at {width}x{height}",
+                    )
+
+                    page.close()
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
+
     def test_working_copy_inline_history_and_repo_doctor_drawer_playwright(self) -> None:
         try:
             from playwright.sync_api import sync_playwright
