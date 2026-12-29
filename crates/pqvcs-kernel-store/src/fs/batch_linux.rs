@@ -545,6 +545,7 @@ where
             target,
             dir: _,
             len,
+            raw_len: _,
             file,
             preserve_loose: _,
         } = item;
@@ -581,6 +582,7 @@ pub(super) fn publish_staged_objects_linux(
             target,
             dir,
             len,
+            raw_len: _,
             file,
             preserve_loose: _,
         } = item;

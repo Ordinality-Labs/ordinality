@@ -105,6 +105,7 @@ impl FsStoreBatch<'_> {
                         target,
                         dir,
                         len: encoded_len,
+                        raw_len,
                         file: retained_file,
                         preserve_loose: force_loose,
                     });
@@ -149,6 +150,7 @@ impl FsStoreBatch<'_> {
                         target,
                         dir,
                         len: encoded_len,
+                        raw_len,
                         file: Some(file),
                         preserve_loose: force_loose,
                     });
@@ -241,6 +243,7 @@ impl FsStoreBatch<'_> {
                 dir,
                 len,
                 file,
+                raw_len: _,
                 preserve_loose: _,
             } = item;
             drop(file);

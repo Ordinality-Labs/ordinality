@@ -14,7 +14,7 @@ use super::batch_get_hook;
 use super::{existing_loose_object_is_valid, read_object, FsStore};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{verified, ObjectStore};
+use pqvcs_kernel::store::{try_map_parallel_with_bytes, verified, ObjectStore};
 
 /// Default number of staged objects in a single [`FsStoreBatch`] before
 /// promoting to direct packfile streaming.
@@ -101,6 +101,21 @@ pub(super) enum StagedLookup {
     Loose(PathBuf),
     Packed(Arc<VerifiedPackFile>, LookupHit),
     None,
+}
+
+/// Cleans up remaining staged migration items and aborts the temporary
+/// packfile after a migration error so no orphaned temp files remain on disk.
+fn cleanup_migration_error(
+    state: &mut BatchState,
+    writer: StreamingPackWriter,
+    remaining: &mut [StagedWrite],
+) {
+    for item in remaining.iter_mut() {
+        state.staged_paths.remove(&item.id);
+        drop(item.file.take());
+        let _ = fs::remove_file(&item.temp);
+    }
+    writer.abort();
 }
 
 fn drain_mem_staged(state: &mut BatchState) -> Vec<(ObjectId, Arc<Vec<u8>>)> {
@@ -306,47 +321,83 @@ pub(super) fn ensure_pack_writer(
     state.staged = preserved;
     state.non_preserved_loose_count = 0;
 
-    let mut migrated_dirs: Vec<PathBuf> = Vec::new();
-    let mut iter = to_migrate.into_iter();
-    while let Some(item) = iter.next() {
-        let StagedWrite {
-            id,
-            temp,
-            target: _,
-            dir,
-            len: _,
-            file,
-            preserve_loose: _,
-        } = item;
-        state.staged_paths.remove(&id);
-        drop(file);
-        let read_res = (|| -> Result<Vec<u8>, KernelError> {
-            let disk_bytes = read_object(&temp)?;
-            super::loose::decode_loose_bytes(&id, disk_bytes)
-        })();
-        let _ = fs::remove_file(&temp);
-        migrated_dirs.push(dir);
-        let canonical = match read_res {
-            Ok(bytes) => bytes,
+    let max_chunk = StreamingPackWriter::max_chunk_bytes();
+    let mut migrated_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut start = 0usize;
+    while start < to_migrate.len() {
+        let mut end = start;
+        let mut chunk_bytes = 0usize;
+        while end < to_migrate.len() {
+            let item_len = to_migrate.get(end).map_or(0, |item| {
+                usize::try_from(item.raw_len.max(item.len)).unwrap_or(usize::MAX)
+            });
+            if end > start && chunk_bytes.saturating_add(item_len) > max_chunk {
+                break;
+            }
+            chunk_bytes = chunk_bytes.saturating_add(item_len);
+            end = end.saturating_add(1);
+        }
+
+        if let Some(chunk_mut) = to_migrate.get_mut(start..end) {
+            for item in chunk_mut.iter_mut() {
+                drop(item.file.take());
+            }
+        }
+
+        let chunk = to_migrate.get(start..end).unwrap_or(&[]);
+        let decoded = match try_map_parallel_with_bytes(chunk, chunk_bytes, |item| {
+            let disk_bytes = read_object(&item.temp)?;
+            super::loose::decode_loose_bytes(&item.id, disk_bytes)
+        }) {
+            Ok(decoded) => decoded,
             Err(err) => {
-                for rest in iter {
-                    state.staged_paths.remove(&rest.id);
-                    drop(rest.file);
-                    let _ = fs::remove_file(&rest.temp);
-                }
-                writer.abort();
+                cleanup_migration_error(
+                    state,
+                    writer,
+                    to_migrate.get_mut(start..).unwrap_or(&mut []),
+                );
                 return Err(err);
             }
         };
-        if let Err(err) = writer.emit_raw(id, canonical) {
-            for rest in iter {
-                state.staged_paths.remove(&rest.id);
-                drop(rest.file);
-                let _ = fs::remove_file(&rest.temp);
+
+        let prepared_entries = {
+            let slice_items: Vec<(ObjectId, &[u8])> = chunk
+                .iter()
+                .zip(decoded.iter())
+                .map(|(item, bytes)| (item.id.clone(), bytes.as_slice()))
+                .collect();
+            match StreamingPackWriter::prepare_slice_parallel(&slice_items) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    cleanup_migration_error(
+                        state,
+                        writer,
+                        to_migrate.get_mut(start..).unwrap_or(&mut []),
+                    );
+                    return Err(err);
+                }
             }
-            writer.abort();
-            return Err(err);
+        };
+        drop(decoded);
+
+        for entry in prepared_entries {
+            if let Err(err) = writer.emit_prepared(entry) {
+                cleanup_migration_error(
+                    state,
+                    writer,
+                    to_migrate.get_mut(start..).unwrap_or(&mut []),
+                );
+                return Err(err);
+            }
         }
+
+        for item in chunk {
+            state.staged_paths.remove(&item.id);
+            let _ = fs::remove_file(&item.temp);
+            migrated_dirs.insert(item.dir.clone());
+        }
+
+        start = end;
     }
 
     // Best-effort cleanup of now-empty shard directories created only for
@@ -378,8 +429,47 @@ pub(super) fn publish_pack_writer(
     Ok(())
 }
 
-/// Attempts to handle a single non-preserved object via in-memory pre-promotion
-/// buffering, parallel promotion, or post-promotion batched pack compression.
+impl FsStoreBatch<'_> {
+    /// Hints that the caller expects to write at least `expected_objects`
+    /// objects totaling approximately `expected_bytes` raw bytes to this batch.
+    ///
+    /// When the hinted totals meet or exceed the batch's configured
+    /// [`BatchPackConfig`] promotion threshold, the batch enters direct
+    /// packfile streaming immediately on the first non-preserved write,
+    /// avoiding temporary loose staging and migration.
+    ///
+    /// Ignored when direct packing is disabled ([`BatchPackConfig::DISABLED`]
+    /// or `ORD_AUTO_PACK=0|false`). Preserved loose writes
+    /// ([`Self::put_loose`]) and corrupt-loose repairs always remain loose.
+    pub fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.hinted_expected_objects = state.hinted_expected_objects.max(expected_objects);
+        state.hinted_expected_bytes = state.hinted_expected_bytes.max(expected_bytes);
+    }
+}
+
+/// Returns whether a batch write of `(incoming_count, incoming_bytes)` should
+/// route directly to the batch's [`StreamingPackWriter`].
+pub(super) fn should_use_direct_pack_for_batch(
+    batch: &FsStoreBatch<'_>,
+    incoming_count: usize,
+    incoming_bytes: usize,
+) -> bool {
+    let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.promoted || state.pack_writer.is_some() {
+        return true;
+    }
+    let next_count = state
+        .non_preserved_count()
+        .saturating_add(u64::try_from(incoming_count).unwrap_or(u64::MAX))
+        .max(state.hinted_expected_objects);
+    let next_bytes = state
+        .staged_raw_bytes
+        .saturating_add(u64::try_from(incoming_bytes).unwrap_or(u64::MAX))
+        .max(state.hinted_expected_bytes);
+    state.pack_config.should_promote(next_count, next_bytes)
+}
+
 ///
 /// Returns `Ok(true)` if handled (already staged, buffered in memory, or
 /// emitted to the packfile), or `Ok(false)` if the caller should proceed with
@@ -430,9 +520,15 @@ pub(super) fn try_stage_single_direct_pack(
                 None
             }
         } else {
-            let next_count = state.non_preserved_count().saturating_add(1);
+            let next_count = state
+                .non_preserved_count()
+                .saturating_add(1)
+                .max(state.hinted_expected_objects);
             let next_bytes = state.staged_raw_bytes.saturating_add(raw_len);
-            if state.pack_config.should_promote(next_count, next_bytes) {
+            if state
+                .pack_config
+                .should_promote(next_count, next_bytes.max(state.hinted_expected_bytes))
+            {
                 state.promoted = true;
                 state.staged_raw_bytes = next_bytes;
                 let mut promoted_items = drain_mem_staged(&mut state);
