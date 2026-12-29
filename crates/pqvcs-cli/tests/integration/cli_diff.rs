@@ -899,12 +899,13 @@ fn diff_and_show_emit_raw_when_piped_and_sanitize_for_color_tty_and_pager() {
         assert!(!stripped.contains('\x1b'), "{stripped:?}");
         assert!(!stripped.contains('\r'), "{stripped:?}");
         assert!(!stripped.contains('\u{202e}'), "{stripped:?}");
-        assert!(stripped.contains(" \tctx\\\\dir\\x0d\n"), "{stripped:?}");
-        assert!(stripped.contains("-old\\\\line\\x0d\n"), "{stripped:?}");
+        assert!(stripped.contains(" \tctx\\\\dir\n"), "{stripped:?}");
+        assert!(stripped.contains("-old\\\\line\n"), "{stripped:?}");
         assert!(
-            stripped.contains("+\\x1b[31minj\\x1b[0m\\xe2\\x80\\xae\\\\new\\x0d\n"),
+            stripped.contains("+\\x1b[31minj\\x1b[0m\\xe2\\x80\\xae\\\\new\n"),
             "{stripped:?}"
         );
+        assert!(!stripped.contains("\\x0d"), "{stripped:?}");
     }
 
     // Real PTY and pager invocations sanitize even with `--color=never`.
@@ -939,8 +940,12 @@ fn diff_and_show_emit_raw_when_piped_and_sanitize_for_color_tty_and_pager() {
                 "raw bidi leaked on PTY/pager for {extra_args:?}: {text:?}"
             );
             assert!(
-                text.contains("+\\x1b[31minj\\x1b[0m\\xe2\\x80\\xae\\\\new\\x0d"),
+                text.contains("+\\x1b[31minj\\x1b[0m\\xe2\\x80\\xae\\\\new"),
                 "expected sanitized hunk on PTY/pager for {extra_args:?}: {text:?}"
+            );
+            assert!(
+                !text.contains("\\x0d"),
+                "unexpected \\x0d on standard CRLF line on PTY/pager for {extra_args:?}: {text:?}"
             );
         }
     }
