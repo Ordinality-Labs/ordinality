@@ -479,13 +479,15 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         "scan after backfill must decode zero trees"
     );
 
-    // 4. git_rules.sparse falls back to flatten and preserves sparse entries.
+    // 4. git_rules.sparse derives FlatEntries from synchronized old_state
+    // with zero Tree decodes and preserves sparse entries + base_tree.
     fs::remove_file(root(&f).join("d0/s0/a.txt")).unwrap();
     let sparse_store = CountingStore::new(f.repo.store());
     let sparse_rules = GitWcRules {
         sparse: vec![b"d0/s0/a.txt".to_vec()],
         ..GitWcRules::default()
     };
+    let (_, cur_rev) = current_change(&f);
     let sparse_scan =
         scan_revision_with_store(&f.repo, &f.idx, &[], &sparse_store, sparse_rules).unwrap();
     assert!(
@@ -493,8 +495,14 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         "sparse skip-worktree path must be preserved even when absent on disk"
     );
     assert!(
-        tree_gets(&sparse_store).len() >= 21,
-        "sparse rules must fall back to full flatten"
+        tree_gets(&sparse_store).is_empty(),
+        "sparse rules with synchronized old_state must decode zero trees, got {}",
+        tree_gets(&sparse_store).len()
+    );
+    assert_eq!(
+        sparse_scan.state.base_tree,
+        Some(cur_rev.tree),
+        "sparse rules with matching records must preserve base_tree"
     );
     write(&f, "d0/s0/a.txt", &[0, 0, 1]);
 
@@ -547,15 +555,50 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         .contains_key(b"empty_dir".as_slice()));
 }
 
+fn scan_counting(
+    f: &Fixture,
+    rules: GitWcRules,
+    retain_snapshot_tree: bool,
+) -> (RevisionScan, usize) {
+    let store = pqvcs_kernel_test_support::CountingStore::new(f.repo.store());
+    let scan = scan_revision_with_store_and_rules_inner(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &[],
+        &store,
+        None,
+        rules,
+        None,
+        true,
+        retain_snapshot_tree,
+        None,
+    )
+    .unwrap();
+    let tree_reads = store
+        .get_ids()
+        .into_iter()
+        .filter(|id| {
+            store
+                .inner()
+                .get(id)
+                .is_ok_and(|bytes| Tree::decode(&bytes).is_ok())
+        })
+        .count();
+    (scan, tree_reads)
+}
+
 #[cfg(unix)]
 #[test]
-fn fast_path_falls_back_to_flatten_on_unreadable_directory() {
+fn fast_path_handles_unreadable_directory_in_single_pass_without_tree_reads() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut f = setup();
     write(&f, "keep/file.txt", b"safe");
     write(&f, "other.txt", b"ok");
     snap(&mut f);
+    let (_, rev) = current_change(&f);
 
     let keep_dir = root(&f).join("keep");
     fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o000)).unwrap();
@@ -563,21 +606,249 @@ fn fast_path_falls_back_to_flatten_on_unreadable_directory() {
         fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
+
+    let (mut scan1, tree_reads1) = scan_counting(&f, GitWcRules::default(), true);
+    assert!(scan1.changed.is_none());
+    assert!(scan1
+        .report
+        .warnings
+        .iter()
+        .any(|w| matches!(w, Warning::Unreadable { path, .. } if path == b"keep")));
+    assert_eq!(tree_reads1, 0);
+    assert_eq!(scan1.state.base_tree, Some(rev.tree));
+    let retained = scan1.snapshot_tree.as_ref().unwrap();
+    assert!(retained.entries.contains_key(b"keep/file.txt".as_slice()));
+    assert!(retained.entries.contains_key(b"other.txt".as_slice()));
+    let kept_rec = scan1
+        .state
+        .records
+        .get(b"keep/file.txt".as_slice())
+        .unwrap();
+    assert_eq!(kept_rec.mtime_ns, 0);
+    assert_eq!(kept_rec.fingerprint, None);
+
+    // Persist state and verify a second scan with an edit runs in a single pass.
+    scan1.persist_state(&f.repo).unwrap();
+    write(&f, "other.txt", b"updated");
+    reset_file_open_count();
+    let (scan2, tree_reads2) = scan_counting(&f, GitWcRules::default(), true);
+    let opens = file_open_count();
+    fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(opens, 1, "modified file must be opened once (single pass)");
+    assert!(scan2.changed.is_some());
+    assert_eq!(tree_reads2, 1);
+    assert!(scan2.state.base_tree.is_some());
+    let retained2 = scan2.snapshot_tree.as_ref().unwrap();
+    assert!(retained2.entries.contains_key(b"keep/file.txt".as_slice()));
+    assert!(retained2.entries.contains_key(b"other.txt".as_slice()));
+}
+
+#[test]
+fn fast_path_handles_nested_repository_without_tree_reads_or_double_walk() {
+    let mut f = setup();
+    write(&f, "nested/a.txt", b"alpha");
+    write(&f, "nested/sub/b.txt", b"beta");
+    write(&f, "other.txt", b"ok");
+    snap(&mut f);
+    let (_, rev) = current_change(&f);
+
+    fs::create_dir_all(root(&f).join("nested/.git")).unwrap();
+
+    let (mut scan1, tree_reads1) = scan_counting(&f, GitWcRules::default(), true);
+    assert!(scan1.changed.is_none());
+    assert!(scan1.report.warnings.contains(&Warning::NestedRepository {
+        path: b"nested".to_vec(),
+    }));
+    assert_eq!(tree_reads1, 0);
+    assert_eq!(scan1.state.base_tree, Some(rev.tree));
+    let retained = scan1.snapshot_tree.as_ref().unwrap();
+    assert!(retained.entries.contains_key(b"nested/a.txt".as_slice()));
+    assert!(retained
+        .entries
+        .contains_key(b"nested/sub/b.txt".as_slice()));
+    assert_eq!(
+        scan1
+            .state
+            .records
+            .get(b"nested/a.txt".as_slice())
+            .unwrap()
+            .mtime_ns,
+        0
+    );
+
+    scan1.persist_state(&f.repo).unwrap();
+    write(&f, "other.txt", b"changed");
+    reset_file_open_count();
+    let (scan2, tree_reads2) = scan_counting(&f, GitWcRules::default(), true);
+    assert_eq!(file_open_count(), 1);
+    assert!(scan2.changed.is_some());
+    assert_eq!(tree_reads2, 1);
+    assert!(scan2.state.base_tree.is_some());
+}
+
+#[test]
+fn fast_path_handles_checked_out_submodule_without_tree_reads() {
+    let mut f = setup();
+    let sub_entry = Entry {
+        kind: EntryKind::Submodule,
+        target: ObjectId::of_encoded(f.repo.config().hash, b"submodule-commit"),
+    };
+    let a_entry = file_entry(&f, b"hello");
+    set_tree_entries(&mut f, &[("a.txt", a_entry), ("sub", sub_entry.clone())]);
+    write(&f, "a.txt", b"hello");
+    fs::create_dir_all(root(&f).join("sub/.git")).unwrap();
+    snap(&mut f);
+    let (_, rev) = current_change(&f);
+
+    let loaded = WcState::load(&f.repo).unwrap();
+    assert_eq!(loaded.base_tree, Some(rev.tree.clone()));
+    assert!(loaded.has_submodules());
+
+    let (mut scan1, tree_reads1) = scan_counting(&f, GitWcRules::default(), true);
+    assert!(scan1.changed.is_none());
+    assert!(scan1.report.warnings.contains(&Warning::NestedRepository {
+        path: b"sub".to_vec(),
+    }));
+    assert!(!scan1
+        .report
+        .warnings
+        .contains(&Warning::UnmaterializedKept {
+            path: b"sub".to_vec(),
+        }));
+    assert_eq!(tree_reads1, 0);
+    assert_eq!(scan1.state.base_tree, Some(rev.tree.clone()));
+    assert_eq!(
+        scan1
+            .snapshot_tree
+            .as_ref()
+            .unwrap()
+            .entries
+            .get(b"sub".as_slice()),
+        Some(&sub_entry)
+    );
+
+    scan1.persist_state(&f.repo).unwrap();
+    let (scan2, tree_reads2) = scan_counting(&f, GitWcRules::default(), false);
+    assert!(scan2.changed.is_none());
+    assert_eq!(tree_reads2, 0);
+    assert_eq!(scan2.state.base_tree, Some(rev.tree));
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_path_handles_socket_other_kind_without_tree_reads() {
+    use std::os::unix::net::UnixListener;
+
+    let mut f = setup();
+    write(&f, "sock", b"original");
+    write(&f, "other.txt", b"ok");
+    snap(&mut f);
+    let (_, rev) = current_change(&f);
+
+    let sock_path = root(&f).join("sock");
+    fs::remove_file(&sock_path).unwrap();
+    let Ok(_listener) = UnixListener::bind(&sock_path) else {
+        return;
+    };
+
+    let (scan, tree_reads) = scan_counting(&f, GitWcRules::default(), true);
+    assert!(scan.changed.is_none());
+    assert!(scan.report.warnings.contains(&Warning::OtherKind {
+        path: b"sock".to_vec(),
+    }));
+    assert_eq!(tree_reads, 0);
+    assert_eq!(scan.state.base_tree, Some(rev.tree));
+    assert!(scan
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .contains_key(b"sock".as_slice()));
+    let sock_rec = scan.state.records.get(b"sock".as_slice()).unwrap();
+    assert_eq!(sock_rec.mtime_ns, 0);
+    assert_eq!(sock_rec.fingerprint, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_path_handles_unreadable_excludes_without_tree_reads() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::wc::ignore::ExcludeSource;
+
+    let mut f = setup();
+    write(&f, "a.txt", b"alpha");
+    write(&f, "dir/b.txt", b"beta");
+    snap(&mut f);
+    let (_, rev) = current_change(&f);
+
+    let exclude_path = f.repo.dir().join("unreadable-exclude");
+    fs::write(&exclude_path, b"*.tmp\n").unwrap();
+    fs::set_permissions(&exclude_path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&exclude_path).is_ok() {
+        fs::set_permissions(&exclude_path, fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+
+    let rules = GitWcRules {
+        excludes: Some(vec![(ExcludeSource::ExcludesFile, exclude_path.clone())]),
+        ..GitWcRules::default()
+    };
+    let (scan, tree_reads) = scan_counting(&f, rules, true);
+    fs::set_permissions(&exclude_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert!(scan.changed.is_none());
+    assert!(scan
+        .report
+        .warnings
+        .iter()
+        .any(|w| matches!(w, Warning::Unreadable { .. })));
+    assert_eq!(tree_reads, 0);
+    assert_eq!(scan.state.base_tree, Some(rev.tree));
+    let retained = scan.snapshot_tree.as_ref().unwrap();
+    assert!(retained.entries.contains_key(b"a.txt".as_slice()));
+    assert!(retained.entries.contains_key(b"dir/b.txt".as_slice()));
+    for path in [b"a.txt".as_slice(), b"dir/b.txt".as_slice()] {
+        let rec = scan.state.records.get(path).unwrap();
+        assert_eq!(rec.mtime_ns, 0);
+        assert_eq!(rec.fingerprint, None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fallback_clears_base_tree_when_kept_entry_missing_from_old_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = setup();
+    write(&f, "keep/file.txt", b"safe");
+    write(&f, "other.txt", b"ok");
+    snap(&mut f);
+
+    let mut unsynced = WcState::load(&f.repo).unwrap();
+    unsynced.records.remove(b"keep/file.txt".as_slice());
+    unsynced.set_base_tree(None, 0);
+    unsynced.save(&f.repo).unwrap();
+
+    let keep_dir = root(&f).join("keep");
+    fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&keep_dir).is_ok() {
+        fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
     let scan = run_scan(&f, true);
     fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(scan.changed.is_none());
-    assert!(
-        scan.report
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::Unreadable { path, .. } if path == b"keep")),
-        "expected Unreadable warning for keep, got {:?}",
-        scan.report.warnings
-    );
-    let retained = scan.snapshot_tree.as_ref().unwrap();
-    assert!(retained.entries.contains_key(b"keep/file.txt".as_slice()));
-    assert!(retained.entries.contains_key(b"other.txt".as_slice()));
+    assert_eq!(scan.state.base_tree, None);
+    assert!(scan
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .contains_key(b"keep/file.txt".as_slice()));
 }
 
 #[test]

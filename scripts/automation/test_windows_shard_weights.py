@@ -426,6 +426,86 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
 
+    def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
+        junit_dir = self.tmp_root / "macos_junits"
+        self._write_junit(
+            "macos_junits/macos-shard-junit-1/junit.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="2" failures="0" errors="0" time="12.5">
+              <testsuite name="pqvcs-cli::cli_git_integration" tests="2">
+                <testcase name="prop_git_export::exported_history_is_what_git_expects_shard_0" classname="pqvcs-cli::cli_git_integration" time="11.2" />
+                <testcase name="prop_git_export::tiny_case" classname="pqvcs-cli::cli_git_integration" time="0.05" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+        self._write_junit(
+            "macos_junits/macos-shard-junit-4/junit.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="1" failures="0" errors="0" time="3.4">
+              <testsuite name="pqvcs-cli-git::unit" tests="1">
+                <testcase name="git_import::roundtrip" classname="pqvcs-cli-git::unit" time="1.8" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+
+        out_path = self.tmp_root / "macos-shard-weights.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--platform",
+                "macos",
+                "--output",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        manifest = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["default_weight_secs"], 0.05)
+        self.assertEqual(manifest["shard_overhead_secs"], {"4": 12.0})
+        self.assertNotIn("m7_probe_overhead_secs", manifest)
+        self.assertEqual(
+            manifest["test_weights_secs"][
+                "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0"
+            ],
+            11.2,
+        )
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli-git::unit::git_import::roundtrip"],
+            1.8,
+        )
+        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertIn("pqvcs-cli-git::unit::git_import", manifest["module_weights_secs"])
+
+        # Re-running preserves custom shard_overhead_secs from existing macOS manifest.
+        manifest["shard_overhead_secs"] = {"4": 13.5}
+        out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--platform",
+                "macos",
+                "--output",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+        manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest2["shard_overhead_secs"], {"4": 13.5})
+        self.assertNotIn("m7_probe_overhead_secs", manifest2)
+
 
 if __name__ == "__main__":
     unittest.main()
