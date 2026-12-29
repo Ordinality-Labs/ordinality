@@ -578,3 +578,371 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "expected fake gh to be called once allowed"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
+    use pqvcs_cli_test_support::git::{git_ok, init_git};
+    use pqvcs_cli_test_support::TestDir;
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = ord_with_private_key_dir("agent-remote-gates-all");
+    init_git(&ord, "false");
+    let init = ord.command(["init"]).output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+    fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+    let save = ord.command(["save", "-m", "initial"]).output().unwrap();
+    assert!(save.status.success(), "{save:?}");
+
+    let remote_dir = TestDir::new("agent-remote-gates-all-bare");
+    let bare = Command::new("git")
+        .args(["init", "--bare"])
+        .arg(remote_dir.path())
+        .output()
+        .unwrap();
+    assert!(bare.status.success(), "{bare:?}");
+    git_ok(
+        &ord,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap(),
+        ],
+    );
+    git_ok(&ord, &["push", "-u", "origin", "main"]);
+
+    // Create a 2-branch stack so `pr merge --stack` and `pr sync` have real local stack branches.
+    let sw1 = ord.command(["switch", "-c", "feat/s1"]).output().unwrap();
+    assert!(sw1.status.success(), "{sw1:?}");
+    fs::write(ord.work().join("s1.txt"), "s1\n").unwrap();
+    let save1 = ord.command(["save", "-m", "layer 1"]).output().unwrap();
+    assert!(save1.status.success(), "{save1:?}");
+
+    let sw2 = ord.command(["switch", "-c", "feat/s2"]).output().unwrap();
+    assert!(sw2.status.success(), "{sw2:?}");
+    fs::write(ord.work().join("s2.txt"), "s2\n").unwrap();
+    let save2 = ord.command(["save", "-m", "layer 2"]).output().unwrap();
+    assert!(save2.status.success(), "{save2:?}");
+
+    git_ok(&ord, &["push", "origin", "feat/s1", "feat/s2"]);
+
+    let tools = TestDir::new_executable("agent-remote-gates-all-tools");
+    let gh_log = tools.path().join("gh.log");
+    let gh_mut_log = tools.path().join("gh-mut.log");
+    let gh = tools.path().join("fake-gh.sh");
+    fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{gh_log}"
+case "$1 $2" in
+  "pr list")
+    case "$*" in
+      *"--head feat/s1"*)
+        printf '20\tLayer 1\tMERGED\talice\tmain\tfeat/s1\taaaa\thttps://github.com/acme/widgets/pull/20\tbody1\n'
+        ;;
+      *"--head feat/s2"*)
+        printf '21\tLayer 2\tOPEN\talice\tfeat/s1\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  "pr edit"|"pr close"|"pr reopen"|"pr ready"|"pr review"|"pr merge"|"pr create")
+    printf '%s\n' "$*" >> "{gh_mut_log}"
+    printf 'https://github.com/acme/widgets/pull/42\n'
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+            gh_log = gh_log.display(),
+            gh_mut_log = gh_mut_log.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Fake `git` wrapper that logs `push` and `lfs push`, handles `lfs status`/`lfs push`
+    // without requiring git-lfs to be installed, and delegates everything else to real git.
+    let real_git = Command::new("which")
+        .arg("git")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap();
+    let git_push_log = tools.path().join("git-push.log");
+    let git_lfs_log = tools.path().join("git-lfs.log");
+    let fake_git = tools.path().join("fake-git.sh");
+    fs::write(
+        &fake_git,
+        format!(
+            r#"#!/bin/sh
+case " $* " in
+  *" lfs "*)
+    printf '%s\n' "$*" >> "{git_lfs_log}"
+    exit 0
+    ;;
+  *" push "*)
+    printf '%s\n' "$*" >> "{git_push_log}"
+    exec "{real_git}" "$@"
+    ;;
+esac
+exec "{real_git}" "$@"
+"#,
+            git_push_log = git_push_log.display(),
+            git_lfs_log = git_lfs_log.display(),
+            real_git = real_git,
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ord_bin = pqvcs_cli_test_support::binary();
+    let run_agent = |subargs: &[&str], with_forge: bool| {
+        let mut cmd_args = vec!["agent", "--", ord_bin.to_str().unwrap()];
+        cmd_args.extend_from_slice(subargs);
+        if with_forge {
+            cmd_args.extend_from_slice(&["--forge", "github", "--repo", "acme/widgets"]);
+        }
+        ord.command(&cmd_args)
+            .env("ORD_GH", &gh)
+            .env("ORD_GIT", &fake_git)
+            .env("ORD_NON_INTERACTIVE", "1")
+            .output()
+            .unwrap()
+    };
+
+    // Set `agent.remote_actions = deny`.
+    let set_deny = ord
+        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
+        .output()
+        .unwrap();
+    assert!(set_deny.status.success(), "{set_deny:?}");
+
+    // 1. All mutating PR lifecycle, review, stack merge, and git lfs push commands block
+    //    with `agent_remote_action_blocked` and zero calls to fake `gh` or `git lfs push`.
+    let blocked_cases: &[(&str, &[&str], bool)] = &[
+        (
+            "pr review",
+            &["pr", "review", "42", "--approve", "--json"],
+            true,
+        ),
+        (
+            "pr edit",
+            &["pr", "edit", "42", "--title", "Updated", "--json"],
+            true,
+        ),
+        ("pr close", &["pr", "close", "42", "--json"], true),
+        ("pr reopen", &["pr", "reopen", "42", "--json"], true),
+        ("pr ready", &["pr", "ready", "42", "--json"], true),
+        (
+            "pr reply",
+            &[
+                "pr",
+                "reply",
+                "42",
+                "--thread",
+                "PRRT_kwDO123",
+                "--body",
+                "Addressed",
+                "--json",
+            ],
+            true,
+        ),
+        (
+            "pr resolve-thread",
+            &[
+                "pr",
+                "resolve-thread",
+                "42",
+                "--thread",
+                "PRRT_kwDO123",
+                "--json",
+            ],
+            true,
+        ),
+        (
+            "pr merge --stack",
+            &["pr", "merge", "--stack", "--json"],
+            true,
+        ),
+        (
+            "git lfs push",
+            &["git", "lfs", "push", "origin", "main"],
+            false,
+        ),
+    ];
+    for (label, subargs, with_forge) in blocked_cases {
+        let out = run_agent(subargs, *with_forge);
+        assert!(
+            !out.status.success(),
+            "expected {label} to be blocked under deny"
+        );
+        let combined = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(
+            combined.contains("agent_remote_action_blocked")
+                || combined.contains("agent.remote_actions = deny"),
+            "expected agent_remote_action_blocked diagnostic for {label}, got: {combined}"
+        );
+    }
+    assert!(
+        !gh_log.exists(),
+        "fake gh must receive zero calls when PR commands are blocked: {:?}",
+        fs::read_to_string(&gh_log)
+    );
+    assert!(
+        !git_lfs_log.exists(),
+        "fake git lfs must receive zero calls when git lfs push is blocked"
+    );
+
+    // 2. `--dry-run` on PR commands and read-only `git lfs status` succeed under `deny`.
+    let dry_run_cases: &[(&str, &[&str], bool)] = &[
+        (
+            "pr review --dry-run",
+            &["pr", "review", "42", "--approve", "--dry-run"],
+            true,
+        ),
+        (
+            "pr edit --dry-run",
+            &["pr", "edit", "42", "--title", "Updated", "--dry-run"],
+            true,
+        ),
+        (
+            "pr close --dry-run",
+            &["pr", "close", "42", "--dry-run"],
+            true,
+        ),
+        (
+            "pr reopen --dry-run",
+            &["pr", "reopen", "42", "--dry-run"],
+            true,
+        ),
+        (
+            "pr ready --dry-run",
+            &["pr", "ready", "42", "--dry-run"],
+            true,
+        ),
+        ("pr sync --dry-run", &["pr", "sync", "--dry-run"], true),
+        ("git lfs status", &["git", "lfs", "status"], false),
+    ];
+    for (label, subargs, with_forge) in dry_run_cases {
+        let out = run_agent(subargs, *with_forge);
+        assert!(
+            out.status.success(),
+            "expected {label} to succeed under deny: {}",
+            stderr(&out)
+        );
+    }
+    assert!(
+        fs::read_to_string(&git_lfs_log)
+            .unwrap_or_default()
+            .contains("lfs status"),
+        "expected git lfs status to run without blocking"
+    );
+
+    // 3. `ord pr sync` blocks before any `git push` or `gh pr edit` when remote mutations are planned.
+    let sync_blocked = run_agent(&["pr", "sync", "--json"], true);
+    assert!(
+        !sync_blocked.status.success(),
+        "pr sync with pending push/edit must block under deny"
+    );
+    let sync_err = format!("{}{}", stdout(&sync_blocked), stderr(&sync_blocked));
+    assert!(
+        sync_err.contains("agent_remote_action_blocked"),
+        "expected agent_remote_action_blocked for pr sync, got: {sync_err}"
+    );
+    assert!(
+        !git_push_log.exists(),
+        "git push must not run when pr sync is blocked"
+    );
+    assert!(
+        !gh_mut_log.exists(),
+        "gh pr edit must not run when pr sync is blocked"
+    );
+
+    // 4. Under `agent.remote_actions = allow`, all blocked commands succeed and invoke fake tools.
+    let set_allow = ord
+        .command(["config", "set", "--local", "agent.remote_actions", "allow"])
+        .output()
+        .unwrap();
+    assert!(set_allow.status.success(), "{set_allow:?}");
+
+    let allowed_cases: &[(&str, &[&str], bool)] = &[
+        ("pr review", &["pr", "review", "42", "--approve"], true),
+        ("pr edit", &["pr", "edit", "42", "--title", "Updated"], true),
+        ("pr close", &["pr", "close", "42"], true),
+        ("pr reopen", &["pr", "reopen", "42"], true),
+        ("pr ready", &["pr", "ready", "42"], true),
+        (
+            "git lfs push",
+            &["git", "lfs", "push", "origin", "main"],
+            false,
+        ),
+    ];
+    for (label, subargs, with_forge) in allowed_cases {
+        let out = run_agent(subargs, *with_forge);
+        assert!(
+            out.status.success(),
+            "expected {label} to succeed under allow: {}",
+            stderr(&out)
+        );
+    }
+    let gh_mut_contents = fs::read_to_string(&gh_mut_log).unwrap_or_default();
+    for needle in [
+        "pr review 42",
+        "pr edit 42",
+        "pr close 42",
+        "pr reopen 42",
+        "pr ready 42",
+    ] {
+        assert!(
+            gh_mut_contents.contains(needle),
+            "expected fake gh to record '{needle}', got:\n{gh_mut_contents}"
+        );
+    }
+    assert!(
+        fs::read_to_string(&git_lfs_log)
+            .unwrap_or_default()
+            .contains("lfs push origin main"),
+        "expected fake git lfs push to run once allowed"
+    );
+
+    // 5. Local-only `ord pr sync --no-push` with no pending PR edits succeeds even under `deny`.
+    let set_deny_again = ord
+        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
+        .output()
+        .unwrap();
+    assert!(set_deny_again.status.success(), "{set_deny_again:?}");
+
+    // Update fake gh so `feat/s2` already targets `main` with no body edits needed.
+    fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "{gh_log}"
+case "$1 $2" in
+  "pr list")
+    printf '21\tLayer 2\tOPEN\talice\tmain\tfeat/s2\tbbbb\thttps://github.com/acme/widgets/pull/21\tbody2\n'
+    exit 0
+    ;;
+  "pr edit")
+    printf '%s\n' "$*" >> "{gh_mut_log}"
+    exit 1
+    ;;
+esac
+exit 0
+"#,
+            gh_log = gh_log.display(),
+            gh_mut_log = gh_mut_log.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let local_only_sync = run_agent(&["pr", "sync", "--no-push"], true);
+    assert!(
+        local_only_sync.status.success(),
+        "local-only pr sync --no-push with no PR edits must succeed under deny: {}",
+        stderr(&local_only_sync)
+    );
+}

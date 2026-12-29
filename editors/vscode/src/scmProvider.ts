@@ -2,7 +2,7 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
-import { StatusChange, StatusConflict } from "./types";
+import { StatusChange, StatusConflict, StatusData } from "./types";
 import {
   getWatcherExcludeConfig,
   isTargetedOrdStatePath,
@@ -28,6 +28,10 @@ export class OrdinalityScmProvider
 
   private readonly vscodeApi: typeof vscode;
   private readonly getClient: () => OrdClient | undefined;
+  private readonly onStatusUpdated?: (
+    repoRoot: string,
+    status: StatusData | undefined
+  ) => void;
   private readonly disposables: vscode.Disposable[] = [];
   private refreshTimer?: NodeJS.Timeout;
   private pendingRepoStateChange = false;
@@ -38,11 +42,13 @@ export class OrdinalityScmProvider
     repoRoot: string,
     label: string,
     getClient: () => OrdClient | undefined,
-    onDidRefresh?: (repoRoot: string, repoStateChanged: boolean) => void
+    onDidRefresh?: (repoRoot: string, repoStateChanged: boolean) => void,
+    onStatusUpdated?: (repoRoot: string, status: StatusData | undefined) => void
   ) {
     this.vscodeApi = vscodeApi;
     this.repoRoot = repoRoot;
     this.getClient = getClient;
+    this.onStatusUpdated = onStatusUpdated;
 
     this.sourceControl = vscodeApi.scm.createSourceControl(
       "ordinality",
@@ -161,6 +167,7 @@ export class OrdinalityScmProvider
       this.changesGroup.resourceStates = [];
       this.conflictsGroup.resourceStates = [];
       this.sourceControl.count = 0;
+      this.onStatusUpdated?.(this.repoRoot, undefined);
       return;
     }
     try {
@@ -190,6 +197,7 @@ export class OrdinalityScmProvider
           arguments: [this.repoRoot],
         },
       ];
+      this.onStatusUpdated?.(this.repoRoot, status);
     } catch {
       // Errors are surfaced via the Ordinality Status view and command notifications.
     }

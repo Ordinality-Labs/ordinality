@@ -41,6 +41,7 @@ use super::diff::PatchRenderMode;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
+use super::sig_verify::{render_trust_and_sig_suffix, OpSigVerifier};
 use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
@@ -74,7 +75,10 @@ pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-use format::{normalize_op_type, render_local_operation, revision_patch_lines, ObservedIdentity};
+use format::{
+    collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
+    revision_patch_lines, ChangeStatus, LogRefMaps, ObservedIdentity,
+};
 pub use format::{GraphStyleArg, LogFormat};
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -176,6 +180,9 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub find_renames: Option<u8>,
+    /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
+    #[arg(long = "show-signature", conflicts_with = "ops")]
+    pub show_signature: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -309,6 +316,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
+        show_signature: args.show_signature,
         json: ctx.is_json(),
         paths: &paths,
     };
@@ -338,6 +346,7 @@ struct RevisionQuery<'a> {
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
+    show_signature: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -361,6 +370,7 @@ pub(crate) struct RowDecorations<'a> {
     pub(crate) remotes: &'a [String],
     pub(crate) tags: &'a [String],
     pub(crate) has_conflict: bool,
+    pub(crate) show_signature: bool,
 }
 
 /// The first `n` characters of `s`, all of it when it is shorter. `s` is
@@ -441,6 +451,8 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
+    /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
+    sig_verifier: OpSigVerifier,
     /// Lazily loaded per-position Delegation Entry_ID and outputs.
     details: HashMap<usize, OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
@@ -519,6 +531,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             idx,
             you: find_you(repo),
             trust,
+            sig_verifier: OpSigVerifier::default(),
             details: HashMap::new(),
             workloads: HashMap::new(),
             git_mapping_reader: MappingReaderState::Unprobed,
@@ -566,6 +579,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         self.presentation
     }
 
+    /// The merged `TrustStore` loaded for this listing.
+    pub(crate) fn trust(&self) -> &TrustStore {
+        &self.trust
+    }
+
     /// Reference timestamp in milliseconds since Unix epoch for relative times.
     pub(crate) fn now_ms(&self) -> u64 {
         self.now_ms
@@ -611,7 +629,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
         let folding = self.repo.config().name_folding();
-        if want_details {
+        if want_details && query.format == LogFormat::Text {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
@@ -694,28 +712,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             MIN_UNIQUE_PREFIX,
         );
         let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
-        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        if let Some(view) = view {
-            for (name, rev) in view.branches() {
-                branch_map
-                    .entry(rev.clone())
-                    .or_default()
-                    .push(escape(name));
-            }
-            for (name, rev) in view.tags() {
-                tag_map.entry(rev.clone()).or_default().push(escape(name));
-            }
-        }
-        if !query.no_graph || query.format != LogFormat::Text {
-            for (name, rev) in self.git_remote_branches()? {
-                remote_map.entry(rev).or_default().push(escape(&name));
-            }
-        }
+        let LogRefMaps {
+            branch_map,
+            tag_map,
+            remote_map,
+        } = collect_log_ref_maps(
+            self,
+            view,
+            !query.no_graph || query.format != LogFormat::Text,
+        )?;
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
+            let files_by_rev = collect_html_export_files(
+                query.format,
+                self.repo,
+                ordered,
+                changes,
+                &mut tree_cache,
+                query.stat,
+            )?;
             let input = ExportInput {
                 format: query.format,
                 ordered,
@@ -727,6 +743,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy,
+                files_by_rev: files_by_rev.as_ref(),
             };
             return Ok(render_export_format(&input, self));
         }
@@ -773,6 +790,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         change,
                         RowDecorations {
                             has_conflict,
+                            show_signature: query.show_signature,
                             ..RowDecorations::default()
                         },
                         change_u,
@@ -837,6 +855,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         remotes,
                         tags,
                         has_conflict,
+                        show_signature: query.show_signature,
                     },
                     change_u,
                     rev_u,
@@ -976,8 +995,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             remotes,
             tags,
             has_conflict,
+            show_signature,
         } = decorations;
         let (time, signer, tag) = self.revision_origin(id, change);
+        let trust_and_sig = self.sig_verifier.evaluate(
+            self.repo,
+            self.idx,
+            &self.trust,
+            self.idx.creator(id),
+            show_signature,
+        );
         let style = self.presentation.style();
         let time_mode = self.presentation.time;
         let now_ms = self.now_ms;
@@ -1001,6 +1028,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         });
         let time_styled = style.timestamp(&format_timestamp(time, time_mode, now_ms));
         let signer_styled = style.signer(&signer);
+        let trust_sig_badges = render_trust_and_sig_suffix(&trust_and_sig, style, show_signature);
         let tag_styled = if tag.is_empty() {
             String::new()
         } else {
@@ -1033,7 +1061,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             format!(" {}", style.branch_badge(&format!("[{}]", tags.join(", "))))
         };
         let mut row = format!(
-            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{tag_styled}{conflict_badge}{branch_badge}{remote_badge}{tag_badge}",
+            "{change_styled} {rev_styled}{git} {time_styled} {signer_styled}{trust_sig_badges}{tag_styled}{conflict_badge}{branch_badge}{remote_badge}{tag_badge}",
         );
         if let Some(identity) = self.observed_identity(id)? {
             row.push_str("  git author ");
@@ -1168,37 +1196,6 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
             fields.push(utf8_or_escape(&workload).into_owned());
         }
         Ok(Some(fields))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ChangeStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-    Conflicted,
-}
-
-impl ChangeStatus {
-    fn code(self) -> char {
-        match self {
-            Self::Added => 'A',
-            Self::Modified => 'M',
-            Self::Deleted => 'D',
-            Self::Renamed => 'R',
-            Self::Conflicted => 'C',
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::Modified => "modified",
-            Self::Deleted => "deleted",
-            Self::Renamed => "renamed",
-            Self::Conflicted => "conflicted",
-        }
     }
 }
 
