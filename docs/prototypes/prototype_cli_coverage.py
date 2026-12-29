@@ -55,12 +55,16 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
+    "init": "Initial repository bootstrap command; documented in static onboarding walkthroughs rather than the live workbench.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; deferred alongside cherry-pick.",
     "restore": "File-level restoration from another revision; terminal-first counterpart to per-hunk revert.",
     "revert": "Inverse revision replay onto the active branch; deferred until multi-revision replay UX is modeled.",
     "show": "Single-revision metadata and diff printer; represented inline by Working Copy and Action Log views.",
     "switch": "Working-copy branch/revision switching; reflected via the repository selector and timeline scrubber.",
+    "verify": "Full repository integrity verification command; terminal-first audit utility (proof verification is modeled via `ord proof verify`).",
+    "version": "CLI binary version and build metadata printer; terminal-only utility.",
+    "who": "Active local signing identity and key summary printer; reflected via Key Trust & Blame view.",
 }
 
 
@@ -73,6 +77,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "agent rollback": "Run-scoped agent checkpoint rollback; deferred from Agent Guardrails preview.",
     "agent watch": "Live read-only agent run streaming watcher; terminal-first supervision utility.",
     "git clone": "Initial repository clone setup; terminal-first bootstrap command.",
+    "git colocate": "One-time colocated `.git` + `.ord` repository setup; terminal-first bootstrap command.",
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
@@ -83,6 +88,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr comments": "Inline PR review comment inspection and posting; deferred from PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
+    "proof create": "Offline proof bundle creation command; terminal-first export utility (verification and inspection are modeled in Offline Proofs).",
     "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
@@ -93,6 +99,20 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
 }
+
+
+_STATIC_DOC_FILENAMES = frozenset({"README.md", "TryIt.html", "HowItWorks.html", "Home.html"})
+
+
+def is_static_prototype_doc(rel_path: str) -> bool:
+    """Return True for static docs and fixture files that must not count as interactive CLI coverage."""
+    name = Path(rel_path).name
+    lower_name = name.lower()
+    if name in _STATIC_DOC_FILENAMES or lower_name.endswith(".md"):
+        return True
+    if lower_name.endswith(".js") and "fixtures" in lower_name:
+        return True
+    return False
 
 
 def audit_cli_family_prototype_coverage(
@@ -124,13 +144,20 @@ def audit_cli_family_prototype_coverage(
     family_set = set(live_families)
     single_set = set(live_single_verbs)
 
-    prototype_texts: list[tuple[str, str]] = []
+    interactive_texts: list[tuple[str, str]] = []
+    static_doc_texts: list[tuple[str, str]] = []
     for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
         rel = path.relative_to(prototype_dir).as_posix()
-        prototype_texts.append((rel, path.read_text(encoding="utf-8", errors="ignore")))
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if is_static_prototype_doc(rel):
+            static_doc_texts.append((rel, text))
+        else:
+            interactive_texts.append((rel, text))
 
     covered: list[str] = []
     covered_sources: dict[str, list[str]] = {}
+    doc_only_commands: list[str] = []
+    doc_only_sources: dict[str, list[str]] = {}
     excluded: dict[str, str] = {}
     uncategorized: list[str] = []
 
@@ -143,7 +170,7 @@ def audit_cli_family_prototype_coverage(
         is_family = cmd in family_set
         exclusion_map = family_exclusion_map if is_family else single_exclusion_map
         pattern = re.compile(rf"\bord\s+{re.escape(cmd)}\b")
-        hits = [rel for rel, text in prototype_texts if pattern.search(text)]
+        hits = [rel for rel, text in interactive_texts if pattern.search(text)]
         if hits:
             covered.append(cmd)
             covered_sources[cmd] = hits
@@ -151,14 +178,19 @@ def audit_cli_family_prototype_coverage(
                 family_covered.append(cmd)
             else:
                 single_verb_covered.append(cmd)
-        elif cmd in exclusion_map:
-            excluded[cmd] = exclusion_map[cmd]
-            if not is_family:
-                single_verb_excluded[cmd] = exclusion_map[cmd]
         else:
-            uncategorized.append(cmd)
-            if not is_family:
-                single_verb_uncategorized.append(cmd)
+            static_hits = [rel for rel, text in static_doc_texts if pattern.search(text)]
+            if static_hits:
+                doc_only_commands.append(cmd)
+                doc_only_sources[cmd] = static_hits
+            if cmd in exclusion_map:
+                excluded[cmd] = exclusion_map[cmd]
+                if not is_family:
+                    single_verb_excluded[cmd] = exclusion_map[cmd]
+            else:
+                uncategorized.append(cmd)
+                if not is_family:
+                    single_verb_uncategorized.append(cmd)
 
     covered_set = set(covered)
     stale_family_exclusions = sorted(
@@ -172,6 +204,8 @@ def audit_cli_family_prototype_coverage(
     subcommand_covered: dict[str, list[str]] = {}
     subcommand_excluded: dict[str, str] = {}
     subcommand_uncategorized: list[str] = []
+    doc_only_subcommands: list[str] = []
+    doc_only_subcommand_sources: dict[str, list[str]] = {}
     live_covered_subcommands: set[str] = set()
     family_covered_set = set(family_covered)
 
@@ -182,12 +216,17 @@ def audit_cli_family_prototype_coverage(
             key = f"{family} {sub}"
             live_covered_subcommands.add(key)
             sub_pattern = re.compile(rf"\bord\s+{re.escape(family)}\s+{re.escape(sub)}\b")
-            if any(sub_pattern.search(text) for _, text in prototype_texts):
+            if any(sub_pattern.search(text) for _, text in interactive_texts):
                 covered_subs.append(sub)
-            elif key in sub_exclusion_map:
-                subcommand_excluded[key] = sub_exclusion_map[key]
             else:
-                subcommand_uncategorized.append(key)
+                static_sub_hits = [rel for rel, text in static_doc_texts if sub_pattern.search(text)]
+                if static_sub_hits:
+                    doc_only_subcommands.append(key)
+                    doc_only_subcommand_sources[key] = static_sub_hits
+                if key in sub_exclusion_map:
+                    subcommand_excluded[key] = sub_exclusion_map[key]
+                else:
+                    subcommand_uncategorized.append(key)
         subcommand_covered[family] = covered_subs
 
     covered_sub_keys = {
@@ -265,6 +304,10 @@ def audit_cli_family_prototype_coverage(
         "single_verb_excluded": single_verb_excluded,
         "single_verb_uncategorized": single_verb_uncategorized,
         "single_verb_stale_exclusions": stale_single_verb_exclusions,
+        "doc_only_commands": doc_only_commands,
+        "doc_only_sources": doc_only_sources,
+        "doc_only_subcommands": doc_only_subcommands,
+        "doc_only_subcommand_sources": doc_only_subcommand_sources,
     }
 
 

@@ -42,12 +42,12 @@ const LANE_COLORS: [&str; 6] = [
 ];
 
 const RUN_ACCENTS: [&str; 6] = [
-    "#2151da", // cobalt
+    "#2b5ce0", // cobalt
     "#0369a1", // sky
     "#0f766e", // teal
-    "#9a3412", // amber
-    "#be185d", // rose
-    "#166534", // forest
+    "#c2410c", // amber
+    "#c71d62", // rose
+    "#15803d", // forest
 ];
 
 fn lane_color(col: usize) -> &'static str {
@@ -65,7 +65,7 @@ fn run_accent(cluster_idx: usize) -> &'static str {
     RUN_ACCENTS
         .get(run_accent_index(cluster_idx))
         .copied()
-        .unwrap_or("#2151da")
+        .unwrap_or("#2b5ce0")
 }
 
 /// Escapes untrusted text for HTML attributes, HTML text nodes, and SVG `<text>` nodes.
@@ -358,7 +358,7 @@ fn render_svg(
     let mut svg = String::new();
     let _ = writeln!(
         svg,
-        "<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {svg_width} {svg_height}\" width=\"{svg_width}\" height=\"{svg_height}\" role=\"img\" aria-label=\"Ordinality revision DAG\">"
+        "<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {svg_width} {svg_height}\" width=\"{svg_width}\" height=\"{svg_height}\" role=\"group\" aria-label=\"Ordinality revision DAG\">"
     );
     svg.push_str("<g id=\"dag-canvas\">\n");
 
