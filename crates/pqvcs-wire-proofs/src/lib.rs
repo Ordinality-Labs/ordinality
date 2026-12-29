@@ -25,4 +25,5 @@ mod change_proof_verify;
 pub mod offline_bundle;
 pub mod proof_composition;
 pub mod protected_proof;
+mod protected_proof_display;
 pub mod witness_intake_reconciliation;
