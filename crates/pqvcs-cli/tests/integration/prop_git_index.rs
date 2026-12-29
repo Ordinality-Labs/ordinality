@@ -21,7 +21,7 @@ use proptest::prelude::*;
 use pqvcs_cli_test_support::checked;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::git::isolate_git;
-use pqvcs_cli_test_support::git::{git, init_git, RepoTemplate};
+use pqvcs_cli_test_support::git::{git, init_git, isolate_git_env, RepoTemplate};
 use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
 use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
 
@@ -343,6 +343,13 @@ impl ShardTemplates {
                     );
                     git_ok(ord, &["update-index", "-q", "--refresh"]);
                     sparse = Some(set_sparse_checkout(ord, Some(cone)));
+                    let _env = isolate_git_env(ord);
+                    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+                    let found = pqvcs_cli::git::config::find_and_read(&repo).unwrap();
+                    assert!(
+                        matches!(found, pqvcs_cli::git::config::FoundGitConfig::Ready(..)),
+                        "failed to warm config-cache for sparse template {cone}"
+                    );
                 },
             );
             IndexTemplate {
@@ -549,6 +556,7 @@ fn rescue_order_child() {
             allow_empty: false,
             no_verify: false,
             amend: false,
+            no_rebase: false,
             verbose: false,
             patch: false,
             dry_run: false,
