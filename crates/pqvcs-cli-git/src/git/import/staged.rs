@@ -117,6 +117,7 @@ pub(super) fn finish_import_side_effects(
             git.git_dir(),
             git.common_dir(),
             cfg.object_format,
+            Some(&observed.raw_tag_oids),
         );
     }
     if let Some(ctx) = ctx {
