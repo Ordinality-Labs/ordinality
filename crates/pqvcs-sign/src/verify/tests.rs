@@ -2,7 +2,12 @@ use std::fs;
 
 use pqvcs_kernel::encoding::Canonical;
 
-use super::*;
+use super::{
+    batch_worker_count, load_key_file, lpt_order, parse_key_file_bytes, size_hint,
+    validate_sig_dir, verify_batch_with_workers, verify_one, verify_one_with_parallelism,
+    ArtifactDigest, BatchVerifyCache, FileVerifyOutcome, JwksResolver, KeyId, Path, PathBuf,
+    SignatureFile, VerifyArgs, VerifyContext, MAX_KEY_FILE_LEN, SIGNATURE_SUFFIX,
+};
 
 #[test]
 fn key_file_parses_hex_comments_and_blank_lines() {
@@ -61,13 +66,11 @@ fn key_file_handles_empty_and_exact_limit_files() {
         std::env::temp_dir().join(format!("pqvcs-sign-key-file-bounds-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-
     let empty_path = dir.join("empty.txt");
     fs::write(&empty_path, b"").unwrap();
     let err = load_key_file(&empty_path).unwrap_err();
     assert_eq!(err.stable_kind(), "key_file_error");
     assert!(err.to_string().contains("no Key_IDs"), "{err}");
-
     let exact_path = dir.join("exact.txt");
     let key_hex = "ab".repeat(KeyId::LEN);
     let mut content = format!("{key_hex}\n# ");

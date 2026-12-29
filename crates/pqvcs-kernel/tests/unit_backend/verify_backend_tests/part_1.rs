@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    action, approval, chained, clock, corrupt_sig, delegation, entries, failure, identity_rec,
+    item, items, key, open, signed, under_delegation, verifier, world, ActionLog, ApproverRole,
+    DecodeError, DelegationError, FlagReason, HashAlgorithm, IdentityChange, KernelError, KeyId,
+    KeyResolver, KeyState, KeyStateModel, LocalOperationRecord, LogConfig, LogKind,
+    MemoryLogStorage, MerkleTree, Profile, PublicKey, ServerEnvelope, SigError, Signature,
+    StoredEntry, Verifier, VerifyFailure, ALG, MAX_DELEGATION_MS, P, T0,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::log::LogStorage;
 
 #[test]
 fn honest_logs_pass_with_their_roots() {

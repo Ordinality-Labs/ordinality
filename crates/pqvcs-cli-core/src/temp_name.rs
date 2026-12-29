@@ -230,13 +230,13 @@ fn create_temp_dir_with(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{create_prefixed_temp_file, create_temp_dir_with, create_temp_file_with, fs};
     use crate::ops::test_support::TestDir;
 
     #[test]
     fn alpha_suffix_is_lowercase_ascii_and_unique() {
-        let a = next_alpha_suffix();
-        let b = next_alpha_suffix();
+        let a = super::next_alpha_suffix();
+        let b = super::next_alpha_suffix();
         assert_ne!(a, b);
         assert!(!a.is_empty());
         assert!(a.bytes().all(|byte| byte.is_ascii_lowercase()));
@@ -248,7 +248,6 @@ mod tests {
         let dir = TestDir::new();
         let colliding = dir.0.join("item.tmp-dup");
         fs::write(&colliding, b"existing").unwrap();
-
         let mut suffixes = ["dup", "dup", "fresh"].into_iter();
         let (path, file, suffix) = create_temp_file_with(
             &dir.0,
@@ -268,7 +267,6 @@ mod tests {
         let dir = TestDir::new();
         let colliding = dir.0.join(".ord-init-dup");
         fs::create_dir(&colliding).unwrap();
-
         let mut suffixes = ["dup", "fresh"].into_iter();
         let path = create_temp_dir_with(
             &dir.0,
@@ -284,34 +282,34 @@ mod tests {
     fn prefixed_helpers_and_registry_cover_all_repo_temp_patterns() {
         let dir = TestDir::new();
         let (file_path, file) =
-            create_prefixed_temp_file(&dir.0, CHECKOUT_PENDING_TEMP_PREFIX).unwrap();
+            create_prefixed_temp_file(&dir.0, super::CHECKOUT_PENDING_TEMP_PREFIX).unwrap();
         drop(file);
         let name = file_path.file_name().and_then(|n| n.to_str()).unwrap();
-        assert!(name.starts_with(CHECKOUT_PENDING_TEMP_PREFIX) && file_path.is_file());
-        let init_dir = create_prefixed_temp_dir(&dir.0, INIT_DIR_PREFIX).unwrap();
+        assert!(name.starts_with(super::CHECKOUT_PENDING_TEMP_PREFIX) && file_path.is_file());
+        let init_dir = super::create_prefixed_temp_dir(&dir.0, super::INIT_DIR_PREFIX).unwrap();
         assert!(init_dir
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(INIT_DIR_PREFIX)));
+            .is_some_and(|n| n.starts_with(super::INIT_DIR_PREFIX)));
         assert!(init_dir.is_dir());
-
+        use super::RepoTempScope as S;
         let expected = [
-            (RepoTempScope::RepoRoot, WC_STATE_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, WC_STATE_JOURNAL_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, CONFIG_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, CHECKOUT_PENDING_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, PREFERENCES_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, HOSTED_ENROLLMENT_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, OPINDEX_CACHE_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, TREE_STATS_CACHE_TEMP_PREFIX),
-            (RepoTempScope::RepoRoot, LOOSE_OBJECTS_CACHE_TEMP_PREFIX),
-            (RepoTempScope::Subdir("git"), GIT_EXPORT_PENDING_TEMP_PREFIX),
-            (RepoTempScope::Subdir("git"), GIT_MAPPING_CACHE_TEMP_PREFIX),
-            (RepoTempScope::ChildDirsOf("runs"), RUN_METADATA_TEMP_PREFIX),
+            (S::RepoRoot, super::WC_STATE_TEMP_PREFIX),
+            (S::RepoRoot, super::WC_STATE_JOURNAL_TEMP_PREFIX),
+            (S::RepoRoot, super::CONFIG_TEMP_PREFIX),
+            (S::RepoRoot, super::CHECKOUT_PENDING_TEMP_PREFIX),
+            (S::RepoRoot, super::PREFERENCES_TEMP_PREFIX),
+            (S::RepoRoot, super::HOSTED_ENROLLMENT_TEMP_PREFIX),
+            (S::RepoRoot, super::OPINDEX_CACHE_TEMP_PREFIX),
+            (S::RepoRoot, super::TREE_STATS_CACHE_TEMP_PREFIX),
+            (S::RepoRoot, super::LOOSE_OBJECTS_CACHE_TEMP_PREFIX),
+            (S::Subdir("git"), super::GIT_EXPORT_PENDING_TEMP_PREFIX),
+            (S::Subdir("git"), super::GIT_MAPPING_CACHE_TEMP_PREFIX),
+            (S::ChildDirsOf("runs"), super::RUN_METADATA_TEMP_PREFIX),
         ];
         for (scope, prefix) in expected {
             assert!(
-                REPO_TEMP_PATTERNS
+                super::REPO_TEMP_PATTERNS
                     .iter()
                     .any(|p| p.scope == scope && p.prefix == prefix),
                 "missing pattern ({scope:?}, {prefix})"
