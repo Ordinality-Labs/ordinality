@@ -34,6 +34,7 @@ use super::frames::{self, AppendState, Frame, OpenReport, ReadReport, TailRule, 
 use super::index_out_of_range;
 use crate::encoding::Canonical;
 use crate::error::KernelError;
+use crate::hash::HashAlgorithm;
 use crate::record::{LocalOperationRecord, Payload, SignedRecord, StoredRecord};
 use crate::regular_file;
 
@@ -51,7 +52,7 @@ pub const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 
 /// Strict tail rule for the Operation_Log: at most one maximum frame and no
 /// hidden `StoredRecord` frame with a valid CRC32C.
-const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
+pub(super) const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
     max_tail: MAX_TAIL,
     body_prefix: STORED_RECORD_PREFIX,
 };
@@ -59,17 +60,17 @@ const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
 /// An open Operation_Log retaining only lightweight frame offsets in memory.
 #[derive(Debug)]
 pub struct OpLogFile {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// Open file handle (`Some` for both writable and read-only opens; taken
     /// only temporarily during `append_batch`).
     #[doc(hidden)]
     pub file: Option<File>,
-    writable: bool,
-    frames: Vec<Frame>,
+    pub(super) writable: bool,
+    pub(super) frames: Vec<Frame>,
     /// Where the next frame goes: the end of the last acknowledged frame.
     #[doc(hidden)]
     pub end: u64,
-    append_state: AppendState,
+    pub(super) append_state: AppendState,
 }
 
 /// The good prefix of an Operation_Log scanned for an audit without write access.
@@ -181,7 +182,7 @@ fn decode_signed_operation_entry(body: &[u8]) -> Option<DecodedOpLogEntry> {
 /// on disk and that its canonical payload satisfies `expected_last_payload`.
 /// Returns `Ok(false)` on any boundary mismatch or frame-level discrepancy so
 /// callers can fall back transparently to a full byte-0 scan.
-fn verify_boundary_frame(
+pub(super) fn verify_boundary_frame(
     file: &File,
     start_offset: u64,
     prefix_frames: &[Frame],
@@ -266,28 +267,32 @@ impl OpLogFile {
         Self::open_and_stream_verified(path, |_, _| Ok(()), visit)
     }
 
-    /// [`open_and_stream`](Self::open_and_stream), calling `verify_file` on
-    /// the opened handle and its metadata before reading any frames.
-    #[doc(hidden)]
-    pub fn open_and_stream_verified<E>(
+    fn open_and_stream_verified_inner<E>(
         path: impl AsRef<Path>,
+        chain_alg: Option<HashAlgorithm>,
         verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
         mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
-    ) -> Result<(Self, OpenReport, Option<E>), KernelError> {
+    ) -> Result<(Self, OpenReport, Vec<u8>, Option<E>), KernelError> {
         let path = path.as_ref().to_path_buf();
         let mut position: usize = 0;
         let mut first_err: Option<E> = None;
-        let opened = frames::open_verified(&path, STRICT_TAIL_RULE, verify_file, |body| {
-            let (payload, decoded) =
-                StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
-            if first_err.is_none()
-                && let Err(err) = visit(position, payload, decoded.record)
-            {
-                first_err = Some(err);
-            }
-            position = position.saturating_add(1);
-            Some(())
-        })?;
+        let mut chain = chain_alg.map_or_else(Vec::new, |alg| alg.zero());
+        let opened =
+            frames::open_verified_raw(&path, STRICT_TAIL_RULE, verify_file, |raw_frame, body| {
+                let (payload, decoded) =
+                    StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body)
+                        .ok()?;
+                if let Some(alg) = chain_alg {
+                    chain = alg.digest_slices(&[&chain, raw_frame]);
+                }
+                if first_err.is_none()
+                    && let Err(err) = visit(position, payload, decoded.record)
+                {
+                    first_err = Some(err);
+                }
+                position = position.saturating_add(1);
+                Some(())
+            })?;
         Ok((
             Self {
                 path,
@@ -298,8 +303,35 @@ impl OpLogFile {
                 append_state: AppendState::default(),
             },
             opened.report,
+            chain,
             first_err,
         ))
+    }
+
+    /// [`open_and_stream`](Self::open_and_stream), calling `verify_file` on
+    /// the opened handle and its metadata before reading any frames.
+    #[doc(hidden)]
+    pub fn open_and_stream_verified<E>(
+        path: impl AsRef<Path>,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, OpenReport, Option<E>), KernelError> {
+        let (log, report, _, first_err) =
+            Self::open_and_stream_verified_inner(path, None, verify_file, visit)?;
+        Ok((log, report, first_err))
+    }
+
+    /// [`open_and_stream_verified`](Self::open_and_stream_verified), also
+    /// computing the chained per-frame digest `H(chain_{n-1} || raw_frame_n)`
+    /// under `alg` in the same single streaming pass.
+    #[doc(hidden)]
+    pub fn open_and_stream_verified_with_chain<E>(
+        path: impl AsRef<Path>,
+        alg: HashAlgorithm,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, OpenReport, Vec<u8>, Option<E>), KernelError> {
+        Self::open_and_stream_verified_inner(path, Some(alg), verify_file, visit)
     }
 
     /// [`open_and_stream`](Self::open_and_stream), resuming from a verified

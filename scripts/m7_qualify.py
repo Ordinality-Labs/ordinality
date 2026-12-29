@@ -316,22 +316,6 @@ scan_for_secrets = _VALIDATORS["scan_for_secrets"]
 safe_error_json = _VALIDATORS["safe_error_json"]
 
 
-def _type_name(value: Any) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, dict):
-        return "object"
-    if isinstance(value, list):
-        return "array"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, (int, float)):
-        return "number"
-    return type(value).__name__
-
-
 def sha384_file_or_fail(path: Path, code: str, message: str, json_path: str) -> str:
     try:
         return sha384_file(path)

@@ -13,6 +13,36 @@ use crate::backend_agent::{
 };
 use pqvcs_cli_test_support::{binary, OrdHarness};
 
+/// Extracts the `STATUS` column token from each data row of `ord agent list`
+/// table output so status assertions cannot be tripped by random hex run IDs
+/// (for example a run ID containing `"dead"`).
+pub(crate) fn agent_list_statuses(list_stdout: &str) -> Vec<&str> {
+    let mut lines = list_stdout.lines();
+    let header = lines.next().unwrap_or_default();
+    assert_eq!(
+        header.split_whitespace().nth(1),
+        Some("STATUS"),
+        "expected `ord agent list` table header, got:\n{list_stdout}"
+    );
+    lines
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.split_whitespace().nth(1).unwrap_or_else(|| {
+                panic!("expected STATUS column in `ord agent list` row: {line:?}\n{list_stdout}")
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn agent_list_statuses_ignores_hex_run_id_containing_dead() {
+    let table = "\
+RUN       STATUS  STARTED               ENDED                 DURATION  OPS    WORKLOAD            SUMMARY
+c853dead  ended   2026-04-20T00:00:00Z  2026-04-20T00:00:01Z  1s        1 op   local:scoped-agent  scope-deny
+";
+    assert_eq!(agent_list_statuses(table), vec!["ended"]);
+}
+
 fn scoped_agent_command(
     ord: &OrdHarness,
     mode: &str,
@@ -217,8 +247,8 @@ fn agent_refuses_colocated_git_branch_import_touching_denied_path() {
     let list = ord.run(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(list_stdout.contains("ended"), "{list_stdout}");
-    assert!(!list_stdout.contains("dead"), "{list_stdout}");
+    let statuses = agent_list_statuses(&list_stdout);
+    assert_eq!(statuses, vec!["ended"], "{list_stdout}");
 
     let verify = ord.run(["verify"]);
     assert_eq!(

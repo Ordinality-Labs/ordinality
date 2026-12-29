@@ -1,14 +1,13 @@
 //! `ord resolve` — inspect and resolve conflicts in the working copy or a targeted revision.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{ArgGroup, Args};
-use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata_at, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -1721,17 +1720,6 @@ fn scan_dir_into_flat(
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 mod cache;

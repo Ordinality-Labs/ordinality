@@ -21,12 +21,17 @@ try:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        _glob_to_regex,
+        collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         is_ignored_by_patterns,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
         total_unignored_docs_bytes,
+        total_unignored_repo_bytes,
     )
 except ModuleNotFoundError:
     from agent_navigation_hygiene_support import (
@@ -37,17 +42,23 @@ except ModuleNotFoundError:
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
         MAX_UNIGNORED_DOCS_TOTAL_BYTES,
+        MAX_UNIGNORED_REPO_CORPUS_BYTES,
+        _glob_to_regex,
+        collect_unignored_repo_files,
         find_large_unignored_data_files,
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         is_ignored_by_patterns,
         parse_ignore_patterns,
+        parse_spannercg_json_excludes,
         total_unignored_docs_bytes,
+        total_unignored_repo_bytes,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
 IGNORE_PATH = ROOT / ".ignore"
 SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
+SPANNERCG_JSON_PATH = ROOT / "spannercg.json"
 DOCS_DIR = ROOT / "docs"
 
 REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
@@ -55,15 +66,40 @@ REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "docs/m2/**",
     "docs/m3/**",
     "docs/m4/**",
-    "!docs/m4/wire_table_data.py",
-    "!docs/m4/gen_wire_table.py",
     "docs/m5/**",
     "docs/m6/**",
     "docs/m7/**",
     "docs/m8/**",
-    "!docs/m8/independent_reader.py",
     "docs/m9/**",
-    "!docs/m9/corpus_tool.py",
+    "scripts/m7_*",
+    "scripts/m8_*",
+    "scripts/m8_lab/",
+    "scripts/experiment-2/",
+    "crates/pqvcs-server-sim/",
+    "crates/pqvcs-server-sim-helper/",
+    "crates/pqvcs-server-sim-test-support/",
+    "crates/pqvcs-server-qualification/",
+    "crates/pqvcs-bench/",
+    "crates/pqvcs-e5-test-adapter/",
+    "crates/pqvcs-feature-qualification-adapter/",
+    "crates/pqvcs-evidence-gate-adapter/",
+    "crates/pqvcs-nextest-adapter-common/",
+    "crates/pqvcs-m8-production-adapter/",
+    "crates/pqvcs-m8-production-service/",
+    "crates/pqvcs-test-git-shim/",
+    "crates/*/tests/**",
+    "tests/",
+    "*_tests/",
+    "editors/vscode/test/**",
+    "crates/*-test-support/**",
+    "*-test-support/",
+    "**/tests.rs",
+    "**/*_test*.rs",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*_test_support.py",
+    "**/*.test.ts",
+    "**/*.spec.ts",
     "site/**/*.jpg",
     "site/**/*.jpeg",
     "site/**/*.png",
@@ -76,18 +112,18 @@ REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "site/ordinality-icon.svg",
 )
 
-ACTIVE_MILESTONE_SEARCHABLE_PATHS: tuple[str, ...] = (
-    "docs/m4/wire_table_data.py",
-    "docs/m4/gen_wire_table.py",
-    "docs/m8/independent_reader.py",
-    "docs/m9/corpus_tool.py",
+ACTIVE_MILESTONE_SEARCHABLE_PATHS: tuple[str, ...] = ()
+
+ACTIVE_PRODUCTION_SEARCHABLE_PATHS: tuple[str, ...] = (
+    "crates/pqvcs-kernel/src/lib.rs",
+    "crates/pqvcs-cli/src/main.rs",
+    "scripts/automation/run_tests.py",
 )
 
 SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
     "site/build.mjs",
     "site/handler.mjs",
     "site/site.js",
-    "site/limit.js",
     "site/site.css",
     "site/home.html",
     "site/docs.html",
@@ -108,11 +144,42 @@ class AgentIgnoreHygieneMixin:
             "docs/m3/README.md",
             "docs/m4/approved-wire-table.md",
             "docs/m4/standalone-format/spec.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m5/README.md",
             "docs/m6/README.md",
             "docs/m7/candidate-wire-table.md",
             "docs/m8/historical/notes.md",
+            "docs/m8/independent_reader.py",
             "docs/m9/evidence/report.md",
+            "docs/m9/corpus_tool.py",
+            "scripts/m7_qualify.py",
+            "scripts/m8_check.py",
+            "scripts/m8_lab/m8_lab.py",
+            "scripts/experiment-2/eval.sh",
+            "crates/pqvcs-server-sim/src/lib.rs",
+            "crates/pqvcs-server-sim-helper/src/lib.rs",
+            "crates/pqvcs-server-sim-test-support/src/lib.rs",
+            "crates/pqvcs-server-qualification/src/lib.rs",
+            "crates/pqvcs-bench/src/lib.rs",
+            "crates/pqvcs-e5-test-adapter/src/lib.rs",
+            "crates/pqvcs-feature-qualification-adapter/src/lib.rs",
+            "crates/pqvcs-evidence-gate-adapter/src/lib.rs",
+            "crates/pqvcs-nextest-adapter-common/src/lib.rs",
+            "crates/pqvcs-m8-production-adapter/src/lib.rs",
+            "crates/pqvcs-m8-production-service/src/main.rs",
+            "crates/pqvcs-test-git-shim/src/main.rs",
+            "crates/pqvcs-cli/tests/cli_core_integration.rs",
+            "crates/pqvcs-cli-wc/src/wc/scan/tests/delta_only.rs",
+            "crates/pqvcs-sign/src/verify/cache_tests/oidc.rs",
+            "crates/pqvcs-kernel-test-support/src/lib.rs",
+            "crates/pqvcs-cli/src/tests.rs",
+            "crates/pqvcs-kernel/src/foo_test.rs",
+            "scripts/automation/test_ci_scope.py",
+            "scripts/automation/agent_ignore_hygiene_test.py",
+            "scripts/automation/ci_scope_test_support.py",
+            "editors/vscode/test/extension.test.ts",
+            "infra/pulumi/index.spec.ts",
             "site/social.jpg",
             "site/ordinality-icon.svg",
             "scripts/file-size-ratchet-baseline.json",
@@ -120,13 +187,23 @@ class AgentIgnoreHygieneMixin:
             "scripts/visibility-ratchet-baseline.json",
             "scripts/wildcard-ratchet-baseline.json",
         )
-        expected_searchable = ACTIVE_MILESTONE_SEARCHABLE_PATHS + SITE_SEARCHABLE_SOURCE_PATHS
+        expected_searchable = (
+            ACTIVE_MILESTONE_SEARCHABLE_PATHS
+            + ACTIVE_PRODUCTION_SEARCHABLE_PATHS
+            + SITE_SEARCHABLE_SOURCE_PATHS
+        )
 
-        for label, ignore_file in (
-            (".ignore", IGNORE_PATH),
-            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        for label, patterns in (
+            (".ignore", parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))),
+            (
+                ".spannercgignore",
+                parse_ignore_patterns(SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8")),
+            ),
+            (
+                "spannercg.json",
+                parse_spannercg_json_excludes(SPANNERCG_JSON_PATH.read_text(encoding="utf-8")),
+            ),
         ):
-            patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
             for entry in REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES:
                 with self.subTest(ignore_file=label, required_pattern=entry):
                     self.assertIn(
@@ -174,6 +251,19 @@ class AgentIgnoreHygieneMixin:
             "scripts/naming-guard-baseline.json",
             "scripts/visibility-ratchet-baseline.json",
             "scripts/wildcard-ratchet-baseline.json",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
+            "docs/m8/independent_reader.py",
+            "docs/m9/corpus_tool.py",
+            "scripts/m7_qualify.py",
+            "scripts/m8_check.py",
+            "scripts/m8_lab/m8_lab.py",
+            "scripts/experiment-2/eval.sh",
+            "crates/pqvcs-server-sim/Cargo.toml",
+            "crates/pqvcs-bench/Cargo.toml",
+            "crates/pqvcs-kernel-test-support/Cargo.toml",
+            "scripts/automation/agent_ignore_hygiene_test.py",
+            "scripts/automation/test_agent_navigation_hygiene.py",
         ):
             with self.subTest(excluded=excluded):
                 self.assertNotIn(excluded, root_files)
@@ -185,10 +275,10 @@ class AgentIgnoreHygieneMixin:
         self.assertEqual(
             unignored_milestone_files,
             sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS),
-            "only explicitly negated active milestone scripts may remain searchable under docs/m2..m9",
+            "historical milestone archives and scripts under docs/m2..m9 must be excluded by default",
         )
 
-        for searchable in SITE_SEARCHABLE_SOURCE_PATHS:
+        for searchable in ACTIVE_PRODUCTION_SEARCHABLE_PATHS + SITE_SEARCHABLE_SOURCE_PATHS:
             with self.subTest(searchable=searchable):
                 self.assertIn(searchable, root_files)
 
@@ -203,6 +293,47 @@ class AgentIgnoreHygieneMixin:
             f"{MAX_UNIGNORED_DOCS_TOTAL_BYTES} bytes ({MAX_UNIGNORED_DOCS_TOTAL_BYTES // 1024} KiB); "
             "exclude historical archives in both .ignore and .spannercgignore",
         )
+
+    def test_total_unignored_repo_bytes_within_cap(self) -> None:
+        patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
+        files = collect_unignored_repo_files(ROOT, patterns)
+        total_bytes = sum(size for _, size in files)
+        largest = sorted(files, key=lambda item: (-item[1], item[0]))[:15]
+        largest_report = "\n".join(
+            f"  {path} ({size} bytes)" for path, size in largest
+        )
+        self.assertLessEqual(
+            total_bytes,
+            MAX_UNIGNORED_REPO_CORPUS_BYTES,
+            f"total unignored repository corpus ({total_bytes} bytes across {len(files)} files) "
+            f"exceeds {MAX_UNIGNORED_REPO_CORPUS_BYTES} bytes "
+            f"({MAX_UNIGNORED_REPO_CORPUS_BYTES // (1024 * 1024)} MiB);\n"
+            "exclude tests, harnesses, or large non-production payloads in both .ignore and "
+            ".spannercgignore.\nLargest unignored files:\n"
+            f"{largest_report}",
+        )
+
+    def test_total_unignored_repo_bytes_catches_crates_bloat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            prod_file = tmp_root / "crates" / "pqvcs-kernel" / "src" / "lib.rs"
+            prod_file.parent.mkdir(parents=True, exist_ok=True)
+            prod_file.write_bytes(b"a" * 1024)
+
+            oversized_crate_file = tmp_root / "crates" / "pqvcs-new-harness" / "src" / "lib.rs"
+            oversized_crate_file.parent.mkdir(parents=True, exist_ok=True)
+            oversized_crate_file.write_bytes(b"x" * MAX_UNIGNORED_REPO_CORPUS_BYTES)
+
+            unignored_total = total_unignored_repo_bytes(tmp_root, [])
+            self.assertEqual(unignored_total, MAX_UNIGNORED_REPO_CORPUS_BYTES + 1024)
+            self.assertGreater(unignored_total, MAX_UNIGNORED_REPO_CORPUS_BYTES)
+
+            reduced_total = total_unignored_repo_bytes(
+                tmp_root,
+                ["crates/pqvcs-new-harness/"],
+            )
+            self.assertEqual(reduced_total, 1024)
+            self.assertLessEqual(reduced_total, MAX_UNIGNORED_REPO_CORPUS_BYTES)
 
     def test_hygiene_scanner_catches_unignored_baselines_and_binary_media(self) -> None:
         self.assertIn("scripts", HYGIENE_SCAN_DIRS)
@@ -236,21 +367,45 @@ class AgentIgnoreHygieneMixin:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(oversized)
 
-            # Non-media site source under 200 KiB and small media under 16 KiB stay allowed.
+            # Non-media site source under 200 KiB, small media under 16 KiB, and
+            # untracked Worker build outputs under site/dist/ stay allowed.
             css_file = tmp_root / "site" / "site.css"
             css_file.write_bytes(b"a" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 4096))
             small_img = tmp_root / "site" / "thumb.jpg"
             small_img.write_bytes(b"b" * 1024)
+            built_worker = tmp_root / "site" / "dist" / "worker.mjs"
+            built_worker.parent.mkdir(parents=True, exist_ok=True)
+            built_worker.write_bytes(b"c" * (MAX_UNIGNORED_DOCS_BYTES + 1024))
 
+            # Searchable package manifests (e.g. editors/vscode/package.json) use the 200 KiB
+            # source cap, whereas non-manifest JSON payloads under editors/ still hit 16 KiB.
+            manifest = tmp_root / "editors" / "vscode" / "package.json"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_bytes(b"{}" + b" " * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024))
+            editor_dump = tmp_root / "editors" / "vscode" / "schema-dump.json"
+            editor_dump.write_bytes(oversized)
+            huge_manifest = tmp_root / "editors" / "other" / "package.json"
+            huge_manifest.parent.mkdir(parents=True, exist_ok=True)
+            huge_manifest.write_bytes(b"x" * (MAX_UNIGNORED_DOCS_BYTES + 1))
+
+            expected_offenders = sorted(
+                [(rel, len(oversized)) for rel in flagged_rel_paths]
+                + [
+                    ("editors/vscode/schema-dump.json", len(oversized)),
+                    ("editors/other/package.json", MAX_UNIGNORED_DOCS_BYTES + 1),
+                ]
+            )
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
-                [(rel, len(oversized)) for rel in sorted(flagged_rel_paths)],
+                expected_offenders,
             )
             self.assertEqual(
                 find_large_unignored_data_files(
                     tmp_root,
                     [
                         "docs/**/*.pdf",
+                        "editors/other/package.json",
+                        "editors/vscode/schema-dump.json",
                         "scripts/*-baseline.json",
                         "site/**/*.jpg",
                         "site/**/*.png",
@@ -377,5 +532,108 @@ class AgentIgnoreHygieneMixin:
             py_kept = sorted(
                 rel for rel in sample_files if not is_ignored_by_patterns(rel, patterns)
             )
-            self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
+            expected_kept = sorted(
+                (
+                    "docs/m4/wire_table_data.py",
+                    "docs/m4/gen_wire_table.py",
+                    "docs/m8/independent_reader.py",
+                    "docs/m9/corpus_tool.py",
+                )
+            )
+            self.assertEqual(rg_kept, expected_kept)
             self.assertEqual(py_kept, rg_kept)
+
+    def test_package_manifests_use_source_cap_not_data_payload_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            manifest_size = MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024
+            pkg_json = tmp_root / "editors" / "vscode" / "package.json"
+            pkg_json.parent.mkdir(parents=True, exist_ok=True)
+            pkg_json.write_bytes(b" " * manifest_size)
+
+            cargo_toml = tmp_root / "sidecars" / "ord-tui" / "Cargo.toml"
+            cargo_toml.parent.mkdir(parents=True, exist_ok=True)
+            cargo_toml.write_bytes(b" " * manifest_size)
+
+            # Non-manifest JSON above 16 KiB must still be flagged.
+            data_json = tmp_root / "editors" / "vscode" / "generated-data.json"
+            data_json.write_bytes(b"x" * manifest_size)
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [("editors/vscode/generated-data.json", manifest_size)],
+            )
+
+            # Package manifests exceeding the 200 KiB cap must still be flagged.
+            oversized_manifest = MAX_UNIGNORED_DOCS_BYTES + 1
+            pkg_json.write_bytes(b" " * oversized_manifest)
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [
+                    ("editors/vscode/generated-data.json", manifest_size),
+                    ("editors/vscode/package.json", oversized_manifest),
+                ],
+            )
+
+    def test_parse_spannercg_json_excludes_rejects_malformed_configs(self) -> None:
+        self.assertEqual(
+            parse_spannercg_json_excludes('{"exclude": ["docs/m4/**", "!docs/m4/gen_wire_table.py"]}'),
+            ["docs/m4/**", "!docs/m4/gen_wire_table.py"],
+        )
+        for label, raw in (
+            ("invalid_json", "{not-json"),
+            ("top_level_list", '["Cargo.lock"]'),
+            ("missing_exclude", "{}"),
+            ("empty_exclude", '{"exclude": []}'),
+            ("non_string_entry", '{"exclude": ["Cargo.lock", 123]}'),
+            ("blank_entry", '{"exclude": ["Cargo.lock", "   "]}'),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError):
+                    parse_spannercg_json_excludes(raw)
+
+    def test_cached_glob_to_regex_and_pattern_matching_parity(self) -> None:
+        _glob_to_regex.cache_clear()
+        first = _glob_to_regex("docs/**/*.json")
+        second = _glob_to_regex("docs/**/*.json")
+        self.assertIs(first, second)
+        cache_info = _glob_to_regex.cache_info()
+        self.assertEqual(cache_info.misses, 1)
+        self.assertEqual(cache_info.hits, 1)
+
+        patterns = (
+            "/docs/**/*.json",
+            "!docs/m7/keep.json",
+            "build/",
+            "crates/*/generated/",
+            "crates/*/tests/**",
+            "*.lock",
+            "docs/m?/note.md",
+            "   ",
+            "!",
+        )
+        cases = (
+            ("docs/top.json", True),
+            ("docs/m7/audit.json", True),
+            ("docs\\m7\\audit.json", True),
+            ("/docs/m7/audit.json", True),
+            ("docs/m7/keep.json", False),
+            ("docs\\m7\\keep.json", False),
+            ("build/out.txt", True),
+            ("nested/build/out.txt", True),
+            ("build", True),
+            ("crates/a/generated/file.rs", True),
+            ("crates/a/b/generated/file.rs", False),
+            ("crates/a/tests/unit.rs", True),
+            ("crates/a/tests/nested/unit.rs", True),
+            ("Cargo.lock", True),
+            ("sidecars/ord-tui/Cargo.lock", True),
+            ("docs/m7/note.md", True),
+            ("docs/m10/note.md", False),
+            ("crates/a/src/lib.rs", False),
+        )
+        # Evaluate twice so both cold and warm caches produce identical results.
+        for _ in range(2):
+            for rel_path, expected in cases:
+                with self.subTest(rel_path=rel_path):
+                    self.assertEqual(is_ignored_by_patterns(rel_path, patterns), expected)

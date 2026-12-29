@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -343,9 +344,8 @@ class CiScopeWorkerPlanMixin:
 
     def test_local_rust_flags_parity_with_non_secondary_ci_configs(self) -> None:
         graph = self._ci_scope_graph
-        tracked_non_crate = [
-            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
-        ]
+        tracked_scopes = self.get_tracked_non_crate_check_scopes()
+        tracked_non_crate = list(tracked_scopes)
         self.assertGreater(len(tracked_non_crate), 0)
 
         expected_ci_only_paths = sorted(
@@ -357,8 +357,7 @@ class CiScopeWorkerPlanMixin:
         self.assertEqual(len(expected_ci_only_paths), 24)
 
         actual_local_rust_false_ci_paths: list[str] = []
-        for path in tracked_non_crate:
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+        for path, scoped in tracked_scopes.items():
             if scoped["rust"] == "true" and scoped["local_rust"] == "false":
                 self.assertEqual(scoped["local_rust_workspace"], "false", path)
                 actual_local_rust_false_ci_paths.append(path)
@@ -558,6 +557,39 @@ class CiScopeWorkerPlanMixin:
                 )
                 self.assertEqual(out["verify_proof_action"], exp_verify)
 
+    def test_kernel_store_embedded_vectors_scope_owner_and_consumer(self) -> None:
+        graph = self._ci_scope_graph
+        include_re = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"')
+        embedded: set[str] = set()
+        for rs_file in (ROOT / "crates/pqvcs-kernel-store").rglob("*.rs"):
+            for match in include_re.finditer(rs_file.read_text(encoding="utf-8")):
+                rel = (rs_file.parent / match.group(1)).resolve().relative_to(ROOT.resolve()).as_posix()
+                if not rel.startswith("crates/pqvcs-kernel-store/"):
+                    embedded.add(rel)
+        self.assertIn("crates/pqvcs-kernel/vectors/pack/pack-v3.txt", embedded)
+        self.assertIn("crates/pqvcs-kernel/vectors/objects/loose-framing.txt", embedded)
+
+        both = ["pqvcs-kernel", "pqvcs-kernel-store"]
+        for path in sorted(embedded):
+            with self.subTest(embedded_vector=path):
+                self.assertEqual(graph._match_cross_crate_vector_consumers(path), ("pqvcs-kernel-store",))
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("RUN_CLIPPY=1", lines)
+                self.assertEqual([ln for ln in lines if ln.startswith("CRATE=")], [f"CRATE={c}" for c in both])
+                self.assertEqual([ln for ln in lines if ln.startswith("CLIPPY_CRATE=")], [f"CLIPPY_CRATE={c}" for c in both])
+                scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(
+                    (scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]),
+                    ("true", "true", "false", ",".join(both)),
+                )
+
+        kernel_only = "crates/pqvcs-kernel/vectors/objects/blob.txt"
+        self.assertEqual(graph._match_cross_crate_vector_consumers(kernel_only), ())
+        self.assertEqual([ln for ln in self._run_worker_plan(f"{kernel_only}\n") if ln.startswith("CRATE=")], ["CRATE=pqvcs-kernel"])
+        scoped = self.run_classify_stdin(f"{kernel_only}\n", mode="check", include_metadata=True)
+        self.assertEqual(scoped["affected_crates"], "pqvcs-kernel")
+
     def test_worker_plan_splits_compile_embedded_from_runtime_fixtures(self) -> None:
         # 1. All 5 include_str!-embedded fixtures emit RUN_CLIPPY=1 and matching CLIPPY_CRATE=.
         for path, expected_crate in (
@@ -580,7 +612,7 @@ class CiScopeWorkerPlanMixin:
         for path, expected_crates in (
             ("docs/m9/schemas/log-v1.schema.json", ["CRATE=pqvcs-cli"]),
             ("docs/format-spec/01-encoding.md", ["CRATE=pqvcs-kernel"]),
-            ("docs/m2/format.md", ["CRATE=pqvcs-kernel"]),
+            ("docs/m2/format.md", ["CRATE=pqvcs-kernel", "CRATE=pqvcs-kernel-store"]),
             ("docs/m3/format.md", ["CRATE=pqvcs-kernel"]),
             ("docs/m7/wire-vectors/manifest.json", ["CRATE=pqvcs-server-proofs-witness", "CRATE=pqvcs-wire-proofs"]),
             ("artifacts/evidence-gate/platform-artifact.schema.json", ["CRATE=pqvcs-evidence-gate-adapter"]),

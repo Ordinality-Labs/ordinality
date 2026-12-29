@@ -9,10 +9,10 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from scripts.automation.ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
     from scripts.automation import path_maps
 except ModuleNotFoundError:
-    from ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
     import path_maps
 
 
@@ -380,15 +380,6 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             return set(cached)
         tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
         root_names: set[str] = {"ROOT"}
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Subscript)
-                and "Path(__file__).resolve().parents[2]" in ast.unparse(node.value)
-            ):
-                root_names.add(node.targets[0].id)
 
         def eval_root_div(
             node: ast.AST,
@@ -406,16 +397,21 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     rights = loop_vars[node.right.id]
                 else:
                     return None
-                return [
-                    f"{prefix}/{part}" if prefix else part
-                    for prefix in left
-                    for part in rights
-                ]
+                return [f"{prefix}/{part}" if prefix else part for prefix in left for part in rights]
             return None
 
         discovered: set[str] = set()
 
         def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and is_repo_root_subscript(node.value)
+            ):
+                root_names.add(node.targets[0].id)
+                return
+
             if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
                 if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) and all(
                     isinstance(elt, ast.Constant) and isinstance(elt.value, str)
@@ -423,9 +419,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ):
                     next_vars = dict(loop_vars)
                     next_vars[node.target.id] = [
-                        elt.value
-                        for elt in node.iter.elts
-                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                        elt.value for elt in node.iter.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
                     ]
                     for child in node.body:
                         visit(child, next_vars)
@@ -460,9 +454,10 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     referenced.add(rel_path)
 
         self.assertTrue(referenced, "expected scripts/automation tests to reference repo files")
-        for rel_path in sorted(referenced):
+        sorted_refs = sorted(referenced)
+        results = self.run_classify_stdin_batch([f"{p}\n" for p in sorted_refs], mode="check")
+        for rel_path, out in zip(sorted_refs, results):
             with self.subTest(referenced_path=rel_path):
-                out = self.run_classify_stdin(f"{rel_path}\n", mode="check")
                 self.assertEqual(
                     out["automation"],
                     "true",
@@ -517,7 +512,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             ([".mergify.yml"], ["test_required_checks"]),
             (["scripts/automation/ruleset_sync.py"], ["test_file_size_ratchet", "test_required_checks"]),
-            ([".github/workflows/codeql.yml"], ["test_ci_scope_workflows", "test_workflow_cache_keys"]),
+            ([".github/workflows/codeql.yml"], ["test_ci_scope_workflows", "test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys"]),
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope_workflows"]),
             (
                 [".github/workflows/check.yml"],
@@ -526,7 +521,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflow_diff",
@@ -536,10 +531,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_preview_release",
                     "test_required_checks",
+                    "test_site_try_smoke",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -551,14 +548,17 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
                 [".github/workflows/bencher.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_bencher_paths",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -581,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -607,7 +608,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
+                ],
             ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
@@ -619,7 +624,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
@@ -658,9 +663,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["scripts/check.sh"],
                 [
                     "test_check_archive_bin_allowlist",
-                    "test_check_debuginfo",
+                    "test_check_debuginfo", "test_check_scope_e5",
                     "test_check_static_workers",
-                    "test_ci_scope_push_doctest",
+                    "test_ci_scope_push_doctest", "test_ci_scope_static_clippy",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
@@ -675,7 +680,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo",
-                    "test_check_ps1",
+                    "test_check_ps1", "test_check_scope_e5",
                     "test_check_static_workers",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
@@ -740,12 +745,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_bencher_paths",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
+                    "test_stitch_loop_sync_hardening",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
                 ],

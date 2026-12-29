@@ -347,6 +347,42 @@ class WeightedLptBatchingTest(unittest.TestCase):
             min(idx for idx, _ in fast_batches),
         )
 
+    def test_newly_weighted_heavy_modules_schedule_ahead_of_default_fast_modules(self) -> None:
+        weighted_modules = (
+            "test_agent_navigation_hygiene",
+            "test_ci_scope_workflow_diff",
+            "test_ci_scope_visual_tools",
+        )
+        for mod_name in weighted_modules:
+            self.assertIn(mod_name, run_tests._MODULE_TEST_WEIGHTS)
+            self.assertGreater(
+                run_tests._MODULE_TEST_WEIGHTS[mod_name],
+                run_tests._DEFAULT_TEST_WEIGHT,
+            )
+
+        heavy_ids = [
+            f"scripts.automation.{mod_name}.Suite.test_case_{idx:02d}"
+            for mod_name in weighted_modules
+            for idx in range(16)
+        ]
+        fast_ids = [
+            f"scripts.automation.test_fast_default.FastDefaultTest.test_fast_{idx:02d}"
+            for idx in range(16)
+        ]
+        batches = run_tests._build_batches([*heavy_ids, *fast_ids], workers=4)
+        heavy_indices = [
+            idx
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) in weighted_modules
+        ]
+        fast_indices = [
+            idx
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) == "test_fast_default"
+        ]
+        self.assertTrue(heavy_indices and fast_indices)
+        self.assertLess(max(heavy_indices), min(fast_indices))
+
     def test_precompute_cargo_metadata_offline_first_fallback_and_failure_tolerance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_root = Path(tmp)
@@ -826,6 +862,17 @@ class SelectModulesRatchetTest(unittest.TestCase):
             ),
             ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
         )
+        for path in (
+            "editors/vscode/test/extensionRuntime.test.mjs",
+            "crates/pqvcs-hosted-net/examples/keep_alive_bench.rs",
+            "crates/demo/benches/perf.rs",
+            "crates/pqvcs-cli/build.rs",
+        ):
+            with self.subTest(newly_classified=path):
+                self.assertIn(
+                    "test_file_size_ratchet",
+                    run_tests.select_modules_for_paths([path], discovered),
+                )
 
     def test_omits_file_size_ratchet_for_untracked_paths(self) -> None:
         discovered = run_tests.discover_test_modules(AUTOMATION_DIR)

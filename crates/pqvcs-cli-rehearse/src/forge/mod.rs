@@ -26,6 +26,8 @@ mod reviews_tests;
 pub(crate) mod tea;
 #[cfg(test)]
 mod tea_tests;
+#[cfg(test)]
+mod thread_and_checks_tests;
 
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
@@ -253,6 +255,10 @@ pub(crate) struct CheckStatus {
     pub bucket: String,
     /// Optional web URL for the check run or pipeline job.
     pub url: String,
+    /// Optional forge job identifier (e.g. GitHub Actions job ID or GitLab job ID).
+    pub job_id: Option<String>,
+    /// Optional forge workflow run or pipeline identifier.
+    pub run_id: Option<String>,
     /// Whether this check is required (when reported by the forge).
     pub required: Option<bool>,
 }
@@ -459,6 +465,28 @@ pub(crate) struct MergeRequestOptions {
     pub queue: bool,
 }
 
+/// Parameters for replying to an existing inline review thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThreadReplyRequest {
+    /// Pull request or merge request number.
+    pub number: u64,
+    /// Stable forge thread or discussion identifier.
+    pub thread_id: String,
+    /// Reply body text.
+    pub body: String,
+}
+
+/// Parameters for resolving or unresolving an inline review thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolveThreadRequest {
+    /// Pull request or merge request number.
+    pub number: u64,
+    /// Stable forge thread or discussion identifier.
+    pub thread_id: String,
+    /// When true, mark the thread resolved; when false, mark it unresolved.
+    pub resolved: bool,
+}
+
 /// Abstract forge operation for `--dry-run` command planning.
 #[derive(Debug, Clone)]
 pub(crate) enum PlannedForgeOp<'a> {
@@ -479,9 +507,15 @@ pub(crate) enum PlannedForgeOp<'a> {
     Ready(&'a ReadyChangeRequest),
     /// Submit a review on a pull/merge request.
     Review(&'a ReviewRequest),
+    /// Reply to an existing inline review thread.
+    ReplyThread(&'a ThreadReplyRequest),
+    /// Resolve or unresolve an existing inline review thread.
+    ResolveThread(&'a ResolveThreadRequest),
     /// Merge a pull/merge request.
     Merge(&'a MergeRequestOptions),
 }
+
+use pqvcs_cli_runtime::RemoteActionApproval;
 
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
@@ -528,6 +562,7 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Edits metadata (title, body, base branch, labels) of an existing change request.
@@ -535,16 +570,32 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Closes an open change request.
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Reopens a closed change request.
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError>;
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Marks a draft change request ready for review (or converts back to draft).
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError>;
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns PR/MR status for the current branch and authenticated user.
     fn status(
@@ -554,13 +605,42 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     ) -> Result<ForgeStatus, CliError>;
 
     /// Submits a review (approve, comment, or request changes) on a change request.
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
 
+    /// Posts a reply to an existing inline review thread.
+    fn reply_thread(
+        &self,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
+
+    /// Marks an existing inline review thread resolved or unresolved.
+    fn set_thread_resolved(
+        &self,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
+
+    /// Fetches failure logs for a single CI check or pipeline job.
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError>;
+
     /// Merges a change request.
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
     fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String>;
@@ -807,20 +887,39 @@ pub(crate) fn validate_search_query(query: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Validates a review thread identifier for GraphQL / REST API calls.
+/// Validates a forge review thread or discussion identifier to prevent CLI flag
+/// or URL path injection.
 pub(crate) fn validate_thread_id(id: &str) -> Result<(), CliError> {
-    let bad = id.is_empty()
-        || id.starts_with('-')
-        || id.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'"' | b'\'')
-        });
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid review thread ID '{}'",
+    let ok = !id.is_empty()
+        && id.len() <= 256
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b':'));
+    if ok {
+        Ok(())
+    } else {
+        Err(CliError::Forge(format!(
+            "invalid thread id '{}'",
             escape(id.as_bytes())
-        )));
+        )))
     }
-    Ok(())
+}
+
+/// Validates a positive numeric forge run or job identifier.
+pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> {
+    let ok = !id.is_empty()
+        && id.len() <= 32
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.bytes().any(|b| b != b'0');
+    if ok {
+        Ok(())
+    } else {
+        Err(CliError::Forge(format!(
+            "invalid {kind} id '{}'",
+            escape(id.as_bytes())
+        )))
+    }
 }
 
 /// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
@@ -870,58 +969,4 @@ fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_repo_paths_and_rejects_flag_injection() {
-        assert!(validate_repo_path(ForgeKind::GitHub, "Ordinality-Labs/ordinality").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitHub, "a/b/c").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "--flag/repo").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "owner/-repo").is_err());
-        assert!(validate_repo_path(ForgeKind::GitHub, "owner/..").is_err());
-
-        assert!(validate_repo_path(ForgeKind::GitLab, "group/project").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitLab, "group/sub/project").is_ok());
-        assert!(validate_repo_path(ForgeKind::GitLab, "--flag/project").is_err());
-        assert!(validate_repo_path(ForgeKind::GitLab, "group").is_err());
-    }
-
-    #[test]
-    fn validates_branch_host_remote_and_number() {
-        assert!(validate_branch_name("feat/stack-1").is_ok());
-        assert!(validate_branch_name("main").is_ok());
-        assert!(validate_branch_name("--base").is_err());
-        assert!(validate_branch_name("feat..bad").is_err());
-        assert!(validate_branch_name("feat bad").is_err());
-        assert!(validate_branch_name("feat.lock").is_err());
-
-        assert!(validate_host("github.com").is_ok());
-        assert!(validate_host("gitlab.corp.example:8443").is_ok());
-        assert!(validate_host("--evil").is_err());
-        assert!(validate_host("host/path").is_err());
-
-        assert!(validate_remote_name("origin").is_ok());
-        assert!(validate_remote_name("--upload-pack=evil").is_err());
-
-        assert!(validate_pr_number(0).is_err());
-        assert!(validate_pr_number(42).is_ok());
-
-        assert!(validate_review_path("src/main.rs").is_ok());
-        assert!(validate_review_path("README.md").is_ok());
-        assert!(validate_review_path("").is_err());
-        assert!(validate_review_path("--evil").is_err());
-        assert!(validate_review_path("/etc/passwd").is_err());
-        assert!(validate_review_path("../secret").is_err());
-        assert!(validate_review_path("src/../secret").is_err());
-        assert!(validate_review_path("src\\main.rs").is_err());
-
-        assert!(validate_line_number(0).is_err());
-        assert!(validate_line_number(12).is_ok());
-
-        assert!(validate_label_name("bug").is_ok());
-        assert!(validate_label_name("needs review").is_ok());
-        assert!(validate_label_name("").is_err());
-        assert!(validate_label_name("--evil").is_err());
-    }
-}
+mod tests;
