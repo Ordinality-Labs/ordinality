@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use pqvcs_cli_core::helpers::os_bytes;
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
@@ -18,8 +19,8 @@ use super::super::mapping::Mapping;
 use super::loose_commit::{inspect_tag_object, object_is_commit, LazyPackStore, LooseTagTarget};
 use super::txn::{evict_folded_ref, find_folded_ref, fold_ref_key};
 use super::{
-    byte_lines, is_managed_ref_name, os_bytes, packed_refs, parse_git_id, valid_ref_name, FastRead,
-    GitState, LooseRefBudget, MAX_REF_FILE_BYTES,
+    byte_lines, is_managed_ref_name, packed_refs, parse_git_id, valid_ref_name, FastRead, GitState,
+    LooseRefBudget, MAX_REF_FILE_BYTES,
 };
 
 fn scan_loose_dir(
