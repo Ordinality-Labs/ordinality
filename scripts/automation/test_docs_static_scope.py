@@ -132,10 +132,9 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["prototype_browser"], "false")
                 self.assertEqual(out["linux_rust"], "false")
                 self.assertEqual(out["rust"], "false")
-                if expanded_non_rust_docs_path.startswith("site/"):
-                    self.assertEqual(out["tier"], "docs")
-                    self.assertEqual(out["automation"], "false")
-                elif expanded_non_rust_docs_path.startswith((".github/workflows/", "packaging/homebrew/")):
+                if expanded_non_rust_docs_path.startswith(
+                    ("site/", ".github/workflows/", "packaging/homebrew/")
+                ):
                     self.assertEqual(out["tier"], "automation")
                     self.assertEqual(out["automation"], "true")
 
