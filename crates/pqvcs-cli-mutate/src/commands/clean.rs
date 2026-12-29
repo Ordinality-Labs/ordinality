@@ -19,7 +19,7 @@ use pqvcs_cli_core::helpers::{
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, is_repository_alias, NameFolding};
+use pqvcs_cli_core::wc::portable::{is_any_repository_alias, NameFolding};
 use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
 use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
@@ -446,10 +446,6 @@ fn load_protected_paths(
         protected.insert(path);
     }
     Ok(protected)
-}
-
-fn is_any_repository_alias(name: &[u8]) -> bool {
-    is_repository_alias(name) || is_hfs_repository_alias(name)
 }
 
 fn contains_nested_repo(dir: &Path) -> bool {

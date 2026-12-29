@@ -62,16 +62,6 @@ pub(crate) const MAX_PATH_CHARS: usize = 260;
 /// The longest name NTFS accepts, in UTF-16 code units (Requirement 10.2).
 const MAX_NAME_UNITS: usize = 255;
 
-/// Returns whether `name` is an alias of `.ord` or `.git` under case-folding,
-/// trailing dot/space, NTFS stream, or 8.3 short-name (`ORD~<n>`, `GIT~<n>`)
-/// rules.
-///
-/// Delegates to [`pqvcs_path_guard::is_repository_alias`] so kernel, CLI, and
-/// server crates share one canonical implementation.
-pub fn is_repository_alias(name: &[u8]) -> bool {
-    pqvcs_path_guard::is_repository_alias(name)
-}
-
 /// Returns whether `name` folds to `.ord` or `.git` under HFS+ ignorable-codepoint
 /// and case-folding rules.
 pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
