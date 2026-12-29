@@ -986,8 +986,10 @@ class PrototypeAuditTest(unittest.TestCase):
 
 try:
     from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
+    from docs.prototypes.test_run_browser_tests import RunBrowserTestsTest
 except ModuleNotFoundError:
     from test_prototype_audit_parity import PrototypeAuditParityTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
+    from test_run_browser_tests import RunBrowserTestsTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 
 if __name__ == "__main__":
