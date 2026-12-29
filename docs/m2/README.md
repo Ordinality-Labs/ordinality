@@ -290,7 +290,7 @@ Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"sta
 
 ### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--json]`
 
-Emits a single read-only, budget-capped repository orientation packet under a shared read lock (`LockMode::Read`). `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
+Emits a single read-only, budget-capped repository orientation packet under a shared read lock. `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
 
 Sections included by default:
 
