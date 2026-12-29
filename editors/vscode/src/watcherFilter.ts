@@ -111,6 +111,35 @@ function toRelativePosixPath(
   return normalizedFs.replace(/^\/+/, "");
 }
 
+export function isTargetedOrdStatePath(relPosix: string): boolean {
+  const segments = relPosix.split("/").filter(Boolean);
+  const ordIdx = segments.indexOf(".ord");
+  if (ordIdx === -1) {
+    return false;
+  }
+  for (let i = 0; i < ordIdx; i += 1) {
+    if (DEFAULT_IGNORED_DIRS.includes(segments[i])) {
+      return false;
+    }
+  }
+  const rest = segments.slice(ordIdx + 1);
+  if (rest.length === 1 && rest[0] === "oplog") {
+    return true;
+  }
+  if (rest.length >= 2 && rest[0] === "runs") {
+    const leaf = rest[rest.length - 1];
+    if (
+      leaf.endsWith(".lock") ||
+      leaf.includes(".tmp") ||
+      leaf.endsWith(".info")
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function shouldIgnoreWatcherPath(
   fsPath: string,
   workspaceRoots: readonly string[],
@@ -121,6 +150,10 @@ export function shouldIgnoreWatcherPath(
   }
 
   const relPosix = toRelativePosixPath(fsPath, workspaceRoots);
+  if (isTargetedOrdStatePath(relPosix)) {
+    return false;
+  }
+
   const segments = relPosix.split("/").filter(Boolean);
   for (const segment of segments) {
     if (DEFAULT_IGNORED_DIRS.includes(segment)) {

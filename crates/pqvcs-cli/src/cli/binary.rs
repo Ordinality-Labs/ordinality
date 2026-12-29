@@ -106,8 +106,8 @@ pub fn run_binary() -> ExitCode {
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
     let prefs_mode = startup_prefs_mode(&cli.command);
-    let startup = if json_cmd.is_some() {
-        let resolved_ctx = (prefs_mode == StartupPrefsMode::Repository)
+    let startup = if json_cmd.is_some() || prefs_mode == StartupPrefsMode::None {
+        let resolved_ctx = (prefs_mode != StartupPrefsMode::GlobalOnly)
             .then(|| {
                 startup_state
                     .take_matching_context(&cli.global.change_dir, cli.global.repository.as_deref())
@@ -124,14 +124,26 @@ pub fn run_binary() -> ExitCode {
             prefs_mode,
         )
     };
-    let presentation = Presentation::resolve_with_prefs(
-        cli.global.color,
-        cli.global.no_pager,
-        cli.global.time,
-        json_cmd.is_some(),
-        verbosity,
-        &startup.ui_prefs,
-    );
+    let presentation = if json_cmd.is_some() {
+        Presentation {
+            verbosity,
+            ..Presentation::json()
+        }
+    } else if prefs_mode == StartupPrefsMode::None {
+        Presentation {
+            verbosity,
+            ..Presentation::plain()
+        }
+    } else {
+        Presentation::resolve_with_prefs(
+            cli.global.color,
+            cli.global.no_pager,
+            cli.global.time,
+            false,
+            verbosity,
+            &startup.ui_prefs,
+        )
+    };
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let finish_ctx = RunContext::without_directory(presentation);
     ExitCode::from(finish_exit_code(

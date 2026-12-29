@@ -92,7 +92,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
         PlannedRepair::StaleGitLock {
             lock_name,
             lock_path,
-            dot_git,
+            parent_dir,
         } => {
             // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
             match Repo::open_read_only_nonblocking(repo.root()) {
@@ -162,7 +162,7 @@ pub(super) fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOut
                 }
                 Err(source) => return Err(CliError::io(lock_path, source)),
             }
-            let _ = flush_dir(dot_git);
+            let _ = flush_dir(parent_dir);
             Ok(ApplyOutcome::Repaired)
         }
         PlannedRepair::MissingLinkedWorkspace {

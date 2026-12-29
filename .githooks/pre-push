@@ -2,8 +2,9 @@
 # Pre-push hook (T1 by default): runs privacy and hygiene checks on every
 # non-delete push over its pushed commit range, classifies pushed ref ranges
 # with scripts/ci-scope.sh, runs workflow action-pin checks, path-targeted
-# automation unit tests, Pulumi TypeScript checks, and Sentry telemetry
-# sidecar checks when relevant paths change, and runs targeted worker checks
+# automation unit tests, Pulumi TypeScript checks, Sentry telemetry sidecar
+# checks, ord-tui sidecar checks, and VS Code extension checks when relevant
+# paths change, and runs targeted worker checks
 # (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
 # the full automation, standalone package, and workspace validation suite
@@ -221,6 +222,81 @@ run_sentry_sidecar_checks() {
     fi
 }
 
+ensure_ord_cli_built() {
+    if [ "$ord_cli_built" = "true" ]; then
+        return 0
+    fi
+    if [ "$cargo_env_sourced" = "false" ]; then
+        # shellcheck source=scripts/cargo-env.sh
+        . "$repo_root/scripts/cargo-env.sh"
+        cargo_env_sourced=true
+    fi
+    step "build ord CLI binary" without_hook_git_environment_command "$python_bin" cargo build --locked -p pqvcs-cli --bin ord
+    ord_cli_built=true
+}
+
+run_ord_tui_checks() {
+    if [ ! -f "sidecars/ord-tui/Cargo.toml" ]; then
+        return 0
+    fi
+    ensure_ord_cli_built
+    step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+    step "ord-tui cargo check" without_hook_git_environment_command "$python_bin" cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    else
+        step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    fi
+}
+
+verify_vscode_vsix() {
+    _vsix_count=0
+    _vsix_file=""
+    for _candidate in editors/vscode/ordinality-vscode-*.vsix; do
+        if [ -e "$_candidate" ]; then
+            _vsix_count=$((_vsix_count + 1))
+            _vsix_file="$_candidate"
+        fi
+    done
+    if [ "$_vsix_count" -ne 1 ]; then
+        printf 'Expected exactly one editors/vscode/ordinality-vscode-*.vsix artifact, found %s\n' "$_vsix_count" >&2
+        return 1
+    fi
+    if [ ! -s "$_vsix_file" ]; then
+        printf 'Expected non-empty VSIX artifact: %s\n' "$_vsix_file" >&2
+        return 1
+    fi
+    without_hook_git_environment "$python_bin" -m zipfile -t "$_vsix_file"
+}
+
+run_vscode_extension_checks() {
+    if [ ! -f "editors/vscode/package.json" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: npm is required for VS Code extension checks in editors/vscode but was not found on PATH.\n' >&2
+        printf 'Install Node.js/npm and install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    if [ ! -d "editors/vscode/node_modules" ]; then
+        printf 'FAILED [pre-push]: editors/vscode/node_modules is missing for VS Code extension checks.\n' >&2
+        printf 'Install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    ensure_ord_cli_built
+    step "VS Code extension test (editors/vscode)" run_npm_in_dir "editors/vscode" test
+    for _stale_vsix in editors/vscode/ordinality-vscode-*.vsix; do
+        if [ -e "$_stale_vsix" ]; then
+            rm -f "$_stale_vsix"
+        fi
+    done
+    step "VS Code extension package (editors/vscode)" run_npm_in_dir "editors/vscode" run package
+    step "VS Code extension VSIX verification (editors/vscode)" verify_vscode_vsix
+}
+
 is_zero_oid() {
     case "$1" in
         ""|*[!0]*) return 1 ;;
@@ -237,6 +313,8 @@ fail_open_all() {
     needs_docs_static=true
     needs_binary_replay=true
     needs_sentry_sidecar=true
+    needs_ord_tui=true
+    needs_vscode_extension=true
     needs_pulumi=true
     affected_crates=""
     rust_workspace=true
@@ -256,18 +334,11 @@ classify_diff() {
         return 1
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
-    parsed_rust=""
-    parsed_linux_rust=""
-    parsed_windows_rust=""
-    parsed_rust_workspace=""
-    parsed_deps=""
-    parsed_action_pins=""
-    parsed_automation=""
-    parsed_m8_lab=""
-    parsed_docs_static=""
-    parsed_binary_replay=""
-    parsed_sentry_sidecar=""
-    parsed_pulumi=""
+    parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
+    parsed_local_rust=""; parsed_local_rust_workspace=""
+    parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
+    parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
+    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""
     parsed_affected_crates=""
     for line in $scope_out; do
         case "$line" in
@@ -275,6 +346,8 @@ classify_diff() {
             linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
             windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
             rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${line#rust_workspace=}" ;;
+            local_rust=true|local_rust=false) parsed_local_rust="${line#local_rust=}" ;;
+            local_rust_workspace=true|local_rust_workspace=false) parsed_local_rust_workspace="${line#local_rust_workspace=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
@@ -282,6 +355,8 @@ classify_diff() {
             docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
             binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
             sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
+            ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
+            vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
             pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
         esac
@@ -289,10 +364,12 @@ classify_diff() {
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
-    if is_windows_host; then
-        host_rust="${parsed_windows_rust:-$parsed_rust}"
+    if [ "${parsed_local_rust:-true}" = "false" ]; then
+        host_rust=false
+    elif is_windows_host; then
+        host_rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
     else
-        host_rust="${parsed_linux_rust:-$parsed_rust}"
+        host_rust="${parsed_linux_rust:-${parsed_local_rust:-$parsed_rust}}"
     fi
     if [ "$host_rust" = "true" ]; then
         needs_rust=true
@@ -318,10 +395,16 @@ classify_diff() {
     if [ "${parsed_sentry_sidecar:-true}" = "true" ]; then
         needs_sentry_sidecar=true
     fi
+    if [ "${parsed_ord_tui:-true}" = "true" ]; then
+        needs_ord_tui=true
+    fi
+    if [ "${parsed_vscode_extension:-true}" = "true" ]; then
+        needs_vscode_extension=true
+    fi
     if [ "${parsed_pulumi:-true}" = "true" ]; then
         needs_pulumi=true
     fi
-    if [ "${parsed_rust_workspace:-true}" = "true" ]; then
+    if [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
         rust_workspace=true
     fi
     if [ -n "$parsed_affected_crates" ]; then
@@ -390,8 +473,11 @@ needs_m8_lab=false
 needs_docs_static=false
 needs_binary_replay=false
 needs_sentry_sidecar=false
+needs_ord_tui=false
+needs_vscode_extension=false
 needs_pulumi=false
 cargo_env_sourced=false
+ord_cli_built=false
 
 while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
     if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
@@ -526,12 +612,190 @@ pre_push_bg_pids=""
 deps_metadata_json=""
 worker_changed_files_file=""
 
-cleanup_pre_push_tmp() {
-    for _pid in $pre_push_bg_pids; do
-        kill "$_pid" 2>/dev/null || true
-        wait "$_pid" 2>/dev/null || true
+get_process_pgid() {
+    _pgid_target="$1"
+    command -v ps >/dev/null 2>&1 || return 0
+    _pgid_raw="$(ps -o pgid= -p "$_pgid_target" 2>/dev/null || true)"
+    _pgid_val=""
+    IFS=' 	' read -r _pgid_val _pgid_rest <<EOF
+$_pgid_raw
+EOF
+    case "$_pgid_val" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$_pgid_val" -gt 0 ] 2>/dev/null; then
+        printf '%s\n' "$_pgid_val"
+    fi
+}
+
+is_pid_alive() {
+    _alive_pid="$1"
+    kill -0 "$_alive_pid" 2>/dev/null || return 1
+    if command -v ps >/dev/null 2>&1; then
+        if _alive_stat_raw="$(ps -o stat= -p "$_alive_pid" 2>/dev/null)"; then
+            _alive_stat=""
+            IFS=' 	' read -r _alive_stat _alive_rest <<EOF
+$_alive_stat_raw
+EOF
+            case "$_alive_stat" in
+                ''|Z*|z*) return 1 ;;
+            esac
+        fi
+    fi
+    return 0
+}
+
+collect_descendant_pids() {
+    _cdp_root="$1"
+    _cdp_table="$2"
+    [ -n "$_cdp_table" ] || return 0
+    _cdp_queue=" $_cdp_root "
+    _cdp_desc=""
+    while :; do
+        _cdp_next=""
+        while IFS=' 	' read -r _cdp_pid _cdp_ppid _cdp_rest; do
+            case "${_cdp_pid:-}:${_cdp_ppid:-}" in
+                :*|*:) continue ;;
+                *[!0-9:]*) continue ;;
+            esac
+            case "$_cdp_queue" in
+                *" $_cdp_ppid "*)
+                    case " $_cdp_desc $_cdp_root " in
+                        *" $_cdp_pid "*) ;;
+                        *)
+                            _cdp_desc="${_cdp_desc:+$_cdp_desc }$_cdp_pid"
+                            _cdp_next="${_cdp_next:+$_cdp_next }$_cdp_pid"
+                            ;;
+                    esac
+                    ;;
+            esac
+        done <<EOF
+$_cdp_table
+EOF
+        if [ -n "$_cdp_next" ]; then
+            _cdp_queue=" $_cdp_next "
+        else
+            break
+        fi
     done
+    printf '%s\n' "$_cdp_desc"
+}
+
+terminate_bg_pids() {
+    _tbp_pids="$1"
+    [ -n "$_tbp_pids" ] || return 0
+    if is_windows_host; then
+        for _tbp_pid in $_tbp_pids; do
+            _tbp_win_pid="$_tbp_pid"
+            if [ -r "/proc/${_tbp_pid}/winpid" ]; then
+                _tbp_raw_win_pid=""
+                IFS= read -r _tbp_raw_win_pid < "/proc/${_tbp_pid}/winpid" 2>/dev/null || true
+                _tbp_raw_win_pid="$(printf '%s' "$_tbp_raw_win_pid" | tr -d '[:space:]\000' 2>/dev/null || true)"
+                case "$_tbp_raw_win_pid" in
+                    ''|*[!0-9]*) ;;
+                    *) _tbp_win_pid="$_tbp_raw_win_pid" ;;
+                esac
+            fi
+            if command -v taskkill >/dev/null 2>&1; then
+                taskkill //T //F //PID "$_tbp_win_pid" >/dev/null 2>&1 || true
+            elif [ -n "${python_bin:-}" ]; then
+                "$python_bin" -c 'import os, signal, subprocess, sys
+pid = int(sys.argv[1])
+try:
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+except OSError:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+' "$_tbp_win_pid" 2>/dev/null || true
+            fi
+            kill -TERM "$_tbp_pid" 2>/dev/null || true
+            kill -KILL "$_tbp_pid" 2>/dev/null || true
+            wait "$_tbp_pid" 2>/dev/null || true
+        done
+        return 0
+    fi
+
+    _tbp_hook_pgid="$(get_process_pgid "$$")"
+    _tbp_ps_table=""
+    if command -v ps >/dev/null 2>&1; then
+        _tbp_ps_table="$(ps -e -o pid=,ppid= 2>/dev/null || ps -ax -o pid=,ppid= 2>/dev/null || true)"
+    fi
+
+    _tbp_pgids=""
+    _tbp_targets=""
+    for _tbp_pid in $_tbp_pids; do
+        _tbp_child_pgid="$(get_process_pgid "$_tbp_pid")"
+        if [ -n "$_tbp_child_pgid" ] && [ -n "$_tbp_hook_pgid" ] \
+            && [ "$_tbp_child_pgid" != "$_tbp_hook_pgid" ] \
+            && [ "$_tbp_child_pgid" != "$$" ]; then
+            case " $_tbp_pgids " in
+                *" $_tbp_child_pgid "*) ;;
+                *) _tbp_pgids="${_tbp_pgids:+$_tbp_pgids }$_tbp_child_pgid" ;;
+            esac
+        fi
+        _tbp_desc="$(collect_descendant_pids "$_tbp_pid" "$_tbp_ps_table")"
+        for _tbp_d in $_tbp_desc $_tbp_pid; do
+            case " $_tbp_targets " in
+                *" $_tbp_d "*) ;;
+                *) _tbp_targets="${_tbp_targets:+$_tbp_targets }$_tbp_d" ;;
+            esac
+        done
+    done
+
+    for _tbp_pgid in $_tbp_pgids; do
+        kill -TERM -- "-$_tbp_pgid" 2>/dev/null || true
+    done
+    for _tbp_target in $_tbp_targets; do
+        kill -TERM "$_tbp_target" 2>/dev/null || true
+    done
+
+    _tbp_ticks=0
+    _tbp_any_alive=0
+    while [ "$_tbp_ticks" -lt 10 ]; do
+        _tbp_any_alive=0
+        for _tbp_target in $_tbp_targets; do
+            if is_pid_alive "$_tbp_target"; then
+                _tbp_any_alive=1
+                break
+            fi
+        done
+        [ "$_tbp_any_alive" -eq 0 ] && break
+        sleep 0.02 2>/dev/null || break
+        _tbp_ticks=$((_tbp_ticks + 1))
+    done
+
+    if [ "$_tbp_any_alive" -ne 0 ]; then
+        if command -v ps >/dev/null 2>&1; then
+            _tbp_ps_table="$(ps -e -o pid=,ppid= 2>/dev/null || ps -ax -o pid=,ppid= 2>/dev/null || true)"
+            for _tbp_pid in $_tbp_pids; do
+                _tbp_desc="$(collect_descendant_pids "$_tbp_pid" "$_tbp_ps_table")"
+                for _tbp_d in $_tbp_desc; do
+                    case " $_tbp_targets " in
+                        *" $_tbp_d "*) ;;
+                        *) _tbp_targets="${_tbp_targets:+$_tbp_targets }$_tbp_d" ;;
+                    esac
+                done
+            done
+        fi
+        for _tbp_pgid in $_tbp_pgids; do
+            kill -KILL -- "-$_tbp_pgid" 2>/dev/null || true
+        done
+        for _tbp_target in $_tbp_targets; do
+            kill -KILL "$_tbp_target" 2>/dev/null || true
+        done
+    fi
+
+    for _tbp_pid in $_tbp_pids; do
+        wait "$_tbp_pid" 2>/dev/null || true
+    done
+}
+
+cleanup_pre_push_tmp() {
+    _cleanup_pids="${pre_push_bg_pids:-}"
     pre_push_bg_pids=""
+    terminate_bg_pids "$_cleanup_pids"
     if [ -n "${pre_push_tmp:-}" ] && [ -d "$pre_push_tmp" ]; then
         if command -v rm >/dev/null 2>&1; then
             rm -rf "$pre_push_tmp"
@@ -540,15 +804,19 @@ cleanup_pre_push_tmp() {
         fi
     fi
     if [ -n "${deps_metadata_json:-}" ]; then
-        if [ -n "${python_bin:-}" ]; then
-            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
-        else
+        if command -v rm >/dev/null 2>&1; then
             rm -f "$deps_metadata_json" 2>/dev/null || true
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || true
         fi
         deps_metadata_json=""
     fi
     if [ -n "${worker_changed_files_file:-}" ]; then
-        rm -f "$worker_changed_files_file" 2>/dev/null || true
+        if command -v rm >/dev/null 2>&1; then
+            rm -f "$worker_changed_files_file" 2>/dev/null || true
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$worker_changed_files_file" 2>/dev/null || true
+        fi
         worker_changed_files_file=""
     fi
 }
@@ -556,6 +824,17 @@ cleanup_pre_push_tmp() {
 trap cleanup_pre_push_tmp EXIT
 trap 'cleanup_pre_push_tmp; trap - INT; kill -INT $$' INT
 trap 'cleanup_pre_push_tmp; trap - TERM; kill -TERM $$' TERM
+
+make_pre_push_tmp_file() {
+    _prefix="$1"
+    if command -v mktemp >/dev/null 2>&1; then
+        _tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        _tmp_base="${_tmp_base%/}"
+        mktemp "${_tmp_base:-/tmp}/${_prefix}XXXXXX"
+    else
+        "$python_bin" -c 'import sys, tempfile; f = tempfile.NamedTemporaryFile(prefix=sys.argv[1], delete=False); f.close(); print(f.name)' "$_prefix" | tr -d '\r'
+    fi
+}
 
 ensure_pre_push_tmp() {
     if [ -z "$pre_push_tmp" ]; then
@@ -576,6 +855,25 @@ run_bg_step() {
     "$@" >"${_prefix}.out" 2>"${_prefix}.err" || _rc=$?
     printf '%s\n' "$_rc" >"${_prefix}.rc"
     return "$_rc"
+}
+
+bg_step_pid=""
+start_bg_step() {
+    _sbs_prefix="$1"
+    shift
+    _sbs_had_monitor=0
+    case "$-" in
+        *m*) _sbs_had_monitor=1 ;;
+    esac
+    if ! is_windows_host; then
+        set -m 2>/dev/null || true
+    fi
+    run_bg_step "$_sbs_prefix" "$@" &
+    bg_step_pid=$!
+    if [ "$_sbs_had_monitor" -eq 0 ]; then
+        set +m 2>/dev/null || true
+    fi
+    pre_push_bg_pids="${pre_push_bg_pids:+$pre_push_bg_pids }$bg_step_pid"
 }
 
 flush_bg_step() {
@@ -715,75 +1013,18 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
-    classify_docs_static_modes
     ensure_pre_push_tmp
 
-    run_bg_step "$pre_push_tmp/privacy" run_privacy_guard_cmd &
-    pid_privacy=$!
-    run_bg_step "$pre_push_tmp/naming" run_naming_guard_cmd &
-    pid_naming=$!
-    pre_push_bg_pids="$pid_privacy $pid_naming"
-
-    if [ "$doc_honesty_mode" = "changed" ]; then
-        run_bg_step "$pre_push_tmp/doc_honesty" run_doc_honesty_changed_cmd &
-        pid_doc_honesty=$!
-        py_bg_pids="$py_bg_pids $pid_doc_honesty"
-    elif [ "$doc_honesty_mode" = "full" ]; then
-        run_bg_step "$pre_push_tmp/doc_honesty" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py' &
-        pid_doc_honesty=$!
-        py_bg_pids="$py_bg_pids $pid_doc_honesty"
-    fi
-    if [ "$run_cli_docs" = "true" ]; then
-        run_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py &
-        pid_cli_docs=$!
-        py_bg_pids="$py_bg_pids $pid_cli_docs"
-    fi
-    if [ "$prototype_audit_mode" = "readme_anchors" ]; then
-        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --readme-anchors-only &
-        pid_prototype_audit=$!
-        py_bg_pids="$py_bg_pids $pid_prototype_audit"
-    elif [ "$prototype_audit_mode" = "cli_only" ]; then
-        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --cli-only &
-        pid_prototype_audit=$!
-        py_bg_pids="$py_bg_pids $pid_prototype_audit"
-    elif [ "$prototype_audit_mode" = "full" ]; then
-        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py &
-        pid_prototype_audit=$!
-        py_bg_pids="$py_bg_pids $pid_prototype_audit"
-    fi
-    if [ "$needs_action_pins" = "true" ]; then
-        run_bg_step "$pre_push_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py &
-        pid_action_pins=$!
-        py_bg_pids="$py_bg_pids $pid_action_pins"
-    fi
-    if [ "$needs_automation" = "true" ]; then
-        if [ -f scripts/automation/run_tests.py ]; then
-            if [ "$privacy_fail_open" = "false" ] \
-                && [ "$rust_fail_open" = "false" ] \
-                && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
-                && [ -n "$pushed_changed_files" ]; then
-                run_bg_step "$pre_push_tmp/automation" run_automation_tests_for_pushed_paths &
-            else
-                run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py &
-            fi
-        else
-            run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation &
-        fi
-        pid_automation=$!
-        py_bg_pids="$py_bg_pids $pid_automation"
-    fi
-    if [ "$needs_m8_lab" = "true" ]; then
-        run_bg_step "$pre_push_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py' &
-        pid_m8_lab=$!
-        py_bg_pids="$py_bg_pids $pid_m8_lab"
-    fi
-    pre_push_bg_pids="$pid_privacy $pid_naming$py_bg_pids"
+    start_bg_step "$pre_push_tmp/privacy" run_privacy_guard_cmd
+    pid_privacy="$bg_step_pid"
+    start_bg_step "$pre_push_tmp/naming" run_naming_guard_cmd
+    pid_naming="$bg_step_pid"
 
     rc_privacy=0
     wait "$pid_privacy" || rc_privacy=$?
     rc_naming=0
     wait "$pid_naming" || rc_naming=$?
-    pre_push_bg_pids="$py_bg_pids"
+    pre_push_bg_pids=""
 
     hygiene_rc=0
     flush_bg_step "privacy and hygiene guard" "$pre_push_tmp/privacy" "$rc_privacy" || hygiene_rc=$?
@@ -796,13 +1037,68 @@ if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
         exit "$hygiene_rc"
     fi
     export ORD_WORKER_SKIP_NAMING_GUARD=1
+
+    classify_docs_static_modes
+    if [ "$doc_honesty_mode" = "changed" ]; then
+        start_bg_step "$pre_push_tmp/doc_honesty" run_doc_honesty_changed_cmd
+        pid_doc_honesty="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_doc_honesty"
+    elif [ "$doc_honesty_mode" = "full" ]; then
+        start_bg_step "$pre_push_tmp/doc_honesty" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+        pid_doc_honesty="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_doc_honesty"
+    fi
+    if [ "$run_cli_docs" = "true" ]; then
+        start_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
+        pid_cli_docs="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_cli_docs"
+    fi
+    if [ "$prototype_audit_mode" = "readme_anchors" ]; then
+        start_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --readme-anchors-only
+        pid_prototype_audit="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    elif [ "$prototype_audit_mode" = "cli_only" ]; then
+        start_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --cli-only
+        pid_prototype_audit="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    elif [ "$prototype_audit_mode" = "full" ]; then
+        start_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+        pid_prototype_audit="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    fi
+    if [ "$needs_action_pins" = "true" ]; then
+        start_bg_step "$pre_push_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
+        pid_action_pins="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_action_pins"
+    fi
+    if [ "$needs_automation" = "true" ]; then
+        if [ -f scripts/automation/run_tests.py ]; then
+            if [ "$privacy_fail_open" = "false" ] \
+                && [ "$rust_fail_open" = "false" ] \
+                && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
+                && [ -n "$pushed_changed_files" ]; then
+                start_bg_step "$pre_push_tmp/automation" run_automation_tests_for_pushed_paths
+            else
+                start_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+            fi
+        else
+            start_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
+        fi
+        pid_automation="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_automation"
+    fi
+    if [ "$needs_m8_lab" = "true" ]; then
+        start_bg_step "$pre_push_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py'
+        pid_m8_lab="$bg_step_pid"
+        py_bg_pids="$py_bg_pids $pid_m8_lab"
+    fi
 elif [ "$has_non_delete_push" = "true" ]; then
     printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_pulumi" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -861,6 +1157,14 @@ if [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; t
     run_sentry_sidecar_checks
 fi
 
+if [ "$needs_ord_tui" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_ord_tui_checks
+fi
+
+if [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_vscode_extension_checks
+fi
+
 if [ "$needs_rust" = "false" ]; then
     if [ "$needs_binary_replay" = "true" ]; then
         if [ -f docs/m8/test_qualification_cases.py ] && replay_ord_bin="$(resolve_replay_ord_bin)"; then
@@ -884,7 +1188,7 @@ if [ "$needs_rust" = "false" ]; then
             without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
         }
 
-        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"
 
         step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
         step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall -- --metadata-path "$deps_metadata_json" .
@@ -942,7 +1246,7 @@ if [ "$rust_fail_open" = "false" ]; then
         fi
     done | sort -u)"
     if [ -n "$worker_changed_paths" ]; then
-        worker_changed_files_file="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-changed-", delete=False); f.close(); print(f.name)' 2>/dev/null | tr -d '\r' || true)"
+        worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-" 2>/dev/null || true)"
         if [ -n "$worker_changed_files_file" ]; then
             printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
             export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
