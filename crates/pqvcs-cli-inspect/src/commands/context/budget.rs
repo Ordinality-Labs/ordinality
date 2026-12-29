@@ -361,7 +361,7 @@ fn serialize_once(
             obj.field_object("identity", |id| {
                 id.field_str("repo_root", &packet.identity.repo_root);
                 id.field_str("workspace", &packet.identity.workspace);
-                id.field_str("working_copy", &packet.identity.working_copy);
+                id.field_str("working_copy", &packet.identity.working_copy_id);
                 id.field_str("working_copy_prefix", &packet.identity.working_copy_prefix);
                 id.field_opt_str("parent", packet.identity.parent.as_deref());
                 id.field_opt_str("parent_prefix", packet.identity.parent_prefix.as_deref());

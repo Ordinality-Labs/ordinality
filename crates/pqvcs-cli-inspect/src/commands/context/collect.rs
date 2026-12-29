@@ -34,7 +34,7 @@ use crate::wc::overlay::ScanOverlayStore;
 pub(crate) struct IdentitySection {
     pub(crate) repo_root: String,
     pub(crate) workspace: String,
-    pub(crate) working_copy: String,
+    pub(crate) working_copy_id: String,
     pub(crate) working_copy_prefix: String,
     pub(crate) parent: Option<String>,
     pub(crate) parent_prefix: Option<String>,
@@ -218,7 +218,7 @@ pub(crate) fn collect_context(
     let identity = IdentitySection {
         repo_root: escape(repo.root().as_os_str().as_encoded_bytes()),
         workspace: repo.workspace_name().to_owned(),
-        working_copy: wc_id,
+        working_copy_id: wc_id,
         working_copy_prefix: wc_prefix,
         parent: parent_rev.as_ref().map(revision_full),
         parent_prefix: parent_rev.as_ref().map(revision_prefix),
