@@ -1,5 +1,7 @@
 //! `.git/index` snapshot capture and metadata-guarded lock verification.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -8,6 +10,7 @@ use std::time::SystemTime;
 #[cfg(any(unix, windows, test))]
 use std::time::UNIX_EPOCH;
 
+use pqvcs_cli_core::repo::Repo;
 #[cfg(any(windows, test))]
 use pqvcs_cli_core::wc::state::FAST_PATH_MARGIN_NS;
 #[cfg(windows)]
@@ -15,9 +18,12 @@ use pqvcs_cli_core::windows_file_info::{
     open_regular_file_read_nofollow, regular_file_info_for_path, WindowsFileInfo,
 };
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::GitId;
+use pqvcs_kernel::git::{GitId, ObjectFormat};
 
 use super::dirc;
+use crate::git::binary::Git;
+use crate::git::colocate;
+use crate::git::git_unavailable_error;
 
 /// Nanoseconds per second for detecting coarse whole-second timestamps.
 #[cfg(any(windows, test))]
@@ -346,6 +352,50 @@ pub(super) fn index_matches_under_lock(
     record_lock_index_read();
     let current = snapshot_index(git_dir)?;
     Ok(current == *expected)
+}
+
+/// Reads all paths currently tracked in a colocated Git index without mutating
+/// `.ord` or `.git` state.
+///
+/// Non-colocated repositories and colocated repositories without a `.git/index`
+/// file return an empty list. When `.git/index` is present, this parses DIRC
+/// v2/v3 in process via [`snapshot_index`] and [`dirc::parse_dirc`] and falls
+/// back to `git ls-files -z` for unsupported index formats (such as DIRC v4 or
+/// split-index). Unreadable or corrupt Git indexes fail closed.
+pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
+    if !colocate::is_colocated(repo) {
+        return Ok(Vec::new());
+    }
+    let git_dirs = colocate::resolve_git_dirs(repo.root())?;
+    let object_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let snapshot = snapshot_index(&git_dirs.git_dir)?;
+    let Some(bytes) = snapshot.bytes.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let parsed = match object_format {
+        Some(format) => dirc::parse_dirc(format, bytes),
+        None => dirc::parse_dirc(ObjectFormat::Sha1, bytes)
+            .or_else(|| dirc::parse_dirc(ObjectFormat::Sha256, bytes)),
+    };
+    if let Some(parsed) = parsed {
+        let mut paths = BTreeSet::new();
+        for entry in parsed.entries {
+            if !entry.path.is_empty() {
+                paths.insert(entry.path.to_vec());
+            }
+        }
+        return Ok(paths.into_iter().collect());
+    }
+
+    let git = Git::find(repo.root()).map_err(|u| git_unavailable_error(u.0))?;
+    let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
+    let mut paths = BTreeSet::new();
+    for path in output.split(|&b| b == 0) {
+        if !path.is_empty() {
+            paths.insert(path.to_vec());
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
 
 #[cfg(test)]
