@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
+use super::jwks_cache::with_allowed_private_jwks_hosts;
 use super::saml::{build_sp_login_redirect, render_sp_metadata_xml};
 use super::scim_api::{handle_scim_request, percent_decode};
 use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
@@ -55,6 +56,7 @@ pub struct OidcExchangeServer {
     tls_config: Arc<ServerConfig>,
     auth_config: Arc<AdminAuthConfig>,
     siem_push: Option<SiemPushConfig>,
+    allowed_private_jwks_hosts: Arc<[String]>,
     worker_count: usize,
     queue_capacity: usize,
 }
@@ -134,6 +136,7 @@ impl OidcExchangeServer {
             tls_config: Arc::new(tls_config),
             auth_config: Arc::new(AdminAuthConfig::default()),
             siem_push: None,
+            allowed_private_jwks_hosts: Arc::from([]),
             worker_count,
             queue_capacity,
         })
@@ -143,6 +146,14 @@ impl OidcExchangeServer {
     #[must_use]
     pub fn with_admin_auth(mut self, auth_config: AdminAuthConfig) -> Self {
         self.auth_config = Arc::new(auth_config);
+        self
+    }
+
+    /// Configures an explicit host-side allowlist of private JWKS hosts for
+    /// internal enterprise IdPs.
+    #[must_use]
+    pub fn with_allowed_private_jwks_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allowed_private_jwks_hosts = Arc::from(hosts);
         self
     }
 
@@ -197,6 +208,7 @@ impl OidcExchangeServer {
         let rx = Arc::new(Mutex::new(rx));
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
+        let allowed_private_jwks_hosts = self.allowed_private_jwks_hosts;
         let appliance_dir = self.appliance_dir;
         let siem_handle = self
             .siem_push
@@ -208,6 +220,7 @@ impl OidcExchangeServer {
                 let rx = Arc::clone(&rx);
                 let tls_config = Arc::clone(&tls_config);
                 let auth_config = Arc::clone(&auth_config);
+                let allowed_private_jwks_hosts = Arc::clone(&allowed_private_jwks_hosts);
                 let appliance_dir = appliance_dir.as_path();
                 match thread::Builder::new()
                     .name(format!("oidc-exchange-worker-{index}"))
@@ -227,13 +240,15 @@ impl OidcExchangeServer {
                             break;
                         }
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            handle_tls_connection(
-                                stream,
-                                &tls_config,
-                                &auth_config,
-                                appliance_dir,
-                                stop,
-                            );
+                            with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || {
+                                handle_tls_connection(
+                                    stream,
+                                    &tls_config,
+                                    &auth_config,
+                                    appliance_dir,
+                                    stop,
+                                );
+                            });
                         }));
                     }) {
                     Ok(handle) => workers.push(handle),
@@ -596,13 +611,9 @@ fn handle_http_connection(
                     }),
                 ),
                 Err(err) => {
-                    let (code, reason) =
-                        if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_") {
-                            (403, "Forbidden")
-                        } else {
-                            (401, "Unauthorized")
-                        };
-                    write_http_json(stream, code, reason, &json!({"error": err}))
+                    eprintln!("oidc-exchange error: {err}");
+                    let (code, reason, client_error) = sanitize_oidc_exchange_error(&err);
+                    write_http_json(stream, code, reason, &json!({"error": client_error}))
                 }
             }
         }
@@ -619,6 +630,34 @@ fn handle_http_connection(
             write_http_response(stream, &resp)
         }
         _ => write_http_json(stream, 404, "Not Found", &json!({"error": "not found"})),
+    }
+}
+
+fn extract_license_error_code(err: &str) -> Option<&str> {
+    let start = err.find("ERR_LICENSE_")?;
+    let tail = &err[start..];
+    let len = tail
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    (len > "ERR_LICENSE_".len()).then_some(&tail[..len])
+}
+
+fn sanitize_oidc_exchange_error(err: &str) -> (u16, &'static str, String) {
+    if let Some(license_code) = extract_license_error_code(err) {
+        (
+            403,
+            "Forbidden",
+            format!("{license_code}: OIDC token exchange denied"),
+        )
+    } else if err.contains("host-deny-scope") {
+        (
+            403,
+            "Forbidden",
+            "host-deny-scope: OIDC authentication denied".to_owned(),
+        )
+    } else {
+        (401, "Unauthorized", "OIDC authentication failed".to_owned())
     }
 }
 
