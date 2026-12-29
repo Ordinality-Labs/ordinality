@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-The kernel defines 40 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
+The kernel defines 41 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -126,6 +126,7 @@ The kernel defines 40 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/tlog-checkpoint/v1` | `70717663732f746c6f672d636865636b706f696e742f763100` | [Transparency log checkpoint](../onramp/format.md#72-transparency-log-checkpoint-payload-pqvcstlog-checkpointv1) (on-ramp signed payload, raw without `SignedHeader`) |
 | `pqvcs/oidc-attestation/v1` | `70717663732f6f6964632d6174746573746174696f6e2f763100` | [OIDC ephemeral-key binding](../onramp/format.md#81-oidc-binding-payload-pqvcsoidc-attestationv1) (on-ramp signed payload, raw without `SignedHeader`) |
 | `pqvcs/revocation/v1` | `70717663732f7265766f636174696f6e2f763100` | [Revocation/rotation entry](../onramp/format.md#91-revocation-signing-payload-pqvcsrevocationv1) (on-ramp signed payload, raw without `SignedHeader`) |
+| `pqvcs/rekor-key-id/v1` | `70717663732f72656b6f722d6b65792d69642f763100` | [Rekor checkpoint key ID derivation](../onramp/format.md#731-rekor-leaf-hash-spki-log_id-and-key_id-derivation-pqvcsrekor-key-idv1) (on-ramp) |
 
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record
