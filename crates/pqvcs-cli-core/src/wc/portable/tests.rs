@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    exact_utf16_units, is_hfs_repository_alias, is_windows_reserved_device, portability_warnings,
+    windows_name_problem, Path, PathBuf, Problem,
+};
 
 #[cfg(not(windows))]
 #[test]

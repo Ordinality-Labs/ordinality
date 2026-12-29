@@ -2,7 +2,10 @@
 
 use pqvcs_cli_git::git::binary::test_support::{EnvGuard, TestDir};
 
-use super::*;
+use super::{
+    commit_file, fs, git_ok, init_scratch, logging_git_wrapper, make_fifo, read_head_and_commit,
+    read_state, test_config, CliError, Git, HeadState, ObjectFormat, RefStorage,
+};
 
 #[test]
 fn case_sensitive_read_head_and_commit_resolves_packed_ref_without_git() {

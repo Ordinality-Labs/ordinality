@@ -303,7 +303,7 @@ fn render_json(out: &BisectOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::{CandidateSummary, CulpritReport};
-    use super::*;
+    use super::{render_text, BisectOutput, Style};
 
     fn strip_ansi(s: &str) -> String {
         let mut out = String::with_capacity(s.len());

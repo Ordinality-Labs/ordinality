@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    blob, config, entry, load, mapping, op_type, plan_refs, record, store, tree, BTreeMap, Change,
+    EntryKind, ExportReport, GitId, GitState, GitSyncRecord, HashMap, HeadState, RefStorage,
+    Scratch, Tree, View, FORMAT, MAIN_REF,
+};
 use pqvcs_cli_git::git::drift::ref_for_branch;
 
 #[test]

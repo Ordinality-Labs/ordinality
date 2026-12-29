@@ -5,9 +5,15 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::op_type;
 
-use super::*;
+use super::{
+    hex_prefix, log, mapping, Change, DiffFilter, GitSyncRecord, GraphStyleArg, Listing, LogArgs,
+    LogFormat, ObjectId, OpsQuery, RenderOptions, Repo, RevisionQuery, RowDecorations, RunContext,
+    View, HEX_PREFIX, MIN_UNIQUE_PREFIX,
+};
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init, revision, view, Fixture};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

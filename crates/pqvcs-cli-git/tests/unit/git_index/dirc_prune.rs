@@ -6,7 +6,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::*;
+use super::{
+    find_git, git_ok, head_id, head_tree, init_scratch, snapshot_index, ResetTarget, Scratch,
+};
 use pqvcs_cli_git::git::index::dirc;
 
 fn commit_path_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {

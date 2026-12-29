@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    bridge_marked, commit_file, fake_git, find_git, fs, git_ok, head_id, init_scratch,
+    isolate_git_env, ls_files_t, mark_with, reset_with, run_git, snapshot_index, state_path,
+    test_config, which_git, Duration, EnvGuard, Git, HashAlgorithm, MarkOutcome, Profile, Repo,
+    ResetOutcome, ResetPlan, ResetTarget, FAST,
+};
 
 #[test]
 fn reset_drops_sparse_paths_removed_from_target_tree() {

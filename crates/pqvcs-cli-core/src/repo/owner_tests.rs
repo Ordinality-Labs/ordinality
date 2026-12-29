@@ -1,5 +1,8 @@
 use super::tests::TestDir;
-use super::*;
+use super::{
+    fs, io, is_clean_absolute_path, set_owner_with, CliError, Duration, File, HashAlgorithm,
+    LockMode, Ordering, Path, Profile, Repo,
+};
 
 /// Test-only thread-local counter of dedicated Windows security handle opens
 /// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).

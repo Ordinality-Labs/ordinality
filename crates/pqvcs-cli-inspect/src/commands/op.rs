@@ -769,7 +769,7 @@ fn write_file_diffs_json<S: json::JsonSink>(
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
 
-    use super::*;
+    use super::{diff_branches, BranchDelta, BranchDeltaKind, ObjectId, View};
 
     fn oid(label: &[u8]) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, label)

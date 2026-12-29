@@ -816,19 +816,19 @@ pub fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &Proven
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render_text_styled, BTreeSet, KeyId, RevisionInfo, Style, ADVISORY_NOTE};
     use pqvcs_kernel::log::ReadReport;
 
-    fn sample_report() -> ProvenanceReport {
+    fn sample_report() -> super::ProvenanceReport {
         let human_key = KeyId::from_slice(&[0x11; 48]).unwrap();
         let agent_key = KeyId::from_slice(&[0x22; 48]).unwrap();
         let mut human_files = BTreeSet::new();
         human_files.insert(b"src/main.rs".to_vec());
         let mut agent_files = BTreeSet::new();
         agent_files.insert(b"docs/[evil](http://x)_*`a`.md".to_vec());
-        ProvenanceReport {
+        super::ProvenanceReport {
             revset: "main..@".to_owned(),
-            verification: VerifySummary {
+            verification: super::VerifySummary {
                 operations: 4,
                 signers: Vec::new(),
                 objects: 12,
@@ -840,7 +840,7 @@ mod tests {
                 },
             },
             warnings: Vec::new(),
-            human_signers: vec![HumanGroup {
+            human_signers: vec![super::HumanGroup {
                 key_id: human_key,
                 is_you: true,
                 label: None,
@@ -856,7 +856,7 @@ mod tests {
                 }],
                 changed_files: human_files,
             }],
-            agent_runs: vec![AgentGroup {
+            agent_runs: vec![super::AgentGroup {
                 run_id: vec![0xaa; 16],
                 key_id: agent_key,
                 workload: Some(b"local:bot_*[1]".to_vec()),
@@ -875,7 +875,7 @@ mod tests {
     #[test]
     fn escape_markdown_escapes_control_bytes_and_markdown_metacharacters() {
         assert_eq!(
-            escape_markdown(b"a_b*c`d[e](f)<g>|h\n\x1b"),
+            super::escape_markdown(b"a_b*c`d[e](f)<g>|h\n\x1b"),
             "a\\_b\\*c\\`d\\[e\\](f)\\<g\\>\\|h\\x0a\\x1b"
         );
     }
@@ -895,7 +895,7 @@ mod tests {
         assert!(text.contains("human edit\\x0a<script>"));
         assert!(text.contains("local:bot_*[1]"));
 
-        let md = render_markdown(&report);
+        let md = super::render_markdown(&report);
         assert!(md.contains("## Provenance Summary (main..@)"));
         assert!(md.contains("### Human Signers"));
         assert!(md.contains("### Agent Runs"));
@@ -904,8 +904,8 @@ mod tests {
         assert!(md.contains("docs/\\[evil\\](http://x)\\_\\*\\`a\\`.md"));
         assert!(md.contains("local:bot\\_\\*\\[1\\]"));
 
-        let envelope = json::success_stream("provenance", 1024, |w| {
-            w.object(|obj| write_report_json(obj, &report));
+        let envelope = super::json::success_stream("provenance", 1024, |w| {
+            w.object(|obj| super::write_report_json(obj, &report));
         });
         assert!(envelope.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"provenance\",\"ok\":true,\"data\":{"
@@ -932,7 +932,7 @@ mod tests {
         assert!(colored.contains("\x1b[35msrc/main.rs\x1b[0m"));
         assert!(colored.contains("\x1b[36maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1b[0m"));
 
-        let md = render_markdown(&report);
+        let md = super::render_markdown(&report);
         assert!(!md.contains('\x1b'));
     }
 }

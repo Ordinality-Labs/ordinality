@@ -1,6 +1,12 @@
 #[cfg(windows)]
 use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
-use super::*;
+use super::{
+    dir_flush_log, fs, io, lock_would_block_hook, normalize_cwd, owner_is_trusted, read_config,
+    require_owner, resolve_lock_wait, CliError, Component, Config, Cow, Duration, HashAlgorithm,
+    LockMode, Path, PathBuf, Profile, Repo, DEFAULT_AUTO_PACK_LOOSE_BYTES,
+    DEFAULT_AUTO_PACK_LOOSE_OBJECTS, DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS,
+    DEFAULT_MAX_NEW_FILE_SIZE, MAX_CONFIG_LEN,
+};
 use crate::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -72,7 +78,6 @@ fn read_config_accepts_the_size_cap_and_refuses_one_byte_more() {
     assert_eq!(padded.len(), usize::try_from(MAX_CONFIG_LEN).unwrap());
     fs::write(&path, &padded).unwrap();
     assert_eq!(read_config(&path).unwrap(), sample());
-
     fs::write(
         &path,
         padded.replace("max_new_file_size = 0", "max_new_file_size = 00"),
@@ -97,7 +102,6 @@ fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
             Ok(value)
         }
     };
-
     assert!(owner_is_trusted(true, false, member(false)).unwrap());
     assert_eq!(calls.get(), 0, "exact-user ownership needs no token query");
     assert!(owner_is_trusted(false, true, member(true)).unwrap());
@@ -106,7 +110,6 @@ fn windows_owner_rule_accepts_exact_user_or_enabled_admin_only() {
     assert_eq!(calls.get(), 2);
     assert!(!owner_is_trusted(false, false, member(true)).unwrap());
     assert_eq!(calls.get(), 2, "other owners need no token query");
-
     let error =
         owner_is_trusted(false, true, || Err(io::Error::other("token query failed"))).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
@@ -118,7 +121,6 @@ fn cached_owner_check_evaluates_admin_membership_at_most_once() {
 
     let calls = Cell::new(0);
     let mut cache = LazyAdminCache::new();
-
     // User-owned and untrusted entries never query token membership.
     assert!(cache
         .is_trusted(&"user", &"user", || Ok("admins"), |_| unreachable!())

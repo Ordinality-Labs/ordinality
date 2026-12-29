@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    assert_unmanaged_symbolic_head_resolution, commit_file, file_sync_log, files_ref_present,
+    files_state, find_git, fs, git_ok, git_version_at_least, head_link_matches, init_repo,
+    init_scratch, make_fifo, output_text, packed_refs, parse_git_id, read_files_head_link,
+    read_files_state, read_files_state_with_limits, read_files_state_with_mapping,
+    read_head_and_commit, read_head_fallback, read_state, read_state_fallback, ref_exists, ref_get,
+    test_config, transaction, BTreeMap, BTreeSet, CliError, FastRead, Git, HeadLink, HeadState,
+    HeadUpdate, LooseRefBudget, Mapping, ObjectFormat, OsStr, OsString, RefError, RefStorage,
+    RefUpdate, MAX_LOOSE_REF_DEPTH, MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES, SYMREF_TXN_VERSION,
+};
 
 #[test]
 fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() {

@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    encode_chunk, hash_chunk, io, manifest_of, prepare_chunk, read_file, run_pipelined_chunks,
+    store_file, store_file_reader, ChunkerParams, FileManifest, HashAlgorithm, KernelError,
+    ObjectId, ObjectStore, ShortReader, CHUNKER_ID, MAX_BATCH_CHUNKS,
+};
 use super::{filler, MIB};
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::map_reader_chunk;
@@ -6,6 +10,7 @@ use pqvcs_kernel::chunk::pipeline::{
     peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_owned_chunks,
     store_owned_chunks_serial,
 };
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 use pqvcs_kernel::store::MemoryStore;
 

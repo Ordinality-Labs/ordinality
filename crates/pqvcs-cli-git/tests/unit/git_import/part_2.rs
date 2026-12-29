@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    branch_revision, change, collect_object_files, commit_empty, config, current_view,
+    fast_files_state, fixture, flat, flatten_tree_cached, fs, git, has_pending_import, import,
+    import_now, init, init_git, isolate_git_env, latest_sync, load, object, prepare_import, refs,
+    root, shallow_commits, start_repo, take_attribute_probe_tree_reads,
+    take_checkout_move_git_tree_reads, take_checkout_move_ord_tree_loads, take_flatten_tree_calls,
+    take_parsed_git_tree_misses, text, BTreeMap, CatFile, Change, CliError, EntryKind, EnvGuard,
+    Git, GitCommitRecord, GitObjectType, GitTreeEntry, ObjectFormat, ObjectId, ParsedGitTreeCache,
+    Tree, TreeCache, TreeEntry, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn parsed_git_tree_cache_enforces_entry_and_tree_bounds() {
