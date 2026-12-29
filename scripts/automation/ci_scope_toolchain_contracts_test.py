@@ -114,7 +114,6 @@ class CiScopeToolchainContractsMixin:
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
         action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")
-        self.assertNotIn("shell: pwsh", action_text)
 
         steps = re.split(r"(?=^    - name: )", action_text, flags=re.MULTILINE)
         steps_by_name = {block.splitlines()[0].split("- name: ", 1)[1].strip(): block for block in steps[1:]}
@@ -122,16 +121,17 @@ class CiScopeToolchainContractsMixin:
             list(steps_by_name.keys()),
             [
                 "Resolve pinned Rust toolchain cache path",
+                "Resolve pinned Rust toolchain cache path (Windows)",
                 "Restore pinned Rust toolchain cache",
                 "Install pinned Rust toolchain",
+                "Install pinned Rust toolchain (Windows)",
                 "Save pinned Rust toolchain cache",
             ],
         )
 
         resolve_step = steps_by_name["Resolve pinned Rust toolchain cache path"]
-        self.assertNotIn("runner.os", resolve_step)
         for token in (
-            "id: rust_toolchain", "if: runner.environment == 'github-hosted'", "shell: bash",
+            "id: rust_toolchain", "if: runner.environment == 'github-hosted' && runner.os != 'Windows'", "shell: bash",
             "RUSTUP_HOME", "USERPROFILE", "settings.toml", "default_host_triple", "RUNNER_OS", "RUNNER_ARCH",
             "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin",
             "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
@@ -141,23 +141,34 @@ class CiScopeToolchainContractsMixin:
         self.assertLess(resolve_step.index("default_host_triple"), resolve_step.index("x86_64-pc-windows-msvc"))
         self.assertLess(resolve_step.index("x86_64-pc-windows-msvc"), resolve_step.index("rustc -vV"))
 
-        cache_expr = "steps.rust_toolchain.outputs.toolchain_dir"
+        resolve_win = steps_by_name["Resolve pinned Rust toolchain cache path (Windows)"]
+        for token in (
+            "id: rust_toolchain_win", "if: runner.environment == 'github-hosted' && runner.os == 'Windows'", "shell: pwsh",
+            "RUSTUP_HOME", "USERPROFILE", "rust-toolchain.toml", "components", "settings.toml",
+            "default_host_triple", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "GITHUB_OUTPUT",
+        ):
+            self.assertIn(token, resolve_win)
+
         restore_step = steps_by_name["Restore pinned Rust toolchain cache"]
-        self.assertIn(f"{cache_expr} != ''", restore_step)
-        self.assertIn(f"path: ${{{{ {cache_expr} }}}}", restore_step)
+        self.assertIn("steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != ''", restore_step)
+        self.assertIn("path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}", restore_step)
         self.assertIn("key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}", restore_step)
 
         save_step = steps_by_name["Save pinned Rust toolchain cache"]
-        self.assertIn(f"{cache_expr} != ''", save_step)
-        self.assertIn(f"path: ${{{{ {cache_expr} }}}}", save_step)
+        self.assertIn("steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != ''", save_step)
+        self.assertIn("path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}", save_step)
 
         install_step = steps_by_name["Install pinned Rust toolchain"]
-        for forbidden in ("if:", "runner.os", "runner.environment"):
-            self.assertNotIn(forbidden, install_step)
+        self.assertIn("if: runner.os != 'Windows'", install_step)
         for token in ("shell: bash", 'rustc_version="$(rustc --version 2>/dev/null)"', "else", "rustup toolchain install", "cargo --version"):
             self.assertIn(token, install_step)
         self.assertLess(install_step.index('rustc_version="$(rustc --version 2>/dev/null)"'), install_step.index("else"))
         self.assertLess(install_step.index("else"), install_step.index("rustup toolchain install"))
+
+        install_win = steps_by_name["Install pinned Rust toolchain (Windows)"]
+        self.assertIn("if: runner.os == 'Windows'", install_win)
+        for token in ("shell: pwsh", "rustc.exe", "cargo.exe", "clippy-driver.exe", "rustfmt.exe", "rustup toolchain install", "rustc --version", "cargo --version"):
+            self.assertIn(token, install_win)
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
