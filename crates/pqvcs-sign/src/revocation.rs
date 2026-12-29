@@ -27,7 +27,7 @@ use crate::keys::{
     create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
     write_key, ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP, SIGNING_KEY_VAR,
 };
-use crate::output::{self, OutputMode};
+use crate::output::{self, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
 use crate::verify::parse_key_id;
 
@@ -648,19 +648,24 @@ pub fn key_revoke_with_mode(args: &KeyRevokeArgs, mode: OutputMode) -> Result<()
 
     let revoked_hex = hex::encode(revoked_key_id.as_bytes());
     let signer_hex = hex::encode(selected.signer.key_id().as_bytes());
-    match mode {
-        OutputMode::Human => {
-            outln!("revoked  {revoked_hex}");
-            outln!("signer   {signer_hex}");
-            outln!("reason   {}", args.reason);
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            outln!("{}  {}", style.err("revoked"), style.key_id(&revoked_hex));
+            outln!("{}   {}", style.label("signer"), style.key_id(&signer_hex));
+            outln!("{}   {}", style.label("reason"), args.reason);
             if let Some(rep) = args.replacement_key {
-                outln!("replace  {}", hex::encode(rep.as_bytes()));
+                outln!(
+                    "{}  {}",
+                    style.label("replace"),
+                    style.key_id(&hex::encode(rep.as_bytes()))
+                );
             }
-            outln!("manifest {}", args.out.display());
+            outln!("{} {}", style.label("manifest"), args.out.display());
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let data = Json::Object(vec![
                 ("revoked_key_id", Json::text(revoked_hex)),
                 ("signer_key_id", Json::text(signer_hex)),
@@ -744,23 +749,31 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
 
     let old_hex = hex::encode(selected.signer.key_id().as_bytes());
     let new_hex = hex::encode(new_pair.key_id().as_bytes());
-    match mode {
-        OutputMode::Human => {
-            outln!("rotated  {old_hex}");
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            outln!("{}  {}", style.ok("rotated"), style.key_id(&old_hex));
             outln!(
-                "new_key  {new_hex} ({} profile, {})",
+                "{}  {} ({} profile, {})",
+                style.label("new_key"),
+                style.key_id(&new_hex),
                 profile_name(new_pair.profile()),
                 escape(new_pair.alg().id())
             );
             outln!(
-                "key_file {} (pass in {SIGNING_KEY_VAR} or with --key-file)",
+                "{} {} (pass in {SIGNING_KEY_VAR} or with --key-file)",
+                style.label("key_file"),
                 args.new_key_out.display()
             );
-            outln!("manifest {}", args.manifest_out.display());
+            outln!(
+                "{} {}",
+                style.label("manifest"),
+                args.manifest_out.display()
+            );
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let data = Json::Object(vec![
                 ("revoked_key_id", Json::text(old_hex)),
                 ("replacement_key_id", Json::text(new_hex)),
