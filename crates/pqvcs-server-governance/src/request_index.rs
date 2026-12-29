@@ -40,7 +40,6 @@ const KEY_TAG: &[u8] = b"pqvcs/request-index/key/v1\0";
 const PAYLOAD_TAG: &[u8] = b"pqvcs/request-index/payload/v1\0";
 const LINK_TAG: &[u8] = b"pqvcs/request-index/link/v1\0";
 const RECORD_TAG: &[u8] = b"pqvcs/request-index/record/v1\0";
-const LINK_READ_CHUNK_BYTES: usize = 128;
 const MAX_LINK_BYTES: usize = 512;
 
 /// A fixed-width client-selected idempotency token.
@@ -560,13 +559,13 @@ where
     }
 
     fn read_bounded_link(&mut self, path: &StoragePath) -> Result<Vec<u8>, DomainError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions,
-        };
-        let mut options = BoundedReadOptions::new(LINK_READ_CHUNK_BYTES, Some(MAX_LINK_BYTES));
-        options.stop_on_short_read = true;
-        match read_bounded_object(self.cas.storage_mut(), path, options) {
-            Ok(output) => Ok(output.bytes),
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        match self
+            .cas
+            .storage_mut()
+            .read_object_bounded(path, 0, MAX_LINK_BYTES, false)
+        {
+            Ok(bytes) => Ok(bytes),
             Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
                 Err(DomainError::from(StorageFailure::NotFound))
             }

@@ -46,12 +46,12 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
 pub use batch_pack::BatchPackConfig;
 use loose::read_object;
-#[doc(hidden)]
-pub use loose::read_object_from;
 pub use loose::{
     decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
     decode_loose_sha384_hex, materialize_decoded_sha384_dir,
 };
+#[doc(hidden)]
+pub use loose::{encode_loose_bytes_with_enabled, read_object_from};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
@@ -421,7 +421,7 @@ impl FsStore {
         Ok(summary)
     }
 
-    /// Streams all reachable loose and packed objects into a new v2 delta
+    /// Streams all reachable loose and packed objects into a new v3 delta
     /// packfile, publishes `.pack` and `.idx` atomically, updates `PackCache`,
     /// and then deletes superseded `.pack` / `.idx` pairs matching `self.alg`.
     ///
@@ -437,22 +437,75 @@ impl FsStore {
             .into_iter()
             .filter(|info| info.alg == self.alg)
             .collect();
+        self.consolidate_pack_subset(prepared, reachable_ids, &old_packs)
+    }
 
-        // Publish the new consolidated v2 `.pack` and `.idx` durably before
+    /// Streams `object_ids` (using any pre-verified `prepared` payloads) into a
+    /// new v3 delta packfile, publishes `.pack` and `.idx` atomically, updates
+    /// `PackCache`, and then deletes only the specified `superseded_packs`
+    /// matching `self.alg`.
+    ///
+    /// Any existing packs not listed in `superseded_packs` remain intact on
+    /// disk and cached in `PackCache`. A crash before the new `.idx` is
+    /// published leaves all superseded `.pack` and `.idx` pairs intact and
+    /// readable.
+    pub fn consolidate_pack_subset(
+        &self,
+        prepared: Vec<PreparedObject>,
+        object_ids: &[ObjectId],
+        superseded_packs: &[PackFileInfo],
+    ) -> Result<PackConsolidationSummary, KernelError> {
+        // Publish the new consolidated `.pack` and `.idx` durably before
         // unlinking any superseded packfile, preserving caller-provided
-        // `reachable_ids` locality order (matching `pack_prepared_objects`).
-        let pack = self.pack_prepared_objects(prepared, reachable_ids)?;
+        // `object_ids` locality order (matching `pack_prepared_objects`).
+        let pack = self.pack_prepared_objects(prepared, object_ids)?;
+        let (packs_removed, pack_bytes_removed) = self
+            .unlink_superseded_packs(superseded_packs, Some((&pack.pack_path, &pack.idx_path)))?;
 
+        Ok(PackConsolidationSummary {
+            pack,
+            packs_removed,
+            pack_bytes_removed,
+        })
+    }
+
+    /// Unlinks the specified superseded `.pack` / `.idx` pairs matching
+    /// `self.alg` without writing a new packfile, returning
+    /// `(packs_removed, pack_bytes_removed)`.
+    ///
+    /// Callers must ensure that every reachable object in `superseded_packs` is
+    /// already durably stored in another retained packfile.
+    pub fn remove_superseded_packs(
+        &self,
+        superseded_packs: &[PackFileInfo],
+    ) -> Result<(u64, u64), KernelError> {
+        self.unlink_superseded_packs(superseded_packs, None)
+    }
+
+    fn unlink_superseded_packs(
+        &self,
+        superseded_packs: &[PackFileInfo],
+        exclude: Option<(&Path, &Path)>,
+    ) -> Result<(u64, u64), KernelError> {
+        let mut seen_packs: HashSet<&Path> = HashSet::with_capacity(superseded_packs.len());
         let mut superseded_idxs: Vec<PathBuf> = Vec::new();
-        let mut superseded_packs: Vec<PathBuf> = Vec::new();
+        let mut superseded_pack_paths: Vec<PathBuf> = Vec::new();
         let mut packs_removed: u64 = 0;
 
-        for old in old_packs {
-            if old.pack_path == pack.pack_path || old.idx_path == pack.idx_path {
+        for old in superseded_packs {
+            if old.alg != self.alg {
                 continue;
             }
-            superseded_idxs.push(old.idx_path);
-            superseded_packs.push(old.pack_path);
+            if let Some((keep_pack, keep_idx)) = exclude
+                && (old.pack_path == keep_pack || old.idx_path == keep_idx)
+            {
+                continue;
+            }
+            if !seen_packs.insert(old.pack_path.as_path()) {
+                continue;
+            }
+            superseded_idxs.push(old.idx_path.clone());
+            superseded_pack_paths.push(old.pack_path.clone());
             packs_removed = packs_removed.saturating_add(1);
         }
 
@@ -463,12 +516,12 @@ impl FsStore {
             pack_bytes_removed = pack_bytes_removed.saturating_add(idx_stats.bytes_removed);
 
             // Drop cached handles to superseded `.pack` files and refresh
-            // `PackCache` to the new `.idx` before unlinking `.pack` files
-            // (required on Windows where open handles block deletion).
-            self.pack_cache.evict_pack_handles(&superseded_packs);
+            // `PackCache` before unlinking `.pack` files (required on Windows
+            // where open handles block deletion).
+            self.pack_cache.evict_pack_handles(&superseded_pack_paths);
             let _ = self.pack_cache.snapshot()?;
 
-            let pack_stats = self.remove_files(&superseded_packs)?;
+            let pack_stats = self.remove_files(&superseded_pack_paths)?;
             pack_bytes_removed = pack_bytes_removed.saturating_add(pack_stats.bytes_removed);
 
             sync_dir(&self.packs_dir())?;
@@ -476,11 +529,7 @@ impl FsStore {
             let _ = self.pack_cache.snapshot()?;
         }
 
-        Ok(PackConsolidationSummary {
-            pack,
-            packs_removed,
-            pack_bytes_removed,
-        })
+        Ok((packs_removed, pack_bytes_removed))
     }
 
     /// Packs the specified objects into a new compressed packfile and sorted
