@@ -43,7 +43,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
+use pqvcs_keystore::{KeyStore, DEVICE_KEY_DIR_VAR, LEGACY_DEVICE_KEY_DIR_VAR};
 
 static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
 
@@ -95,6 +95,7 @@ impl OrdHarness {
     }
 
     fn with_dir(dir: TestDir) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         for sub in ["device-keys", "sign-keys", "work"] {
             let path = dir.path().join(sub);
             std::fs::create_dir_all(&path).unwrap();
@@ -108,6 +109,7 @@ impl OrdHarness {
     }
 
     fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         Self {
             dir,
@@ -183,6 +185,16 @@ impl OrdHarness {
         }
     }
 
+    /// Builds an isolated in-process [`pqvcs_cli::commands::RunContext`]
+    /// pointing at [`Self::work`] and [`Self::key_dir`] with device-only
+    /// signing.
+    pub fn run_context(&self) -> pqvcs_cli::commands::RunContext {
+        pqvcs_cli::commands::RunContext::resolve_from(&self.work(), &[], None)
+            .unwrap()
+            .with_key_store_dir(self.key_dir())
+            .without_agent_credentials()
+    }
+
     /// A command for the binary with the isolated environment and `args`,
     /// run in `cwd`. Callers may add or remove more variables before running it.
     pub fn command_in<I, S>(&self, cwd: &Path, args: I) -> Command
@@ -193,7 +205,8 @@ impl OrdHarness {
         let mut cmd = Command::new(binary());
         cmd.args(args)
             .current_dir(cwd)
-            .env("PQVCS_KEY_DIR", self.key_dir())
+            .env_remove(DEVICE_KEY_DIR_VAR)
+            .env(LEGACY_DEVICE_KEY_DIR_VAR, self.key_dir())
             .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
             .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
             .env_remove("ORD_AGENT_RUN")
@@ -255,8 +268,8 @@ impl OrdHarness {
         S: AsRef<OsStr>,
     {
         let mut guard = pqvcs_cli::test_env::EnvGuard::new();
-        guard.remove("ORD_KEY_DIR");
-        guard.set("PQVCS_KEY_DIR", self.key_dir());
+        guard.remove(DEVICE_KEY_DIR_VAR);
+        guard.set(LEGACY_DEVICE_KEY_DIR_VAR, self.key_dir());
         guard.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
         guard.set("ORD_CONFIG_HOME", self.dir().join("config-home"));
         guard.remove("ORD_AGENT_RUN");
@@ -895,10 +908,7 @@ where
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
 /// at `ord.work()` and `ord.key_dir()` with device-only signing.
 pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
-    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
-        .unwrap()
-        .with_key_store_dir(ord.key_dir())
-        .without_agent_credentials()
+    ord.run_context()
 }
 
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose

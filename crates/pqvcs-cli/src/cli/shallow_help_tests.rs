@@ -81,13 +81,16 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
         );
     }
 
-    let full_help = parse_cli_from(&os_args(&["ord", "--help"])).unwrap_err();
+    let mut full_all = super::build_all_cli_command();
+    let expected_all = full_all
+        .try_get_matches_from_mut(["ord", "--help"])
+        .unwrap_err();
     let help_all = parse_cli_from(&os_args(&["ord", "help", "--all"])).unwrap_err();
     assert_eq!(help_all.exit_code(), 0);
     assert_eq!(
         help_all.render().to_string(),
-        full_help.render().to_string(),
-        "expected `ord help --all` to match `ord --help`"
+        expected_all.render().to_string(),
+        "expected `ord help --all` to match `build_all_cli_command()`"
     );
 
     let short_help = parse_cli_from(&os_args(&["ord", "-h"])).unwrap_err();
@@ -545,7 +548,13 @@ fn pure_group_help_uses_shallow_children_without_args() {
 
 #[test]
 fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
-    let shallow_err = build_shallow_error_command();
+    let mut shallow_err = build_shallow_error_command();
+    shallow_err.build();
+    assert_eq!(
+        count_subcommands(&shallow_err),
+        TopCommand::ALL.len() + 1,
+        "shallow error command must register only TopCommand::ALL stubs plus one lightweight help stub"
+    );
     let top_subs: Vec<&ClapCommand> = shallow_err
         .get_subcommands()
         .filter(|sub| sub.get_name() != "help")
@@ -586,12 +595,18 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
         &["unknown-cmd"],
         &["statu"],
         &["brnch"],
+        &["stack", "--help"],
+        &["hlp"],
+        &["help", "unknown"],
         &["git", "unknown-child"],
         &["git", "syn"],
-        // Unknown top-level flags and missing subcommand with global flags
+        // Unknown top-level flags, combined short conflicts, and missing subcommand with global flags
         &["--unknown-flag"],
         &["--unknown-flag", "status"],
         &["--no-pager"],
+        &["--json"],
+        &["--json", "--quiet"],
+        &["-qv", "status"],
         &["-C", "."],
     ] {
         let mut full_args = Vec::with_capacity(args.len() + 1);
@@ -646,8 +661,12 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
     let in_proc = super::run_in_process(&cwd, ["--json", "--quiet", "status"]);
     assert_eq!(in_proc.exit_code, expected_conflict.exit_code());
     assert!(in_proc.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&in_proc.stderr),
-        expected_conflict.to_string()
+    let stderr = String::from_utf8(in_proc.stderr).unwrap();
+    assert!(
+        stderr.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"invalid_usage\",\"message\":\"--json can't be combined with --quiet\""
+        ),
+        "unexpected --json --quiet stderr: {stderr}"
     );
+    assert!(stderr.ends_with("}}\n"), "unexpected stderr: {stderr}");
 }

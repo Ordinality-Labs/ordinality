@@ -18,10 +18,12 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts.automation import storefront_audit
+    from scripts.automation import storefront_workflow_runs
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
 except ModuleNotFoundError:
     import storefront_audit
+    import storefront_workflow_runs
     import test_workflow_concurrency as wf_concurrency
     import test_workflow_permissions as wf_permissions
 
@@ -347,6 +349,65 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         self.assertIn("51397033708", wf_drift[1])
         self.assertIn("cancelled", wf_drift[1])
 
+    def test_cli_fetches_main_run_history_to_recognize_superseded_runs(self) -> None:
+        requested: list[str] = []
+
+        def fake_get_json(url: str, *, token: str | None, timeout: int = 30):
+            requested.append(url)
+            if url.endswith("/repos/Ordinality-Labs/ordinality"):
+                return make_clean_repo_data(), {}
+            if url.endswith("/community/profile"):
+                return make_clean_profile_data(), {}
+            if "/actions/workflows/" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 3,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "created_at": "2026-12-29T03:30:00Z",
+                        },
+                        {
+                            "id": 2,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "created_at": "2026-12-29T03:20:00Z",
+                        },
+                    ]
+                }, {}
+            raise AssertionError(f"unexpected URL: {url}")
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}, clear=False),
+            mock.patch.object(storefront_audit, "github_api_get_json", side_effect=fake_get_json),
+            mock.patch.object(
+                storefront_audit,
+                "github_api_get_paginated",
+                side_effect=lambda url, *, token, max_pages=50: [],
+            ),
+            mock.patch.object(
+                storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")
+            ),
+            mock.patch.object(
+                storefront_audit,
+                "check_domain_mx_records",
+                return_value=(True, "3 MX record(s)"),
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            rc = storefront_audit.main([])
+
+        self.assertEqual(rc, 0)
+        runs_urls = [url for url in requested if "/actions/workflows/" in url]
+        self.assertEqual(len(runs_urls), len(storefront_audit.REQUIRED_MAIN_WORKFLOWS))
+        self.assertGreater(storefront_workflow_runs.WORKFLOW_RUN_HISTORY, 1)
+        for url in runs_urls:
+            self.assertIn("?branch=main&", url)
+            self.assertNotIn("status=completed", url)
+            self.assertIn("direction=desc", url)
+            self.assertIn(f"per_page={storefront_workflow_runs.WORKFLOW_RUN_HISTORY}", url)
+
     def test_branch_classification_preserves_all_mandatory_exclusions(self) -> None:
         branches = [
             {"name": "main", "protected": True},
@@ -451,6 +512,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 "check_walkthrough_url",
                 return_value=(True, "HTTP 200"),
             ),
+            mock.patch.object(
+                storefront_audit,
+                "check_domain_mx_records",
+                return_value=(True, "3 MX record(s)"),
+            ),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -495,6 +561,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     "check_walkthrough_url",
                     return_value=(True, "HTTP 200"),
                 ),
+                mock.patch.object(
+                    storefront_audit,
+                    "check_domain_mx_records",
+                    return_value=(True, "3 MX record(s)"),
+                ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):
@@ -521,6 +592,95 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             self.assertEqual(parsed["branch_count"], 3)
             self.assertTrue(any("3 remote branches" in item for item in parsed["drift"]))
 
+    def test_contact_email_mx_extraction_and_drift_detection(self) -> None:
+        extracted = storefront_audit.extract_contact_email_domains()
+        self.assertEqual(list(extracted.keys()), ["ordinality.dev"])
+        self.assertEqual(
+            extracted["ordinality.dev"],
+            ("SUPPORT.md", "deploy/appliance/README.md", "LICENSE-COMMERCIAL"),
+        )
+
+        self.assertEqual(
+            storefront_audit.find_contact_email_mx_drift(
+                mx_checker=lambda domain: (True, "3 MX record(s)")
+            ),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_support = root / "SUPPORT.md"
+            bad_support.write_text(
+                "Contact `enterprise@ordinality-labs.org`.\n"
+                "```sh\n--subject alice@example.com\n```\n",
+                encoding="utf-8",
+            )
+            bad_license = root / "LICENSE-COMMERCIAL"
+            bad_license.write_text(
+                "Issued by Ordinality Labs (`enterprise@ordinality.dev`).\n",
+                encoding="utf-8",
+            )
+            probed: list[str] = []
+
+            def fake_mx(domain: str) -> tuple[bool, str]:
+                probed.append(domain)
+                if domain == "ordinality.dev":
+                    return True, "3 MX record(s)"
+                return False, "DNS NXDOMAIN (no MX records)"
+
+            drift = storefront_audit.find_contact_email_mx_drift(
+                doc_paths=(bad_support, bad_license),
+                mx_checker=fake_mx,
+            )
+            self.assertEqual(probed, ["ordinality-labs.org", "ordinality.dev"])
+            self.assertEqual(len(drift), 1, drift)
+            self.assertIn("contact_email_mx(ordinality-labs.org)", drift[0])
+            self.assertIn("NXDOMAIN", drift[0])
+            self.assertIn("SUPPORT.md", drift[0])
+
+    def test_check_domain_mx_records_parses_doh_responses(self) -> None:
+        class DummyResponse:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        active_payload = {
+            "Status": 0,
+            "Answer": [
+                {"name": "ordinality.dev.", "type": 15, "data": "82 route1.mx.cloudflare.net."},
+                {"name": "ordinality.dev.", "type": 15, "data": "44 route3.mx.cloudflare.net."},
+            ],
+        }
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(active_payload)):
+            ok, detail = storefront_audit.check_domain_mx_records("ordinality.dev")
+        self.assertTrue(ok)
+        self.assertIn("2 MX record(s)", detail)
+
+        nxdomain_payload = {"Status": 3}
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(nxdomain_payload)):
+            ok_nx, detail_nx = storefront_audit.check_domain_mx_records("ordinality-labs.org")
+        self.assertFalse(ok_nx)
+        self.assertIn("NXDOMAIN", detail_nx)
+
+        null_mx_payload = {"Status": 0, "Answer": [{"name": "example.com.", "type": 15, "data": "0 ."}]}
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(null_mx_payload)):
+            ok_null, detail_null = storefront_audit.check_domain_mx_records("example.com")
+        self.assertFalse(ok_null)
+        self.assertIn("no active MX records", detail_null)
+
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("dns timeout")):
+            ok_err, detail_err = storefront_audit.check_domain_mx_records("ordinality.dev")
+        self.assertFalse(ok_err)
+        self.assertIn("network error", detail_err)
+
 
 class StorefrontRepositoryContractTests(unittest.TestCase):
     def test_storefront_audit_script_is_strictly_read_only(self) -> None:
@@ -535,6 +695,12 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("contents: read", text)
+        for contact_doc in ("SUPPORT.md", "deploy/appliance/README.md", "LICENSE-COMMERCIAL"):
+            self.assertIn(
+                f"'{contact_doc}'",
+                text,
+                f"storefront-drift.yml push.paths must include {contact_doc}",
+            )
         self.assertIn("--max-open-bot-prs", text)
         self.assertIn("--json-report", text)
         self.assertIn("storefront_drift_issue.py", text)
@@ -605,20 +771,15 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
                     "github.run_id": "5002",
                 }
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
-                if event_name == "push":
-                    self.assertEqual(
-                        wf_concurrency.eval_group(config.group, ctx_a),
-                        "repro-refs/heads/main",
-                    )
-                    self.assertEqual(
-                        wf_concurrency.eval_group(config.group, ctx_b),
-                        "repro-refs/heads/main",
-                    )
-                else:
-                    self.assertNotEqual(
-                        wf_concurrency.eval_group(config.group, ctx_a),
-                        wf_concurrency.eval_group(config.group, ctx_b),
-                    )
+                self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_b))
+                self.assertEqual(
+                    wf_concurrency.eval_group(config.group, ctx_a),
+                    "repro-5001",
+                )
+                self.assertEqual(
+                    wf_concurrency.eval_group(config.group, ctx_b),
+                    "repro-5002",
+                )
 
 
 if __name__ == "__main__":

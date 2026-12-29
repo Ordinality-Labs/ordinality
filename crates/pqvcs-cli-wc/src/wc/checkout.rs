@@ -47,10 +47,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStoreBatch;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::PackIndexSnapshot;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
@@ -64,7 +64,7 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
@@ -499,7 +499,8 @@ pub fn retry_pending_with_state(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-    let cache = TreeCache::new(store);
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let mut ctx = Ctx::new(
         repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
     )?;
@@ -582,7 +583,8 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
-    let (report, mut next, delta, _) = ctx.into_report_and_state(bind, false);
+    ctx.cache.persist_local_stats(repo);
+    let (report, mut next, delta, _, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
@@ -1879,6 +1881,7 @@ impl<'a> Ctx<'a> {
             std::slice::from_ref(&revision),
             None,
         )?;
+        self.cache.persist_local_stats(self.repo);
         for (p, e) in &items {
             self.known.insert(p.clone(), e.target.clone());
         }
@@ -1926,19 +1929,6 @@ impl<'a> Ctx<'a> {
             .iter()
             .filter_map(|(k, v)| v.as_ref().map(|r| (k.as_slice(), r)));
         old_unchanged.chain(delta_present)
-    }
-
-    /// Applies `next_delta` onto `old` in place and returns the checkout
-    /// report, resulting [`WcState`], and incremental [`WcStateDelta`] when
-    /// any records or base-tree metadata changed.
-    fn into_report_and_state(
-        mut self,
-        target_tree: Option<&ObjectId>,
-        saw_empty_dir: bool,
-    ) -> (CheckoutReport, WcState, Option<WcStateDelta>, CachedTrees) {
-        let delta =
-            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
-        (self.report, self.old, delta, self.cache.into_cached_trees())
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -2999,45 +2989,31 @@ fn run_with_coalesced(
     mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
-    mut coalesced: Option<transaction::CoalescedRun>,
+    mut coalesced: Option<transaction::CoalescedRun<'_>>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
-    let store = repo.store();
     let old = match preloaded_state {
         Some(state) => state,
         None => WcState::load(repo)?,
     };
-    let prior_unmat: BTreeSet<Vec<u8>> = old
-        .records
-        .iter()
-        .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.to_vec())
-        .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = match cached_trees {
-        Some(cached) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
-        }
-        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    let precomputed = coalesced.as_mut().and_then(|c| c.precomputed_plan.take());
+    let cached_blobs = coalesced.as_mut().and_then(|c| c.cached_blobs.take());
+    let mut cache = plan::warm_tree_cache(
+        repo.store(),
+        repo,
+        cached_trees,
+        cached_blobs,
+        from,
+        blob_budget,
+        max_blob_bytes,
+    );
+    let pre = match precomputed {
+        Some(pre) => pre,
+        None => transaction::build_precomputed_plan(repo, &mut cache, from, to, &old)?,
     };
-    let to_root = cache.load(to)?;
-    let from_root = cache.load(from)?;
-    let mut plan = Plan::default();
-    plan_and_diff_trees(
-        &mut cache,
-        Some(&from_root),
-        &to_root,
-        b"",
-        0,
-        repo.config().name_folding(),
-        &prior_unmat,
-        false,
-        false,
-        false,
-        &mut plan,
-    )?;
-    let to_unmat: BTreeSet<Vec<u8>> = plan.unmat.keys().cloned().collect();
+    let to_unmat: BTreeSet<Vec<u8>> = pre.plan.unmat.keys().cloned().collect();
     let mut ctx = Ctx::new(
         repo,
         idx,
@@ -3051,25 +3027,13 @@ fn run_with_coalesced(
         true,
         marker_nonce.clone(),
     )?;
-
-    // Step 1: the changes. A source leaf goes when the target has another
-    // entry there that isn't written (none, or one that can't be), or when
-    // it is now at or below an Unmaterialized_Path (such as a new case clash).
-    // Paths at or below a Submodule_Entry in either source or target Tree were
-    // already excluded during `plan_and_diff_trees` (Requirement 11.2).
-    let mut removals: Vec<Vec<u8>> = Vec::new();
-    for p in plan.removal_candidates {
-        if ctx.was_materialized(&p) && !plan.wanted.contains_key(&p) {
-            removals.push(p);
-        }
-    }
-    let mut writes: Vec<(Vec<u8>, Entry)> = Vec::new();
-    for (p, e) in &plan.wanted {
-        let changed = plan.diff.get(p).is_some_and(|d| d.old.as_ref() != Some(e));
-        if changed || !ctx.was_materialized(p) {
-            writes.push((p.clone(), e.clone()));
-        }
-    }
+    let (prior_unmat, plan, from_empty, removals, writes) = (
+        pre.prior_unmat,
+        pre.plan,
+        pre.from_empty,
+        pre.removals,
+        pre.writes,
+    );
     // The write plan is a function of the Trees and the WC_State saved
     // before the interrupted run, so its parents are where that run staged.
     if mode == Mode::Resume
@@ -3081,8 +3045,6 @@ fn run_with_coalesced(
             .collect();
         ctx.cleanup_abandoned_temps(nonce, &staging)?;
     }
-    removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
-    writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
     let mut empty_dirs: Vec<Vec<u8>> = Vec::new();
     for d in dirs_of(removals.iter()) {
         if !ctx.has_materialized_to_dir(&d)? {
@@ -3196,7 +3158,6 @@ fn run_with_coalesced(
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }
-    let from_empty = from_root.entries().is_empty();
     if let Some(c) = coalesced {
         return transaction::finalize_coalesced(
             ctx,
@@ -3212,7 +3173,8 @@ fn run_with_coalesced(
     // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
         && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
-    let (report, mut next, delta, cached_trees) =
+    ctx.cache.persist_local_stats(repo);
+    let (report, mut next, delta, cached_trees, _) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
@@ -3233,13 +3195,18 @@ mod transaction;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
 #[cfg(test)]
-use self::plan::name_problem_for_platform;
-use self::plan::{plan_and_diff_trees, rescue_parent, working_copy_tree, Plan};
-pub use self::transaction::{execute_transaction, CheckoutTx};
+use self::plan::{name_problem_for_platform, plan_and_diff_trees, Plan};
+use self::plan::{rescue_parent, working_copy_tree};
+pub use self::transaction::{
+    execute_transaction, execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks,
+    ExtraPendingOp,
+};
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod plan_reuse_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]

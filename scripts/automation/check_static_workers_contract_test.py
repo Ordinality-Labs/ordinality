@@ -162,6 +162,31 @@ class CheckStaticWorkersContractMixin:
         self.assertIn("$env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR", ps1_text)
         self.assertIn("pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath", ps1_text)
 
+    def test_check_sh_compile_only_fault_injection_scopes_to_pqvcs_cli_fault_integration(self) -> None:
+        text = CHECK_SH.read_text(encoding="utf-8")
+        nextest_line = next(
+            (
+                line.strip()
+                for line in text.splitlines()
+                if 'step "cargo nextest run (compile only, fault-injection)"' in line
+            ),
+            "",
+        )
+        cargo_test_line = next(
+            (
+                line.strip()
+                for line in text.splitlines()
+                if 'step "cargo test --no-run (fault-injection)"' in line
+            ),
+            "",
+        )
+        self.assertTrue(nextest_line, "expected nextest compile-only fault-injection step in scripts/check.sh")
+        self.assertTrue(cargo_test_line, "expected cargo test --no-run fault-injection step in scripts/check.sh")
+        for line in (nextest_line, cargo_test_line):
+            self.assertNotIn("-p pqvcs-cli-core", line)
+            self.assertNotIn("--lib", line)
+            self.assertIn("-p pqvcs-cli --features fault-injection --test fault_integration", line)
+
     def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
         block = _extract_block(
             CHECK_SH.read_text(encoding="utf-8"),

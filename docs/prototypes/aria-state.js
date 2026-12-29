@@ -282,12 +282,195 @@
     };
   }
 
+  var overlayStack = [];
+  var overlayKeydownBound = false;
+
+  function moveFocusWithFallback(target) {
+    if (!target) {
+      return null;
+    }
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.moveFocusSafely === 'function') {
+      var moved = global.OrdFocusManager.moveFocusSafely([target]);
+      if (moved) {
+        return moved;
+      }
+    }
+    if (typeof target.focus === 'function') {
+      try {
+        target.focus();
+        return target;
+      } catch (_err) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function findOverlayIndex(id) {
+    for (var i = 0; i < overlayStack.length; i += 1) {
+      if (overlayStack[i].id === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function removeOverlay(id) {
+    var idx = findOverlayIndex(id);
+    if (idx !== -1) {
+      overlayStack.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  function handleOverlayEscape(event) {
+    if (event.key !== 'Escape' || overlayStack.length === 0) {
+      return;
+    }
+    for (var i = overlayStack.length - 1; i >= 0; i -= 1) {
+      var entry = overlayStack[i];
+      var currentlyOpen = typeof entry.isOpen === 'function' ? Boolean(entry.isOpen()) : true;
+      if (!currentlyOpen) {
+        overlayStack.splice(i, 1);
+        continue;
+      }
+      event.preventDefault();
+      if (typeof event.stopImmediatePropagation === 'function') {
+        event.stopImmediatePropagation();
+      }
+      overlayStack.splice(i, 1);
+      var doc = global.document;
+      var activeEl = doc ? doc.activeElement : null;
+      var panelEl = resolveElement(entry.panel);
+      var returnFocusEl = resolveElement(entry.returnFocusEl);
+      var wasFocusInside = Boolean(panelEl && activeEl && panelEl.contains(activeEl));
+      var shouldRestore =
+        entry.restoreFocus === 'always' ||
+        (entry.restoreFocus !== false && (!panelEl || wasFocusInside));
+      if (typeof entry.close === 'function') {
+        entry.close({ reason: 'escape', restoreFocus: shouldRestore });
+      }
+      if (shouldRestore && returnFocusEl) {
+        moveFocusWithFallback(returnFocusEl);
+      }
+      return;
+    }
+  }
+
+  function ensureOverlayEscapeListener() {
+    if (overlayKeydownBound || !global.document) {
+      return;
+    }
+    global.document.addEventListener('keydown', handleOverlayEscape);
+    overlayKeydownBound = true;
+  }
+
+  function pushOverlay(entry) {
+    if (!entry || !entry.id) {
+      return null;
+    }
+    ensureOverlayEscapeListener();
+    removeOverlay(entry.id);
+    overlayStack.push(entry);
+    return entry;
+  }
+
+  function syncOverlay(id, isOpen, entry) {
+    if (!id) {
+      return false;
+    }
+    if (isOpen) {
+      var opts = entry ? Object.assign({ id: id }, entry) : { id: id };
+      pushOverlay(opts);
+      return true;
+    }
+    return removeOverlay(id);
+  }
+
+  function bindDetailsOverlay(detailsEl, summaryEl, closeFn, overlayId) {
+    var details = resolveElement(detailsEl);
+    var summary = resolveElement(summaryEl);
+    if (!details) {
+      return null;
+    }
+    var id = typeof overlayId === 'string' && overlayId ? overlayId : details.id || 'details-overlay';
+    function entry() {
+      return {
+        panel: details,
+        returnFocusEl: summary,
+        isOpen: function () {
+          return Boolean(details.open);
+        },
+        close: function () {
+          if (typeof closeFn === 'function') {
+            closeFn(false);
+          } else {
+            details.open = false;
+          }
+        },
+      };
+    }
+    function syncNow() {
+      syncOverlay(id, Boolean(details.open), entry());
+    }
+    function onSummaryClick() {
+      if (typeof Promise === 'function') {
+        Promise.resolve().then(syncNow);
+      } else {
+        setTimeout(syncNow, 0);
+      }
+    }
+    function onFocusIn() {
+      if (details.open && findOverlayIndex(id) === -1) {
+        syncNow();
+      }
+    }
+    details.addEventListener('toggle', syncNow);
+    details.addEventListener('focusin', onFocusIn);
+    if (summary) {
+      summary.addEventListener('click', onSummaryClick);
+    }
+    if (details.open) {
+      syncNow();
+    }
+    return {
+      remove: function () {
+        details.removeEventListener('toggle', syncNow);
+        details.removeEventListener('focusin', onFocusIn);
+        if (summary) {
+          summary.removeEventListener('click', onSummaryClick);
+        }
+        removeOverlay(id);
+      },
+    };
+  }
+
+  function getOverlayStack() {
+    return overlayStack.map(function (entry) {
+      return entry.id;
+    });
+  }
+
+  function dispatchOverlayClose(id) {
+    if (!global.document || typeof global.CustomEvent !== 'function') {
+      return;
+    }
+    global.document.dispatchEvent(
+      new global.CustomEvent('ord:overlay-close', { detail: { id: id } })
+    );
+  }
+
   function bindMobileNavDrawer(options) {
     var opts = options || {};
     var trigger = resolveElement(opts.trigger);
     var panel = resolveElement(opts.panel);
     var initialFocusEl = resolveElement(opts.initialFocusEl);
+    var toolsContainer = resolveElement(opts.toolsContainer);
+    var desktopAnchor = resolveElement(opts.desktopAnchor);
+    var desktopParent = desktopAnchor ? desktopAnchor.parentNode : null;
     var setOverlayOpen = opts.setOverlayOpen;
+    var overlayId = typeof opts.overlayId === 'string' && opts.overlayId ? opts.overlayId : 'mobile-nav-drawer';
     var desktopBreakpoint =
       typeof opts.desktopBreakpoint === 'number' && opts.desktopBreakpoint > 0
         ? opts.desktopBreakpoint
@@ -295,15 +478,53 @@
     if (!trigger || !panel || typeof setOverlayOpen !== 'function') {
       return { close: function () {} };
     }
+    var doc = trigger.ownerDocument || document;
+    var hadFocusInTools = false;
+    doc.addEventListener('focusin', function (e) {
+      hadFocusInTools = Boolean(toolsContainer && toolsContainer.contains(e.target));
+    });
     function isOpen() {
       return panel.classList.contains('is-open');
     }
     function open() {
       setOverlayOpen(panel, trigger, true, { initialFocusEl: initialFocusEl });
+      pushOverlay({
+        id: overlayId,
+        panel: panel,
+        returnFocusEl: trigger,
+        isOpen: isOpen,
+        close: close,
+      });
     }
     function close() {
+      removeOverlay(overlayId);
       if (!isOpen()) return;
+      dispatchOverlayClose(overlayId);
       setOverlayOpen(panel, trigger, false);
+    }
+    function closeNestedOverlays(container) {
+      if (!container) return null;
+      var restoredTrigger = null;
+      var expandedControls = container.querySelectorAll('[aria-expanded="true"][aria-controls]');
+      for (var i = 0; i < expandedControls.length; i++) {
+        var btn = expandedControls[i];
+        var controlledId = btn.getAttribute('aria-controls');
+        var controlled = controlledId ? doc.getElementById(controlledId) : null;
+        if (!controlled || controlled.hidden) continue;
+        var hadFocus = controlled.contains(doc.activeElement);
+        var closeBtn = controlled.querySelector('[id$="-close-btn"]');
+        if (closeBtn && typeof closeBtn.click === 'function') {
+          closeBtn.click();
+        }
+        if (!controlled.hidden) {
+          controlled.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+        }
+        if (hadFocus) {
+          restoredTrigger = btn;
+        }
+      }
+      return restoredTrigger;
     }
     trigger.addEventListener('click', function () {
       if (isOpen()) {
@@ -317,17 +538,70 @@
         ? global.matchMedia('(min-width: ' + (desktopBreakpoint + 1) + 'px)')
         : null;
     function syncViewport() {
-      if (isOpen() && ((desktopMql && desktopMql.matches) || global.innerWidth > desktopBreakpoint)) {
+      var isDesktop = desktopMql
+        ? desktopMql.matches
+        : global.innerWidth > desktopBreakpoint;
+      if (toolsContainer && desktopParent && desktopAnchor) {
+        if (isDesktop) {
+          var needsDesktopSlot =
+            toolsContainer.parentNode !== desktopParent ||
+            toolsContainer.nextElementSibling !== desktopAnchor;
+          if (needsDesktopSlot) {
+            var activeBeforeDesktop = doc.activeElement;
+            var wasFocusInTools = Boolean(activeBeforeDesktop && toolsContainer.contains(activeBeforeDesktop));
+            var restoredBtn = closeNestedOverlays(toolsContainer);
+            desktopParent.insertBefore(toolsContainer, desktopAnchor);
+            if (isOpen()) {
+              close();
+            }
+            if (wasFocusInTools) {
+              var focusTarget = restoredBtn || activeBeforeDesktop;
+              if (
+                focusTarget &&
+                typeof focusTarget.focus === 'function' &&
+                doc.activeElement !== focusTarget
+              ) {
+                focusTarget.focus();
+              }
+            }
+          } else if (isOpen()) {
+            close();
+          }
+        } else {
+          var needsMobileSlot =
+            toolsContainer.parentNode !== panel || panel.firstElementChild !== toolsContainer;
+          if (needsMobileSlot) {
+            var activeBeforeMobile = doc.activeElement;
+            var wasFocusInDesktopTools = Boolean(
+              (activeBeforeMobile && toolsContainer.contains(activeBeforeMobile)) ||
+                (hadFocusInTools && (!activeBeforeMobile || activeBeforeMobile === doc.body))
+            );
+            closeNestedOverlays(toolsContainer);
+            panel.insertBefore(toolsContainer, panel.firstChild);
+            if (wasFocusInDesktopTools && !isOpen() && typeof trigger.focus === 'function') {
+              trigger.focus();
+              hadFocusInTools = false;
+            }
+          }
+        }
+      } else if (isDesktop && isOpen()) {
         close();
       }
     }
+    syncViewport();
     if (desktopMql && typeof desktopMql.addEventListener === 'function') {
       desktopMql.addEventListener('change', syncViewport);
     }
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('resize', syncViewport);
     }
-    return { isOpen: isOpen, open: open, close: close };
+    return { isOpen: isOpen, open: open, close: close, syncViewport: syncViewport };
+  }
+
+  function diffLineStatusLabel(type) {
+    if (type === 'add') return 'Added line ';
+    if (type === 'del') return 'Removed line ';
+    return '';
   }
 
   global.OrdAriaState = {
@@ -337,5 +611,11 @@
     syncRangeValueText: syncRangeValueText,
     bindStickyMobileMenu: bindStickyMobileMenu,
     bindMobileNavDrawer: bindMobileNavDrawer,
+    pushOverlay: pushOverlay,
+    removeOverlay: removeOverlay,
+    syncOverlay: syncOverlay,
+    bindDetailsOverlay: bindDetailsOverlay,
+    getOverlayStack: getOverlayStack,
+    diffLineStatusLabel: diffLineStatusLabel,
   };
 })(window);

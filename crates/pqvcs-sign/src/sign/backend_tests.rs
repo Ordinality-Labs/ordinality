@@ -1,5 +1,7 @@
 use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
 use pqvcs_kernel::crypto::KeyPair;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::error::ArtifactError;
 
 use super::*;
 
@@ -226,7 +228,7 @@ fn batch_sign_shared_out_dir_produces_valid_signatures() {
     let selected = sign_with_env_and_mode(
         &sign_args,
         |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(selected.pair.key_id(), key.key_id());
@@ -289,7 +291,7 @@ fn mid_batch_staging_failure_cleans_up_later_staged_temps() {
     let err = sign_with_env_and_mode(
         &sign_args,
         |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-        OutputMode::Json,
+        OutputMode::JSON,
     )
     .unwrap_err();
     match err {
@@ -355,7 +357,7 @@ fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
         let err = sign_with_env_and_mode(
             &sign_args,
             |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-            OutputMode::Json,
+            OutputMode::JSON,
         )
         .unwrap_err();
         match err {
@@ -396,7 +398,7 @@ fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
         let err = sign_with_env_and_mode(
             &sign_args,
             |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-            OutputMode::Quiet,
+            OutputMode::QUIET,
         )
         .unwrap_err();
         assert!(
@@ -459,7 +461,7 @@ fn batch_sign_large_files_last_preserves_input_order_and_cleans_up() {
         &key,
         &sign_args,
         None,
-        OutputMode::Json,
+        OutputMode::JSON,
         &key_id_hex,
         &mut out,
         &mut signed,
@@ -534,7 +536,7 @@ fn batch_sign_large_files_last_mid_failure_reports_order_and_cleans_temps() {
     let err = sign_with_env_and_mode(
         &sign_args,
         |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-        OutputMode::Json,
+        OutputMode::JSON,
     )
     .unwrap_err();
     match err {
@@ -707,7 +709,7 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
         files: vec![subdir.clone()],
         ..args(false)
     };
-    let err = sign_with_env_and_mode(&dir_args, env, OutputMode::Quiet).unwrap_err();
+    let err = sign_with_env_and_mode(&dir_args, env, OutputMode::QUIET).unwrap_err();
     assert!(
         matches!(err, ToolError::NotRegularFile(ref p) if p == &subdir),
         "{err:?}"
@@ -719,7 +721,7 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
         files: vec![missing.clone()],
         ..args(false)
     };
-    let err = sign_with_env_and_mode(&missing_args, env, OutputMode::Quiet).unwrap_err();
+    let err = sign_with_env_and_mode(&missing_args, env, OutputMode::QUIET).unwrap_err();
     assert!(
         matches!(
             err,
@@ -744,7 +746,7 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
             files: vec![fifo.clone()],
             ..args(false)
         };
-        let err = sign_with_env_and_mode(&fifo_args, env, OutputMode::Quiet).unwrap_err();
+        let err = sign_with_env_and_mode(&fifo_args, env, OutputMode::QUIET).unwrap_err();
         assert!(
             matches!(err, ToolError::NotRegularFile(ref p) if p == &fifo),
             "{err:?}"
@@ -766,14 +768,14 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
                 files: vec![unreadable.clone()],
                 ..args(false)
             };
-            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::Quiet).unwrap_err();
+            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::QUIET).unwrap_err();
             assert!(
                 matches!(err, ToolError::OutputExists(ref o) if o == &existing_out),
                 "expected unreadable regular file to reach plan(): {err:?}"
             );
 
             fs::remove_file(&existing_out).unwrap();
-            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::Quiet).unwrap_err();
+            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::QUIET).unwrap_err();
             assert!(
                 matches!(
                     err,

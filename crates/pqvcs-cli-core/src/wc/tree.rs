@@ -19,7 +19,7 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState, TreeAttrSummary};
+pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotTreeState, TreeAttrSummary};
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
@@ -38,9 +38,9 @@ mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
 mod stats_index;
-#[cfg(test)]
-pub(crate) use stats_index::TREE_STATS_CACHE_FILE;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
+#[cfg(test)]
+pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -284,15 +284,15 @@ pub(super) enum SubtreeConflictSummary {
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
-    kinds: BoundedLruMap<Option<ObjectKind>>,
+    pub(super) kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
-    stats_dirty: bool,
+    pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
-    blobs: HashMap<ObjectId, Rc<[u8]>>,
-    blob_bytes: usize,
+    pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
+    pub(super) blob_bytes: usize,
     blob_budget: usize,
     max_blob_bytes: usize,
-    peak_blob_bytes: usize,
+    pub(super) peak_blob_bytes: usize,
 }
 
 impl std::fmt::Debug for TreeCache<'_> {
@@ -369,7 +369,7 @@ impl<'a> TreeCache<'a> {
         id: ObjectId,
         summary: SubtreeConflictSummary,
     ) {
-        self.conflict_summaries.insert(id, summary);
+        self.record_conflict_summary(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.

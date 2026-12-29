@@ -7,6 +7,7 @@ use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
 use pqvcs_cli_git::git::colocate;
 use pqvcs_cli_git::git::import::ref_state_cache::{
     ref_state_cache_hit_count, ref_state_cache_miss_count, reset_ref_state_cache_counts,
+    set_pre_export_refresh_hook, set_settle_wait_hook,
 };
 use pqvcs_cli_git::git::import::{has_pending_import, import};
 use pqvcs_cli_git::git::refs;
@@ -286,22 +287,394 @@ fn export_skips_ref_state_cache_rewrite_on_no_write_and_refreshes_on_written() {
         "Written export must refresh ref-state-cache with the new sync point"
     );
 
-    // Derived post-export state does not scan unrelated loose refs on disk, so
-    // ref-state-cache remains unsettled until the next full ref scan confirms
-    // no concurrent Git mutation occurred during export.
+    // Clean atomic export verifies untouched ref directories against the
+    // pre-export baseline and settles the updated entries so the very next
+    // read-only check hits ref-state-cache with zero loose-ref scans.
+    let cache_after = fs::read(&cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(cache_after[8..16].try_into().unwrap());
+    assert_ne!(
+        written_ns, 0,
+        "clean atomic export must write a settled ref-state-cache"
+    );
+
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+}
+
+#[test]
+fn export_fails_closed_when_untouched_ref_dir_mutates_before_refresh() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+    git(&repo_root, &["tag", "v0.1"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    // Record a new branch in ord.
+    let old_view = super::current_view(&f);
+    let head_rev = old_view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, rev)| rev.clone())
+        .expect("main branch");
+    let mut branches = old_view.branches().to_vec();
+    branches.push((b"exported-branch".to_vec(), head_rev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+        old_view.working_copy.clone(),
+        branches,
+        old_view.tags().to_vec(),
+        old_view.workspaces().to_vec(),
+    )
+    .unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        pqvcs_kernel::record::op_type::BRANCH,
+        &new_view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    // Inject a concurrent external mutation in untouched `refs/tags` after
+    // `apply_refs_and_head_with_barrier` and before baseline verification.
+    let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_ran_clone = std::sync::Arc::clone(&hook_ran);
+    let hook_root = repo_root.clone();
+    set_pre_export_refresh_hook(Some(Box::new(move || {
+        hook_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        git(&hook_root, &["tag", "sneaky-tag"]);
+    })));
+    let mapping = pqvcs_cli_git::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let written =
+        pqvcs_cli_git::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    set_pre_export_refresh_hook(None);
+    assert!(!written.unavailable);
+    assert!(
+        hook_ran.load(std::sync::atomic::Ordering::SeqCst),
+        "pre-export refresh hook must run"
+    );
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_bytes = fs::read(&cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(cache_bytes[8..16].try_into().unwrap());
+    assert_eq!(
+        written_ns, 0,
+        "mutation to untouched refs/tags must fail closed with written_ns = 0"
+    );
+
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(
+        has_pending_import(&f.repo, &f.idx).unwrap(),
+        "next read-only check must scan and detect sneaky-tag"
+    );
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+}
+
+#[test]
+fn export_fails_closed_when_sibling_ref_in_touched_dir_mutates_before_refresh() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+    git(&repo_root, &["branch", "topic"]);
+    let base_tree = String::from_utf8(git(&repo_root, &["rev-parse", "HEAD^{tree}"]))
+        .unwrap()
+        .trim()
+        .to_string();
+    let base_oid = String::from_utf8(git(&repo_root, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_string();
+    let injected_oid = String::from_utf8(git(
+        &repo_root,
+        &[
+            "commit-tree",
+            &base_tree,
+            "-p",
+            &base_oid,
+            "-m",
+            "sibling race commit",
+        ],
+    ))
+    .unwrap()
+    .trim()
+    .to_string();
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    // Record a new branch in ord (touches `refs/heads`, the same directory as `topic`).
+    let old_view = super::current_view(&f);
+    let head_rev = old_view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, rev)| rev.clone())
+        .expect("main branch");
+    let mut branches = old_view.branches().to_vec();
+    branches.push((b"exported-sibling-check".to_vec(), head_rev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+        old_view.working_copy.clone(),
+        branches,
+        old_view.tags().to_vec(),
+        old_view.workspaces().to_vec(),
+    )
+    .unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        pqvcs_kernel::record::op_type::BRANCH,
+        &new_view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    // Inject a concurrent external mutation to sibling `refs/heads/topic` inside
+    // the touched `refs/heads` directory before derived export refresh runs.
+    let hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_ran_clone = std::sync::Arc::clone(&hook_ran);
+    let hook_root = repo_root.clone();
+    let injected = injected_oid;
+    set_pre_export_refresh_hook(Some(Box::new(move || {
+        hook_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        git(&hook_root, &["update-ref", "refs/heads/topic", &injected]);
+    })));
+    let mapping = pqvcs_cli_git::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let written =
+        pqvcs_cli_git::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    set_pre_export_refresh_hook(None);
+    assert!(!written.unavailable);
+    assert!(
+        hook_ran.load(std::sync::atomic::Ordering::SeqCst),
+        "pre-export refresh hook must run"
+    );
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_bytes = fs::read(&cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(cache_bytes[8..16].try_into().unwrap());
+    assert_eq!(
+        written_ns, 0,
+        "mutation to sibling refs/heads/topic in touched refs/heads must fail closed with written_ns = 0"
+    );
+
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(
+        has_pending_import(&f.repo, &f.idx).unwrap(),
+        "next read-only check must scan and detect sibling ref mutation"
+    );
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+}
+
+#[test]
+fn export_fails_closed_when_unsettled_entry_mutates_during_settle_wait() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    // Record a new branch in ord.
+    let old_view = super::current_view(&f);
+    let head_rev = old_view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, rev)| rev.clone())
+        .expect("main branch");
+    let mut branches = old_view.branches().to_vec();
+    branches.push((b"exported-branch-wait".to_vec(), head_rev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+        old_view.working_copy.clone(),
+        branches,
+        old_view.tags().to_vec(),
+        old_view.workspaces().to_vec(),
+    )
+    .unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        pqvcs_kernel::record::op_type::BRANCH,
+        &new_view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    // Ensure `.git/HEAD` has an mtime at `SystemTime::now()` immediately before
+    // first-pass capture so `settle_cache_if_needed` deterministically enters
+    // the bounded settle wait (even on kernels where coarse inode timestamps
+    // lag `CLOCK_REALTIME`), then mutate `HEAD` during the wait.
+    let head_path = repo_root.join(".git").join("HEAD");
+    let touch_head_path = head_path.clone();
+    set_pre_export_refresh_hook(Some(Box::new(move || {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&touch_head_path)
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now()).unwrap();
+    })));
+
+    let wait_hook_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wait_hook_ran_clone = std::sync::Arc::clone(&wait_hook_ran);
+    let hook_root = repo_root.clone();
+    set_settle_wait_hook(Some(Box::new(move || {
+        wait_hook_ran_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+        git(&hook_root, &["checkout", "-q", "exported-branch-wait"]);
+    })));
+    let mapping = pqvcs_cli_git::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let written =
+        pqvcs_cli_git::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    set_pre_export_refresh_hook(None);
+    set_settle_wait_hook(None);
+    assert!(!written.unavailable);
+    assert!(
+        wait_hook_ran.load(std::sync::atomic::Ordering::SeqCst),
+        "settle wait hook must run"
+    );
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_bytes = fs::read(&cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(cache_bytes[8..16].try_into().unwrap());
+    assert_eq!(
+        written_ns, 0,
+        "mutation during settle wait must fail closed with written_ns = 0"
+    );
+
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(
+        has_pending_import(&f.repo, &f.idx).unwrap(),
+        "next read-only check must scan and detect moved HEAD"
+    );
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+}
+
+#[test]
+fn export_skips_sleep_and_fails_closed_when_settle_wait_exceeds_cap() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    let old_view = super::current_view(&f);
+    let head_rev = old_view
+        .branches()
+        .iter()
+        .find(|(name, _)| name == b"main")
+        .map(|(_, rev)| rev.clone())
+        .expect("main branch");
+    let mut branches = old_view.branches().to_vec();
+    branches.push((b"exported-branch-skew".to_vec(), head_rev));
+    branches.sort_by(|a, b| a.0.cmp(&b.0));
+    let new_view = pqvcs_kernel::history::View::new_with_workspaces(
+        old_view.working_copy.clone(),
+        branches,
+        old_view.tags().to_vec(),
+        old_view.workspaces().to_vec(),
+    )
+    .unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        pqvcs_kernel::record::op_type::BRANCH,
+        &new_view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    // Set `.git/HEAD` mtime 10 seconds into the future to simulate backward
+    // clock skew exceeding MAX_SETTLE_WAIT_NS.
+    let head_path = repo_root.join(".git").join("HEAD");
+    set_pre_export_refresh_hook(Some(Box::new(move || {
+        let file = fs::OpenOptions::new().write(true).open(&head_path).unwrap();
+        let future = std::time::SystemTime::now() + Duration::from_secs(10);
+        file.set_modified(future).unwrap();
+    })));
+
+    let start = std::time::Instant::now();
+    let mapping = pqvcs_cli_git::git::mapping::load(&f.repo, &f.idx).unwrap();
+    let written =
+        pqvcs_cli_git::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    let elapsed = start.elapsed();
+    set_pre_export_refresh_hook(None);
+    assert!(!written.unavailable);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "export must not stall when settle wait exceeds cap, took {elapsed:?}"
+    );
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_bytes = fs::read(&cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(cache_bytes[8..16].try_into().unwrap());
+    assert_eq!(
+        written_ns, 0,
+        "exceeding settle wait cap must leave cache unsettled (written_ns = 0)"
+    );
+
     reset_ref_state_cache_counts();
     refs::reset_files_state_scan_count();
     assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
     assert_eq!(ref_state_cache_hit_count(), 0);
     assert_eq!(ref_state_cache_miss_count(), 1);
     assert_eq!(refs::files_state_scan_count(), 1);
-
-    settle_ref_state_cache(&mut f);
-    reset_ref_state_cache_counts();
-    refs::reset_files_state_scan_count();
-    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
-    assert_eq!(ref_state_cache_hit_count(), 1);
-    assert_eq!(refs::files_state_scan_count(), 0);
 }
 
 #[test]

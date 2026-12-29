@@ -414,6 +414,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
     use super::plan::plan_apply;
+    use crate::wc::portable::NameFolding;
     use crate::wc::state::FlatEntries;
     use crate::wc::tree::{EmptyDirs, TreeCache};
     use pqvcs_kernel_test_support::CountingStore;
@@ -508,11 +509,13 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_direct_store = CountingStore::new(&store);
     let cold_direct = plan_apply(
+        None,
         &cold_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
         &direct_patch,
         false,
+        NameFolding::default(),
         None,
     )
     .unwrap();
@@ -526,11 +529,13 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_direct_store = CountingStore::new(&store);
     let warm_direct = plan_apply(
+        None,
         &warm_direct_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
         &direct_patch,
         false,
+        NameFolding::default(),
         Some(warm_trees.clone()),
     )
     .unwrap();
@@ -562,11 +567,13 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let cold_3w_store = CountingStore::new(&store);
     let cold_3w = plan_apply(
+        None,
         &cold_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
         &three_way_patch,
         true,
+        NameFolding::default(),
         None,
     )
     .unwrap();
@@ -574,11 +581,13 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
 
     let warm_3w_store = CountingStore::new(&store);
     let warm_3w = plan_apply(
+        None,
         &warm_3w_store,
         HashAlgorithm::Sha384,
         view.default_working_copy(),
         &three_way_patch,
         true,
+        NameFolding::default(),
         Some(warm_trees),
     )
     .unwrap();
@@ -727,3 +736,5 @@ fn diagnoses_hunk_and_delete_line_ending_mismatches_accurately() {
         None
     );
 }
+
+mod folding;

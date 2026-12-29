@@ -26,10 +26,12 @@ use crate::json;
 use crate::keys::ProfileArg;
 use crate::oidc::{
     check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
-    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
-    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_text_with_tsa_keys,
+    verify_oidc_attestation_with_tsa_keys, JwksResolver, VerifiedOidcAttestation,
+    DEFAULT_GITHUB_OIDC_ISSUER,
 };
-use crate::output::{BatchOut, OutputMode};
+use crate::oidc_jwks::read_bounded_utf8;
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{
     open_regular_file, open_regular_file_with_metadata, read_regular_file_bounded,
     read_signature_regular_file,
@@ -44,10 +46,11 @@ use crate::tlog::{
 use crate::verify_output::{write_verified_fields, write_verified_human};
 
 mod batch;
-mod cache;
+pub(crate) mod cache;
 #[cfg(test)]
 use batch::size_hint;
 use batch::{batch_worker_count, verify_batch_with_workers};
+use cache::OidcAttestationCacheKey;
 pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey, RekorCheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
@@ -85,7 +88,7 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
     #[arg(long = "oidc-subject", value_name = "SUBJECT")]
     pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -343,9 +346,18 @@ fn verify_oidc_for_sig(
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
     let att = if use_cache {
-        let cached = ctx.batch_cache.get_or_verify_oidc(&att_path, || {
-            verify_oidc_attestation_with_tsa_keys(
+        let att_text = read_bounded_utf8(&att_path, "OIDC attestation")?;
+        let cache_key = OidcAttestationCacheKey::compute(
+            att_text.as_bytes(),
+            issuer,
+            args.oidc_repo.as_deref(),
+            resolver,
+            ctx.tsa_keys.as_deref(),
+        );
+        let cached = ctx.batch_cache.get_or_verify_oidc(cache_key, || {
+            verify_oidc_attestation_text_with_tsa_keys(
                 &att_path,
+                &att_text,
                 resolver,
                 issuer,
                 args.oidc_repo.as_deref(),
@@ -373,8 +385,13 @@ fn verify_oidc_for_sig(
                 .as_deref()
                 .or(att.email.as_deref())
                 .unwrap_or("(missing)");
+            let note = if att.unverified_email_ignored {
+                " (unverified email claim ignored; requires email_verified=true)"
+            } else {
+                ""
+            };
             return Err(ToolError::OidcVerification(format!(
-                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'{note}"
             )));
         }
     }
@@ -835,17 +852,27 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
 
     if let [single] = args.files.as_slice() {
         let (sig_path, v, attested, tlog) = verify_one(single, &ctx, args)?;
-        return match mode {
-            OutputMode::Human => {
+        return match mode.format() {
+            OutputFormat::Human => {
+                let style = mode.stdout_style();
                 let mut out = BatchOut::default();
-                write_verified_human(&mut out, single, &v, attested.as_ref(), tlog.as_ref(), args);
+                write_verified_human(
+                    &mut out,
+                    single,
+                    &v,
+                    attested.as_ref(),
+                    tlog.as_ref(),
+                    args,
+                    style,
+                );
                 out.line(format_args!(
-                    "Pin the digest and the key, not the .pqsig file."
+                    "{}",
+                    style.dim("Pin the digest and the key, not the .pqsig file.")
                 ));
                 out.finish()
             }
-            OutputMode::Quiet => Ok(()),
-            OutputMode::Json => json::write_success_stream("verify", |w| {
+            OutputFormat::Quiet => Ok(()),
+            OutputFormat::Json => json::write_success_stream("verify", |w| {
                 w.object(|obj| {
                     write_verified_fields(
                         obj,
@@ -879,28 +906,31 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     );
     let mut json_files: Vec<VerifiedJsonEntry<'_>> = Vec::new();
 
+    let style = mode.stdout_style();
+    let err_style = mode.stderr_style();
     for (input, outcome) in args.files.iter().zip(outcomes) {
         match outcome {
             Ok((sig_path, v, attested, tlog)) => {
                 verified_paths.push(input.clone());
-                match mode {
-                    OutputMode::Human => write_verified_human(
+                match mode.format() {
+                    OutputFormat::Human => write_verified_human(
                         &mut out,
                         input,
                         &v,
                         attested.as_ref(),
                         tlog.as_ref(),
                         args,
+                        style,
                     ),
-                    OutputMode::Json => {
+                    OutputFormat::Json => {
                         json_files.push((input.as_path(), sig_path, v, attested, tlog))
                     }
-                    OutputMode::Quiet => {}
+                    OutputFormat::Quiet => {}
                 }
             }
             Err(e) => {
                 if !mode.is_json() {
-                    errln!("NOT VERIFIED {}: {e}", input.display());
+                    errln!("{} {}: {e}", err_style.err("NOT VERIFIED"), input.display());
                 }
                 failed.push((input.clone(), e));
             }
@@ -914,15 +944,16 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         });
     }
 
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
             out.line(format_args!(
-                "Pin the digest and the key, not the .pqsig file."
+                "{}",
+                style.dim("Pin the digest and the key, not the .pqsig file.")
             ));
             out.finish()
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => json::write_success_stream("verify", |w| {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => json::write_success_stream("verify", |w| {
             w.object(|obj| {
                 obj.field_bool("verified", true);
                 obj.field_array("files", |arr| {

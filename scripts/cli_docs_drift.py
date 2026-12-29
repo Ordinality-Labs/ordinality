@@ -123,6 +123,38 @@ def check_readme_command_count_and_visibility(
                     f"but cli.rs exposes {expected_count} visible top-level commands."
                 )
 
+        in_fence = False
+        table_lines: list[str] = []
+        for line in section.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if not in_fence and stripped.startswith("|"):
+                table_lines.append(stripped)
+
+        if table_lines:
+            overview_commands: set[str] = set()
+            for row in table_lines:
+                for cmd_match in ORD_COMMAND_REF_RE.finditer(row):
+                    overview_commands.add(cmd_match.group(1))
+            for cmd in sorted(visible_commands - overview_commands):
+                errors.append(
+                    f"{doc_label} `## Command overview` table is missing visible "
+                    f"command `ord {cmd}`."
+                )
+            for cmd in sorted(overview_commands - visible_commands):
+                if cmd in hidden_commands:
+                    errors.append(
+                        f"{doc_label} `## Command overview` table must not list hidden "
+                        f"preview command `ord {cmd}`."
+                    )
+                else:
+                    errors.append(
+                        f"{doc_label} `## Command overview` table lists removed or "
+                        f"unknown command `ord {cmd}`."
+                    )
+
     for block in _iter_blocks(readme_text):
         if not HIDDEN_CLAIM_RE.search(block) or HIDDEN_NEGATION_RE.search(block):
             continue

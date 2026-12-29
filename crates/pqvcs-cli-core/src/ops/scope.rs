@@ -15,8 +15,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DelegationError, KernelError};
 
 use crate::display::escape;
-use crate::error::CliError;
-use crate::keys::Signer;
+use crate::error::{CliError, ScopeViolationDisposition};
+use crate::keys::{Signer, AGENT_ON_SCOPE_VIOLATION_VAR};
+use crate::prefs::ScopeViolationAction;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
@@ -185,6 +186,19 @@ pub fn enforce_agent_scope_unrecorded(
     check_agent_scope(repo, signer, paths, now, false)
 }
 
+fn child_scope_violation_disposition() -> ScopeViolationDisposition {
+    match crate::env::var(AGENT_ON_SCOPE_VIOLATION_VAR)
+        .ok()
+        .as_deref()
+        .and_then(ScopeViolationAction::parse)
+    {
+        Some(ScopeViolationAction::Revert) => ScopeViolationDisposition::PendingRevert,
+        Some(ScopeViolationAction::Keep | ScopeViolationAction::Prompt) | None => {
+            ScopeViolationDisposition::Kept
+        }
+    }
+}
+
 fn check_agent_scope(
     repo: &Repo,
     signer: &Signer,
@@ -229,16 +243,19 @@ fn check_agent_scope(
                 paths,
             );
             let rejected_paths: Vec<String> = rejected.iter().map(|p| escape(p)).collect();
-            if record_marker {
+            let disposition = if record_marker {
                 record_reported_scope_violation(repo, run, &rejected_paths);
-            }
+                child_scope_violation_disposition()
+            } else {
+                ScopeViolationDisposition::Kept
+            };
             let (allow, deny) =
                 delegation_scope_patterns(&delegation_record, &repo.config().repository);
             Err(CliError::AgentScopeViolation {
                 paths: rejected_paths,
                 allow_patterns: allow.iter().map(|p| escape(p)).collect(),
                 deny_patterns: deny.iter().map(|p| escape(p)).collect(),
-                reverted: false,
+                disposition,
             })
         }
         Err(err) => Err(KernelError::Delegation(err).into()),

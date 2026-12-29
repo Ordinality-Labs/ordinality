@@ -599,6 +599,10 @@ mod in_process_guardrail_tests {
     /// spawn the `ord` binary as a subprocess, with a one-line reason for each.
     const SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         (
+            "cli_auto_pack_counter.rs",
+            "`ord agent -- ...` child run for bulk save `preserve_loose` warrant verification",
+        ),
+        (
             "cli_daily_vcs.rs",
             "`ord agent -- ...` child runs (calls process::exit / inherits child stdio)",
         ),
@@ -621,6 +625,10 @@ mod in_process_guardrail_tests {
         (
             "cli_hosted.rs",
             "piped child process with kill timeout for FIFO/symlink non-hanging check",
+        ),
+        (
+            "cli_json_early_errors.rs",
+            "binary vs in-process parity checks for early `--json` error envelopes",
         ),
         (
             "cli_lock_timeout.rs",

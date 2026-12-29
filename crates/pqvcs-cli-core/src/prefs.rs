@@ -29,6 +29,7 @@ use crate::repo::{bad, flush_dir};
 
 mod agent;
 mod alias;
+mod diff;
 mod template;
 mod template_preset;
 use agent::{
@@ -41,6 +42,8 @@ pub use agent::{
     RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
     DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+use diff::DEFAULT_DIFF_SYNTAX_STR;
+pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
@@ -203,6 +206,8 @@ pub enum PrefKey {
     UiTime,
     /// Default unified diff context line count (`diff.context`).
     DiffContext,
+    /// Default terminal diff syntax highlighting mode (`diff.syntax`: `auto`, `always`, or `never`).
+    DiffSyntax,
     /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
     DiffTool,
     /// Custom 2-way diff tool command template (`diff.tool_cmd`).
@@ -217,6 +222,8 @@ pub enum PrefKey {
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Default ignore-revs file path for `ord blame` (`blame.ignoreRevsFile`).
+    BlameIgnoreRevsFile,
     /// Custom revset expression for `trunk()` (`revset.trunk`).
     RevsetTrunk,
     /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
@@ -291,6 +298,10 @@ impl PrefKey {
             "diff.context",
             "preference: default unified diff context lines",
         ),
+        (
+            "diff.syntax",
+            "preference: default diff syntax highlighting mode",
+        ),
         ("diff.tool", "preference: default diff tool preset"),
         ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
@@ -306,6 +317,10 @@ impl PrefKey {
         (
             "log.template",
             "preference: default row template for ord log",
+        ),
+        (
+            "blame.ignoreRevsFile",
+            "preference: default ignore-revs file for ord blame",
         ),
         ("revset.trunk", "preference: revset expression for trunk()"),
         (
@@ -360,6 +375,7 @@ impl PrefKey {
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
             "diff.context" => Ok(Self::DiffContext),
+            "diff.syntax" => Ok(Self::DiffSyntax),
             "diff.tool" => Ok(Self::DiffTool),
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
@@ -367,6 +383,7 @@ impl PrefKey {
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "blame.ignoreRevsFile" => Ok(Self::BlameIgnoreRevsFile),
             "revset.trunk" => Ok(Self::RevsetTrunk),
             "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
@@ -417,6 +434,7 @@ impl PrefKey {
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
             Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffSyntax => "diff.syntax".to_owned(),
             Self::DiffTool => "diff.tool".to_owned(),
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
@@ -424,6 +442,7 @@ impl PrefKey {
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::BlameIgnoreRevsFile => "blame.ignoreRevsFile".to_owned(),
             Self::RevsetTrunk => "revset.trunk".to_owned(),
             Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
@@ -450,6 +469,7 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),

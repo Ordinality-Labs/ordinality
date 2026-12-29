@@ -39,7 +39,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::oidc::{self, AttestOidcArgs};
-use crate::output::OutputMode;
+use crate::output::{OutputFormat, OutputMode};
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
@@ -51,7 +51,7 @@ pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, wri
 
 /// The environment variable that carries a CI_Key's Secret_Key_Text.
 pub const SIGNING_KEY_VAR: &str = "PQVCS_SIGNING_KEY";
-/// The environment variable that carries a key URI for an external signer bridge or Unix-only keychain (`keychain://`, `pkcs11:`, `kms://`).
+/// The environment variable that carries a key URI for a pluggable signer backend (`keychain://` on macOS Keychain/Linux Secret Service/Windows Credential Manager, `pkcs11:` via native `cryptoki` or `PQVCS_PKCS11_HELPER`, or `awskms://`/`gcpkms://`/`azurekms://`/`kms://` via native HTTPS cloud KMS with `--features https-transport` or `PQVCS_KMS_ENDPOINT`/`PQVCS_KMS_HELPER`).
 pub(crate) const SIGNING_KEY_URI_VAR: &str = "PQVCS_SIGNING_KEY_URI";
 /// The environment variable that carries a custom HTTPS cloud KMS proxy endpoint URL.
 pub(crate) const KMS_ENDPOINT_VAR: &str = "PQVCS_KMS_ENDPOINT";
@@ -64,17 +64,22 @@ pub const KEY_DIR_NAME: &str = "pqvcs-sign";
 /// The Laptop_Key file's name inside the Key_Store.
 pub const KEY_FILE_NAME: &str = "signing-key";
 
+/// Shared `--signer-backend` CLI help text across `pqvcs-sign` subcommands.
+pub(crate) const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, native `os-keychain` on macOS Keychain / Linux Secret Service / Windows Credential Manager, native `pkcs11` via `cryptoki` or optional `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper `cloud-kms`; native HTTPS cloud KMS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).";
+/// Shared `--key-uri` CLI help text across `pqvcs-sign` subcommands.
+pub(crate) const KEY_URI_HELP: &str = "Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`).";
+
 /// A `--signer-backend` value selecting which signing backend to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SignerBackendArg {
     /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
     Software,
-    /// Operating-system keychain lookup (`keychain://...`; native on macOS/Linux only, external helper on Windows).
+    /// Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
     #[value(name = "os-keychain")]
     OsKeychain,
-    /// External PKCS#11 helper bridge (`pkcs11:...`; requires `PQVCS_PKCS11_HELPER`, no native HSM driver).
+    /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
     Pkcs11,
-    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT` with `--features https-transport`, no native cloud SDKs).
+    /// Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
     #[value(name = "cloud-kms")]
     CloudKms,
 }
@@ -134,11 +139,11 @@ pub(crate) struct KeyBaseArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
@@ -167,11 +172,11 @@ pub struct KeyArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
@@ -224,11 +229,11 @@ pub enum KeySource {
         /// Whether this run created it.
         created: bool,
     },
-    /// OS keychain URI (`keychain://...`; native on macOS/Linux only, external helper on Windows).
+    /// Native OS keychain URI (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
     OsKeychain(String),
-    /// External PKCS#11 helper bridge URI (`pkcs11:...`; no native HSM driver).
+    /// PKCS#11 URI (`pkcs11:...`; native `cryptoki` module loading or optional `PQVCS_PKCS11_HELPER` bridge).
     Pkcs11(String),
-    /// External cloud KMS helper or custom HTTPS proxy URI (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`).
+    /// Cloud KMS URI (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; native HTTPS signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridge).
     CloudKms(String),
 }
 
@@ -413,7 +418,10 @@ pub(crate) fn select_existing_key_metadata_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         SecretKey::metadata_from_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?
     } else {
@@ -444,7 +452,7 @@ pub fn select_key_with_env(
     profile: Option<Profile>,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
-    select_key_with_env_and_mode(key_file, profile, env, OutputMode::Human)
+    select_key_with_env_and_mode(key_file, profile, env, OutputMode::HUMAN)
 }
 
 /// Like [`select_key_with_env`], controlling whether advisory and pre-error
@@ -463,7 +471,10 @@ pub fn select_key_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         let pair = load_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?;
         SelectedKey {
@@ -495,7 +506,7 @@ struct SelectedKeyMetadata {
 /// `pqvcs-sign key`: prints the Key_ID and Profile it would sign with
 /// (Requirement 3.7), creating a Laptop_Key if needed.
 pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
-    key_with_mode(args, OutputMode::Human)
+    key_with_mode(args, OutputMode::HUMAN)
 }
 
 /// Like [`key`], formatting output according to `mode`.
@@ -517,16 +528,25 @@ fn key_with_env_and_mode(
     }
     let selected = select_key_metadata_for_args_with_env_and_mode(args, env, mode)?;
     let profile = selected.alg.profile();
-    match mode {
-        OutputMode::Human => {
-            outln!("key      {}", hex::encode(selected.key_id.as_bytes()));
-            outln!("profile  {}", profile_label_for(profile, selected.alg));
-            outln!("backend  {}", selected.backend);
-            outln!("source   {}", selected.source.describe());
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            outln!(
+                "{}      {}",
+                style.label("key"),
+                style.key_id(&hex::encode(selected.key_id.as_bytes()))
+            );
+            outln!(
+                "{}  {}",
+                style.label("profile"),
+                profile_label_for(profile, selected.alg)
+            );
+            outln!("{}  {}", style.label("backend"), selected.backend);
+            outln!("{}   {}", style.label("source"), selected.source.describe());
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let (source_kind, source_path, created) = match &selected.source {
                 KeySource::KeyFile(p) => ("key_file", Some(p.display().to_string()), false),
                 KeySource::Environment => ("environment", None, false),
@@ -589,7 +609,10 @@ fn select_key_metadata_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         let (key_id, alg) = SecretKey::metadata_from_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?;
         SelectedKeyMetadata {
@@ -678,7 +701,11 @@ fn load_key_file_with<T>(
         .and_then(decode)
         .map_err(|e| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {} can't be used", path.display());
+                errln!(
+                    "{} the key in {} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:"),
+                    path.display()
+                );
             }
             e.into()
         })
@@ -723,16 +750,21 @@ fn laptop_key(
     };
     let created = created == Created::New;
     if created && !mode.is_json() {
+        let err_style = mode.stderr_style();
         errln!(
-            "Created a laptop signing key {} ({})\n  in {}\n\
-             Publish this Key_ID, for example in your README, so others can verify \
-             your files.",
-            hex::encode(pair.key_id().as_bytes()),
+            "{} {} ({})\n  {} {}\n{}",
+            err_style.ok("Created a laptop signing key"),
+            err_style.key_id(&hex::encode(pair.key_id().as_bytes())),
             profile_label(&pair),
-            path.display()
+            err_style.label("in"),
+            path.display(),
+            err_style.dim(
+                "Publish this Key_ID, for example in your README, so others can verify \
+                 your files."
+            )
         );
         if let Some(note) = interim_key_note(pair.alg()) {
-            errln!("{note}");
+            errln!("{}", err_style.warn(&note));
         }
     }
     Ok(SelectedKey {
@@ -773,16 +805,21 @@ fn laptop_key_metadata(
         .map_err(|e| store_error(e, &path, mode))?;
     let created = created == Created::New;
     if created && !mode.is_json() {
+        let err_style = mode.stderr_style();
         errln!(
-            "Created a laptop signing key {} ({})\n  in {}\n\
-             Publish this Key_ID, for example in your README, so others can verify \
-             your files.",
-            hex::encode(pair.key_id().as_bytes()),
+            "{} {} ({})\n  {} {}\n{}",
+            err_style.ok("Created a laptop signing key"),
+            err_style.key_id(&hex::encode(pair.key_id().as_bytes())),
             profile_label(&pair),
-            path.display()
+            err_style.label("in"),
+            path.display(),
+            err_style.dim(
+                "Publish this Key_ID, for example in your README, so others can verify \
+                 your files."
+            )
         );
         if let Some(note) = interim_key_note(pair.alg()) {
-            errln!("{note}");
+            errln!("{}", err_style.warn(&note));
         }
     }
     Ok(SelectedKeyMetadata {
@@ -818,8 +855,9 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
         KeyStoreError::Kernel(KernelError::ContextUnavailable) => {
             if !mode.is_json() {
                 errln!(
-                    "pqvcs-sign: the laptop key {} uses the RFC 10073 algorithm, which this \
+                    "{} the laptop key {} uses the RFC 10073 algorithm, which this \
                      interim build can't sign with; use a default build",
+                    mode.stderr_style().err("pqvcs-sign:"),
                     key_path.display()
                 );
             }

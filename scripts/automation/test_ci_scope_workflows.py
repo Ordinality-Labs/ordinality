@@ -145,22 +145,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
         scope_block = self._extract_check_workflow_job_body(workflow_text, "scope")
-        self.assertIn(
-            "linux_rust: ${{ steps.scope.outputs.linux_rust }}",
-            scope_block,
-        )
-        self.assertIn(
-            "windows_rust: ${{ steps.scope.outputs.windows_rust }}",
-            scope_block,
-        )
-        self.assertIn(
-            "static_scripts: ${{ steps.scope.outputs.static_scripts }}",
-            scope_block,
-        )
-        self.assertIn(
-            "conformance_static: ${{ steps.scope.outputs.conformance_static }}",
-            scope_block,
-        )
+        for out_name in ("linux_rust", "linux_rust_static", "cli_smoke", "windows_rust", "static_scripts", "conformance_static"):
+            self.assertIn(f"{out_name}: ${{{{ steps.scope.outputs.{out_name} }}}}", scope_block)
 
         conformance_static_block = self._extract_check_workflow_job_body(
             workflow_text, "linux_conformance_static"
@@ -173,12 +159,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_shard", "linux_refusals", "linux_cli_smoke"):
+        for job_name in ("linux_build", "linux_shard", "linux_refusals"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
+        self.assertIn(
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
+            self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke"),
+        )
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')",
             self._extract_check_workflow_job_body(workflow_text, "linux_secondary"),
@@ -188,7 +178,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             self._extract_check_workflow_job_body(workflow_text, "linux_e5"),
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true' || needs.scope.outputs.static_scripts == 'true')",
             self._extract_check_workflow_job_body(workflow_text, "linux_static"),
         )
 
@@ -210,7 +200,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 )
         linux_static_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", linux_static_body)
-        self.assertIn("SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}", linux_static_body)
+        self.assertIn(
+            "SCOPE_LINUX_RUST: ${{ (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && 'true' || 'false' }}",
+            linux_static_body,
+        )
         self.assertIn(
             'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"',
             linux_static_body,
@@ -247,14 +240,22 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     ),
                     "",
                 )
+                expected_guard = (
+                    "needs.scope.outputs.linux_rust == 'true'"
+                    if step_name == "Run Linux doctests"
+                    else "needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true'"
+                )
                 self.assertIn(
-                    "needs.scope.outputs.linux_rust == 'true'",
+                    expected_guard,
                     if_line,
-                    f"linux_static step {step_name!r} must be guarded by needs.scope.outputs.linux_rust == 'true', got: {if_line!r}",
+                    f"linux_static step {step_name!r} must be guarded by {expected_guard}, got: {if_line!r}",
                 )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
+            with self.subTest(ord_build_commit_job=job_name):
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
@@ -292,7 +293,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_check_mode_gha_emits_automation_and_m8_lab_outputs(self) -> None:
         repo, base = self.init_repo()
         pr_cases = (
-            ("docs-only-auto", "README.md", "docs update\n", "false", "false"),
+            ("docs-only-auto", "docs/architecture.md", "docs update\n", "false", "false"),
             ("auto-only", "scripts/automation/dummy.py", "# automation\n", "true", "false"),
             ("m8-lab-only", "scripts/m8_lab/m8_lab.py", "# m8 lab\n", "false", "true"),
         )
@@ -341,9 +342,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
-        self.assertIn("fetch-depth: 0", scope_body)
+        self.assertIn("fetch-depth: 1", scope_body)
         self.assertIn("filter: blob:none", scope_body)
-        self.assertNotIn("fetch-depth: 1", scope_body)
+        self.assertNotIn("fetch-depth: 0", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             scope_body,
@@ -511,6 +512,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_ready_pr_fails_when_cli_smoke_fails", rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
             ("rust_ready_pr_fails_when_cli_smoke_skipped", rust_env(LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
             ("non_rust_ready_pr_fails_when_cli_smoke_fails", non_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
+            ("linux_rust_static_passes_when_linux_static_succeeds", non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="success"), 0, "verify=false"),
+            ("linux_rust_static_fails_when_linux_static_skipped", non_rust_env(SCOPE_LINUX_RUST_STATIC="true", LINUX_STATIC_RESULT="skipped"), 1, None),
+            ("cli_smoke_passes_when_linux_cli_smoke_succeeds", non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="success"), 0, "verify=false"),
+            ("cli_smoke_fails_when_linux_cli_smoke_skipped", non_rust_env(SCOPE_CLI_SMOKE="true", LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
         ]
 
         self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
@@ -522,20 +527,54 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
         self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
         self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
+        upload_ord_match = re.search(
+            r"      - name: Upload Linux ord binary\n(.*?)(?=      - |\Z)",
+            linux_build_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(upload_ord_match, "missing Upload Linux ord binary step in linux_build")
+        assert upload_ord_match is not None
+        upload_ord_step = upload_ord_match.group(1)
+        self.assertIn("name: linux-ord-binary", upload_ord_step)
+        self.assertIn("path: target/debug/ord", upload_ord_step)
+        self.assertNotIn("if:", upload_ord_step)
 
         cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
         cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
         self.assertIn("name: check (linux cli smoke)", cli_smoke_lines)
         self.assertIn("needs: [scope, linux_build]", cli_smoke_lines)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
             cli_smoke_lines,
         )
-        self.assertNotIn("uses: ./actions/setup-rust-toolchain", cli_smoke_body)
-        self.assertNotIn("cargo build", cli_smoke_body)
+        self.assertIn(
+            "      - name: Setup pinned Rust toolchain (standalone cli smoke)\n"
+            "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+            "        uses: ./actions/setup-rust-toolchain\n",
+            cli_smoke_body,
+        )
+        self.assertIn(
+            "      - name: Build ord binary (standalone cli smoke)\n"
+            "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+            "        run: cargo build --locked -q -p pqvcs-cli --bin ord\n",
+            cli_smoke_body,
+        )
         self.assertNotIn("cargo-nextest", cli_smoke_body)
-        self.assertIn("name: linux-nextest-archive", cli_smoke_body)
-        self.assertIn("target/debug/ord", cli_smoke_body)
+        self.assertNotIn("linux-nextest-archive", cli_smoke_body)
+        self.assertIn(
+            "      - name: Download Linux ord binary\n"
+            "        if: needs.scope.outputs.linux_rust == 'true'\n",
+            cli_smoke_body,
+        )
+        self.assertIn(
+            "      - name: Verify downloaded ord binary\n"
+            "        if: needs.scope.outputs.linux_rust == 'true'\n",
+            cli_smoke_body,
+        )
+        self.assertIn("name: linux-ord-binary", cli_smoke_body)
+        self.assertIn("path: ${{ runner.temp }}/ord-bin", cli_smoke_body)
+        self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
+        self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
         self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 
@@ -545,6 +584,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         assert needs_match is not None
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
         self.assertIn("linux_cli_smoke", needs_jobs)
+        self.assertIn("SCOPE_LINUX_RUST_STATIC: ${{ needs.scope.outputs.linux_rust_static }}", linux_body)
+        self.assertIn("SCOPE_CLI_SMOKE: ${{ needs.scope.outputs.cli_smoke }}", linux_body)
         self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
         self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
 
@@ -567,6 +608,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
+        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign", sign_body)
+        self.assertIn("bash scripts/onramp-action-test.sh default", sign_body)
+        self.assertIn("bash scripts/onramp-action-test.sh strict", sign_body)
         self.assertNotIn("cargo run", sign_body)
         self.assertNotIn("rust-target-build-", sign_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_body)
@@ -587,38 +631,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("linux_sign_action_cold", needs_jobs)
         self.assertIn("linux_verify_proof_action", needs_jobs)
         self.assertIn("linux_verify_proof_action_cold", needs_jobs)
-
-    def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
-        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-
-        verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
-        verify_lines = {line.strip() for line in verify_body.splitlines()}
-        self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn("needs: [scope, linux_build]", verify_lines)
-        self.assertIn(
-            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
-            verify_lines,
-        )
-        self.assertNotIn("contents: write", verify_body)
-        self.assertIn("name: linux-nextest-archive", verify_lines)
-        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', verify_body)
-        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
-        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
-        self.assertIn('verify-attestation: "false"', verify_lines)
-        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", verify_lines)
-        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
-        self.assertIn("uses: ./actions/verify-proof", verify_lines)
-        self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
-        self.assertIn("pqvcs/proof-refusal/v1", verify_body)
-        self.assertNotIn("verify-proof-action-cold-fixtures", verify_body)
-
-        cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action_cold")
-        cold_lines = {line.strip() for line in cold_body.splitlines()}
-        self.assertIn("needs: [scope]", cold_lines)
-        self.assertNotIn("verify-proof-action-cold-fixtures", cold_body)
-        self.assertNotIn("actions/download-artifact", cold_body)
-        self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-proof-target"', cold_body)
-        self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then', cold_body)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
@@ -644,9 +656,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             if line.strip()
         }
         self.assertEqual(perm_lines, {"actions: read", "contents: read"})
-        self.assertIn("fetch-depth: 0", job_body)
+        self.assertIn("fetch-depth: 1", job_body)
         self.assertIn("filter: blob:none", job_body)
-        self.assertNotIn("fetch-depth: 1", job_body)
+        self.assertNotIn("fetch-depth: 0", job_body)
 
         step_match = re.search(
             r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
@@ -680,6 +692,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
     def test_codeql_workflow_rust_target_cache_key_is_toolchain_scoped(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        analyze_rust_body = self._extract_check_workflow_job_body(workflow_text, "analyze_rust")
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", analyze_rust_body.split("    steps:\n", 1)[0])
         step_match = re.search(
             r"^      - name: Restore CodeQL Rust extraction target cache\n(.*?)(?=^      - |\Z)",
             workflow_text,

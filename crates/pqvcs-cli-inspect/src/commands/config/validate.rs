@@ -1,8 +1,8 @@
 //! Validation for user preference values set via `ord config set`.
 
 use pqvcs_cli_core::prefs::{
-    parse_diff_context, tokenize_alias_value, validate_agent_pref_value, validate_raw_value,
-    LogTemplate, PrefKey,
+    parse_diff_context, parse_diff_syntax, tokenize_alias_value, validate_agent_pref_value,
+    validate_raw_value, LogTemplate, PrefKey,
 };
 use pqvcs_cli_engine::commands::{difftool, mergetool};
 use pqvcs_cli_runtime::term::{validate_pager_command, ColorChoice, TimePref};
@@ -43,6 +43,10 @@ pub(super) fn validate_pref_value(
             let _ = parse_diff_context(value)?;
             Ok(())
         }
+        PrefKey::DiffSyntax => {
+            let _ = parse_diff_syntax(value)?;
+            Ok(())
+        }
         PrefKey::DiffTool => difftool::validate_tool(value, existing_tool_cmd),
         PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
@@ -61,6 +65,12 @@ pub(super) fn validate_pref_value(
         }
         PrefKey::LogTemplate => {
             let _ = LogTemplate::parse(value)?;
+            Ok(())
+        }
+        PrefKey::BlameIgnoreRevsFile => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "path cannot be empty or whitespace-only"));
+            }
             Ok(())
         }
         PrefKey::AgentDefaultName
