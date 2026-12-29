@@ -8,6 +8,8 @@ E2E_HELPERS_PATH="$E2E_LIB_DIR/helpers.sh"
 source "$E2E_HELPERS_PATH"
 # shellcheck source=scripts/experiment-2/state.sh
 source "$E2E_LIB_DIR/state.sh"
+# shellcheck source=scripts/experiment-2/eval.sh
+source "$E2E_LIB_DIR/eval.sh"
 # Shared machinery for scripts/experiment-2.sh. The harness uses only bash,
 # Git, a built ord binary, and ordinary POSIX userland tools available in Git
 # for Windows' bash. Scenario and drift steps are trusted, repository-checked
@@ -681,10 +683,10 @@ e2e_prepare_pair() {
     local colocated="$row/colocated" plain="$row/plain"
     local remote_colocated="$row/remote-colocated.git" remote_plain="$row/remote-plain.git"
     mkdir -p "$row" || return 1
-    cp -a "$E2E_BASE_COLOCATED" "$colocated" || return 1
     if [ "$setup" = "-" ] && [ -n "${E2E_BASE_PLAIN:-}" ] && [ -d "$E2E_BASE_PLAIN" ]; then
-        cp -a "$E2E_BASE_PLAIN" "$plain" || return 1
+        e2e_copy_pair_parallel "$E2E_BASE_COLOCATED" "$colocated" "$E2E_BASE_PLAIN" "$plain" || return 1
     else
+        cp -a "$E2E_BASE_COLOCATED" "$colocated" || return 1
         if [ "$setup" != "-" ]; then
             local code
             code="$(e2e_run_eval "$colocated" "$setup" "$row/setup.out" "$row/setup.err" "" "$row" "")"
@@ -697,11 +699,11 @@ e2e_prepare_pair() {
     fi
     if [ "$needs_remote" = 1 ]; then
         if [ "$setup" = "-" ] && [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
-            cp -a "$E2E_BASE_REMOTE" "$remote_colocated" || return 1
+            e2e_copy_pair_parallel "$E2E_BASE_REMOTE" "$remote_colocated" "$E2E_BASE_REMOTE" "$remote_plain" || return 1
         else
             git clone -q --bare "$colocated" "$remote_colocated" || return 1
+            cp -a "$remote_colocated" "$remote_plain" || return 1
         fi
-        cp -a "$remote_colocated" "$remote_plain" || return 1
         git -C "$colocated" remote add origin "$remote_colocated" || return 1
         git -C "$plain" remote add origin "$remote_plain" || return 1
     fi
@@ -859,71 +861,6 @@ e2e_launch_failed() {
 # Fragments and captured commands read this instead of the matrix loop's input,
 # so a command that reads stdin cannot swallow the following table rows.
 E2E_NULL_INPUT=/dev/null
-
-# Succeeds when a scenario or setup fragment references any symbol defined in
-# scripts/experiment-2/helpers.sh beyond the inline git/ord wrappers.
-e2e_script_needs_helpers() {
-    case "$1" in
-        *E2E_FAULT_EXIT*|*e2e_is_windows*|*e2e_native_path*|*expect_exit*|*git_help*|*git_p4_clone_help*|*git_remote_capabilities*|*foreign_blob_pack*|*git_no_args*|*prepare_*|*dr_*|*ord_fault*|*run_export_fault_case*|*run_ref_transaction_injection*)
-            return 0
-            ;;
-    esac
-    return 1
-}
-
-e2e_run_eval() {
-    # Prints the scenario's exit status, or `launch-failed:<status>` when the
-    # supervisor or the child shell failed before the scenario started.
-    local repo="$1" script="$2" out="$3" err="$4" remote="${5:-}" row="${6:-}" command_name="${7:-}" side="${8:-}"
-    local code timeout_s="${E2E_SCENARIO_TIMEOUT:-120}" started="$3.started" helpers_arg=""
-    if e2e_script_needs_helpers "$script"; then
-        helpers_arg="$E2E_HELPERS_PATH"
-    fi
-    : > "$started"
-    set +e
-    if command -v timeout >/dev/null 2>&1; then
-        # Scenario fragments are trusted, but a Git command that blocks must be
-        # a failed row, not a harness that never finishes. Define lightweight
-        # git/ord wrappers inline and source helpers.sh only when needed.
-        E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_ORD_BIN="${E2E_ORD_BIN:-}" E2E_ORD_FAULT_BIN="${E2E_ORD_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" "${BASH:-bash}" -uo pipefail -c '
-            if [ -n "$7" ]; then
-                source "$7"
-            else
-                git() { command "$E2E_GIT_BIN" "$@"; }
-                ord() { "$E2E_ORD_BIN" "$@"; }
-            fi
-            cd "$1" || exit 99
-            export EXPERIMENT_REMOTE="$3"
-            export EXPERIMENT_ROW="$4"
-            export EXPERIMENT_COMMAND="$5"
-            export EXPERIMENT_SIDE="$6"
-            printf 1 > "$8" || exit 99
-            # The first failing step ends the fragment with its own status. A
-            # step that is meant to fail uses `expect_exit <status> ...`.
-            set -eo pipefail
-            eval "$2"
-        ' experiment-eval "$repo" "$script" "$remote" "$row" "$command_name" "$side" "$helpers_arg" "$started" <"$E2E_NULL_INPUT" >"$out" 2>"$err"
-        code=$?
-    else
-        (
-            cd "$repo" || exit 99
-            export EXPERIMENT_REMOTE="$remote"
-            export EXPERIMENT_ROW="$row"
-            export EXPERIMENT_COMMAND="$command_name"
-            export EXPERIMENT_SIDE="$side"
-            printf 1 > "$started" || exit 99
-            set -eo pipefail
-            eval "$script"
-        ) <"$E2E_NULL_INPUT" >"$out" 2>"$err"
-        code=$?
-    fi
-    set -e
-    if [ ! -s "$started" ]; then
-        code="launch-failed:$code"
-    fi
-    : > "$started"
-    printf '%s\n' "$code"
-}
 
 e2e_check_scenario_codes() {
     # Adds row problems for the two sides' e2e_run_eval statuses.
@@ -1350,8 +1287,12 @@ e2e_run_command_row() {
         e2e_problem "fixture setup failed: $(e2e_first_line "$row/setup.err")"
     else
         local code_c code_p
-        code_c="$(e2e_run_eval "$colocated" "$scenario" "$row/colocated.out" "$row/colocated.err" "$remote_colocated" "$row" "$cmd" colocated)"
-        code_p="$(e2e_run_eval "$plain" "$scenario" "$row/plain.out" "$row/plain.err" "$remote_plain" "$row" "$cmd" plain)"
+        e2e_run_eval_pair "$colocated" "$plain" "$scenario" \
+            "$row/colocated.out" "$row/colocated.err" \
+            "$row/plain.out" "$row/plain.err" \
+            "$remote_colocated" "$remote_plain" "$row" "$cmd"
+        code_c="$E2E_EVAL_CODE_C"
+        code_p="$E2E_EVAL_CODE_P"
         printf '%s\n' "$code_c" > "$row/colocated.code"
         printf '%s\n' "$code_p" > "$row/plain.code"
         e2e_normalize_file "$row/colocated.out" "$row/colocated.out.norm" "$colocated" "$remote_colocated" "$E2E_WORK"

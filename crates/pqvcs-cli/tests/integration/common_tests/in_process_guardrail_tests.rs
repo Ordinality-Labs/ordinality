@@ -79,22 +79,6 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "PR suite subprocess checks (pending dedicated PR-suite migration)",
     ),
     (
-        "cli_pr_doctor_progress.rs",
-        "PR suite subprocess checks (pending dedicated PR-suite migration)",
-    ),
-    (
-        "cli_pr_lifecycle_warnings.rs",
-        "PR suite subprocess checks (pending dedicated PR-suite migration)",
-    ),
-    (
-        "cli_pr_presentation.rs",
-        "PR suite subprocess checks (pending dedicated PR-suite migration)",
-    ),
-    (
-        "cli_pr_reviews_and_stack.rs",
-        "PR suite subprocess checks (pending dedicated PR-suite migration)",
-    ),
-    (
         "cli_rehearse.rs",
         "single binary `--help` smoke check (`ord rehearse --help`)",
     ),
@@ -111,6 +95,10 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
 /// Explicit allowlist of `cli_core_integration` module files permitted to
 /// allocate unshared key directories via `OrdHarness::new`.
 const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "cli_bundle.rs",
+        "tests cross-device bundle trust/untrusted verification with independent device keystores",
+    ),
     (
         "cli_doctor_keystore.rs",
         "mutates/corrupts device keystore directory to verify `doctor` checks",

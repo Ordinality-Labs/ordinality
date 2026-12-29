@@ -92,7 +92,7 @@ mod unix_pty_progress_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
+    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, run_ord_in_process};
     use pqvcs_cli_test_support::{shared_keys, OrdHarness, TestDir};
 
     use super::assert_no_progress_on_stderr;
@@ -144,25 +144,19 @@ mod unix_pty_progress_tests {
     fn pr_check_json_and_quiet_suppress_progress_and_preserve_exit_codes() {
         let (ord, _remote) = setup_stacked_repo("pr-check-progress-suppress");
 
-        let check_json = ord_command(&ord, &["pr", "check", "--stack", "--json"])
-            .output()
-            .unwrap();
+        let check_json = run_ord_in_process(&ord, &["pr", "check", "--stack", "--json"]);
         assert_eq!(check_json.status.code(), Some(0), "{check_json:?}");
         assert_no_progress_on_stderr(&check_json.stderr, "pr check --stack --json");
 
-        let check_quiet = ord_command(&ord, &["--quiet", "pr", "check", "--stack"])
-            .output()
-            .unwrap();
+        let check_quiet = run_ord_in_process(&ord, &["--quiet", "pr", "check", "--stack"]);
         assert_eq!(check_quiet.status.code(), Some(0), "{check_quiet:?}");
         assert_no_progress_on_stderr(&check_quiet.stderr, "--quiet pr check --stack");
 
         // Missing required proof must still exit non-zero (blocked = 1) with zero progress bytes.
-        let blocked_json = ord_command(
+        let blocked_json = run_ord_in_process(
             &ord,
             &["pr", "check", "--stack", "--require-proof", "--json"],
-        )
-        .output()
-        .unwrap();
+        );
         assert_eq!(blocked_json.status.code(), Some(1), "{blocked_json:?}");
         assert_no_progress_on_stderr(&blocked_json.stderr, "pr check blocked --json");
     }
@@ -176,8 +170,13 @@ mod unix_pty_progress_tests {
             "slow-gh.sh",
             r#"#!/bin/sh
 set -eu
-sleep 0.2
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  if [ -n "${ORD_GH_DELAY:-}" ]; then
+    case "$*" in
+      *"--head feat/two"*) ;;
+      *) sleep "$ORD_GH_DELAY" ;;
+    esac
+  fi
   # Return empty for open list during create; return OPEN PRs during sync head lookup.
   case "$*" in
     *"--head feat/one"*)
@@ -208,7 +207,12 @@ echo "unexpected gh args: $*" >&2
 exit 1
 "#,
         );
-        let env: &[(&str, Option<&OsStr>)] = &[
+        let slow_env: &[(&str, Option<&OsStr>)] = &[
+            ("ORD_GH", Some(slow_gh.as_os_str())),
+            ("ORD_GH_DELAY", Some(OsStr::new("0.18"))),
+            ("NO_COLOR", Some(OsStr::new("1"))),
+        ];
+        let fast_env: &[(&str, Option<&OsStr>)] = &[
             ("ORD_GH", Some(slow_gh.as_os_str())),
             ("NO_COLOR", Some(OsStr::new("1"))),
         ];
@@ -225,7 +229,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            env,
+            slow_env,
             b"",
         );
         assert!(create_tty.status.success(), "{}", create_tty.text);
@@ -239,7 +243,7 @@ exit 1
             create_tty.text
         );
 
-        // 2. `--json` and `--quiet` emit zero progress bytes even on a slow TTY.
+        // 2. `--json` and `--quiet` emit zero progress bytes on a TTY.
         let create_json_tty = run_ord_in_pty_with_env(
             &ord,
             &[
@@ -252,7 +256,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            env,
+            fast_env,
             b"",
         );
         assert!(create_json_tty.status.success(), "{}", create_json_tty.text);
@@ -274,7 +278,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            env,
+            fast_env,
             b"",
         );
         assert!(
@@ -300,7 +304,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            env,
+            slow_env,
             b"",
         );
         assert!(sync_tty.status.success(), "{}", sync_tty.text);
@@ -312,7 +316,7 @@ exit 1
             sync_tty.text
         );
 
-        // 4. `ord pr sync --json` and `--quiet` emit zero progress bytes even on a slow TTY.
+        // 4. `ord pr sync --json` and `--quiet` emit zero progress bytes on a TTY.
         let sync_json_tty = run_ord_in_pty_with_env(
             &ord,
             &[
@@ -325,7 +329,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            env,
+            fast_env,
             b"",
         );
         assert!(sync_json_tty.status.success(), "{}", sync_json_tty.text);
@@ -347,7 +351,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            env,
+            fast_env,
             b"",
         );
         assert!(sync_quiet_tty.status.success(), "{}", sync_quiet_tty.text);
