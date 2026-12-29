@@ -5,7 +5,7 @@ const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
-const docs = 'https://ordinality-labs.github.io/ordinality/';
+const docs = 'https://ordinality-labs.github.io/ordinality';
 const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
@@ -17,12 +17,12 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | macOS, Linux and Windows quickstart",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows with Git-colocated ord init, container demos, Homebrew, or a local source build."],
+  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
     "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and preview limitations."]
+    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
 const assets = {};
@@ -30,18 +30,28 @@ function add(path, type, content) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
   assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
 }
-for (const [path, id, title, description] of pages) {
+function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+  const bodyClass = id === '404' ? 'not-found' : id;
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
-  const parts = { id, nav, title, description, path, origin, repo,
+  const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     main: mainHtml,
     art: id === 'home' ? '<script defer src="/assets/limit.js"></script>' : '' };
-  add(path, 'text/html', layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
+  return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
+for (const [path, id, title, description] of pages) {
+  add(path, 'text/html', renderPage(path, id, title, description));
+}
+add('/404.html', 'text/html', renderPage(
+  '/404.html',
+  '404',
+  'Page not found | Ordinality',
+  'The requested page could not be found on ordinality.dev.'
+));
 add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
