@@ -14,6 +14,7 @@ use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
+use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
@@ -274,28 +275,6 @@ pub fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
         }
     }
     Ok((refs, raw_tag_oids))
-}
-
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
-}
-
-#[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(OsStr::from_bytes(c))
-}
-
-#[cfg(not(unix))]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
-    std::str::from_utf8(c).ok().map(OsStr::new)
 }
 
 #[doc(hidden)]
@@ -916,7 +895,7 @@ fn cli_git_status(error: &CliError) -> Option<i32> {
 
 #[doc(hidden)]
 pub fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("for-each-ref");
@@ -931,7 +910,7 @@ fn read_single_ref(
     format: ObjectFormat,
     name: &[u8],
 ) -> Result<Option<GitId>, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("for-each-ref");
@@ -1117,7 +1096,7 @@ fn valid_update_name(name: &[u8]) -> bool {
 fn loose_ref_path(git_dir: &Path, name: &[u8]) -> Result<PathBuf, CliError> {
     let mut path = git_dir.to_path_buf();
     for component in name.split(|&b| b == b'/') {
-        let Some(component) = os_name(component) else {
+        let Some(component) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         path.push(component);
@@ -1154,7 +1133,7 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
         if !found {
             return Ok(false);
         }
-        let Some(os) = os_name(component) else {
+        let Some(os) = os_str_from_bytes(component) else {
             return Err(CliError::GitData("Git ref name is not representable"));
         };
         dir.push(os);
@@ -1193,7 +1172,7 @@ pub fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Resul
 // Reftable needs Git 2.45 or later, so `--no-recurse` (Git 2.39) is always
 // there. A direct ref is left to `update-ref`'s own existence check.
 fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliError> {
-    let Some(name_os) = os_name(name) else {
+    let Some(name_os) = os_str_from_bytes(name) else {
         return Err(CliError::GitData("Git ref name is not representable"));
     };
     let command = OsStr::new("symbolic-ref");
