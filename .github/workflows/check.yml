@@ -485,15 +485,6 @@ jobs:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -674,15 +665,6 @@ jobs:
         uses: ./actions/cargo-registry-cache
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Configure mold
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
@@ -782,15 +764,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -1137,15 +1110,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -1491,15 +1455,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Export GitHub Actions cache env
         if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
         continue-on-error: true
@@ -2201,15 +2156,6 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -2334,15 +2280,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'

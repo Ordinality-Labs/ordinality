@@ -43,19 +43,6 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Restore Cargo cache
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'

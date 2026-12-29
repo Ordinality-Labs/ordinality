@@ -490,7 +490,6 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "uses: ./actions/export-gha-cache-env",
         "SCCACHE_GHA_RW_MODE: READ_ONLY",
         "run: scripts/sccache-probe.sh",
-        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         "uses: ./actions/restore-aws-lc-prefix",
         "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
         "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
@@ -505,6 +504,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "taiki-e/install-action",
         "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
         "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+        "- name: Configure mold",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         "cargo test --workspace",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
@@ -636,7 +637,8 @@ def assert_visual_tools_cache_and_ci_tools_contract(
                 body.index("run: scripts/sccache-probe.sh"),
                 f"{job_name} must run ./actions/setup-ci-tools before scripts/sccache-probe.sh",
             )
-            test_case.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            test_case.assertNotIn("- name: Configure mold", body)
+            test_case.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
             test_case.assertIn("- name: Restore target cache", body)
             test_case.assertIn("- name: Restore source mtimes from target cache", body)
             test_case.assertNotIn("- name: Save target cache", body)
@@ -692,7 +694,6 @@ def assert_visual_tools_cache_and_ci_tools_contract(
         "Export GitHub Actions cache env",
         "Configure sccache",
         "Cache Cargo registry and tools",
-        "Configure mold",
         "Restore AWS-LC static prefix",
         "Restore target cache",
         "Restore source mtimes from target cache",

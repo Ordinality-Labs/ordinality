@@ -548,18 +548,21 @@ class AwsLcPrefixTest(unittest.TestCase):
         assert bench_match is not None
         bench_body = bench_match.group(1)
 
-        # Read-only mold restore/install/configure before target cache restore.
+        # Read-only mold restore/install before target cache restore (linker wrapper selects mold).
         for needle in (
             "- name: Restore mold cache",
             "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
             "- name: Check preinstalled mold",
             "- name: Install mold",
             "tool: mold@3.0.0",
+        ):
+            self.assertIn(needle, bench_body)
+        for forbidden in (
+            "- name: Save mold cache",
             "- name: Configure mold",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         ):
-            self.assertIn(needle, bench_body)
-        self.assertNotIn("- name: Save mold cache", bench_body)
+            self.assertNotIn(forbidden, bench_body)
 
         # Read-only AWS-LC static prefix restore via shared composite action before target cache restore.
         self.assertEqual(
@@ -578,7 +581,7 @@ class AwsLcPrefixTest(unittest.TestCase):
 
         target_restore_idx = bench_body.find("- name: Restore target cache")
         self.assertGreater(target_restore_idx, -1)
-        self.assertLess(bench_body.find("- name: Configure mold"), target_restore_idx)
+        self.assertLess(bench_body.find("- name: Install mold"), target_restore_idx)
         self.assertLess(bench_body.find("- name: Restore AWS-LC static prefix"), target_restore_idx)
 
         # Target cache save output and prune_caches gating.

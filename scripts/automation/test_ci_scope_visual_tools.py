@@ -390,7 +390,8 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                     body.index("uses: ./actions/setup-ci-tools"),
                     body.index("run: scripts/sccache-probe.sh"),
                 )
-                self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+                self.assertNotIn("- name: Configure mold", body)
+                self.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
                 self.assertIn("- name: Restore target cache", body)
                 self.assertIn("key: rust-target-build-", body)
                 self.assertIn("- name: Restore source mtimes from target cache", body)
@@ -414,7 +415,6 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "Setup CI tools",
             "Configure sccache",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore target cache",
             "Restore source mtimes from target cache",
             "Build ord CLI binary",

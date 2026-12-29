@@ -1,18 +1,19 @@
-# Fast linking with mold on x86-64 Linux is enabled dynamically via
-# CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS in Containerfile, CI workflows,
-# and scripts/cargo-env.sh when mold is installed, so hosts without mold still
-# build using the toolchain lld fallback below. Setting
-# CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
-# appends after `-fuse-ld=lld` and takes precedence in GCC and Clang while
-# preserving Linux split-debuginfo from `[target.'cfg(target_os = "linux")']`.
+# Fast linking with mold on x86-64 Linux is selected dynamically by the
+# repo-local wrapper `.cargo/linux-x86_64-linker.sh`, which uses `-fuse-ld=mold`
+# when `mold` is installed and supported by the compiler driver, falls back to
+# `-fuse-ld=lld` when `ld.lld` is available, and otherwise invokes `cc`.
+# Keeping linker selection out of RUSTFLAGS gives bare `cargo`, Git hooks,
+# `scripts/check.sh`, and CI jobs identical rustc fingerprints while preserving
+# Linux split-debuginfo from `[target.'cfg(target_os = "linux")']`.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "split-debuginfo=unpacked"]
 
 # Enable DT_RELR relative relocation packing on modern Linux (glibc >= 2.36).
 # Hosts with glibc < 2.36 can override CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
-# (e.g. "-C link-arg=-fuse-ld=lld") or CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="".
+# (e.g. "-C link-arg=-fuse-ld=lld" or "") or CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="".
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "link-arg=-Wl,-z,pack-relative-relocs"]
+linker = ".cargo/linux-x86_64-linker.sh"
+rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
 
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
