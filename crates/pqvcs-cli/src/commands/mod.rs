@@ -135,3 +135,5 @@ fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_git_export;
