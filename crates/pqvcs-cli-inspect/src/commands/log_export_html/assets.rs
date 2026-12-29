@@ -214,18 +214,20 @@ body { display: flex; flex-direction: column; }
   min-height: 52px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
   flex-wrap: wrap; flex-shrink: 0;
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.brand-title { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .stats, .match-count {
   font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-subtle);
-  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm); white-space: nowrap;
+  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm);
+  max-width: 100%; overflow-wrap: anywhere;
 }
-.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 .controls select, .controls input, .controls button {
-  height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min);
+  height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%;
   border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface);
   color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans);
 }
-.controls input { width: 230px; }
+.controls input { width: min(230px, 100%); max-width: 100%; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .workspace { display: grid; grid-template-columns: 1fr 340px; flex: 1; min-height: 360px; overflow: hidden; }
@@ -289,7 +291,8 @@ body { display: flex; flex-direction: column; }
 }
 .dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend {
-  position: absolute; left: 14px; bottom: 14px; display: flex; gap: 12px; align-items: center;
+  position: absolute; left: 14px; bottom: 14px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  max-width: calc(100% - 28px);
   background: var(--legend-bg); border: 1px solid var(--control-border); border-radius: var(--radius-md);
   padding: 6px 12px; font-size: 11.5px; color: var(--text);
 }
@@ -384,6 +387,8 @@ pub(super) const JS: &str = r#"
   var searchInput = document.getElementById('search-input');
   var matchCountEl = document.getElementById('match-count');
   var zoomLabel = document.getElementById('zoom-label');
+  var btnReset = document.getElementById('zoom-reset');
+  var shortcutsToggle = document.getElementById('shortcuts-toggle');
   var themeToggle = document.getElementById('theme-toggle');
   var detailBody = document.getElementById('detail-body');
   if (!svg || !canvas || !viewport) return;
@@ -423,9 +428,41 @@ pub(super) const JS: &str = r#"
     });
   }
 
+  var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled';
+  var shortcutsEnabled = true;
+  try {
+    var savedShortcuts = window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY);
+    if (savedShortcuts === 'false') shortcutsEnabled = false;
+  } catch (_err) {
+    // Ignore storage errors in restricted file:// or private contexts.
+  }
+
+  function applyShortcutsState() {
+    if (shortcutsToggle) {
+      shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false');
+      shortcutsToggle.textContent = shortcutsEnabled ? 'Keys: On' : 'Keys: Off';
+    }
+  }
+  applyShortcutsState();
+  if (shortcutsToggle) {
+    shortcutsToggle.addEventListener('click', function () {
+      shortcutsEnabled = !shortcutsEnabled;
+      applyShortcutsState();
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? 'true' : 'false');
+        }
+      } catch (_err) {
+        // Ignore storage errors in restricted file:// or private contexts.
+      }
+    });
+  }
+
   function applyTransform() {
     canvas.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + scale + ')');
-    if (zoomLabel) zoomLabel.textContent = Math.round(scale * 100) + '%';
+    var pct = Math.round(scale * 100) + '%';
+    if (zoomLabel) zoomLabel.textContent = pct;
+    if (btnReset) btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);
   }
 
   function computeFitScale(rect) {
@@ -493,7 +530,6 @@ pub(super) const JS: &str = r#"
 
   var btnIn = document.getElementById('zoom-in');
   var btnOut = document.getElementById('zoom-out');
-  var btnReset = document.getElementById('zoom-reset');
   var btnFit = document.getElementById('zoom-fit');
   if (btnIn) btnIn.addEventListener('click', function () { zoomBy(1.2); });
   if (btnOut) btnOut.addEventListener('click', function () { zoomBy(1 / 1.2); });
@@ -643,7 +679,9 @@ pub(super) const JS: &str = r#"
     var allNodes = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < allNodes.length; i++) {
       var nIdx = Number(allNodes[i].getAttribute('data-idx'));
-      allNodes[i].classList.toggle('selected', nIdx === idx);
+      var isSelected = nIdx === idx;
+      allNodes[i].classList.toggle('selected', isSelected);
+      allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
@@ -842,16 +880,28 @@ pub(super) const JS: &str = r#"
 
     if (inInput) return;
 
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      stepSelection(1);
+      return;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      stepSelection(-1);
+      return;
+    }
+
+    if (!shortcutsEnabled) return;
+
     if (e.key === '/') {
       e.preventDefault();
       if (searchInput) {
         searchInput.focus();
         searchInput.select();
       }
-    } else if (e.key === 'j' || e.key === 'ArrowDown') {
+    } else if (e.key === 'j') {
       e.preventDefault();
       stepSelection(1);
-    } else if (e.key === 'k' || e.key === 'ArrowUp') {
+    } else if (e.key === 'k') {
       e.preventDefault();
       stepSelection(-1);
     } else if (e.key === '+' || e.key === '=') {
