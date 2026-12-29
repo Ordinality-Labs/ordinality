@@ -486,8 +486,8 @@
 }
 
 .pr-option-label input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  width: var(--target-size-min, 24px);
+  height: var(--target-size-min, 24px);
   accent-color: var(--cobalt);
   cursor: pointer;
 }
@@ -804,8 +804,8 @@
 }
 
 .hunk-select-checkbox {
-  width: 14px;
-  height: 14px;
+  width: var(--target-size-min, 24px);
+  height: var(--target-size-min, 24px);
   accent-color: var(--cobalt);
   cursor: pointer;
 }
