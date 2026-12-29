@@ -18,14 +18,17 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn scim_req(
+const SCIM_USERS_PATH: &str = "/scim/v2/Users";
+
+fn scim_user_req(
     addr: SocketAddr,
     ca_der: &[u8],
     method: &str,
-    path: &str,
+    user_ref: &str,
     token: &str,
     body: Option<&Value>,
 ) -> (u16, Value) {
+    let path = format!("{SCIM_USERS_PATH}/{user_ref}");
     let body_str = body.map(Value::to_string).unwrap_or_default();
     let raw = if body.is_some() {
         format!(
@@ -257,11 +260,11 @@ fn unverified_oidc_email_cannot_shadow_verified_user_in_scim_patch_or_delete() {
     assert_eq!(st_a, 200);
 
     // 000-user-a has email_verified: false, so it cannot be looked up by email via SCIM.
-    let (st_unverified_lookup, _) = scim_req(
+    let (st_unverified_lookup, _) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         None,
     );
@@ -286,11 +289,11 @@ fn unverified_oidc_email_cannot_shadow_verified_user_in_scim_patch_or_delete() {
     assert_eq!(cred_b.email.as_deref(), Some("shared@example.test"));
 
     // 000-user-a appears in SCIM with userName == subject and no email.
-    let (st_get_a, user_a) = scim_req(
+    let (st_get_a, user_a) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/000-user-a",
+        "000-user-a",
         "scim-secret",
         None,
     );
@@ -299,11 +302,11 @@ fn unverified_oidc_email_cannot_shadow_verified_user_in_scim_patch_or_delete() {
     assert_eq!(user_a["emails"], json!([]));
 
     // PATCH by shared@example.test deactivates zzz-user-b, not 000-user-a.
-    let (st_patch, patch_val) = scim_req(
+    let (st_patch, patch_val) = scim_user_req(
         server.addr(),
         &ca_der,
         "PATCH",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         Some(&json!({
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
@@ -316,22 +319,22 @@ fn unverified_oidc_email_cannot_shadow_verified_user_in_scim_patch_or_delete() {
     assert_eq!(patch_val["id"], "zzz-user-b");
     assert_eq!(patch_val["active"], Value::Bool(false));
 
-    let (st_get_b, user_b) = scim_req(
+    let (st_get_b, user_b) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/zzz-user-b",
+        "zzz-user-b",
         "scim-secret",
         None,
     );
     assert_eq!(st_get_b, 200);
     assert_eq!(user_b["active"], Value::Bool(false));
 
-    let (st_get_a_after, user_a_after) = scim_req(
+    let (st_get_a_after, user_a_after) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/000-user-a",
+        "000-user-a",
         "scim-secret",
         None,
     );
@@ -339,32 +342,32 @@ fn unverified_oidc_email_cannot_shadow_verified_user_in_scim_patch_or_delete() {
     assert_eq!(user_a_after["active"], Value::Bool(true));
 
     // DELETE by shared@example.test targets zzz-user-b and leaves 000-user-a active.
-    let (st_del, _) = scim_req(
+    let (st_del, _) = scim_user_req(
         server.addr(),
         &ca_der,
         "DELETE",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         None,
     );
     assert_eq!(st_del, 204);
 
-    let (st_get_a_final, user_a_final) = scim_req(
+    let (st_get_a_final, user_a_final) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/000-user-a",
+        "000-user-a",
         "scim-secret",
         None,
     );
     assert_eq!(st_get_a_final, 200);
     assert_eq!(user_a_final["active"], Value::Bool(true));
 
-    let (st_lookup_after_del, lookup_after_del) = scim_req(
+    let (st_lookup_after_del, lookup_after_del) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         None,
     );
@@ -492,22 +495,22 @@ fn legacy_colliding_emails_in_iam_state_return_scim_conflict_and_guard_revocatio
     }
 
     // Ambiguous SCIM GET, PUT, PATCH, DELETE by colliding email must return 409 Conflict.
-    let (st_get, get_err) = scim_req(
+    let (st_get, get_err) = scim_user_req(
         server.addr(),
         &ca_der,
         "GET",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         None,
     );
     assert_eq!(st_get, 409, "GET conflict expected: {get_err}");
     assert_eq!(get_err["scimType"], "uniqueness");
 
-    let (st_patch, patch_err) = scim_req(
+    let (st_patch, patch_err) = scim_user_req(
         server.addr(),
         &ca_der,
         "PATCH",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         Some(&json!({
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
@@ -516,11 +519,11 @@ fn legacy_colliding_emails_in_iam_state_return_scim_conflict_and_guard_revocatio
     );
     assert_eq!(st_patch, 409, "PATCH conflict expected: {patch_err}");
 
-    let (st_put, put_err) = scim_req(
+    let (st_put, put_err) = scim_user_req(
         server.addr(),
         &ca_der,
         "PUT",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         Some(&json!({
             "userName": "shared@example.test",
@@ -529,11 +532,11 @@ fn legacy_colliding_emails_in_iam_state_return_scim_conflict_and_guard_revocatio
     );
     assert_eq!(st_put, 409, "PUT conflict expected: {put_err}");
 
-    let (st_del, del_err) = scim_req(
+    let (st_del, del_err) = scim_user_req(
         server.addr(),
         &ca_der,
         "DELETE",
-        "/scim/v2/Users/shared%40example.test",
+        "shared%40example.test",
         "scim-secret",
         None,
     );
@@ -554,11 +557,11 @@ fn legacy_colliding_emails_in_iam_state_return_scim_conflict_and_guard_revocatio
         .all(|c| !c.revoked));
 
     // Exact id lookup and PATCH still works for zzz-user-b and only revokes zzz-user-b.
-    let (st_exact_patch, exact_val) = scim_req(
+    let (st_exact_patch, exact_val) = scim_user_req(
         server.addr(),
         &ca_der,
         "PATCH",
-        "/scim/v2/Users/zzz-user-b",
+        "zzz-user-b",
         "scim-secret",
         Some(&json!({
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
