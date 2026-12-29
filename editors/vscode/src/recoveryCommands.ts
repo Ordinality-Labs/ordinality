@@ -10,6 +10,72 @@ import { BranchDelta, DryRunWcChange, DryRunWcSummary } from "./types";
 import { makeConflictSideUri, openThreeWayMergeOrDiff } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
+export type ResolveConflictSide =
+  | "current"
+  | "before"
+  | "after"
+  | "ours"
+  | "theirs"
+  | "base";
+
+export type ResolveConflictAction =
+  | ResolveConflictSide
+  | "merge"
+  | "diff"
+  | "mark-resolved"
+  | {
+      mode: "merge" | "diff" | "take" | "mark-resolved";
+      side?: ResolveConflictSide;
+    };
+
+interface NormalizedResolveChoice {
+  mode: "merge" | "diff" | "take" | "mark-resolved";
+  side?: ResolveConflictSide;
+}
+
+const VALID_RESOLVE_SIDES: ReadonlySet<string> = new Set([
+  "current",
+  "before",
+  "after",
+  "ours",
+  "theirs",
+  "base",
+]);
+
+function normalizePreselectedResolveAction(
+  action: ResolveConflictAction | undefined
+): NormalizedResolveChoice | undefined {
+  if (!action) {
+    return undefined;
+  }
+  if (typeof action === "string") {
+    if (action === "merge" || action === "diff" || action === "mark-resolved") {
+      return { mode: action };
+    }
+    if (VALID_RESOLVE_SIDES.has(action)) {
+      return { mode: "take", side: action as ResolveConflictSide };
+    }
+    return undefined;
+  }
+  if (typeof action === "object") {
+    if (
+      action.mode === "merge" ||
+      action.mode === "diff" ||
+      action.mode === "mark-resolved"
+    ) {
+      return { mode: action.mode };
+    }
+    if (
+      action.mode === "take" &&
+      typeof action.side === "string" &&
+      VALID_RESOLVE_SIDES.has(action.side)
+    ) {
+      return { mode: "take", side: action.side };
+    }
+  }
+  return undefined;
+}
+
 function formatWcChangesPreview(
   changes?: DryRunWcChange[],
   summary?: DryRunWcSummary
@@ -424,7 +490,8 @@ export function registerRecoveryCommands(
           | vscode.Uri
           | string,
         relPathArg?: string,
-        repoRootArg?: string
+        repoRootArg?: string,
+        preselectedAction?: ResolveConflictAction
       ) => {
         let { repoRoot, relPath } = await resolveFileTarget(
           workspaceManager,
@@ -495,47 +562,50 @@ export function registerRecoveryCommands(
           return;
         }
 
-        const picked = await vscode.window.showQuickPick(
-          [
-            {
-              label: "Open 3-Way Merge View",
-              description: "Open conflict sides in VS Code merge editor",
-              mode: "merge" as const,
-              side: undefined,
-            },
-            {
-              label: "Compare Conflict Sides (Diff)",
-              description: "Diff current (ours) against before (theirs)",
-              mode: "diff" as const,
-              side: undefined,
-            },
-            {
-              label: "Take current (ours)",
-              description: "ord resolve --take current",
-              mode: "take" as const,
-              side: "current",
-            },
-            {
-              label: "Take before (theirs)",
-              description: "ord resolve --take before",
-              mode: "take" as const,
-              side: "before",
-            },
-            {
-              label: "Take after (base)",
-              description: "ord resolve --take after",
-              mode: "take" as const,
-              side: "after",
-            },
-            {
-              label: "Mark resolved (use file on disk)",
-              description: "ord resolve --mark-resolved",
-              mode: "mark-resolved" as const,
-              side: undefined,
-            },
-          ],
-          { placeHolder: `Resolve conflict in ${relPath}` }
-        );
+        const preselected = normalizePreselectedResolveAction(preselectedAction);
+        const picked: NormalizedResolveChoice | undefined =
+          preselected ??
+          (await vscode.window.showQuickPick(
+            [
+              {
+                label: "Open 3-Way Merge View",
+                description: "Open conflict sides in VS Code merge editor",
+                mode: "merge" as const,
+                side: undefined,
+              },
+              {
+                label: "Compare Conflict Sides (Diff)",
+                description: "Diff current (ours) against before (theirs)",
+                mode: "diff" as const,
+                side: undefined,
+              },
+              {
+                label: "Take current (ours)",
+                description: "ord resolve --take current",
+                mode: "take" as const,
+                side: "current" as const,
+              },
+              {
+                label: "Take before (theirs)",
+                description: "ord resolve --take before",
+                mode: "take" as const,
+                side: "before" as const,
+              },
+              {
+                label: "Take after (base)",
+                description: "ord resolve --take after",
+                mode: "take" as const,
+                side: "after" as const,
+              },
+              {
+                label: "Mark resolved (use file on disk)",
+                description: "ord resolve --mark-resolved",
+                mode: "mark-resolved" as const,
+                side: undefined,
+              },
+            ],
+            { placeHolder: `Resolve conflict in ${relPath}` }
+          ));
         if (!picked) {
           return;
         }
