@@ -4,30 +4,21 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
 import unittest
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def _assert_no_horizontal_overflow(page, label: str) -> None:
-    metrics = page.evaluate(
-        """() => {
-            const doc = document.documentElement;
-            return { docOverflow: doc.scrollWidth - doc.clientWidth };
-        }"""
+try:
+    from docs.prototypes.browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
     )
-    assert metrics["docOverflow"] <= 1, f"{label}: horizontal overflow at 1280x800: {metrics}"
+except ModuleNotFoundError:
+    from browser_test_harness import (
+        assert_no_horizontal_overflow,
+        serve_prototypes,
+    )
 
 
 def _run_cli(page, command: str) -> str:
@@ -40,16 +31,10 @@ def _run_cli(page, command: str) -> str:
 
 
 def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -62,7 +47,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             # 1. Conflict Resolver save -> Action Log card + ord status / ord log parity
             page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
             page.wait_for_selector("#view-conflict-resolver.is-active")
-            _assert_no_horizontal_overflow(page, "conflict-resolver-initial")
+            assert_no_horizontal_overflow(page, "conflict-resolver-initial", max_overflow_px=1)
 
             # Resolve pending Hunk 2 in src/auth/token.rs and save
             page.locator("#next-hunk-btn").click()
@@ -75,7 +60,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             # Switch to Action Log and verify #4093 prepended at top of #action-cards
             page.locator('button.nav-tab[data-view="action-log"]').click()
             page.wait_for_selector("#view-action-log.is-active")
-            _assert_no_horizontal_overflow(page, "action-log-after-save")
+            assert_no_horizontal_overflow(page, "action-log-after-save", max_overflow_px=1)
 
             assert page.locator("#action-cards .action-card").count() == 4
             assert page.locator("#stream-count").text_content().strip() == "4 events"
@@ -98,7 +83,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             log_out = _run_cli(page, "ord log")
             for expected_id in ("#4093", "#4092", "#4091", "#4090"):
                 assert expected_id in log_out, f"Expected {expected_id} in ord log: {log_out}"
-            _assert_no_horizontal_overflow(page, "action-log-with-cli-open")
+            assert_no_horizontal_overflow(page, "action-log-with-cli-open", max_overflow_px=1)
 
             # Close CLI drawer before switching tabs
             page.locator("#close-cli-btn").click()
@@ -134,7 +119,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             proof_cli_out = _run_cli(page, "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
             assert "REFUSED (EXIT 1)" in proof_cli_out, f"Unexpected ord proof output: {proof_cli_out}"
             assert "SHA384_TREE_HASH_MISMATCH" in proof_cli_out
-            _assert_no_horizontal_overflow(page, "action-log-refused-with-cli")
+            assert_no_horizontal_overflow(page, "action-log-refused-with-cli", max_overflow_px=1)
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -189,7 +174,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             page.locator("#close-cli-btn").click()
             page.locator('button.nav-tab[data-view="git-bridge"]').click()
             page.wait_for_selector("#view-git-bridge.is-active")
-            _assert_no_horizontal_overflow(page, "git-bridge-initial")
+            assert_no_horizontal_overflow(page, "git-bridge-initial", max_overflow_px=1)
 
             # Exercise all 4 Git Bridge mutation actions: re-park, apply-sync, resolve-drift, run-sync
             page.locator('button[data-row-action="re-park"]').first.click()
@@ -209,7 +194,7 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert ".git Bridge Synced" in bridge_log_after
             assert ".git Bridge Re-parked" in bridge_log_after
             assert ".git Drift Resolved" in bridge_log_after
-            _assert_no_horizontal_overflow(page, "action-log-bridge-filtered")
+            assert_no_horizontal_overflow(page, "action-log-bridge-filtered", max_overflow_px=1)
 
             if screenshots_dir is not None:
                 page.screenshot(
@@ -276,9 +261,6 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def _assert_header_single_line(page, label: str) -> None:
@@ -300,16 +282,10 @@ def _assert_header_single_line(page, label: str) -> None:
 
 
 def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
     console_errors: list[str] = []
     page_errors: list[str] = []
 
-    try:
+    with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -460,9 +436,6 @@ def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 class CrossViewStateSyncTest(unittest.TestCase):
