@@ -19,7 +19,7 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState, TreeAttrSummary};
+pub use crate::wc::tree_snapshot::{CachedBlobs, CachedTrees, SnapshotTreeState, TreeAttrSummary};
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
@@ -284,15 +284,15 @@ pub(super) enum SubtreeConflictSummary {
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
-    kinds: BoundedLruMap<Option<ObjectKind>>,
+    pub(super) kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
     pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
-    blobs: HashMap<ObjectId, Rc<[u8]>>,
-    blob_bytes: usize,
+    pub(super) blobs: HashMap<ObjectId, Rc<[u8]>>,
+    pub(super) blob_bytes: usize,
     blob_budget: usize,
     max_blob_bytes: usize,
-    peak_blob_bytes: usize,
+    pub(super) peak_blob_bytes: usize,
 }
 
 impl std::fmt::Debug for TreeCache<'_> {
