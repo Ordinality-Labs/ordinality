@@ -37,6 +37,7 @@ mod cli_json_early_errors;
 mod cli_key;
 mod cli_key_prefix;
 mod cli_local_metadata_unification;
+mod cli_local_metadata_workspace_root;
 mod cli_lock_timeout;
 mod cli_log_export;
 mod cli_log_template_presets;
