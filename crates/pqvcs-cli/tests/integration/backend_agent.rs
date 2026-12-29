@@ -1338,7 +1338,7 @@ fn scope_docs_only_child(work: &Path) {
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("Cargo.toml"), "{stderr}");
     assert!(stderr.contains("docs/**"), "{stderr}");
-    assert!(stderr.contains("ord restore Cargo.toml"), "{stderr}");
+    assert!(stderr.contains("automatically revert"), "{stderr}");
     assert_eq!(operation_records(work).len(), ops_before);
 
     // Remove the out-of-scope file so end_run can close cleanly.
@@ -1366,7 +1366,7 @@ fn scope_deny_save_and_exit_child(work: &Path) {
     let stderr = String::from_utf8_lossy(&bad_save.stderr);
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
     assert!(stderr.contains("crates/**"), "{stderr}");
-    assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
+    assert!(stderr.contains("automatically revert"), "{stderr}");
     assert_eq!(operation_records(work).len(), ops_before);
     // Deliberately leave crates/Cargo.lock on disk so end_run must also refuse it.
 }

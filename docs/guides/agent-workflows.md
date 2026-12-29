@@ -69,7 +69,8 @@ saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 $ ord agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && ord save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
+hint: ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection
+ord: automatically reverted out-of-scope path(s): src/secrets/key.txt
 exit=1
 ```
 
