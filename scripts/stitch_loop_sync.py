@@ -473,6 +473,10 @@ def run_sync(
         "compact": compact,
         "payload_bytes": 0,
         "references_resolved_pct": None,
+        "compiler_verified_pct": None,
+        "scip_coverage_pct": None,
+        "unresolved_refs": None,
+        "top_unresolved_refs": [],
         "spannercg_status": None,
         "spannercg_poll_attempts": 0,
         "spannercg_wait_s": 0.0,
@@ -634,9 +638,15 @@ def run_sync(
         if isinstance(indexed_sha, str) and indexed_sha.strip():
             telemetry["indexed_commit_sha"] = indexed_sha.strip()
         telemetry["spannercg_status"] = spannercg_data.get("status")
-        telemetry["references_resolved_pct"] = _import_support().extract_references_resolved_pct(
+        support_mod = _import_support()
+        telemetry["references_resolved_pct"] = support_mod.extract_references_resolved_pct(
             spannercg_data
         )
+        quality_metrics = support_mod.extract_spannercg_quality_metrics(spannercg_data)
+        telemetry["compiler_verified_pct"] = quality_metrics["compiler_verified_pct"]
+        telemetry["scip_coverage_pct"] = quality_metrics["scip_coverage_pct"]
+        telemetry["unresolved_refs"] = quality_metrics["unresolved_refs"]
+        telemetry["top_unresolved_refs"] = quality_metrics["top_unresolved_refs"]
 
         t_validate_start = time.monotonic()
         cg_errors = stitch_snapshot.validate_spannercg_block(
