@@ -232,53 +232,90 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   </div>
 </section>
 <section class="wrap narrow chapter" id="commands">
-  <div class="micro kicker">04 / Command explorer</div>
-  <h2>Get to know <em>ord.</em></h2>
-  <p>Choose a command to see an example and what it does, or browse the full <a href="{{docs}}/">hosted CLI documentation</a>.</p>
-  <div class="panel explorer">
+  <div class="micro kicker">04 / Interactive CLI sandbox</div>
+  <h2>Run <em>ord</em> in your browser.</h2>
+  <p>Select any command family to simulate local fixture output, inspect working-copy diffs and <code>ordinality.cli.v1</code> JSON envelopes, jump into the matching <a href="/workbench/#working-copy">Workbench</a> view, or browse the full <a href="{{docs}}/">hosted CLI documentation</a>.</p>
+  <div class="panel explorer" id="try-sandbox">
     <div class="families" role="group" aria-label="Command family" hidden>
-      <button aria-pressed="true">History</button>
-      <button>Agents</button>
-      <button>Proofs</button>
-      <button>Setup</button>
+      <button type="button" aria-pressed="true" data-wb-href="/workbench/#working-copy" data-wb-label="Open Working Copy in Workbench">History</button>
+      <button type="button" data-wb-href="/workbench/#action-log" data-wb-label="Open Action Log in Workbench">Agents</button>
+      <button type="button" data-wb-href="/workbench/#offline-proofs" data-wb-label="Open Offline Proofs in Workbench">Proofs</button>
+      <button type="button" data-wb-href="/workbench/#git-bridge" data-wb-label="Open Git Bridge in Workbench">Setup</button>
     </div>
     <div class="commands" role="group" aria-label="CLI examples" hidden>
       <div>
-        <button data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
-        <button data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
-        <button data-example="ord save -m &quot;Add CSV export&quot;" data-note="Save your export feature with a description you can find later.">save</button>
-        <button data-example="ord restore --help" data-note="Review the options for restoring files from a revision before you change the working copy.">restore</button>
-        <button data-example="ord log" data-note="Read the revision history. Add --ops to see the individual recorded operations.">log</button>
-        <button data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
-        <button data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
+        <button type="button" data-cmd="init" data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
+        <button type="button" data-cmd="status" data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
+        <button type="button" data-cmd="save" data-example="ord save -m &quot;Add CSV export&quot;" data-note="Save your export feature with a description you can find later.">save</button>
+        <button type="button" data-cmd="restore" data-example="ord restore --help" data-note="Review the options for restoring files from a revision before you change the working copy.">restore</button>
+        <button type="button" data-cmd="log" data-example="ord log" data-note="Read the revision history. Add --ops to see the individual recorded operations.">log</button>
+        <button type="button" data-cmd="who" data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
+        <button type="button" data-cmd="verify" data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
       </div>
       <div>
-        <button data-example="ord agent --name agent --scope &quot;src/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
-        <button data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
-        <button data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
-        <button data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
-        <button data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
+        <button type="button" data-cmd="agent" data-example="ord agent --name agent --scope &quot;src/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
+        <button type="button" data-cmd="agent-list" data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
+        <button type="button" data-cmd="agent-show" data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
+        <button type="button" data-cmd="undo" data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
+        <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
       </div>
       <div>
-        <button data-example="ord proof verify change.ocp --json" data-note="Check the signatures and permissions in a proof someone shared with you.">proof verify</button>
-        <button data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. This command needs the full run ID and an output path.">proof warrant</button>
-        <button data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
-        <button data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
-        <button data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
+        <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --json" data-note="Check the signatures and permissions in a proof someone shared with you.">proof verify</button>
+        <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. This command needs the full run ID and an output path.">proof warrant</button>
+        <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+        <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
+        <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
       </div>
       <div>
-        <button data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
-        <button data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
-        <button data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
-        <button data-example="ord git colocate" data-note="Connect an existing standalone Ordinality repository to Git.">git colocate</button>
-        <button data-example="ord git sync" data-note="Import and export changes between Ordinality and Git on your computer.">git sync</button>
-        <button data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
+        <button type="button" data-cmd="init-no-git" data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
+        <button type="button" data-cmd="config" data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
+        <button type="button" data-cmd="version" data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
+        <button type="button" data-cmd="git-colocate" data-example="ord git colocate" data-note="Connect an existing standalone Ordinality repository to Git.">git colocate</button>
+        <button type="button" data-cmd="git-sync" data-example="ord git sync" data-note="Import and export changes between Ordinality and Git on your computer.">git sync</button>
+        <button type="button" data-cmd="git-mapping" data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
       </div>
     </div>
     <div class="example" aria-live="polite" aria-atomic="true">
-      <code id="example">ord init</code>
+      <div class="example-bar">
+        <code id="example">ord init</code>
+        <div class="example-bar-actions">
+          <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
+          <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
+        </div>
+      </div>
       <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
+      <div class="try-sandbox-output" id="try-sandbox-output">
+        <div class="try-output-pane">
+          <div class="try-output-head">
+            <span class="micro">Working-copy status &amp; diff</span>
+            <span class="try-status-pill" id="cmd-status-pill">clean &middot; Git-colocated</span>
+          </div>
+          <pre><code id="cmd-diff-output">Initialized Git-colocated repository in .ord/ beside .git/
+Working copy: clean (0 modified, 0 conflicted)
+HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
+        </div>
+        <div class="try-output-pane">
+          <div class="try-output-head">
+            <span class="micro">ordinality.cli.v1 JSON output</span>
+            <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
+          </div>
+          <pre><code id="cmd-json-output">{
+  "schema_version": "ordinality.cli.v1",
+  "command": "init",
+  "ok": true,
+  "result": {
+    "repo_root": ".ord",
+    "colocated_git": true,
+    "signature_profile": "composite-mldsa87-p384"
+  }
+}</code></pre>
+        </div>
+      </div>
+      <div class="try-sandbox-foot">
+        <span>Simulated against local static fixtures (no server or daemon).</span>
+        <a class="sandbox-open-link" href="/workbench/#working-copy">Open full CLI drawer in Workbench <span aria-hidden="true">&#8599;</span></a>
+      </div>
     </div>
-    <noscript><p>Read the <a href="/docs/">command guides</a> or <a href="{{docs}}/">hosted documentation</a> for examples without JavaScript.</p></noscript>
+    <noscript><p>Read the <a href="/docs/">command guides</a>, browse the <a href="{{docs}}/">hosted documentation</a>, or open the <a href="/workbench/#working-copy">interactive Workbench</a> for examples without JavaScript.</p></noscript>
   </div>
 </section>
