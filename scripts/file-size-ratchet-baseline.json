@@ -214,7 +214,6 @@
     "crates/pqvcs-cli-engine/src/commands/file_blame/blob_cache.rs": 54,
     "crates/pqvcs-cli-engine/src/commands/log_graph.rs": 264,
     "crates/pqvcs-cli-engine/src/commands/mergetool.rs": 265,
-    "crates/pqvcs-cli-engine/src/commands/shelve_store/mod.rs": 102,
     "crates/pqvcs-cli-engine/src/diff_search.rs": 215,
     "crates/pqvcs-cli-hosted/src/hosted/render.rs": 76,
     "crates/pqvcs-cli-hosted/src/hosted_online.rs": 47,
