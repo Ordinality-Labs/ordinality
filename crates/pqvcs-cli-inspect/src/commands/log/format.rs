@@ -14,8 +14,9 @@ use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{self, ExportNode};
+use super::super::log_export::{self, ExportFile, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
+use super::follow::collect_export_files;
 use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
@@ -47,6 +48,37 @@ pub enum LogFormat {
     Mermaid,
     /// Self-contained offline HTML + SVG DAG viewer.
     Html,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+}
+
+impl ChangeStatus {
+    pub(super) fn code(self) -> char {
+        match self {
+            Self::Added => 'A',
+            Self::Modified => 'M',
+            Self::Deleted => 'D',
+            Self::Renamed => 'R',
+            Self::Conflicted => 'C',
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Modified => "modified",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Conflicted => "conflicted",
+        }
+    }
 }
 
 pub(in crate::commands) fn resolve_render_options(
@@ -111,6 +143,9 @@ pub(in crate::commands) fn collect_conflicts(
     conflict_by_rev
 }
 
+/// Per-revision bounded changed-file list and overflow count for HTML export.
+pub(in crate::commands) type ExportFilesMap = HashMap<ObjectId, (Vec<ExportFile>, usize)>;
+
 pub(in crate::commands) struct ExportInput<'a> {
     pub format: LogFormat,
     pub ordered: &'a [ObjectId],
@@ -122,6 +157,21 @@ pub(in crate::commands) struct ExportInput<'a> {
     pub tag_map: &'a HashMap<ObjectId, Vec<String>>,
     pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
+    pub files_by_rev: Option<&'a ExportFilesMap>,
+}
+
+pub(in crate::commands) fn collect_html_export_files(
+    format: LogFormat,
+    repo: &Repo,
+    ordered: &[ObjectId],
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    include_stat: bool,
+) -> Result<Option<ExportFilesMap>, CliError> {
+    if format != LogFormat::Html {
+        return Ok(None);
+    }
+    collect_export_files(repo, ordered, changes, tree_cache, include_stat).map(Some)
 }
 
 pub(in crate::commands) fn render_export_format<S: ObjectStore>(
@@ -153,6 +203,11 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
                 .cloned()
                 .collect()
         });
+        let (files, files_overflow) = input
+            .files_by_rev
+            .and_then(|map| map.get(id))
+            .cloned()
+            .unwrap_or_default();
         export_nodes.push(ExportNode {
             id: id.clone(),
             parents,
@@ -167,6 +222,8 @@ pub(in crate::commands) fn render_export_format<S: ObjectStore>(
             run_id,
             kind,
             has_conflict,
+            files,
+            files_overflow,
         });
     }
     match input.format {
