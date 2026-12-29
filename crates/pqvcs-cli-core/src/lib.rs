@@ -42,6 +42,9 @@ pub mod repo;
 mod repo_workspace;
 pub mod stderr;
 pub mod temp_name;
+pub mod trailers;
+#[cfg(test)]
+mod trailers_tests;
 pub mod tree_path;
 pub mod wc;
 #[cfg(windows)]
