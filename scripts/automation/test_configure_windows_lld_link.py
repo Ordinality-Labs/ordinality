@@ -81,7 +81,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 rust_cache_idx = job_body.find("      - name: Restore packed Cargo registry cache\n")
                 action_call = (
                     "      - name: Configure lld-link\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
                     if job_name == "windows_e5"
                     else (
