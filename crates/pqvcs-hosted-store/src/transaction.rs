@@ -10,7 +10,6 @@
 
 #[cfg(feature = "postgres")]
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
@@ -21,11 +20,12 @@ use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 
 #[cfg(feature = "postgres")]
 use crate::pool::DurableTx;
+#[cfg(test)]
+use crate::MAX_RECORD_BYTES;
 #[cfg(any(feature = "postgres", test))]
 use crate::{check_file, check_id, check_outbox, check_record, sha384, CORRUPT};
 #[cfg(feature = "postgres")]
 use crate::{decode_u64, fresh_fence, PgHostedStore};
-use crate::{MAX_ID_BYTES, MAX_RECORD_BYTES};
 
 /// Maximum immutable objects attached to one fenced operation.
 pub const MAX_TRANSACTION_OBJECTS: usize = 64;
@@ -214,7 +214,7 @@ pub struct ImmutableWriteReceipt {
 pub trait FencedTransactionStore {
     /// Resolves one operation/request through a fresh authoritative read.
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure>;
@@ -225,7 +225,7 @@ pub trait FencedTransactionStore {
     /// writer for the subject are collisions. The final commit repeats these
     /// checks atomically because precheck results may become stale.
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         commit: &CommitInput,
     ) -> Result<(), StorageFailure>;
@@ -233,14 +233,14 @@ pub trait FencedTransactionStore {
     /// Publishes bytes with no replacement and rereads the exact bytes and
     /// metadata through a fresh authoritative connection before returning.
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure>;
 
     /// Deletes an object only when its generation and fence still match.
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
@@ -251,7 +251,7 @@ pub trait FencedTransactionStore {
     /// same transaction, then rereads every component through a fresh
     /// authoritative connection.
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         objects: &[ImmutableObject],
         commit: &CommitInput,
@@ -264,12 +264,21 @@ pub trait FencedTransactionStore {
     /// Implementations must only remove a row that is still `Pending` with the
     /// exact `reservation_fence`, never a committed receipt or a newer fence.
     fn abort_pending_operation(
-        &mut self,
+        &self,
         _operation: &[u8],
         _request_id: &[u8],
         _reservation_fence: u64,
     ) -> Result<(), StorageFailure> {
         Ok(())
+    }
+
+    /// Returns the current durable `(revision, fence)` coordinates for
+    /// `subject`, or `None` if no state has been committed for `subject` yet.
+    fn load_subject_coordinates(
+        &self,
+        _subject: &[u8],
+    ) -> Result<Option<(u64, FenceToken)>, StorageFailure> {
+        Ok(None)
     }
 }
 
@@ -281,7 +290,7 @@ pub trait FencedTransactionStore {
 /// evidence.
 pub trait TransactionCoverage {
     /// Returns true only when the exact committed effect is independently covered.
-    fn covers_commit(&mut self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure>;
+    fn covers_commit(&self, commit: &FencedCommitReceipt) -> Result<bool, StorageFailure>;
 }
 
 /// Whether a successful operation is the first acknowledgement or an exact replay.
@@ -360,7 +369,7 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
     /// this to avoid recomputing reducer input for an already committed exact
     /// retry; acknowledgement still requires `execute` so coverage is checked.
     pub fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, TransactionFailure> {
@@ -373,13 +382,24 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
     /// the service boundary determines a resumed pending intent must not
     /// commit.
     pub fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
     ) -> Result<(), TransactionFailure> {
         self.store
             .abort_pending_operation(operation, request_id, reservation_fence)
+            .map_err(pre_dispatch_failure)
+    }
+
+    /// Returns the current durable `(revision, fence)` coordinates for
+    /// `subject`, or `None` if no state has been committed for `subject` yet.
+    pub fn load_subject_coordinates(
+        &self,
+        subject: &[u8],
+    ) -> Result<Option<(u64, FenceToken)>, TransactionFailure> {
+        self.store
+            .load_subject_coordinates(subject)
             .map_err(pre_dispatch_failure)
     }
 
@@ -392,7 +412,7 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
     /// after atomic commit dispatch are indeterminate rather than success or
     /// absence.
     pub fn execute(
-        &mut self,
+        &self,
         request: OperationRequest,
     ) -> Result<TransactionSuccess, TransactionFailure> {
         validate_request(&request)?;
@@ -457,7 +477,7 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
     }
 
     fn acknowledge(
-        &mut self,
+        &self,
         receipt: FencedCommitReceipt,
         disposition: TransactionDisposition,
     ) -> Result<TransactionSuccess, TransactionFailure> {
@@ -511,105 +531,7 @@ fn post_dispatch_failure(error: StorageFailure) -> TransactionFailure {
 }
 
 fn validate_request(request: &OperationRequest) -> Result<(), TransactionFailure> {
-    validate_intent(&request.intent).map_err(TransactionFailure::InvalidInput)?;
-    validate_commit(&request.commit).map_err(TransactionFailure::InvalidInput)?;
-    if request.objects.len() > MAX_TRANSACTION_OBJECTS {
-        return Err(TransactionFailure::InvalidInput(
-            "too many immutable objects",
-        ));
-    }
-    let mut paths = BTreeSet::new();
-    for object in &request.objects {
-        if object.path.is_root() || object.bytes.len() > MAX_RECORD_BYTES {
-            return Err(TransactionFailure::InvalidInput(
-                "immutable object boundary",
-            ));
-        }
-        if !paths.insert(object.path.as_bytes()) {
-            return Err(TransactionFailure::InvalidInput(
-                "duplicate immutable object path",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_intent(intent: &OperationIntent) -> Result<(), &'static str> {
-    if intent.operation.is_empty() || intent.operation.len() > MAX_ID_BYTES {
-        return Err("operation identifier boundary");
-    }
-    if intent.request_id.is_empty() || intent.request_id.len() > MAX_ID_BYTES {
-        return Err("request identifier boundary");
-    }
-    if intent.actor.is_empty() || intent.actor.len() > MAX_ID_BYTES {
-        return Err("actor boundary");
-    }
-    if intent.subject.is_empty() || intent.subject.len() > MAX_RECORD_BYTES {
-        return Err("subject boundary");
-    }
-    Ok(())
-}
-
-fn validate_commit(commit: &CommitInput) -> Result<(), &'static str> {
-    if commit.state.is_empty() || commit.state.len() > MAX_RECORD_BYTES {
-        return Err("state boundary");
-    }
-    if commit.result.is_empty() || commit.result.len() > MAX_RECORD_BYTES {
-        return Err("result boundary");
-    }
-    if commit.audit.is_empty() || commit.audit.len() > MAX_RECORD_BYTES {
-        return Err("mandatory audit boundary");
-    }
-    if commit.outbox.len() > crate::MAX_OUTBOX_ITEMS {
-        return Err("outbox count boundary");
-    }
-    let mut total = 0usize;
-    for row in &commit.outbox {
-        if row.is_empty() || row.len() > MAX_RECORD_BYTES {
-            return Err("outbox row boundary");
-        }
-        total = total
-            .checked_add(row.len())
-            .ok_or("outbox aggregate boundary")?;
-        if total > MAX_RECORD_BYTES {
-            return Err("outbox aggregate boundary");
-        }
-    }
-    if commit.quota.len() > MAX_QUOTA_CHARGES {
-        return Err("quota charge count boundary");
-    }
-    let mut resources = BTreeSet::new();
-    for charge in &commit.quota {
-        if charge.resource.is_empty()
-            || charge.resource.len() > MAX_ID_BYTES
-            || charge.amount == 0
-            || charge.limit < charge.amount
-        {
-            return Err("quota charge boundary");
-        }
-        if !resources.insert(charge.resource.as_slice()) {
-            return Err("duplicate quota resource");
-        }
-    }
-    if let Some(entry) = &commit.journal_entry
-        && (entry.is_empty() || entry.len() > MAX_RECORD_BYTES)
-    {
-        return Err("journal entry boundary");
-    }
-    if !commit.journal_backfill.is_empty() {
-        if commit.journal_entry.is_none() {
-            return Err("journal backfill requires journal entry");
-        }
-        if (commit.journal_backfill.len() as u64) > commit.expected_revision {
-            return Err("journal backfill revision boundary");
-        }
-        for entry in &commit.journal_backfill {
-            if entry.is_empty() || entry.len() > MAX_RECORD_BYTES {
-                return Err("journal backfill entry boundary");
-            }
-        }
-    }
-    Ok(())
+    validate::validate_request(request)
 }
 
 #[cfg(any(feature = "postgres", test))]
@@ -772,7 +694,7 @@ fn validate_commit_store(commit: &CommitInput) -> Result<(), StorageFailure> {
     if commit.quota.len() > MAX_QUOTA_CHARGES {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut resources = BTreeSet::new();
+    let mut resources = std::collections::BTreeSet::new();
     for charge in &commit.quota {
         check_id(&charge.resource)?;
         if charge.amount == 0 || charge.limit < charge.amount {
@@ -806,7 +728,7 @@ fn validate_objects_store(
     if objects.len() > MAX_TRANSACTION_OBJECTS {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut paths = BTreeSet::new();
+    let mut paths = std::collections::BTreeSet::new();
     for object in objects {
         check_file(&object.path)?;
         if object.bytes.len() > max_object_bytes {
@@ -1277,7 +1199,7 @@ impl PgHostedStore {
 #[cfg(feature = "postgres")]
 impl FencedTransactionStore for PgHostedStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
@@ -1315,7 +1237,7 @@ impl FencedTransactionStore for PgHostedStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
@@ -1401,7 +1323,7 @@ impl FencedTransactionStore for PgHostedStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -1440,7 +1362,7 @@ impl FencedTransactionStore for PgHostedStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
@@ -1491,7 +1413,7 @@ impl FencedTransactionStore for PgHostedStore {
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         objects: &[ImmutableObject],
         commit: &CommitInput,
@@ -1558,7 +1480,7 @@ impl FencedTransactionStore for PgHostedStore {
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
@@ -1579,8 +1501,28 @@ impl FencedTransactionStore for PgHostedStore {
         tx.commit()?;
         Ok(())
     }
+
+    fn load_subject_coordinates(
+        &self,
+        subject: &[u8],
+    ) -> Result<Option<(u64, FenceToken)>, StorageFailure> {
+        check_record(subject)?;
+        let mut fresh = self.checkout()?;
+        let row = fresh.query_opt(
+            "SELECT revision,fence FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
+            &[&&self.scope_key[..], &subject],
+        )?;
+        row.map(|r| {
+            Ok((
+                decode_u64(&r.get::<_, Vec<u8>>(0))?,
+                FenceToken::new(decode_u64(&r.get::<_, Vec<u8>>(1))?),
+            ))
+        })
+        .transpose()
+    }
 }
 
 mod audit;
 #[cfg(test)]
 mod tests;
+mod validate;
