@@ -331,6 +331,23 @@ impl DelegationBudget {
     }
 }
 
+/// Resolves the finalization reserve before delegation `expiry`, honoring
+/// [`crate::prefs::AGENT_FINALIZATION_RESERVE_ENV`] for tests when set to a
+/// valid positive integer in `1..=2000` (clamped strictly below `ttl`), and
+/// falling back to `min(FINALIZATION_RESERVE, ttl / 4)` otherwise.
+fn resolve_finalization_reserve(ttl: Duration, raw: Option<&str>) -> Duration {
+    const MAX_OVERRIDE_MS: u64 = 2_000;
+    let default_reserve = FINALIZATION_RESERVE.min(ttl.checked_div(4).unwrap_or(Duration::ZERO));
+    let Some(ms) = raw
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| (1..=MAX_OVERRIDE_MS).contains(&ms))
+    else {
+        return default_reserve;
+    };
+    let max_for_ttl = ttl.saturating_sub(Duration::from_millis(1));
+    Duration::from_millis(ms).min(max_for_ttl)
+}
+
 /// Computes `(budget, reported_limit, reason, grace)` for child supervision,
 /// anchored to `remaining_ttl` before delegation `expiry` while preserving
 /// the configured `ttl` for timeout error reporting.
@@ -339,7 +356,8 @@ fn compute_supervision_plan(
     remaining_ttl: Duration,
     timeout: Option<Duration>,
 ) -> (Duration, Duration, &'static str, Duration) {
-    let reserve = FINALIZATION_RESERVE.min(ttl.checked_div(4).unwrap_or(Duration::ZERO));
+    let raw_reserve = pqvcs_cli_core::env::var(crate::prefs::AGENT_FINALIZATION_RESERVE_ENV).ok();
+    let reserve = resolve_finalization_reserve(ttl, raw_reserve.as_deref());
     let delegation_budget = remaining_ttl.saturating_sub(reserve);
     let available_reserve = remaining_ttl.min(reserve);
     let half_reserve = available_reserve.checked_div(2).unwrap_or(Duration::ZERO);
