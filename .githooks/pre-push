@@ -804,15 +804,19 @@ cleanup_pre_push_tmp() {
         fi
     fi
     if [ -n "${deps_metadata_json:-}" ]; then
-        if [ -n "${python_bin:-}" ]; then
-            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
-        else
+        if command -v rm >/dev/null 2>&1; then
             rm -f "$deps_metadata_json" 2>/dev/null || true
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || true
         fi
         deps_metadata_json=""
     fi
     if [ -n "${worker_changed_files_file:-}" ]; then
-        rm -f "$worker_changed_files_file" 2>/dev/null || true
+        if command -v rm >/dev/null 2>&1; then
+            rm -f "$worker_changed_files_file" 2>/dev/null || true
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$worker_changed_files_file" 2>/dev/null || true
+        fi
         worker_changed_files_file=""
     fi
 }
@@ -820,6 +824,17 @@ cleanup_pre_push_tmp() {
 trap cleanup_pre_push_tmp EXIT
 trap 'cleanup_pre_push_tmp; trap - INT; kill -INT $$' INT
 trap 'cleanup_pre_push_tmp; trap - TERM; kill -TERM $$' TERM
+
+make_pre_push_tmp_file() {
+    _prefix="$1"
+    if command -v mktemp >/dev/null 2>&1; then
+        _tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        _tmp_base="${_tmp_base%/}"
+        mktemp "${_tmp_base:-/tmp}/${_prefix}XXXXXX"
+    else
+        "$python_bin" -c 'import sys, tempfile; f = tempfile.NamedTemporaryFile(prefix=sys.argv[1], delete=False); f.close(); print(f.name)' "$_prefix" | tr -d '\r'
+    fi
+}
 
 ensure_pre_push_tmp() {
     if [ -z "$pre_push_tmp" ]; then
@@ -1173,7 +1188,7 @@ if [ "$needs_rust" = "false" ]; then
             without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
         }
 
-        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"
 
         step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
         step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall -- --metadata-path "$deps_metadata_json" .
@@ -1231,7 +1246,7 @@ if [ "$rust_fail_open" = "false" ]; then
         fi
     done | sort -u)"
     if [ -n "$worker_changed_paths" ]; then
-        worker_changed_files_file="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-changed-", delete=False); f.close(); print(f.name)' 2>/dev/null | tr -d '\r' || true)"
+        worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-" 2>/dev/null || true)"
         if [ -n "$worker_changed_files_file" ]; then
             printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
             export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
