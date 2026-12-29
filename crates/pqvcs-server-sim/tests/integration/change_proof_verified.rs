@@ -5,7 +5,7 @@
 //! - `pqvcs_server_hosted::hosted_review::tests::hosted_review_event_capacity_failure_rolls_back_all_indexes`
 //! - `pqvcs_server_hosted::hosted_archive::tests::positive_proof_with_empty_object_roots_is_refused_at_intake`
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use pqvcs_server_hosted::hosted_archive::{
@@ -20,9 +20,10 @@ use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
 use pqvcs_server_proofs::change_proof::{
-    self, authorization_digest, decode, encode, evaluate_verified, object_closure_roots,
-    publication_digest, warrant_digest, PccValue, ProofRecord, ProofTrustAnchors, ProofVerdict,
-    RecordKind, RefusalCode, TrustedProofKey,
+    self, authorization_digest, decode, encode, evaluate_decoded_verified_with_objects,
+    evaluate_verified, evaluate_verified_with_objects, object_closure_roots, publication_digest,
+    warrant_digest, PccValue, ProofRecord, ProofTrustAnchors, ProofVerdict, RecordKind,
+    RefusalCode, TrustedProofKey,
 };
 use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
@@ -674,4 +675,63 @@ fn verify_envelope_cryptography_preserves_exact_precedence_across_all_corruption
             other => panic!("expected refusal for mask={mask:03b}, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn evaluate_decoded_verified_with_objects_matches_evaluate_verified_with_objects() {
+    let fixture = signed_agent_proof_fixture();
+    let anchors = &fixture.trust_anchors;
+    let objects: BTreeMap<Vec<u8>, Vec<u8>> = fixture
+        .closure_objects
+        .iter()
+        .map(|obj| (obj.object_id.to_vec(), obj.bytes.clone()))
+        .collect();
+    let empty_objects = BTreeMap::new();
+
+    // 1. Accepted proof (with full object closure).
+    let accepted_env = decode(&fixture.proof_bytes).expect("signed fixture decodes");
+    let expected_accepted =
+        evaluate_verified_with_objects(&fixture.proof_bytes, 150, &objects, anchors);
+    let actual_accepted =
+        evaluate_decoded_verified_with_objects(&accepted_env, 150, &objects, anchors);
+    assert!(matches!(expected_accepted, ProofVerdict::Accepted(_)));
+    assert_eq!(actual_accepted, expected_accepted);
+
+    // 2. Refused proof (expired evaluation time and untrusted anchors).
+    let expected_expired =
+        evaluate_verified_with_objects(&fixture.proof_bytes, 250, &objects, anchors);
+    let actual_expired =
+        evaluate_decoded_verified_with_objects(&accepted_env, 250, &objects, anchors);
+    assert!(matches!(
+        expected_expired,
+        ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwExpired
+    ));
+    assert_eq!(actual_expired, expected_expired);
+
+    let other_kp = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
+    let other_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
+        other_kp.public().alg().id().to_vec(),
+        other_kp.public().encode(),
+    )
+    .expect("other trusted key")])
+    .expect("other anchors");
+    let expected_untrusted =
+        evaluate_verified_with_objects(&fixture.proof_bytes, 150, &objects, &other_anchors);
+    let actual_untrusted =
+        evaluate_decoded_verified_with_objects(&accepted_env, 150, &objects, &other_anchors);
+    assert!(matches!(
+        expected_untrusted,
+        ProofVerdict::Refused(ref r) if r.code == RefusalCode::AcwSignatureInvalid
+    ));
+    assert_eq!(actual_untrusted, expected_untrusted);
+
+    // 3. Incomplete proof (validly signed envelope missing required object closure).
+    let incomplete_bytes = incomplete_proof_with_commit_seed(&fixture.proof_bytes, 7);
+    let incomplete_env = decode(&incomplete_bytes).expect("incomplete fixture decodes");
+    let expected_incomplete =
+        evaluate_verified_with_objects(&incomplete_bytes, 150, &empty_objects, anchors);
+    let actual_incomplete =
+        evaluate_decoded_verified_with_objects(&incomplete_env, 150, &empty_objects, anchors);
+    assert!(matches!(expected_incomplete, ProofVerdict::Incomplete(_)));
+    assert_eq!(actual_incomplete, expected_incomplete);
 }

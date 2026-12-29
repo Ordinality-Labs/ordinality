@@ -318,22 +318,28 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
 #[test]
 fn loose_write_never_replaces_an_existing_path() {
     let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
     let format = ObjectFormat::Sha1;
     let body = b"hello";
     let id = git_object_id(format, GitObjectType::Blob, body);
     let hex = hex::encode(id.bytes());
     let (shard, name) = hex.split_at(2);
+
+    let _ = scratch.git(&["init", "--quiet", "--template=", "--object-format=sha1"]);
+    let blob_file = scratch.0.join("blob.txt");
+    fs::write(&blob_file, body).unwrap();
+    let _ = scratch.git(&["hash-object", "-w", "blob.txt"]);
+
+    let objects = scratch.0.join(".git").join("objects");
     let dir = objects.join(shard);
-    fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
-    fs::write(&path, b"already present").unwrap();
+    let existing = fs::read(&path).unwrap();
 
     let writer = LooseWriter::new(objects, format);
     assert_eq!(writer.write(GitObjectType::Blob, body).unwrap(), id);
+    assert!(writer.contains_staged(&id).is_none());
     writer.flush().unwrap();
-    assert_eq!(fs::read(path).unwrap(), b"already present");
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), existing);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]

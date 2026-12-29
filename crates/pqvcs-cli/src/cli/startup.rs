@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli_core::repo::DiscoveredRepo;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use crate::commands::RunContext;
@@ -92,7 +91,9 @@ impl StartupState {
         if matches {
             self.cached.take().map(|entry| entry.ctx)
         } else {
-            self.cached = None;
+            if let Some(stale) = self.cached.take() {
+                stale.ctx.invalidate_repo_cache();
+            }
             None
         }
     }
@@ -108,7 +109,9 @@ impl StartupState {
         mode: StartupPrefsMode,
     ) -> StartupUiContext {
         if mode == StartupPrefsMode::None || (!change_dir.is_empty() && repository.is_some()) {
-            self.cached = None;
+            if let Some(stale) = self.cached.take() {
+                stale.ctx.invalidate_repo_cache();
+            }
             return StartupUiContext::default();
         }
 
@@ -142,7 +145,9 @@ impl StartupState {
             };
         }
 
-        self.cached = None;
+        if let Some(stale) = self.cached.take() {
+            stale.ctx.invalidate_repo_cache();
+        }
         let Ok(cwd) = self.resolve_caller_cwd() else {
             return StartupUiContext::default();
         };
@@ -183,13 +188,15 @@ impl StartupState {
 }
 
 pub(super) fn discover_and_attach(ctx: RunContext) -> (RunContext, Option<PathBuf>) {
-    match Repo::discover_repo(ctx.repo_dir()) {
-        Ok(discovered) => {
-            let repo_dir = discovered
-                .as_ref()
-                .map(|d: &DiscoveredRepo| d.repo_dir.clone());
-            (ctx.with_discovered_repo(discovered), repo_dir)
+    match Repo::discover_repo_with_handoff(ctx.repo_dir()) {
+        Ok(Some((discovered, handoff))) => {
+            let repo_dir = discovered.repo_dir.clone();
+            (
+                ctx.with_verified_discovered_repo(Some((discovered, handoff))),
+                Some(repo_dir),
+            )
         }
+        Ok(None) => (ctx.with_verified_discovered_repo(None), None),
         Err(_) => (ctx, None),
     }
 }

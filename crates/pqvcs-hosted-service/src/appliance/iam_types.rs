@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use super::oidc::OidcConfig;
+use super::saml::SamlConfig;
 
 /// Schema version for `iam-state.json`.
 pub const IAM_STATE_SCHEMA: &str = "pqvcs/appliance-iam-state/v1";
@@ -184,6 +185,174 @@ impl IssuedUserCredential {
     }
 }
 
+/// Persistent pre-provisioned SCIM 2.0 user record stored in `iam-state.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScimUserRecord {
+    /// Stable SCIM resource ID.
+    pub id: String,
+    /// Optional IdP-assigned external identifier (`externalId`).
+    pub external_id: Option<String>,
+    /// SCIM `userName` (typically email or UPN).
+    pub user_name: String,
+    /// Optional human-readable `displayName`.
+    pub display_name: Option<String>,
+    /// Primary email address.
+    pub email: Option<String>,
+    /// Whether the user is active (`false` blocks credential minting and revokes active certs).
+    pub active: bool,
+    /// Creation timestamp (Unix ms).
+    pub created_at_ms: u64,
+    /// Last modification timestamp (Unix ms).
+    pub updated_at_ms: u64,
+}
+
+impl ScimUserRecord {
+    /// Returns `true` when this SCIM user matches `subject` or `email`.
+    #[must_use]
+    pub fn matches_identity(&self, subject: &str, email: Option<&str>) -> bool {
+        if self.id == subject
+            || self.user_name.eq_ignore_ascii_case(subject)
+            || self
+                .external_id
+                .as_deref()
+                .is_some_and(|ext| ext == subject)
+            || self
+                .email
+                .as_deref()
+                .is_some_and(|em| em.eq_ignore_ascii_case(subject))
+        {
+            return true;
+        }
+        if let Some(em) = email
+            && (self.user_name.eq_ignore_ascii_case(em)
+                || self
+                    .email
+                    .as_deref()
+                    .is_some_and(|u_em| u_em.eq_ignore_ascii_case(em)))
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Serializes this SCIM user record to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "external_id": self.external_id,
+            "user_name": self.user_name,
+            "display_name": self.display_name,
+            "email": self.email,
+            "active": self.active,
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+        })
+    }
+
+    /// Parses a SCIM user record from JSON.
+    pub fn from_json(val: &Value) -> Result<Self, String> {
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "SCIM user record must be a JSON object".to_owned())?;
+        let req_str = |k: &str| -> Result<String, String> {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| format!("SCIM user record missing {k}"))
+        };
+        let opt_str = |k: &str| obj.get(k).and_then(Value::as_str).map(ToOwned::to_owned);
+        Ok(Self {
+            id: req_str("id")?,
+            external_id: opt_str("external_id"),
+            user_name: req_str("user_name")?,
+            display_name: opt_str("display_name"),
+            email: opt_str("email"),
+            active: obj.get("active").and_then(Value::as_bool).unwrap_or(true),
+            created_at_ms: obj
+                .get("created_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            updated_at_ms: obj
+                .get("updated_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        })
+    }
+}
+
+/// Persistent SCIM 2.0 group record stored in `iam-state.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScimGroupRecord {
+    /// Stable SCIM resource ID.
+    pub id: String,
+    /// Optional IdP-assigned external identifier (`externalId`).
+    pub external_id: Option<String>,
+    /// Group `displayName` matched against `OidcGroupBinding.group`.
+    pub display_name: String,
+    /// Member user IDs / identifiers.
+    pub members: Vec<String>,
+    /// Creation timestamp (Unix ms).
+    pub created_at_ms: u64,
+    /// Last modification timestamp (Unix ms).
+    pub updated_at_ms: u64,
+}
+
+impl ScimGroupRecord {
+    /// Serializes this SCIM group record to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "external_id": self.external_id,
+            "display_name": self.display_name,
+            "members": self.members,
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+        })
+    }
+
+    /// Parses a SCIM group record from JSON.
+    pub fn from_json(val: &Value) -> Result<Self, String> {
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "SCIM group record must be a JSON object".to_owned())?;
+        let req_str = |k: &str| -> Result<String, String> {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| format!("SCIM group record missing {k}"))
+        };
+        let members = obj
+            .get("members")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            id: req_str("id")?,
+            external_id: obj
+                .get("external_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            display_name: req_str("display_name")?,
+            members,
+            created_at_ms: obj
+                .get("created_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            updated_at_ms: obj
+                .get("updated_at_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        })
+    }
+}
+
 /// Persistent IAM state stored in `<appliance_dir>/iam-state.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplianceIamState {
@@ -205,11 +374,55 @@ pub struct ApplianceIamState {
     pub repositories: Vec<RegisteredRepository>,
     /// Optional OIDC identity provider and RBAC configuration.
     pub oidc: Option<OidcConfig>,
-    /// Per-user short-lived mTLS credentials issued via OIDC login.
+    /// Per-user short-lived mTLS credentials issued via OIDC or SAML login.
     pub issued_credentials: Vec<IssuedUserCredential>,
+    /// Pre-provisioned SCIM 2.0 user directory entries.
+    pub scim_users: Vec<ScimUserRecord>,
+    /// Synced SCIM 2.0 group entries used for RBAC grant resolution.
+    pub scim_groups: Vec<ScimGroupRecord>,
+    /// Optional SAML 2.0 Service Provider configuration.
+    pub saml: Option<SamlConfig>,
 }
 
 impl ApplianceIamState {
+    /// Finds a SCIM user matching `subject` or `email`.
+    #[must_use]
+    pub(super) fn find_scim_user(
+        &self,
+        subject: &str,
+        email: Option<&str>,
+    ) -> Option<&ScimUserRecord> {
+        self.scim_users
+            .iter()
+            .find(|u| u.matches_identity(subject, email))
+    }
+
+    /// Collects synced SCIM group `displayName`s for a user identified by `subject` / `email`.
+    #[must_use]
+    pub(super) fn scim_groups_for_user(&self, subject: &str, email: Option<&str>) -> Vec<String> {
+        let matched_user = self.find_scim_user(subject, email);
+        let mut out = Vec::new();
+        for group in &self.scim_groups {
+            let is_member = group.members.iter().any(|m| {
+                m == subject
+                    || m.eq_ignore_ascii_case(subject)
+                    || email.is_some_and(|em| m.eq_ignore_ascii_case(em))
+                    || matched_user.is_some_and(|u| {
+                        m == &u.id
+                            || m.eq_ignore_ascii_case(&u.user_name)
+                            || u.external_id.as_deref().is_some_and(|ext| m == ext)
+                            || u.email
+                                .as_deref()
+                                .is_some_and(|em| m.eq_ignore_ascii_case(em))
+                    })
+            });
+            if is_member && !out.iter().any(|existing| existing == &group.display_name) {
+                out.push(group.display_name.clone());
+            }
+        }
+        out
+    }
+
     /// Serializes this IAM state to JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -232,6 +445,17 @@ impl ApplianceIamState {
                 .iter()
                 .map(IssuedUserCredential::to_json)
                 .collect::<Vec<_>>(),
+            "scim_users": self
+                .scim_users
+                .iter()
+                .map(ScimUserRecord::to_json)
+                .collect::<Vec<_>>(),
+            "scim_groups": self
+                .scim_groups
+                .iter()
+                .map(ScimGroupRecord::to_json)
+                .collect::<Vec<_>>(),
+            "saml": self.saml.as_ref().map(SamlConfig::to_json),
         })
     }
 
@@ -268,6 +492,24 @@ impl ApplianceIamState {
                 .collect::<Result<Vec<_>, _>>()?,
             _ => Vec::new(),
         };
+        let scim_users = match obj.get("scim_users") {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(ScimUserRecord::from_json)
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => Vec::new(),
+        };
+        let scim_groups = match obj.get("scim_groups") {
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(ScimGroupRecord::from_json)
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => Vec::new(),
+        };
+        let saml = match obj.get("saml") {
+            Some(Value::Null) | None => None,
+            Some(v) => Some(SamlConfig::from_json(v)?),
+        };
         Ok(Self {
             schema,
             team_id_hex: req_str("team_id_hex")?,
@@ -286,6 +528,9 @@ impl ApplianceIamState {
             repositories,
             oidc,
             issued_credentials,
+            scim_users,
+            scim_groups,
+            saml,
         })
     }
 }
