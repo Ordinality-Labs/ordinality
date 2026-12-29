@@ -214,7 +214,7 @@ fn windows_foreign_owned_worktree_handles_are_rejected_as_not_colocatable() {
     validate_owned_windows_dir(&primary_git).unwrap();
     let err = validate_owned_windows_dir(&dot_git).unwrap_err();
     assert!(
-        matches!(err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::InvalidData),
+        matches!(err, CliError::Io { ref source, .. } if source.kind() == io::ErrorKind::InvalidData),
         "{err:?}"
     );
 }
