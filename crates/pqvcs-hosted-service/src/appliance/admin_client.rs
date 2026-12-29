@@ -165,12 +165,37 @@ fn format_remote_error(status: u16, resp: &Value) -> String {
     }
 }
 
-fn send_admin_json(
-    cfg: &RemoteAdminClientConfig,
+#[derive(Debug)]
+struct ValidatedAdminRequest<'a> {
+    host: &'a str,
+    port: u16,
+    authority: &'a str,
+    full_path: String,
+    bearer_token: Option<&'a str>,
+}
+
+fn has_control_or_whitespace(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn validate_admin_request<'a>(
+    cfg: &'a RemoteAdminClientConfig,
     method: &str,
     route: &str,
-    body: Option<&Value>,
-) -> Result<(u16, Value), String> {
+) -> Result<ValidatedAdminRequest<'a>, String> {
+    if method.is_empty() || has_control_or_whitespace(method) {
+        return Err("admin HTTP method is malformed".to_owned());
+    }
+    if route.is_empty()
+        || !route.starts_with('/')
+        || has_control_or_whitespace(route)
+        || route.contains('?')
+        || route.contains('#')
+    {
+        return Err("admin HTTP route is malformed".to_owned());
+    }
+
     let trimmed = cfg.admin_endpoint.trim().trim_end_matches('/');
     let rest = trimmed
         .strip_prefix("https://")
@@ -179,8 +204,59 @@ fn send_admin_json(
         Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
         None => (rest, ""),
     };
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+        || has_control_or_whitespace(authority)
+    {
+        return Err("--admin-endpoint authority is malformed".to_owned());
+    }
+    if has_control_or_whitespace(base_path) || base_path.contains('?') || base_path.contains('#') {
+        return Err("--admin-endpoint path is malformed".to_owned());
+    }
     let (host, port) = parse_host_port(authority)?;
+    if host.is_empty() {
+        return Err("--admin-endpoint host must not be empty".to_owned());
+    }
+
+    let bearer_token = match &cfg.admin_token {
+        Some(token) => {
+            let trimmed_tok = token.trim();
+            if trimmed_tok.is_empty() {
+                None
+            } else if has_control_or_whitespace(trimmed_tok) {
+                return Err(
+                    "admin_token contains invalid whitespace or control characters".to_owned(),
+                );
+            } else {
+                Some(trimmed_tok)
+            }
+        }
+        None => None,
+    };
+
     let full_path = format!("{base_path}{route}");
+    Ok(ValidatedAdminRequest {
+        host,
+        port,
+        authority,
+        full_path,
+        bearer_token,
+    })
+}
+
+fn send_admin_json(
+    cfg: &RemoteAdminClientConfig,
+    method: &str,
+    route: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let validated = validate_admin_request(cfg, method, route)?;
+    let host = validated.host;
+    let port = validated.port;
+    let authority = validated.authority;
+    let full_path = validated.full_path;
 
     let ca_str = cfg
         .ca_cert_file
@@ -257,11 +333,8 @@ fn send_admin_json(
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
-    if let Some(token) = &cfg.admin_token {
-        let trimmed_tok = token.trim();
-        if !trimmed_tok.is_empty() {
-            req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
-        }
+    if let Some(trimmed_tok) = validated.bearer_token {
+        req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
     }
     req.push_str("\r\n");
 
@@ -358,3 +431,7 @@ fn load_client_cert_and_key(path: &Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         .map_err(|_| "invalid private_key_pkcs8_der_hex".to_owned())?;
     Ok((cert_der, key_der))
 }
+
+#[cfg(test)]
+#[path = "admin_client_tests.rs"]
+mod tests;
