@@ -80,6 +80,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "describe",
             "squash",
             "absorb",
+            "fix",
             "split",
             "abandon",
             "rebase",

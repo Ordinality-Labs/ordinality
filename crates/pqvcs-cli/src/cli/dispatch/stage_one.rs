@@ -1,8 +1,52 @@
-//! Stage-one argument scanning for lazy `clap` subcommand dispatch.
+//! Stage-one argument scanning for two-stage lazy `clap` dispatch.
 
 use std::ffi::{OsStr, OsString};
 
-use super::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
+use super::nested::NestedChild;
+use super::TopCommand;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) enum HelpLevel {
+    None,
+    Root,
+    Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) struct StageOneMatch {
+    pub(super) top: TopCommand,
+    pub(super) child: Option<NestedChild>,
+    pub(super) help_level: HelpLevel,
+}
+
+impl StageOneMatch {
+    pub(in crate::cli) const fn new(
+        top: TopCommand,
+        child: Option<NestedChild>,
+        help_level: HelpLevel,
+    ) -> Self {
+        Self {
+            top,
+            child,
+            help_level,
+        }
+    }
+
+    pub(in crate::cli) fn top(self) -> TopCommand {
+        self.top
+    }
+
+    pub(in crate::cli) fn child(self) -> Option<NestedChild> {
+        self.child
+    }
+}
+
+#[cfg(test)]
+impl StageOneMatch {
+    pub(in crate::cli) fn help_level(self) -> HelpLevel {
+        self.help_level
+    }
+}
 
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
@@ -101,7 +145,7 @@ pub(in crate::cli) fn is_version_request(args: &[OsString]) -> bool {
     )
 }
 
-pub(super) fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
+pub(in crate::cli) fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
     args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
         && args.get(idx.saturating_add(1)).and_then(|arg| arg.to_str()) == Some("--all")
         && idx.saturating_add(2) == args.len()

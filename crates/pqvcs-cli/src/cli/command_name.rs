@@ -34,6 +34,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
         Command::Absorb(_) => "absorb",
+        Command::Fix(_) => "fix",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",

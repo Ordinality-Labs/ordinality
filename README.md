@@ -157,7 +157,7 @@ The `ord` CLI ships 52 visible commands across five workflow groups (see the ful
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
-| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
+| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord bundle`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |

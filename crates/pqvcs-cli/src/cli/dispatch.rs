@@ -18,16 +18,15 @@ use std::ffi::OsString;
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 mod nested;
-mod nested_extract;
 mod nested_shallow;
 mod stage_one;
 mod timeout;
 
 pub(super) use nested::NestedChild;
-use stage_one::{is_help_all_at, is_top_level_help_subcommand_at};
+use stage_one::is_top_level_help_subcommand_at;
 pub(super) use stage_one::{
-    is_top_level_help_request, is_version_request, scan_leading_global_flags, scan_stage_one,
-    LeadingScan,
+    is_help_all_at, is_top_level_help_request, is_version_request, scan_leading_global_flags,
+    scan_stage_one, HelpLevel, LeadingScan, StageOneMatch,
 };
 pub(super) use timeout::parse_lock_timeout;
 
@@ -42,7 +41,6 @@ use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
-use crate::commands::bundle::BundleCommand;
 use crate::commands::cherry_pick::CherryPickArgs;
 use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
@@ -87,6 +85,7 @@ use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
 use crate::commands::workspace::WorkspaceCommand;
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
+use pqvcs_cli_mutate::commands::fix::FixArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -104,6 +103,7 @@ pub(super) enum TopCommand {
     Describe,
     Squash,
     Absorb,
+    Fix,
     Split,
     Abandon,
     Rebase,
@@ -128,7 +128,6 @@ pub(super) enum TopCommand {
     Doctor,
     Config,
     Proof,
-    Bundle,
     Version,
     Agent,
     Hosted,
@@ -163,6 +162,7 @@ impl TopCommand {
         Self::Describe,
         Self::Squash,
         Self::Absorb,
+        Self::Fix,
         Self::Split,
         Self::Abandon,
         Self::Rebase,
@@ -187,7 +187,6 @@ impl TopCommand {
         Self::Doctor,
         Self::Config,
         Self::Proof,
-        Self::Bundle,
         Self::Version,
         Self::Agent,
         Self::Hosted,
@@ -221,6 +220,7 @@ impl TopCommand {
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
             "absorb" => Some(Self::Absorb),
+            "fix" => Some(Self::Fix),
             "split" => Some(Self::Split),
             "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
@@ -245,7 +245,6 @@ impl TopCommand {
             "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
-            "bundle" => Some(Self::Bundle),
             "version" => Some(Self::Version),
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
@@ -281,6 +280,7 @@ impl TopCommand {
             Self::Describe => "describe",
             Self::Squash => "squash",
             Self::Absorb => "absorb",
+            Self::Fix => "fix",
             Self::Split => "split",
             Self::Abandon => "abandon",
             Self::Rebase => "rebase",
@@ -305,7 +305,6 @@ impl TopCommand {
             Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
-            Self::Bundle => "bundle",
             Self::Version => "version",
             Self::Agent => "agent",
             Self::Hosted => "hosted",
@@ -340,7 +339,6 @@ impl TopCommand {
                 | Self::Shelve
                 | Self::Config
                 | Self::Proof
-                | Self::Bundle
                 | Self::Hosted
                 | Self::Git
                 | Self::Sparse
@@ -384,6 +382,7 @@ impl TopCommand {
             Self::Absorb => {
                 "Conservatively fold unambiguous hunks into their originating ancestor revisions"
             }
+            Self::Fix => "Format matching files across mutable revisions in one signed operation",
             Self::Split => "Partition a revision into two sequential revisions by path",
             Self::Abandon => {
                 "Remove revisions from the active history and reparent their children"
@@ -422,7 +421,6 @@ impl TopCommand {
             }
             Self::Config => "Inspect or update repository configuration in `.ord/config`",
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
-            Self::Bundle => "Create, verify, or import signed offline history bundles",
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
             Self::Hosted => HOSTED_ABOUT,
@@ -477,48 +475,6 @@ impl TopCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HelpLevel {
-    None,
-    Root,
-    Group,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StageOneMatch {
-    top: TopCommand,
-    child: Option<NestedChild>,
-    help_level: HelpLevel,
-}
-
-impl StageOneMatch {
-    pub(super) const fn new(
-        top: TopCommand,
-        child: Option<NestedChild>,
-        help_level: HelpLevel,
-    ) -> Self {
-        Self {
-            top,
-            child,
-            help_level,
-        }
-    }
-    pub(super) fn top(self) -> TopCommand {
-        self.top
-    }
-
-    pub(super) fn child(self) -> Option<NestedChild> {
-        self.child
-    }
-}
-
-#[cfg(test)]
-impl StageOneMatch {
-    pub(super) fn help_level(self) -> HelpLevel {
-        self.help_level
-    }
-}
-
 fn build_top_subcommand(
     top: TopCommand,
     child: Option<NestedChild>,
@@ -558,6 +514,7 @@ fn build_top_subcommand(
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
             TopCommand::Absorb => AbsorbArgs::augment_args(base),
+            TopCommand::Fix => FixArgs::augment_args(base),
             TopCommand::Split => SplitArgs::augment_args(base),
             TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
@@ -587,7 +544,6 @@ fn build_top_subcommand(
             | TopCommand::Op
             | TopCommand::Config
             | TopCommand::Proof
-            | TopCommand::Bundle
             | TopCommand::Hosted
             | TopCommand::Git
             | TopCommand::Sparse
@@ -708,6 +664,7 @@ fn extract_top_command(
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Absorb => Command::Absorb(AbsorbArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Fix => Command::Fix(FixArgs::from_arg_matches(sub_matches)?),
         TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
@@ -736,7 +693,6 @@ fn extract_top_command(
         TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
-        TopCommand::Bundle => Command::Bundle(BundleCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),
         TopCommand::Agent => Command::Agent(AgentArgs::from_arg_matches(sub_matches)?),
         TopCommand::Hosted => {

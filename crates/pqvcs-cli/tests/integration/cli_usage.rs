@@ -634,6 +634,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "describe",
         "squash",
         "absorb",
+        "fix",
         "cherry-pick",
         "revert",
         "split",

@@ -10,6 +10,7 @@ from __future__ import annotations
 CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope",
     "test_ci_scope_action_cold",
+    "test_ci_scope_appliance_container",
     "test_ci_scope_automation_runner",
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",
@@ -186,6 +187,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_graph_cache.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_fixture_patterns.py": CI_SCOPE_MODULES,
     "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
@@ -319,6 +321,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
     "Cargo.toml": (
+        "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_enterprise_license_manifests",
         "test_preview_release",
@@ -358,6 +361,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/stitch_loop_sync_support.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
+    "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
+    "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),

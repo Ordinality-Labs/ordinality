@@ -487,6 +487,7 @@ History editing and conflict resolution:
   describe     Update the description of a revision
   squash       Fold changes from one revision into another
   absorb       Conservatively fold unambiguous hunks into their originating ancestor revisions
+  fix          Format matching files across mutable revisions in one signed operation
   split        Partition a revision into two sequential revisions by path
   abandon      Remove revisions from the active history and reparent their children
   rebase       Rebase revisions onto a new destination, preserving conflicts
@@ -671,6 +672,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mdescribe\x1b[0m     Update the description of a revision
   \x1b[1msquash\x1b[0m       Fold changes from one revision into another
   \x1b[1mabsorb\x1b[0m       Conservatively fold unambiguous hunks into their originating ancestor revisions
+  \x1b[1mfix\x1b[0m          Format matching files across mutable revisions in one signed operation
   \x1b[1msplit\x1b[0m        Partition a revision into two sequential revisions by path
   \x1b[1mabandon\x1b[0m      Remove revisions from the active history and reparent their children
   \x1b[1mrebase\x1b[0m       Rebase revisions onto a new destination, preserving conflicts
