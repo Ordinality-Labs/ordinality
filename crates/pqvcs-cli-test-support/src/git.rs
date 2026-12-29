@@ -75,7 +75,7 @@ mod config_cache;
 mod probe;
 mod remote;
 
-pub use config_cache::{rebase_config_cache, rebase_config_cache_paths};
+pub use config_cache::{rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_with};
 pub use probe::GitProbe;
 
 pub use crate::git_in_process::init_default_in_process;

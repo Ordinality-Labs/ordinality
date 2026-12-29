@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use pqvcs_cli::git::config::{read_cache, write_cache, FileKey};
+use pqvcs_cli::git::config::{read_cache, write_cache, FileKey, GitConfig};
 
 use crate::OrdHarness;
 
@@ -20,7 +20,17 @@ use crate::OrdHarness;
 /// entry changes between present and absent, aborts and leaves the copied cache
 /// untouched so Git re-probes safely.
 pub fn rebase_config_cache(from: &OrdHarness, to: &OrdHarness) {
-    rebase_config_cache_paths(&from.work(), &to.work(), from.dir(), to.dir());
+    rebase_config_cache_with(from, to, |_| {});
+}
+
+/// Like [`rebase_config_cache`], but also applies `patch` to the cached
+/// [`GitConfig`] before persisting `.ord/git/config-cache`.
+pub fn rebase_config_cache_with(
+    from: &OrdHarness,
+    to: &OrdHarness,
+    patch: impl FnOnce(&mut GitConfig),
+) {
+    rebase_config_cache_paths_with(&from.work(), &to.work(), from.dir(), to.dir(), patch);
 }
 
 /// Rebases `.ord/git/config-cache` in `to_work` from `(from_work, from_home)`
@@ -38,6 +48,18 @@ pub fn rebase_config_cache_paths(
     to_work: &Path,
     from_home: &Path,
     to_home: &Path,
+) {
+    rebase_config_cache_paths_with(from_work, to_work, from_home, to_home, |_| {});
+}
+
+/// Like [`rebase_config_cache_paths`], but also applies `patch` to the cached
+/// [`GitConfig`] before persisting `.ord/git/config-cache`.
+pub fn rebase_config_cache_paths_with(
+    from_work: &Path,
+    to_work: &Path,
+    from_home: &Path,
+    to_home: &Path,
+    patch: impl FnOnce(&mut GitConfig),
 ) {
     let cache_path = to_work.join(".ord").join("git").join("config-cache");
     let Some(mut cache) = read_cache(&cache_path) else {
@@ -114,6 +136,7 @@ pub fn rebase_config_cache_paths(
         }
     }
 
+    patch(&mut cache.config);
     let _ = write_cache(&cache_path, &cache);
 }
 
