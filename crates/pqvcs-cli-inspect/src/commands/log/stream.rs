@@ -24,16 +24,10 @@ use super::super::rev_order::{
     ensure_change_cached, resolve_effective_parents, topo_sort_revisions,
 };
 use super::super::tree_path::TreeEntry;
-use super::follow::{
-    follow_rename_detail_line, follow_revision_file_details, follow_revision_patch_lines,
-    FollowRevInfo, FollowState,
-};
-use super::format::{classify_node, revision_patch_lines};
+use super::follow::{follow_rename_detail_line, FollowRevInfo, FollowState};
+use super::format::classify_node;
 use super::template::TemplateState;
-use super::{
-    empty_revisions_output, matches_paths, revision_file_details, Listing, RevisionQuery,
-    RowDecorations,
-};
+use super::{empty_revisions_output, matches_paths, Listing, RevisionQuery, RowDecorations};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::prefs::LogPlaceholder;
@@ -592,60 +586,18 @@ impl<S: ObjectStore> Listing<'_, S> {
         let rev_u = MIN_UNIQUE_PREFIX;
 
         let details = if query.stat || query.name_status || query.patch {
-            let mut lines = if query.stat || query.name_status {
-                if let Some(info) = follow_info {
-                    follow_revision_file_details(
-                        self.store,
-                        &change,
-                        changes,
-                        tree_cache,
-                        info,
-                        folding,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
-                } else {
-                    revision_file_details(
-                        self.repo,
-                        &change,
-                        changes,
-                        tree_cache,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
-                }
-            } else {
-                Vec::new()
-            };
-            if query.patch {
-                let patch_lines = if let Some(info) = follow_info {
-                    follow_revision_patch_lines(
-                        self.store,
-                        &change,
-                        changes,
-                        tree_cache,
-                        info,
-                        folding,
-                        style,
-                        query.patch_mode,
-                    )?
-                } else {
-                    revision_patch_lines(
-                        self.repo,
-                        self.store,
-                        &change,
-                        changes,
-                        &decorations.patch_filters,
-                        query.find_renames,
-                        style,
-                        query.patch_mode,
-                    )?
-                };
-                lines.extend(patch_lines);
-            }
-            lines
+            super::follow::render_revision_diff_lines(
+                self.repo,
+                self.store,
+                &change,
+                changes,
+                tree_cache,
+                follow_info,
+                &decorations.patch_filters,
+                query,
+                folding,
+                style,
+            )?
         } else if query.template.is_none()
             && let Some(line) = follow_info.and_then(|info| follow_rename_detail_line(info, style))
         {

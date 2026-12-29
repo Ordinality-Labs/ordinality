@@ -346,6 +346,7 @@ pub(super) fn follow_revision_file_details(
     folding: NameFolding,
     show_name_status: bool,
     show_stat: bool,
+    whitespace: super::super::diff::WhitespaceOptions,
     style: Style,
 ) -> Result<Vec<String>, CliError> {
     let Some(planned) =
@@ -357,14 +358,19 @@ pub(super) fn follow_revision_file_details(
         store,
         &planned,
         DiffOptions {
-            detail: if show_stat {
+            detail: if show_stat || whitespace.is_active() {
                 DiffDetail::StatsOnly
             } else {
                 DiffDetail::MetadataOnly
             },
+            whitespace: whitespace.mode,
+            ignore_blank_lines: whitespace.ignore_blank_lines,
             ..DiffOptions::default()
         },
     )?;
+    if whitespace.is_active() && diff.is_empty_text_modification() {
+        return Ok(Vec::new());
+    }
     let diffs = [diff];
     let mut rendered = String::new();
     if show_name_status {
@@ -429,6 +435,7 @@ pub(super) fn follow_revision_patch_lines(
     tree_cache: &mut TreeCache<'_>,
     info: &FollowRevInfo,
     folding: NameFolding,
+    whitespace: super::super::diff::WhitespaceOptions,
     style: Style,
     patch_mode: PatchRenderMode,
 ) -> Result<Vec<String>, CliError> {
@@ -437,7 +444,18 @@ pub(super) fn follow_revision_patch_lines(
     else {
         return Ok(Vec::new());
     };
-    let diff = diff_planned_entry(store, &planned, DiffOptions::default())?;
+    let diff = diff_planned_entry(
+        store,
+        &planned,
+        DiffOptions {
+            whitespace: whitespace.mode,
+            ignore_blank_lines: whitespace.ignore_blank_lines,
+            ..DiffOptions::default()
+        },
+    )?;
+    if whitespace.is_active() && diff.is_empty_text_modification() {
+        return Ok(Vec::new());
+    }
     let mut rendered = String::new();
     render_patches_styled(&mut rendered, &[diff], style, patch_mode);
     Ok(rendered.lines().map(str::to_owned).collect())
@@ -459,6 +477,7 @@ pub(super) fn collect_revision_changed_files(
     changes: &mut HashMap<ObjectId, Change>,
     tree_cache: &mut TreeCache<'_>,
     include_stat: bool,
+    whitespace: super::super::diff::WhitespaceOptions,
 ) -> Result<Vec<StructuredChangedFile>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -493,8 +512,25 @@ pub(super) fn collect_revision_changed_files(
             (Some(_), Some(_)) => ChangeStatus::Modified,
             (None, None) => continue,
         };
-        let counts = if include_stat {
-            Some(compute_stat_counts(repo, b, a)?)
+        let same_kind = b.map(|e| e.kind) == a.map(|e| e.kind);
+        let counts = if include_stat
+            || (whitespace.is_active() && status == ChangeStatus::Modified && same_kind)
+        {
+            let c = compute_stat_counts(repo, b, a, whitespace)?;
+            if whitespace.is_active()
+                && status == ChangeStatus::Modified
+                && same_kind
+                && matches!(
+                    c,
+                    StatCounts::Text {
+                        insertions: 0,
+                        deletions: 0
+                    }
+                )
+            {
+                continue;
+            }
+            include_stat.then_some(c)
         } else {
             None
         };
@@ -520,8 +556,14 @@ pub(super) fn collect_export_files(
         let Some(change) = changes.get(id).cloned() else {
             continue;
         };
-        let collected =
-            collect_revision_changed_files(repo, &change, changes, tree_cache, include_stat)?;
+        let collected = collect_revision_changed_files(
+            repo,
+            &change,
+            changes,
+            tree_cache,
+            include_stat,
+            super::super::diff::WhitespaceOptions::default(),
+        )?;
         let overflow = collected.len().saturating_sub(MAX_EXPORT_FILES_PER_REV);
         let files = collected
             .into_iter()
@@ -548,6 +590,7 @@ pub(super) fn collect_export_files(
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
 /// comparing against its first parent (or an empty tree for root revisions).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn revision_file_details(
     repo: &Repo,
     change: &Change,
@@ -555,9 +598,11 @@ pub(super) fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    whitespace: super::super::diff::WhitespaceOptions,
     style: Style,
 ) -> Result<Vec<String>, CliError> {
-    let changed = collect_revision_changed_files(repo, change, changes, tree_cache, show_stat)?;
+    let changed =
+        collect_revision_changed_files(repo, change, changes, tree_cache, show_stat, whitespace)?;
     if changed.is_empty() {
         return Ok(Vec::new());
     }
@@ -624,6 +669,81 @@ pub(super) fn revision_file_details(
         ));
     }
 
+    Ok(lines)
+}
+
+/// Renders combined `--stat`/`--name-status` and `-p` detail lines for one
+/// revision, shared between eager and streaming `ord log` pipelines.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_revision_diff_lines(
+    repo: &crate::repo::Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    follow_info: Option<&FollowRevInfo>,
+    patch_filters: &[Vec<u8>],
+    query: &super::RevisionQuery<'_>,
+    folding: NameFolding,
+    style: Style,
+) -> Result<Vec<String>, CliError> {
+    let mut lines = if query.stat || query.name_status {
+        if let Some(info) = follow_info {
+            follow_revision_file_details(
+                store,
+                change,
+                changes,
+                tree_cache,
+                info,
+                folding,
+                query.name_status,
+                query.stat,
+                query.whitespace,
+                style,
+            )?
+        } else {
+            super::revision_file_details(
+                repo,
+                change,
+                changes,
+                tree_cache,
+                query.name_status,
+                query.stat,
+                query.whitespace,
+                style,
+            )?
+        }
+    } else {
+        Vec::new()
+    };
+    if query.patch {
+        let patch_lines = if let Some(info) = follow_info {
+            follow_revision_patch_lines(
+                store,
+                change,
+                changes,
+                tree_cache,
+                info,
+                folding,
+                query.whitespace,
+                style,
+                query.patch_mode,
+            )?
+        } else {
+            super::json_output::revision_patch_lines(
+                repo,
+                store,
+                change,
+                changes,
+                patch_filters,
+                query.find_renames,
+                query.whitespace,
+                style,
+                query.patch_mode,
+            )?
+        };
+        lines.extend(patch_lines);
+    }
     Ok(lines)
 }
 

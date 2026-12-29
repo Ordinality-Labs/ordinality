@@ -37,7 +37,7 @@ use pqvcs_kernel::{store::ObjectStore, KernelError};
 use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::diff::PatchRenderMode;
+use super::diff::{DiffWhitespaceArgs, PatchRenderMode, WhitespaceOptions};
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -64,10 +64,7 @@ mod git_lookup;
 mod stream;
 mod template;
 
-use follow::{
-    follow_rename_details_map, follow_revision_file_details, follow_revision_patch_lines,
-    matches_paths, revision_file_details, FollowRevInfo,
-};
+use follow::{follow_rename_details_map, matches_paths, revision_file_details, FollowRevInfo};
 use template::LOG_AFTER_HELP;
 
 pub(crate) use format::read_workload;
@@ -77,7 +74,7 @@ pub(super) use format::{
 };
 use format::{
     collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
-    revision_patch_lines, ChangeStatus, LogRefMaps, ObservedIdentity,
+    ChangeStatus, LogRefMaps, ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -93,7 +90,10 @@ pub struct LogArgs {
     #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(long)]
+    #[arg(
+        long,
+        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
+    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
     #[arg(
@@ -183,6 +183,9 @@ pub struct LogArgs {
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
     #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -196,6 +199,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
+    if args.ops && args.whitespace.is_active() {
+        return Err(CliError::InvalidUsage(
+            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
         ));
     }
     if args.follow {
@@ -313,6 +321,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         name_status: args.name_status,
         patch: args.patch,
         patch_mode,
+        whitespace: args.whitespace.into_options(),
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
@@ -343,6 +352,7 @@ struct RevisionQuery<'a> {
     name_status: bool,
     patch: bool,
     patch_mode: PatchRenderMode,
+    whitespace: WhitespaceOptions,
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
@@ -637,59 +647,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     continue;
                 };
                 let rev_follow = follow_info.and_then(|map| map.get(id));
-                let mut details = if query.stat || query.name_status {
-                    if let Some(info) = rev_follow {
-                        follow_revision_file_details(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    } else {
-                        revision_file_details(
-                            self.repo,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    }
-                } else {
-                    Vec::new()
-                };
-                if query.patch {
-                    let patch_lines = if let Some(info) = rev_follow {
-                        follow_revision_patch_lines(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            style,
-                            query.patch_mode,
-                        )?
-                    } else {
-                        revision_patch_lines(
-                            self.repo,
-                            self.store,
-                            &change,
-                            changes,
-                            &patch_filters,
-                            query.find_renames,
-                            style,
-                            query.patch_mode,
-                        )?
-                    };
-                    details.extend(patch_lines);
-                }
+                let details = follow::render_revision_diff_lines(
+                    self.repo,
+                    self.store,
+                    &change,
+                    changes,
+                    &mut tree_cache,
+                    rev_follow,
+                    &patch_filters,
+                    query,
+                    folding,
+                    style,
+                )?;
                 details_map.insert(id.clone(), details);
             }
         }

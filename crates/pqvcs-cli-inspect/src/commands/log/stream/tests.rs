@@ -2,19 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_cli_engine::revset;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{encoding::Canonical, object::Blob, record::op_type, store::ObjectStore};
 use pqvcs_kernel_test_support::CountingStore;
 
-use super::super::super::diff::PatchRenderMode;
-use super::super::super::log_graph::RenderOptions;
+use super::super::super::{diff::PatchRenderMode, log_graph::RenderOptions};
 use super::super::{empty_revisions_output, Listing, LogFormat, RevisionQuery};
-use crate::ops::record;
-use crate::ops::test_support::{fixture, init, Fixture};
+use crate::ops::{record, test_support};
+use test_support::{fixture, init, Fixture};
 
 fn eager_json<S: ObjectStore>(listing: &mut Listing<'_, S>, query: &RevisionQuery<'_>) -> String {
     let view = listing.view().unwrap();
@@ -112,6 +108,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         name_status: false,
         patch: false,
         patch_mode: PatchRenderMode::Raw,
+        whitespace: pqvcs_cli_engine::commands::diff_core::WhitespaceOptions::default(),
         reverse: false,
         follow: false,
         find_renames: None,

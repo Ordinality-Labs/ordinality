@@ -138,9 +138,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         info,
                         query.stat,
+                        query.whitespace,
                     )?
                 } else {
-                    revision_file_summary(self.repo, &change, changes, &mut tree_cache, query.stat)?
+                    revision_file_summary(
+                        self.repo,
+                        &change,
+                        changes,
+                        &mut tree_cache,
+                        query.stat,
+                        query.whitespace,
+                    )?
                 };
                 file_summaries.insert(id.clone(), summary);
             }
@@ -322,6 +330,7 @@ fn revision_file_summary(
     changes: &mut HashMap<ObjectId, Change>,
     tree_cache: &mut TreeCache<'_>,
     include_stat: bool,
+    whitespace: super::super::diff::WhitespaceOptions,
 ) -> Result<RevisionFileSummary, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -361,17 +370,37 @@ fn revision_file_summary(
             (Some(_), Some(_)) => ChangeStatus::Modified,
             (None, None) => continue,
         };
-        let counts = if include_stat {
-            let c = compute_stat_counts(repo, b, a)?;
-            if let StatCounts::Text {
-                insertions,
-                deletions,
-            } = c
+        let same_kind = b.map(|e| e.kind) == a.map(|e| e.kind);
+        let counts = if include_stat
+            || (whitespace.is_active() && status == ChangeStatus::Modified && same_kind)
+        {
+            let c = compute_stat_counts(repo, b, a, whitespace)?;
+            if whitespace.is_active()
+                && status == ChangeStatus::Modified
+                && same_kind
+                && matches!(
+                    c,
+                    StatCounts::Text {
+                        insertions: 0,
+                        deletions: 0
+                    }
+                )
             {
-                total_ins = total_ins.saturating_add(insertions);
-                total_del = total_del.saturating_add(deletions);
+                continue;
             }
-            Some(c)
+            if include_stat {
+                if let StatCounts::Text {
+                    insertions,
+                    deletions,
+                } = c
+                {
+                    total_ins = total_ins.saturating_add(insertions);
+                    total_del = total_del.saturating_add(deletions);
+                }
+                Some(c)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -388,6 +417,7 @@ fn revision_file_summary(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn follow_revision_file_summary(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -396,6 +426,7 @@ fn follow_revision_file_summary(
     tree_cache: &mut TreeCache<'_>,
     info: &FollowRevInfo,
     include_stat: bool,
+    whitespace: super::super::diff::WhitespaceOptions,
 ) -> Result<RevisionFileSummary, CliError> {
     let Some(planned) = follow_planned_diff_entry(
         store,
@@ -420,17 +451,46 @@ fn follow_revision_file_summary(
     };
     let mut total_ins = 0usize;
     let mut total_del = 0usize;
-    let counts = if include_stat {
-        let c = compute_stat_counts(repo, planned.before.as_ref(), planned.after.as_ref())?;
-        if let StatCounts::Text {
-            insertions,
-            deletions,
-        } = c
+    let same_kind =
+        planned.before.as_ref().map(|e| e.kind) == planned.after.as_ref().map(|e| e.kind);
+    let counts = if include_stat
+        || (whitespace.is_active() && status == ChangeStatus::Modified && same_kind)
+    {
+        let c = compute_stat_counts(
+            repo,
+            planned.before.as_ref(),
+            planned.after.as_ref(),
+            whitespace,
+        )?;
+        if whitespace.is_active()
+            && status == ChangeStatus::Modified
+            && same_kind
+            && matches!(
+                c,
+                StatCounts::Text {
+                    insertions: 0,
+                    deletions: 0
+                }
+            )
         {
-            total_ins = insertions;
-            total_del = deletions;
+            return Ok(RevisionFileSummary {
+                files: Vec::new(),
+                stat_totals: include_stat.then_some((0, 0)),
+            });
         }
-        Some(c)
+        if include_stat {
+            if let StatCounts::Text {
+                insertions,
+                deletions,
+            } = c
+            {
+                total_ins = insertions;
+                total_del = deletions;
+            }
+            Some(c)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -466,6 +526,7 @@ pub(super) fn compute_stat_counts(
     repo: &Repo,
     before: Option<&Entry>,
     after: Option<&Entry>,
+    whitespace: super::super::diff::WhitespaceOptions,
 ) -> Result<StatCounts, CliError> {
     let Some(old_bytes) = read_text_blob(repo, before)? else {
         return Ok(StatCounts::Binary);
@@ -473,6 +534,13 @@ pub(super) fn compute_stat_counts(
     let Some(new_bytes) = read_text_blob(repo, after)? else {
         return Ok(StatCounts::Binary);
     };
+    if whitespace.is_active() {
+        let td = file_diff::diff_text_lines(&old_bytes, &new_bytes, 0, whitespace);
+        return Ok(StatCounts::Text {
+            insertions: td.insertions,
+            deletions: td.deletions,
+        });
+    }
     let old_refs = split_lines(&old_bytes);
     let new_refs = split_lines(&new_bytes);
     let matched = file_diff::match_lines(&old_refs, &new_refs).len();
@@ -482,4 +550,58 @@ pub(super) fn compute_stat_counts(
         insertions,
         deletions,
     })
+}
+
+/// Renders styled unified diff patch lines for one revision relative to its
+/// first parent (or an empty tree for root revisions), optionally filtered by
+/// `path_filters`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn revision_patch_lines(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    change: &Change,
+    changes: &mut HashMap<ObjectId, Change>,
+    path_filters: &[Vec<u8>],
+    find_renames: Option<u8>,
+    whitespace: super::super::diff::WhitespaceOptions,
+    style: crate::term::Style,
+    patch_mode: super::super::diff::PatchRenderMode,
+) -> Result<Vec<String>, CliError> {
+    let parent_tree = if let Some(parent_id) = change.parents.first() {
+        let tree = if let Some(parent) = changes.get(parent_id) {
+            parent.tree.clone()
+        } else {
+            let bytes = store.get(parent_id)?;
+            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
+            let tree = parent.tree.clone();
+            changes.insert(parent_id.clone(), parent);
+            tree
+        };
+        if tree == change.tree {
+            return Ok(Vec::new());
+        }
+        Some(tree)
+    } else {
+        None
+    };
+
+    let diffs = super::super::diff::compute_tree_diffs(
+        store,
+        parent_tree.as_ref(),
+        &change.tree,
+        path_filters,
+        repo.config().name_folding(),
+        super::super::diff::DiffOptions {
+            find_renames,
+            whitespace: whitespace.mode,
+            ignore_blank_lines: whitespace.ignore_blank_lines,
+            ..super::super::diff::DiffOptions::default()
+        },
+    )?;
+    if diffs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rendered = String::new();
+    super::super::diff::render_patches_styled(&mut rendered, &diffs, style, patch_mode);
+    Ok(rendered.lines().map(str::to_owned).collect())
 }
