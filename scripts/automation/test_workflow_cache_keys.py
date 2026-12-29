@@ -681,19 +681,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertLess(prune_idx, save_idx)
 
         analyze_rust_body = extract_workflow_job_body(text, "analyze_rust")
-        self.assertIn(
-            "cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}",
-            analyze_rust_body,
-        )
-        self.assertIn(
-            "- name: Save CodeQL Rust extraction target cache\n        id: save_target_cache",
-            analyze_rust_body,
-        )
+        self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", analyze_rust_body)
+        self.assertIn("- name: Save CodeQL Rust extraction target cache\n        id: save_target_cache", analyze_rust_body)
         prune_caches_body = extract_workflow_job_body(text, "prune_caches")
         self.assertIn(
             "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' "
-            "&& needs.analyze_rust.result != 'skipped' "
-            "&& needs.analyze_rust.outputs.cache_saved == 'true'",
+            "&& needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'",
             prune_caches_body,
         )
 
