@@ -1230,11 +1230,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
 fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
     let ord = OrdHarness::shared("undo-run-dry-run-git-in-progress");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     let init = run_isolated(&["init", "--git"]);
     assert!(init.status.success(), "{init:?}");

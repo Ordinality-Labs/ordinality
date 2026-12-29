@@ -92,42 +92,7 @@ fn topo_sort_detects_cycles() {
     assert!(err.to_string().contains("cycle"));
 }
 
-struct CountingStore {
-    inner: pqvcs_kernel::store::MemoryStore,
-    gets: std::sync::atomic::AtomicUsize,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: pqvcs_kernel::store::MemoryStore::new(HashAlgorithm::Sha384),
-            gets: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    fn gets(&self) -> usize {
-        self.gets.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    fn reset_gets(&self) {
-        self.gets.store(0, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 fn put_change(
     store: &dyn ObjectStore,
@@ -150,7 +115,7 @@ fn put_change(
 
 #[test]
 fn reachable_children_reads_each_commit_at_most_once() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree_id(&store).unwrap();
 
     // Build a branched history with a diamond merge:
@@ -179,12 +144,12 @@ fn reachable_children_reads_each_commit_at_most_once() {
     )
     .unwrap();
 
-    store.reset_gets();
+    store.reset();
     let children = reachable_children(&store, &view).unwrap();
     assert!(
-        store.gets() <= total_commits,
+        store.get_count() <= total_commits,
         "reachable_children must read each reachable commit at most once (got {} reads for {} commits)",
-        store.gets(),
+        store.get_count(),
         total_commits
     );
 
@@ -198,7 +163,7 @@ fn reachable_children_reads_each_commit_at_most_once() {
 
 #[test]
 fn reachable_children_cached_reused_by_topo_sort_and_replay() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree_id(&store).unwrap();
 
     let mut prev = put_change(&store, &tree, vec![], 1);
@@ -216,20 +181,20 @@ fn reachable_children_cached_reused_by_topo_sort_and_replay() {
     )
     .unwrap();
 
-    store.reset_gets();
+    store.reset();
     let mut cache = HashMap::new();
     let children = reachable_children_cached(&store, &view, &mut cache).unwrap();
     assert!(
-        store.gets() <= chain.len(),
+        store.get_count() <= chain.len(),
         "expected <= {} reads, got {}",
         chain.len(),
-        store.gets()
+        store.get_count()
     );
     assert_eq!(cache.len(), chain.len());
 
     // Subsequent descendant discovery, topo_sort_cached, and load_change_cached
     // must perform zero additional store.get calls.
-    store.reset_gets();
+    store.reset();
     let descendants = descendants_of([chain[10].clone()], &children);
     assert_eq!(descendants.len(), chain.len() - 11);
     let order = topo_sort_cached(&store, &descendants, &mut cache).unwrap();
@@ -238,7 +203,7 @@ fn reachable_children_cached_reused_by_topo_sort_and_replay() {
         let _ = load_change_cached(&store, rev, &mut cache).unwrap();
     }
     assert_eq!(
-        store.gets(),
+        store.get_count(),
         0,
         "topo_sort_cached and cached replay reads must reuse populated cache with 0 store gets"
     );
@@ -246,7 +211,7 @@ fn reachable_children_cached_reused_by_topo_sort_and_replay() {
 
 #[test]
 fn descendants_of_target_cached_o1_fast_path_and_fallback() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree_id(&store).unwrap();
 
     let mut prev = put_change(&store, &tree, vec![], 1);
@@ -268,12 +233,12 @@ fn descendants_of_target_cached_o1_fast_path_and_fallback() {
     .unwrap();
     assert!(all_view_roots_equal(&leaf_view, &tip));
 
-    store.reset_gets();
+    store.reset();
     let mut cache = HashMap::new();
     let desc = descendants_of_target_cached(&store, &leaf_view, &tip, &mut cache).unwrap();
     assert!(desc.is_empty());
     assert_eq!(
-        store.gets(),
+        store.get_count(),
         0,
         "O(1) leaf fast path must perform 0 store reads"
     );
@@ -288,11 +253,11 @@ fn descendants_of_target_cached_o1_fast_path_and_fallback() {
     .unwrap();
     assert!(!all_view_roots_equal(&branch_view, &mid));
 
-    store.reset_gets();
+    store.reset();
     let mut cache = HashMap::new();
     let desc = descendants_of_target_cached(&store, &branch_view, &mid, &mut cache).unwrap();
     assert_eq!(desc.len(), 99);
-    assert!(store.gets() <= chain.len());
+    assert!(store.get_count() <= chain.len());
 
     // Non-matching tag disables fast path.
     let tag_view = View::new_with_workspaces(
@@ -316,7 +281,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     const H: usize = 5_000;
 
     // 1. Linear history of H = 5,000 commits.
-    let linear_store = CountingStore::new();
+    let linear_store = CountingStore::memory(HashAlgorithm::Sha384);
     let linear_tree = empty_tree_id(&linear_store).unwrap();
     let mut prev = put_change(&linear_store, &linear_tree, vec![], 1);
     let mut linear_chain = Vec::with_capacity(H);
@@ -343,7 +308,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     .unwrap();
 
     // Simulate baseline two-pass (all_reachable_with + load_change + topo_sort).
-    linear_store.reset_gets();
+    linear_store.reset();
     let t0 = std::time::Instant::now();
     let reachable = revset::all_reachable_with(&linear_store, Some(&linear_non_leaf_view)).unwrap();
     let mut baseline_children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
@@ -363,10 +328,10 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     let baseline_desc = descendants_of([linear_target.clone()], &baseline_children);
     let baseline_order = topo_sort(&linear_store, &baseline_desc).unwrap();
     let linear_baseline_time = t0.elapsed();
-    let linear_baseline_gets = linear_store.gets();
+    let linear_baseline_gets = linear_store.get_count();
 
     // Single-pass cached (non-leaf rewrite such as rebase/describe on older commit).
-    linear_store.reset_gets();
+    linear_store.reset();
     let t1 = std::time::Instant::now();
     let mut linear_cache = HashMap::new();
     let cached_children =
@@ -374,7 +339,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     let cached_desc = descendants_of([linear_target.clone()], &cached_children);
     let cached_order = topo_sort_cached(&linear_store, &cached_desc, &mut linear_cache).unwrap();
     let linear_cached_time = t1.elapsed();
-    let linear_cached_gets = linear_store.gets();
+    let linear_cached_gets = linear_store.get_count();
 
     assert_eq!(cached_children, baseline_children);
     assert_eq!(cached_order, baseline_order);
@@ -382,7 +347,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     assert!(linear_cached_gets * 2 <= linear_baseline_gets);
 
     // O(1) leaf fast path (e.g. `ord describe` / `ord rebase -r @` on leaf tip).
-    linear_store.reset_gets();
+    linear_store.reset();
     let t2 = std::time::Instant::now();
     let mut leaf_cache = HashMap::new();
     let leaf_desc = descendants_of_target_cached(
@@ -394,13 +359,13 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     .unwrap();
     let leaf_order = topo_sort_cached(&linear_store, &leaf_desc, &mut leaf_cache).unwrap();
     let linear_leaf_time = t2.elapsed();
-    let linear_leaf_gets = linear_store.gets();
+    let linear_leaf_gets = linear_store.get_count();
 
     assert!(leaf_order.is_empty());
     assert_eq!(linear_leaf_gets, 0);
 
     // 2. Branched history of H = 5,000 commits (4,000 trunk + 10 branches of 100 commits).
-    let branched_store = CountingStore::new();
+    let branched_store = CountingStore::memory(HashAlgorithm::Sha384);
     let branched_tree = empty_tree_id(&branched_store).unwrap();
     let mut trunk = Vec::with_capacity(4_000);
     let mut seq = 1u64;
@@ -424,7 +389,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
         View::new_with_workspaces(trunk[3_999].clone(), branches, vec![], vec![]).unwrap();
     let branched_target = trunk[3_500].clone();
 
-    branched_store.reset_gets();
+    branched_store.reset();
     let t3 = std::time::Instant::now();
     let b_reachable = revset::all_reachable_with(&branched_store, Some(&branched_view)).unwrap();
     let mut b_base_children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
@@ -441,9 +406,9 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     let b_base_desc = descendants_of([branched_target.clone()], &b_base_children);
     let b_base_order = topo_sort(&branched_store, &b_base_desc).unwrap();
     let branched_baseline_time = t3.elapsed();
-    let branched_baseline_gets = branched_store.gets();
+    let branched_baseline_gets = branched_store.get_count();
 
-    branched_store.reset_gets();
+    branched_store.reset();
     let t4 = std::time::Instant::now();
     let mut b_cache = HashMap::new();
     let b_cached_children =
@@ -451,7 +416,7 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     let b_cached_desc = descendants_of([branched_target], &b_cached_children);
     let b_cached_order = topo_sort_cached(&branched_store, &b_cached_desc, &mut b_cache).unwrap();
     let branched_cached_time = t4.elapsed();
-    let branched_cached_gets = branched_store.gets();
+    let branched_cached_gets = branched_store.get_count();
 
     assert_eq!(b_cached_children, b_base_children);
     assert_eq!(b_cached_order, b_base_order);

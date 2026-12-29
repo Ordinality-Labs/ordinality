@@ -18,7 +18,7 @@ use pqvcs_cli_test_support::{
 };
 
 fn run_ok(ord: &OrdHarness, args: &[&str]) -> String {
-    let out = ord.run(args);
+    let out = ord.run_in_process(args);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -72,7 +72,7 @@ fn dir_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn undo_revision_reverses_earlier_commit_and_keeps_later_independent_and_same_file_edits() {
-    let ord = OrdHarness::new("undo-rev-basic");
+    let ord = OrdHarness::shared("undo-rev-basic");
     run_ok(&ord, &["init", "--no-git"]);
 
     // Base commit: shared.txt with 5 lines, keep.txt untouched later.
@@ -143,7 +143,7 @@ fn undo_revision_reverses_earlier_commit_and_keeps_later_independent_and_same_fi
 
 #[test]
 fn undo_revision_resolves_change_id_tag_and_parent_revset() {
-    let ord = OrdHarness::new("undo-rev-revsets");
+    let ord = OrdHarness::shared("undo-rev-revsets");
     run_ok(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
@@ -178,13 +178,9 @@ fn undo_revision_resolves_change_id_tag_and_parent_revset() {
 
 #[test]
 fn undo_revision_dry_run_is_byte_identical_in_colocated_git_repo() {
-    let ord = OrdHarness::new("undo-rev-dry-run-colocated");
+    let ord = OrdHarness::shared("undo-rev-dry-run-colocated");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     fs::write(ord.work().join("one.txt"), b"one\n").unwrap();
@@ -243,7 +239,7 @@ fn undo_revision_dry_run_is_byte_identical_in_colocated_git_repo() {
 
 #[test]
 fn undo_revision_records_first_class_conflicts_for_text_binary_and_shape_collisions() {
-    let ord = OrdHarness::new("undo-rev-conflicts");
+    let ord = OrdHarness::shared("undo-rev-conflicts");
     run_ok(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("text.txt"), b"base\n").unwrap();
@@ -304,7 +300,7 @@ fn undo_revision_records_first_class_conflicts_for_text_binary_and_shape_collisi
 
 #[test]
 fn undo_revision_merge_requires_parent_and_reverses_selected_parent() {
-    let ord = OrdHarness::new("undo-rev-merge");
+    let ord = OrdHarness::shared("undo-rev-merge");
     run_ok(&ord, &["init", "--no-git"]);
 
     // Construct a 2-parent merge revision directly in the object store so we can
@@ -400,14 +396,14 @@ fn undo_revision_merge_requires_parent_and_reverses_selected_parent() {
     let merge_hex = short_hex(&merge_rev);
 
     // Without --parent, CLI must refuse with an actionable message mentioning --parent.
-    let no_parent = ord.run(["undo", "-r", &merge_hex, "--yes"]);
+    let no_parent = ord.run_in_process(["undo", "-r", &merge_hex, "--yes"]);
     assert_eq!(no_parent.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&no_parent.stderr);
     assert!(stderr.contains("--parent"), "stderr: {stderr}");
 
     // Out-of-range parent indices must fail cleanly.
     for bad in ["0", "3"] {
-        let out = ord.run(["undo", "-r", &merge_hex, "--parent", bad, "--yes"]);
+        let out = ord.run_in_process(["undo", "-r", &merge_hex, "--parent", bad, "--yes"]);
         assert_eq!(out.status.code(), Some(1), "parent {bad}");
     }
 
@@ -435,7 +431,7 @@ fn undo_revision_merge_requires_parent_and_reverses_selected_parent() {
 
 #[test]
 fn undo_revision_path_filters_exclude_and_case_insensitive_matching() {
-    let ord = OrdHarness::new("undo-rev-paths");
+    let ord = OrdHarness::shared("undo-rev-paths");
     run_ok(&ord, &["init", "--no-git"]);
 
     fs::create_dir_all(ord.work().join("dir")).unwrap();
@@ -446,7 +442,7 @@ fn undo_revision_path_filters_exclude_and_case_insensitive_matching() {
     let rev_hex = short_hex(&rev);
 
     // Unknown path filter returns clear error naming revision.
-    let missing = ord.run(["undo", "-r", &rev_hex, "--yes", "nonexistent.txt"]);
+    let missing = ord.run_in_process(["undo", "-r", &rev_hex, "--yes", "nonexistent.txt"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("was not changed by revision"),
@@ -485,7 +481,7 @@ fn undo_revision_path_filters_exclude_and_case_insensitive_matching() {
 
 #[test]
 fn undo_revision_refuses_existing_conflict_without_mutating_state() {
-    let ord = OrdHarness::new("undo-rev-existing-conflict");
+    let ord = OrdHarness::shared("undo-rev-existing-conflict");
     run_ok(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("f.txt"), b"v0\n").unwrap();
@@ -503,7 +499,7 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
     let wc_before = fs::read(ord.work().join("f.txt")).unwrap();
 
     // Second reversal touching the already-conflicted f.txt must refuse without writing.
-    let refused_dry = ord.run(["undo", "-r", &rev1_hex, "--dry-run"]);
+    let refused_dry = ord.run_in_process(["undo", "-r", &rev1_hex, "--dry-run"]);
     assert_eq!(refused_dry.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&refused_dry.stdout).contains("refusing f.txt"),
@@ -512,7 +508,7 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
     );
     assert_eq!(ord_store_snapshot(&ord), store_before);
 
-    let refused = ord.run(["undo", "-r", &rev1_hex, "--yes"]);
+    let refused = ord.run_in_process(["undo", "-r", &rev1_hex, "--yes"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("undo --revision refused at f.txt"),
@@ -527,13 +523,9 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
 
 #[test]
 fn undo_revision_requires_yes_off_terminal_and_respects_git_in_progress_guard() {
-    let ord = OrdHarness::new("undo-rev-guards");
+    let ord = OrdHarness::shared("undo-rev-guards");
     pqvcs_cli_test_support::git::init_git(&ord, "false");
-    let run_isolated = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        pqvcs_cli_test_support::git::isolate_git(&mut cmd, &ord);
-        cmd.output().unwrap()
-    };
+    let run_isolated = |args: &[&str]| pqvcs_cli_test_support::git::run_ord_in_process(&ord, args);
 
     assert!(run_isolated(&["init", "--git"]).status.success());
     fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
@@ -574,7 +566,7 @@ fn undo_revision_requires_yes_off_terminal_and_respects_git_in_progress_guard() 
 
 #[test]
 fn undo_revision_root_revision_uses_empty_before_tree_and_refuses_parent_flag() {
-    let ord = OrdHarness::new("undo-rev-root");
+    let ord = OrdHarness::shared("undo-rev-root");
     run_ok(&ord, &["init", "--no-git"]);
 
     // First saved commit has parents == [] (root revision) when we construct it
@@ -639,7 +631,7 @@ fn undo_revision_root_revision_uses_empty_before_tree_and_refuses_parent_flag() 
     let root_hex = short_hex(&root_rev);
 
     // Passing --parent on a root revision must fail cleanly.
-    let bad_parent = ord.run(["undo", "-r", &root_hex, "--parent", "1", "--yes"]);
+    let bad_parent = ord.run_in_process(["undo", "-r", &root_hex, "--parent", "1", "--yes"]);
     assert_eq!(bad_parent.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&bad_parent.stderr).contains("no parents"),

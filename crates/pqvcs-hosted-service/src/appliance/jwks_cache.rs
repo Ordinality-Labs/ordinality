@@ -307,7 +307,7 @@ fn fetch_jwks_tls13(jwks_uri: &str, ca_cert_file: Option<&str>) -> Result<Vec<Jw
     Ok(keys)
 }
 
-fn decode_chunked_body(mut input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+pub(super) fn decode_chunked_body(mut input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
         let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") else {
@@ -334,7 +334,7 @@ fn decode_chunked_body(mut input: &[u8], max_bytes: usize) -> Result<Vec<u8>, St
     Ok(out)
 }
 
-fn parse_host_port(authority: &str) -> Result<(&str, u16), String> {
+pub(super) fn parse_host_port(authority: &str) -> Result<(&str, u16), String> {
     if let Some(rest) = authority.strip_prefix('[') {
         let end = rest
             .find(']')
@@ -363,7 +363,7 @@ fn parse_host_port(authority: &str) -> Result<(&str, u16), String> {
     }
 }
 
-fn load_root_store(ca_cert_file: Option<&str>) -> Result<RootCertStore, String> {
+pub(super) fn load_root_store(ca_cert_file: Option<&str>) -> Result<RootCertStore, String> {
     let mut store = RootCertStore::empty();
     if let Some(path) = ca_cert_file {
         let bytes =

@@ -217,6 +217,62 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
                     full_page=False,
                 )
 
+            # 5. All 11 views render 3 distinct DOM states across the 3 shell repositories
+            #    and #preview-clone-btn reflects the active repository.
+            page.locator("#close-cli-btn").click()
+            all_views = [
+                ("working-copy", "#view-working-copy"),
+                ("conflict-resolver", "#view-conflict-resolver"),
+                ("action-log", "#view-action-log"),
+                ("offline-proofs", "#view-offline-proofs"),
+                ("git-bridge", "#view-git-bridge"),
+                ("pr-workbench", "#view-pr-workbench"),
+                ("rehearsal-matrix", "#view-rehearsal-matrix"),
+                ("agent-guardrails", "#view-agent-guardrails"),
+                ("op-diff-evolog", "#view-op-diff-evolog"),
+                ("key-trust-blame", "#view-key-trust-blame"),
+                ("hosted-policy-gates", "#view-hosted-policy-gates"),
+            ]
+            repos = [
+                "my-team/app-repo@main",
+                "my-team/app-repo@feat/auth-v2",
+                "my-team/core-sdk@main",
+            ]
+            more_views = {
+                "rehearsal-matrix",
+                "agent-guardrails",
+                "op-diff-evolog",
+                "key-trust-blame",
+                "hosted-policy-gates",
+            }
+            view_snapshots: dict[str, set[str]] = {v: set() for v, _ in all_views}
+
+            for repo_id in repos:
+                page.locator("#repo-selector").select_option(repo_id)
+                for view_name, panel_sel in all_views:
+                    if view_name in more_views:
+                        page.locator("#more-views-menu > summary").click()
+                    page.locator(f'button.nav-tab[data-view="{view_name}"]').click()
+                    page.wait_for_selector(f"{panel_sel}.is-active")
+                    snap = " ".join((page.locator(panel_sel).inner_text() or "").split())
+                    view_snapshots[view_name].add(snap)
+
+            for view_name, snapshots in view_snapshots.items():
+                assert len(snapshots) == 3, (
+                    f"View '{view_name}' produced {len(snapshots)} distinct states across 3 repos (expected 3)"
+                )
+
+            # Verify #preview-clone-btn reflects active repo (my-team/core-sdk@main is currently selected)
+            page.locator('button.nav-tab[data-view="git-bridge"]').click()
+            page.wait_for_selector("#view-git-bridge.is-active")
+            page.locator("#preview-clone-btn").click()
+            dry_cmd = (page.locator("#dry-run-cmd").text_content() or "").strip()
+            dry_out = (page.locator("#dry-run-output").text_content() or "").strip()
+            assert dry_cmd == "$ ord clone https://github.com/my-team/core-sdk.git", (
+                f"Expected core-sdk clone cmd, got: {dry_cmd}"
+            )
+            assert "./core-sdk" in dry_out, f"Expected ./core-sdk in clone output, got: {dry_out}"
+
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()

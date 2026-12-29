@@ -1,0 +1,611 @@
+//! Interactive hunk-level review and optional save promotion for finished agent runs
+//! (`ord agent review <PREFIX>`).
+//!
+//! Runs a keep-oriented interactive hunk selection between a finished agent run's
+//! `before_tree` and `after_tree` while holding NO repository write lock, verifies
+//! that neither the repository view nor the working copy drifted during prompting,
+//! reverses rejected hunks via `undo_engine` (using 3-way merge or first-class
+//! conflicts when later human edits exist), records a Device-signed `UNDO_RUN`
+//! operation when any changes were rejected, and optionally records a Device-signed
+//! `SAVE` revision when `--save` or `-m` is supplied.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::io::{BufRead, IsTerminal};
+use std::path::PathBuf;
+
+use clap::Args;
+use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
+use pqvcs_cli_engine::commands::editor::{resolve_editor_for_repo, EditorCommand};
+use pqvcs_cli_engine::commands::file_diff::hunk_select::{
+    build_candidates, materialize_selected_tree, prompt_select_hunks, FileDiffCandidate,
+    FileDiffKind, HunkSelection, SelectedFile,
+};
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+
+use super::{
+    changed_by_run_with_cache, classify_run_status_with_open, filter_changed_paths, paths_for_repo,
+    resolve_run, run_end, RunStatus,
+};
+use crate::commands::integrate::after_snapshot;
+use crate::commands::save::{id_prefix, print_snapshot_warnings, record_save_commit, write_stdout};
+use crate::commands::undo::refuse_git_in_progress;
+use crate::commands::undo_engine::{
+    build_target, plan_changed_paths, render_done_with_header, view_root_tree, Action, Plan,
+};
+use crate::commands::RunContext;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::helpers::{corrupt, load_change_from_store, load_view};
+use crate::json;
+use crate::keys::{device_signer_verified, ensure_key_store_outside_repo};
+use crate::ops::{IndexedOp, OpIndex, PendingOp};
+use crate::repo::{LockMode, Repo};
+use crate::term::Style;
+use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
+
+const DRIFT_MESSAGE: &str =
+    "working copy or repository state changed during interactive review; please retry";
+
+/// Arguments of `ord agent review`.
+#[derive(Debug, Args)]
+pub struct AgentReviewArgs {
+    /// The finished agent run to review (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Exclude these file or directory paths from review.
+    #[arg(long = "exclude", value_name = "PATH")]
+    pub exclude: Vec<PathBuf>,
+    /// Promote the accepted working-copy state into a described `SAVE` revision.
+    #[arg(long)]
+    pub save: bool,
+    /// Save message for the promoted revision (implies `--save`).
+    #[arg(short = 'm', long = "message", value_name = "TEXT")]
+    pub message: Option<String>,
+    /// List reviewable files and change counts without modifying `.ord/` or the working copy.
+    #[arg(short = 'n', long = "dry-run")]
+    pub dry_run: bool,
+    /// Limit review to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
+
+/// Read-only pre-prompt snapshot captured before releasing `LockMode::Read`.
+struct PrePromptState {
+    start: IndexedOp,
+    run_hex: String,
+    before_tree: ObjectId,
+    after_tree: ObjectId,
+    candidates: Vec<FileDiffCandidate>,
+    view_id: Option<ObjectId>,
+    ops_len: usize,
+    wc_tree: ObjectId,
+    editor: Result<EditorCommand, CliError>,
+}
+
+/// Runs `ord agent review` using standard input.
+pub(super) fn agent_review(args: &AgentReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = std::io::stdin();
+    let is_terminal = stdin.is_terminal();
+    let mut locked = stdin.lock();
+    agent_review_with_terminal_and_input(args, ctx, is_terminal, &mut locked)
+}
+
+/// Runs `ord agent review` with explicit terminal status and input stream so
+/// tests can drive interactive hunk review deterministically without a PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn agent_review_with_terminal_and_input_for_test<R: BufRead>(
+    args: &AgentReviewArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    agent_review_with_terminal_and_input(args, ctx, is_terminal, input)
+}
+
+fn agent_review_with_terminal_and_input(
+    args: &AgentReviewArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
+    if !args.dry_run {
+        if ctx.in_agent_run() {
+            return Err(CliError::BadAgentArgs(
+                "ord agent review must be run outside an agent run",
+            ));
+        }
+        if ctx.is_json() {
+            return Err(CliError::Editor(
+                "ord agent review requires an interactive terminal (use --dry-run with --json)"
+                    .to_owned(),
+            ));
+        }
+        if !is_terminal {
+            return Err(CliError::Editor(
+                "ord agent review requires an interactive terminal".to_owned(),
+            ));
+        }
+    }
+
+    let pre = {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        if !args.dry_run {
+            refuse_bisect_in_progress(&repo)?;
+            refuse_git_in_progress(&repo, false)?;
+        }
+        let idx = crate::commands::open_index_read_only(&repo)?;
+        let start = resolve_run(&idx, &args.run)?.clone();
+        let end = run_end(&idx, &start).clone();
+        let status =
+            classify_run_status_with_open(&repo, &start, &end, idx.run_is_open(&start.op_id))?;
+        let run_hex = start
+            .run
+            .as_deref()
+            .map(hex::encode)
+            .unwrap_or_else(|| args.run.clone());
+        match status {
+            RunStatus::Active => {
+                return Err(CliError::Integrate(format!(
+                    "agent run {run_hex} is still active; wait for it to finish before reviewing"
+                )));
+            }
+            RunStatus::Dead => {
+                let short: String = run_hex.chars().take(8).collect();
+                return Err(CliError::Integrate(format!(
+                    "agent run {run_hex} has not ended or closed; close it first with 'ord agent close {short}'"
+                )));
+            }
+            RunStatus::Ended | RunStatus::Closed => {}
+        }
+
+        let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+        let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
+        let folding = repo.config().name_folding();
+        let mut tree_cache = TreeCache::new(repo.store());
+        let changed = changed_by_run_with_cache(repo.store(), &idx, &start, &end, &mut tree_cache)?;
+        let selected_paths =
+            filter_changed_paths(&changed, &include, &exclude, folding, &args.run)?;
+
+        let before_view = start
+            .input_view
+            .as_ref()
+            .ok_or_else(|| corrupt(start.position))?;
+        let before_tree = view_root_tree(&repo, repo.store(), before_view)?;
+        let after_tree = view_root_tree(&repo, repo.store(), &end.output_view)?;
+
+        let candidates = if selected_paths.is_empty() {
+            Vec::new()
+        } else {
+            let filter_vec: Vec<Vec<u8>> = selected_paths.iter().cloned().collect();
+            let mut built = build_candidates(
+                repo.store(),
+                &before_tree,
+                &after_tree,
+                &filter_vec,
+                folding,
+            )?;
+            built.retain(|c| selected_paths.contains(&c.path));
+            built
+        };
+
+        if args.dry_run {
+            return render_dry_run(ctx, &run_hex, &start.op_id, &candidates);
+        }
+
+        if candidates.is_empty() {
+            let text = format!("nothing to review for run {run_hex}\n");
+            return write_stdout(ctx, &text);
+        }
+
+        let view_id = idx.current_view().cloned();
+        let ops_len = idx.ops().len();
+        let wc_tree = scan_current_wc_tree(&repo, &idx)?;
+        let editor = resolve_editor_for_repo(&repo);
+
+        PrePromptState {
+            start,
+            run_hex,
+            before_tree,
+            after_tree,
+            candidates,
+            view_id,
+            ops_len,
+            wc_tree,
+            editor,
+        }
+    };
+    // `repo` and its `LockMode::Read` lock are dropped before interactive prompting.
+
+    let style = ctx.presentation().style();
+    let selection = {
+        let mut out_writer = ctx.stdout_writer();
+        prompt_select_hunks(
+            &pre.candidates,
+            "Keep",
+            input,
+            &mut out_writer,
+            style,
+            &pre.editor,
+        )?
+    };
+    if selection.aborted {
+        return write_stdout(ctx, "review aborted; no changes applied\n");
+    }
+
+    apply_review_selection(args, ctx, &pre, &selection, style)
+}
+
+fn apply_review_selection(
+    args: &AgentReviewArgs,
+    ctx: &RunContext,
+    pre: &PrePromptState,
+    selection: &HunkSelection,
+    style: Style,
+) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_bisect_in_progress(&repo)?;
+    refuse_git_in_progress(&repo, false)?;
+    let mut idx = crate::commands::open_index_write(&repo)?;
+
+    // Verify no repository or working-copy drift occurred during prompting
+    // BEFORE calling `commands::prepare`, so drift leaves `.ord/oplog` untouched.
+    if idx.current_view() != pre.view_id.as_ref() || idx.ops().len() != pre.ops_len {
+        return Err(CliError::Integrate(DRIFT_MESSAGE.to_owned()));
+    }
+    let post_wc_tree = scan_current_wc_tree(&repo, &idx)?;
+    if post_wc_tree != pre.wc_tree {
+        return Err(CliError::Integrate(DRIFT_MESSAGE.to_owned()));
+    }
+
+    let key_store = ctx.key_store()?;
+    let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
+    let mut stderr = ctx.stderr_writer();
+    let signer = device_signer_verified(&repo, &verified_key_store, &mut stderr)?;
+
+    let (report, mut bridge) =
+        crate::commands::prepare(&repo, &mut idx, &signer, &verified_key_store, &[])?;
+    print_snapshot_warnings(ctx, &report);
+    let snapshot_op = report.op.clone();
+
+    let current_view_id = idx.current_view().cloned().ok_or_else(|| {
+        after_snapshot(
+            snapshot_op.as_ref(),
+            KernelError::InvalidParams("agent review needs the init operation first").into(),
+        )
+    })?;
+    let current_view = load_view(repo.store(), &current_view_id)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let active_wc_rev = repo
+        .workspace_working_copy(&current_view)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+        .clone();
+    let current_change = load_change_from_store(repo.store(), &active_wc_rev)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    if current_change.tree != pre.wc_tree {
+        return Err(after_snapshot(
+            snapshot_op.as_ref(),
+            CliError::Integrate(DRIFT_MESSAGE.to_owned()),
+        ));
+    }
+
+    let rejected_paths = collect_rejected_paths(selection);
+    let plans = if rejected_paths.is_empty() {
+        Vec::new()
+    } else {
+        plan_rejected_paths(
+            &repo,
+            &pre.before_tree,
+            &pre.after_tree,
+            &current_change.tree,
+            selection,
+            &rejected_paths,
+        )
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+    };
+
+    if let Some(plan) = plans.iter().find(|plan| plan.action == Action::Refuse) {
+        return Err(after_snapshot(
+            snapshot_op.as_ref(),
+            CliError::UndoRunExistingConflict {
+                path: escape(&plan.path),
+            },
+        ));
+    }
+
+    let mut undo_op: Option<ObjectId> = None;
+    let mut post_review_view: View = current_view;
+    let mut post_review_rev: ObjectId = active_wc_rev;
+    let mut output = String::new();
+    let mut has_conflicts = false;
+
+    if !plans.is_empty() {
+        // Persist accepted blobs/trees in the object store so `build_target`
+        // and any recorded `Conflict` sides reference durable objects.
+        repo.with_store_batch(|batch| {
+            let mut tree_cache = TreeCache::new(batch);
+            materialize_selected_tree(
+                &mut tree_cache,
+                batch,
+                repo.config().hash,
+                &pre.before_tree,
+                selection,
+            )
+        })
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+        let target = build_target(&repo, &post_review_view, &current_change, &plans, |path| {
+            CliError::UndoRunExistingConflict { path }
+        })
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+        let batch = repo.store().batch();
+        batch
+            .put(&target.view.encode()?)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+
+        let tx_result = checkout::execute_transaction(
+            &repo,
+            &mut idx,
+            &signer,
+            checkout::CheckoutTx {
+                from: &current_change.tree,
+                to: &target.tree,
+                ops: &[PendingOp {
+                    op_type: op_type::UNDO_RUN,
+                    view: &target.view,
+                    created: std::slice::from_ref(&target.revision),
+                    second_input: Some(&pre.start.op_id),
+                }],
+                batch: Some(batch),
+                wc_state: bridge.take_wc_state(),
+                cached_trees: bridge.take_cached_trees(),
+                head_transition: None,
+                skip_checkout: false,
+            },
+        )
+        .map_err(|err| {
+            if matches!(err, CliError::RecordedThenFailed { .. }) {
+                err
+            } else {
+                after_snapshot(snapshot_op.as_ref(), err)
+            }
+        })?;
+
+        let op = tx_result.op;
+        if let Some(wc_state) = tx_result.wc_state {
+            bridge.set_wc_state(wc_state);
+        }
+        if let Some(cached_trees) = tx_result.cached_trees {
+            bridge.set_cached_trees(cached_trees);
+        }
+        has_conflicts = plans.iter().any(|p| p.action == Action::Conflict);
+        let header = format!(
+            "reviewed agent run {} (reverted {} path(s), op {})\n",
+            pre.run_hex,
+            plans.len(),
+            id_prefix(&op)
+        );
+        output.push_str(&render_done_with_header(
+            &header,
+            &plans,
+            &target,
+            &tx_result.report,
+            style,
+        ));
+        post_review_view = target.view;
+        post_review_rev = target.revision;
+        undo_op = Some(op);
+    } else {
+        let _ = writeln!(
+            output,
+            "reviewed agent run {} (accepted all changes)",
+            pre.run_hex
+        );
+    }
+
+    let wants_save = args.save || args.message.is_some();
+    if wants_save {
+        if has_conflicts {
+            let _ = write_stdout(ctx, &output);
+            let _ =
+                crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge));
+            return Err(CliError::Integrate(
+                "review recorded conflicts; resolve them with 'ord resolve' before running 'ord save'"
+                    .to_owned(),
+            ));
+        }
+        let save_change = load_change_from_store(repo.store(), &post_review_rev)
+            .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+        let description = args.message.as_deref().unwrap_or("").as_bytes();
+        let recorded = record_save_commit(
+            &repo,
+            &mut idx,
+            &signer,
+            &post_review_view,
+            &post_review_rev,
+            &save_change,
+            description,
+        )
+        .map_err(|e| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), e))?;
+        let _ = writeln!(
+            output,
+            "saved reviewed changes (op {})",
+            id_prefix(&recorded.op)
+        );
+        return write_stdout(ctx, &output)
+            .and_then(|()| {
+                crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            })
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&recorded.op),
+                source: Box::new(source),
+            });
+    }
+
+    write_stdout(ctx, &output)
+        .and_then(|()| {
+            crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        })
+        .map_err(|source| wrap_after_review(undo_op.as_ref(), snapshot_op.as_ref(), source))
+}
+
+fn wrap_after_review(
+    undo_op: Option<&ObjectId>,
+    snapshot_op: Option<&ObjectId>,
+    source: CliError,
+) -> CliError {
+    if let Some(op) = undo_op {
+        CliError::RecordedThenFailed {
+            op: id_prefix(op),
+            source: Box::new(source),
+        }
+    } else {
+        after_snapshot(snapshot_op, source)
+    }
+}
+
+fn scan_current_wc_tree(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = crate::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay)?;
+    let rev_id = match &scan.changed {
+        Some((_, snap_rev)) => snap_rev.clone(),
+        None => {
+            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+                "agent review needs the init operation first",
+            ))?;
+            let view = load_view(&overlay, view_id)?;
+            repo.workspace_working_copy(&view)?.clone()
+        }
+    };
+    Ok(load_change_from_store(&overlay, &rev_id)?.tree)
+}
+
+fn collect_rejected_paths(selection: &HunkSelection) -> BTreeSet<Vec<u8>> {
+    let mut rejected_paths = BTreeSet::new();
+    for file in &selection.files {
+        match file {
+            SelectedFile::TextHunks { path, rejected, .. } if !rejected.is_empty() => {
+                rejected_paths.insert(path.clone());
+            }
+            SelectedFile::WholeFile {
+                path,
+                accepted: false,
+                ..
+            } => {
+                rejected_paths.insert(path.clone());
+            }
+            _ => {}
+        }
+    }
+    rejected_paths
+}
+
+fn plan_rejected_paths(
+    repo: &Repo,
+    before_tree: &ObjectId,
+    after_tree: &ObjectId,
+    current_tree: &ObjectId,
+    selection: &HunkSelection,
+    rejected_paths: &BTreeSet<Vec<u8>>,
+) -> Result<Vec<Plan>, CliError> {
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let mut tree_cache = TreeCache::new(&overlay);
+    let accepted_tree = materialize_selected_tree(
+        &mut tree_cache,
+        &overlay,
+        repo.config().hash,
+        before_tree,
+        selection,
+    )?;
+    plan_changed_paths(
+        &overlay,
+        &mut tree_cache,
+        rejected_paths,
+        &accepted_tree,
+        after_tree,
+        current_tree,
+    )
+}
+
+fn render_dry_run(
+    ctx: &RunContext,
+    run_hex: &str,
+    start_op_id: &ObjectId,
+    candidates: &[FileDiffCandidate],
+) -> Result<(), CliError> {
+    let total_hunks: usize = candidates
+        .iter()
+        .map(|c| match &c.kind {
+            FileDiffKind::TextHunks { hunks, .. } => hunks.len(),
+            FileDiffKind::WholeFile { .. } => 1,
+        })
+        .fold(0usize, usize::saturating_add);
+
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "agent review", |w| {
+            w.object(|obj| {
+                obj.field_bool("dry_run", true);
+                obj.field_str("run_id", run_hex);
+                obj.field_str("start_op", &start_op_id.render());
+                obj.field_bool("noop", candidates.is_empty());
+                obj.field_u64("file_count", candidates.len() as u64);
+                obj.field_u64("change_count", total_hunks as u64);
+                obj.field_array("files", |arr| {
+                    for candidate in candidates {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(&candidate.path));
+                            match &candidate.kind {
+                                FileDiffKind::TextHunks { hunks, .. } => {
+                                    item.field_str("kind", "text");
+                                    item.field_u64("hunks", hunks.len() as u64);
+                                }
+                                FileDiffKind::WholeFile { summary, .. } => {
+                                    item.field_str("kind", "whole_file");
+                                    item.field_u64("hunks", 1);
+                                    item.field_str("summary", summary);
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    if candidates.is_empty() {
+        let text = format!("nothing to review for run {run_hex}\n");
+        return write_stdout(ctx, &text);
+    }
+
+    let style = ctx.presentation().style();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} ({} file(s), {} reviewable change(s))",
+        style.header(&format!("reviewable changes for agent run {run_hex}")),
+        candidates.len(),
+        total_hunks
+    );
+    for candidate in candidates {
+        let path_display = escape(&candidate.path);
+        match &candidate.kind {
+            FileDiffKind::TextHunks { hunks, .. } => {
+                let label = if hunks.len() == 1 { "hunk" } else { "hunks" };
+                let _ = writeln!(out, "  {path_display}  ({} {label})", hunks.len());
+            }
+            FileDiffKind::WholeFile { summary, .. } => {
+                let _ = writeln!(out, "  {path_display}  ({summary})");
+            }
+        }
+    }
+    write_stdout(ctx, &out)
+}

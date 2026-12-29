@@ -91,8 +91,9 @@ zero-install browser walkthrough deployed from `docs/prototypes/` by
 > `pages: write` scoped strictly to the `deploy` job. Before calling
 > `actions/configure-pages`, the read-only `build` job runs
 > `scripts/automation/check_pages_enabled.py` (`GET /repos/{owner}/{repo}`) so
-> pushes to `main` skip deployment cleanly with a step-summary notice if GitHub
-> Pages is disabled.
+> `push` and `workflow_dispatch` runs fail loudly with a step-summary
+> remediation notice if GitHub Pages is disabled instead of silently skipping
+> deployment with a green check.
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -195,7 +196,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), and the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`, and reported-content moderation enabled (`content_reports_enabled: true` under **Settings -> Moderation -> Reported content** if GitHub reports `87` with all community files present)
 
 ---
 

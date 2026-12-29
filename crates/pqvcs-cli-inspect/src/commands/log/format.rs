@@ -412,12 +412,14 @@ impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
 /// Computes read-only unified diff lines for `change` compared against its
 /// first parent (or an empty tree for root revisions), optionally filtered by
 /// `path_filters`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn revision_patch_lines(
     repo: &Repo,
     store: &dyn ObjectStore,
     change: &Change,
     changes: &mut HashMap<ObjectId, Change>,
     path_filters: &[Vec<u8>],
+    find_renames: Option<u8>,
     style: Style,
     patch_mode: super::super::diff::PatchRenderMode,
 ) -> Result<Vec<String>, CliError> {
@@ -445,7 +447,10 @@ pub(super) fn revision_patch_lines(
         &change.tree,
         path_filters,
         repo.config().name_folding(),
-        super::super::diff::DiffOptions::default(),
+        super::super::diff::DiffOptions {
+            find_renames,
+            ..super::super::diff::DiffOptions::default()
+        },
     )?;
     if diffs.is_empty() {
         return Ok(Vec::new());

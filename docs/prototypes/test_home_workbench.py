@@ -377,15 +377,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshots_dir / "home-workbench-default.png"), full_page=False)
 
-            # 1b. Keyboard Tab navigation reaches the skip link and every topbar control with a 2px #2151DA focus ring
+            # 1b. Keyboard Tab navigation reaches the skip link and every topbar control in left-to-right visual order with a 2px #2151DA focus ring
             expected_topbar = [
                 ("a.skip-link", "Skip to main content link"),
                 ("a.wordmark", "Ordinality wordmark link"),
-                ("#toggle-cli-btn", "CLI drawer toggle button"),
-                ("#toggle-settings-btn", "Settings popover toggle button"),
                 ("#repo-selector", "Repository selector"),
+                ("#workspace-selector", "Workspace selector"),
                 ("#command-palette-input", "Command palette input"),
                 ("#command-run-btn", "Command run button"),
+                ("#toggle-cli-btn", "CLI drawer toggle button"),
+                ("#toggle-doctor-btn", "Repo Doctor drawer toggle button"),
+                ("#toggle-settings-btn", "Settings popover toggle button"),
             ]
             for selector, label in expected_topbar:
                 page.keyboard.press("Tab")
@@ -914,6 +916,62 @@ def verify_chrome_consolidation_and_mobile_drawer(
         assert desktop_after["btnHidden"], f"Expected mobile toggle hidden at 1280px: {desktop_after}"
         assert desktop_after["topbarHeight"] <= 96, f"Expected desktop two-row header <= 96px: {desktop_after}"
         mp.close()
+
+    # 4. Desktop header Tab focus order (WCAG 2.2 SC 2.4.3) and breakpoint slot sync
+    fp = browser.new_page(viewport={"width": 1280, "height": 800})
+    fp.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+    tab_stops = []
+    for _ in range(15):
+        fp.keyboard.press("Tab")
+        stop = fp.evaluate("""() => {
+            const el = document.activeElement;
+            if (!el) return null;
+            const grp = el.closest('.header-row-1-left') ? 'left' : el.closest('.mobile-nav-drawer-tools') ? 'tools'
+                : el.closest('.header-row-1-right') ? 'right' : el.closest('.header-row-2') ? 'row2' : 'other';
+            return { id: el.id || (el.classList.contains('wordmark') ? 'wordmark' : ''), x: Math.round(el.getBoundingClientRect().left), grp };
+        }""")
+        tab_stops.append(stop)
+        if stop and stop["grp"] == "row2":
+            break
+    row1 = [s for s in tab_stops if s and s["grp"] in ("left", "tools", "right")]
+    assert tab_stops[-1] and tab_stops[-1]["grp"] == "row2", f"Expected Row 2 after Row 1, got {tab_stops}"
+    assert [(s["id"], s["grp"]) for s in row1] == [
+        ("wordmark", "left"), ("repo-selector", "tools"), ("workspace-selector", "tools"),
+        ("command-palette-input", "tools"), ("command-run-btn", "tools"),
+        ("toggle-cli-btn", "right"), ("toggle-doctor-btn", "right"), ("toggle-settings-btn", "right"),
+    ], f"Desktop header Tab order mismatch: {row1}"
+    assert [s["x"] for s in row1] == sorted(s["x"] for s in row1), f"Non-monotonic Row 1 focus x: {row1}"
+
+    # Resize desktop -> mobile with #workspace-popover open, then mobile -> desktop
+    fp.locator("#repo-selector").select_option("my-team/core-sdk@main")
+    fp.locator("#workspace-selector").click()
+    assert fp.locator("#workspace-popover").is_visible()
+    fp.locator("#workspace-close-btn").focus()
+    fp.set_viewport_size({"width": 768, "height": 1024})
+    fp.wait_for_timeout(100)
+    m_sync = fp.evaluate("""() => ({
+        inDrawer: document.getElementById('mobile-nav-drawer').firstElementChild === document.querySelector('.mobile-nav-drawer-tools'),
+        wsClosed: document.getElementById('workspace-popover').hidden && document.getElementById('workspace-selector').getAttribute('aria-expanded') === 'false',
+        repo: document.getElementById('repo-selector').value,
+        activeId: document.activeElement ? document.activeElement.id : null,
+    })""")
+    assert m_sync == {"inDrawer": True, "wsClosed": True, "repo": "my-team/core-sdk@main", "activeId": "toggle-mobile-nav-btn"}, f"Mobile sync failed: {m_sync}"
+
+    fp.locator("#toggle-mobile-nav-btn").click()
+    fp.locator("#command-palette-input").focus()
+    fp.set_viewport_size({"width": 1280, "height": 800})
+    fp.wait_for_timeout(100)
+    d_sync = fp.evaluate("""() => {
+        const t = document.querySelector('.mobile-nav-drawer-tools');
+        return {
+            inRow1: t.parentNode === document.querySelector('.header-row-1') && t.nextElementSibling === document.querySelector('.header-row-1-right'),
+            closed: !document.getElementById('mobile-nav-drawer').classList.contains('is-open'),
+            repo: document.getElementById('repo-selector').value,
+            activeId: document.activeElement ? document.activeElement.id : null,
+        };
+    }""")
+    assert d_sync == {"inRow1": True, "closed": True, "repo": "my-team/core-sdk@main", "activeId": "command-palette-input"}, f"Desktop sync failed: {d_sync}"
+    fp.close()
 
 
 def main() -> int:

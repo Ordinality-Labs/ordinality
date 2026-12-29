@@ -9,7 +9,7 @@
 //!    never mutates `.ord/` or the working copy.
 //! 2. Without `--dry-run`, `--repair` requires confirmation (`--yes` off a
 //!    terminal, or interactive `y`/`yes` on a terminal), creates a timestamped
-//!    sibling backup of `.ord`, truncates `.ord/oplog` to the verified prefix,
+//!    backup inside `.ord/backups/`, truncates `.ord/oplog` to the verified prefix,
 //!    re-syncs the working copy to the last valid view, and re-runs
 //!    [`verify_repo`] to confirm the repaired repository passes.
 //! 3. When a reachable object is missing or corrupt, or any operation before
@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -191,7 +191,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             }
 
             progress.phase("backing up .ord...");
-            let backup_dir = backup_dot_ord(&repo)?;
+            let backup_dir = backup_dot_ord(&repo, RepairBackupScope::SharedAndWorkspace)?;
             progress.phase("truncating operation log...");
             truncate_oplog(&repo, valid_prefix_bytes)?;
             progress.phase("syncing working copy...");
@@ -227,6 +227,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
             let mut out = format!(
                 "backed up .ord to {}\n\
+                 note: backup is stored inside .ord/backups/; move it outside .ord/ before deleting .ord/ manually\n\
                  truncated .ord/oplog from {} to {} bytes (salvaged {} valid operations before corrupt frame {})\n\
                  last valid operation: {}\n",
                 escape(backup_dir.as_os_str().as_encoded_bytes()),
@@ -325,27 +326,7 @@ pub(super) fn run_repair_confirmation(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
-        return Err(CliError::NeedsYes);
-    }
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    let accepted = ctx.confirm_prompt_in(yes, is_terminal, prompt, input, output)?;
     if !accepted {
         output
             .write_all(b"repair cancelled; .ord was not modified\n")
@@ -379,19 +360,47 @@ fn confirm_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_interactive() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,
     )
 }
 
-/// Copies `.ord` to a timestamped sibling backup directory `<root>/.ord-backup-<unix-ms>`.
-fn backup_dot_ord(repo: &Repo) -> Result<PathBuf, CliError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepairBackupScope {
+    /// Repairs only workspace-local metadata under `repo.workspace_dir()`.
+    WorkspaceLocal,
+    /// Repairs shared repository state under `repo.dir()` (and may also update
+    /// workspace-local state under `repo.workspace_dir()`).
+    SharedAndWorkspace,
+}
+
+/// Copies `.ord` state to a timestamped backup directory
+/// `<target_ord_dir>/backups/repair-<unix-ms>`, where `<target_ord_dir>` is
+/// `repo.workspace_dir()` (equal to `repo.dir()` for the primary workspace).
+///
+/// When a secondary (linked) workspace repairs shared state, both `repo.dir()`
+/// and `repo.workspace_dir()` are backed up into `primary/` and `workspace/`
+/// subdirectories respectively.
+fn backup_dot_ord(repo: &Repo, scope: RepairBackupScope) -> Result<PathBuf, CliError> {
+    let target_ord_dir = repo.workspace_dir();
+    let backups_root = target_ord_dir.join("backups");
+    match fs::create_dir(&backups_root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(source) => {
+            return Err(CliError::Io {
+                path: backups_root,
+                source,
+            });
+        }
+    }
+
     let mut unix_ms = SystemClock.now();
     let mut attempts: u32 = 0;
     let backup_dir = loop {
-        let candidate = repo.root().join(format!(".ord-backup-{unix_ms}"));
+        let candidate = backups_root.join(format!("repair-{unix_ms}"));
         match fs::create_dir(&candidate) {
             Ok(()) => break candidate,
             Err(e)
@@ -404,13 +413,34 @@ fn backup_dot_ord(repo: &Repo) -> Result<PathBuf, CliError> {
                 return Err(CliError::Io {
                     path: candidate,
                     source,
-                })
+                });
             }
         }
     };
-    copy_dir_recursive(repo.dir(), &backup_dir, true)?;
+
+    if scope == RepairBackupScope::SharedAndWorkspace && repo.is_secondary_workspace() {
+        let primary_dst = backup_dir.join("primary");
+        fs::create_dir(&primary_dst).map_err(|source| CliError::Io {
+            path: primary_dst.clone(),
+            source,
+        })?;
+        copy_dir_recursive(repo.dir(), &primary_dst, true)?;
+        flush_dir(&primary_dst)?;
+
+        let workspace_dst = backup_dir.join("workspace");
+        fs::create_dir(&workspace_dst).map_err(|source| CliError::Io {
+            path: workspace_dst.clone(),
+            source,
+        })?;
+        copy_dir_recursive(repo.workspace_dir(), &workspace_dst, true)?;
+        flush_dir(&workspace_dst)?;
+    } else {
+        copy_dir_recursive(target_ord_dir, &backup_dir, true)?;
+    }
+
     flush_dir(&backup_dir)?;
-    flush_dir(repo.root())?;
+    flush_dir(&backups_root)?;
+    flush_dir(target_ord_dir)?;
     Ok(backup_dir)
 }
 
@@ -425,8 +455,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path, is_root: bool) -> Result<(), CliEr
             source,
         })?;
         let name = entry.file_name();
-        // Skip the active lock file so Windows sharing locks cannot block backup.
-        if is_root && name == "lock" {
+        // Skip the active lock file so Windows sharing locks cannot block backup,
+        // and skip the backups directory so repeated repairs do not nest prior backups.
+        if is_root && (name == "lock" || name == "backups") {
             continue;
         }
         let src_path = entry.path();
@@ -575,6 +606,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
         );
     }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        out.push_str(
+            "warning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -608,6 +644,11 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
         );
     }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact.",
+        );
+    }
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
@@ -617,7 +658,7 @@ fn confirm_local_metadata_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_interactive() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,
@@ -635,7 +676,14 @@ fn apply_local_metadata_repair(
     }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
-    let backup_dir = backup_dot_ord(repo)?;
+    let backup_scope = if issues.git_export_pending_corrupt().is_some()
+        || !issues.workspace_roots_corrupt.is_empty()
+    {
+        RepairBackupScope::SharedAndWorkspace
+    } else {
+        RepairBackupScope::WorkspaceLocal
+    };
+    let backup_dir = backup_dot_ord(repo, backup_scope)?;
     let backup_display = escape(backup_dir.as_os_str().as_encoded_bytes());
     let mut repaired_items = Vec::new();
 
@@ -730,6 +778,54 @@ fn apply_local_metadata_repair(
         repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
     }
 
+    for entry in &issues.workspace_roots_corrupt {
+        let escaped_name = escape(entry.name.as_bytes());
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/workspaces/{escaped_name}/root (backup saved at {backup_display}); the workspace view entry and any on-disk working directory were not deleted"
+            ));
+        }
+        let root_path = &entry.failure.path;
+        match fs::symlink_metadata(root_path) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(root_path).map_err(|source| CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                })?
+            }
+            Ok(_) => fs::remove_file(root_path).map_err(|source| CliError::Io {
+                path: root_path.clone(),
+                source,
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = root_path.parent() {
+            match fs::remove_dir(parent) {
+                Ok(()) => {
+                    let ws_parent = repo.dir().join("workspaces");
+                    if ws_parent.is_dir() {
+                        flush_dir(&ws_parent)?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    if parent.is_dir() {
+                        flush_dir(parent)?;
+                    }
+                }
+            }
+        }
+        repaired_items.push(format!(
+            "removed corrupt .ord/workspaces/{escaped_name}/root"
+        ));
+    }
+
     match &issues.wc_state_issue {
         Some(WcStateIssue::TruncatedJournalTail) => {
             if let Some(state) = WcState::load_optional(repo)? {
@@ -778,7 +874,10 @@ fn apply_local_metadata_repair(
         );
     }
 
-    let mut out = format!("backed up .ord to {backup_display}\n");
+    let mut out = format!(
+        "backed up .ord to {backup_display}\n\
+         note: backup is stored inside .ord/backups/; move it outside .ord/ before deleting .ord/ manually\n"
+    );
     for item in &repaired_items {
         out.push_str(&format!("repaired: {item}\n"));
     }
@@ -823,99 +922,4 @@ fn rebuild_wc_state_from_view_and_disk(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct PanicReader;
-
-    impl io::Read for PanicReader {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            panic!("verify --repair must not read stdin when non-interactive");
-        }
-    }
-
-    impl io::BufRead for PanicReader {
-        fn fill_buf(&mut self) -> io::Result<&[u8]> {
-            panic!("verify --repair must not read stdin when non-interactive");
-        }
-
-        fn consume(&mut self, _amt: usize) {}
-    }
-
-    #[test]
-    fn repair_confirmation_blocks_prompt_when_non_interactive_env_or_agent_run() {
-        let mut env = crate::env::EnvGuard::new();
-        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
-        env.remove(pqvcs_cli_core::keys::AGENT_RUN_VAR);
-        env.remove(pqvcs_cli_core::keys::AGENT_KEY_VAR);
-
-        let base_ctx = RunContext::without_directory(crate::term::Presentation::plain());
-        let mut out = Vec::new();
-
-        // 1. --non-interactive returns NeedsYes without reading stdin even on a TTY.
-        let err = run_repair_confirmation(
-            &base_ctx.clone().with_non_interactive(true),
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-        assert!(out.is_empty());
-
-        // 2. ORD_NON_INTERACTIVE=1 returns NeedsYes without reading stdin.
-        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
-        let err = run_repair_confirmation(
-            &base_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-
-        // 3. Empty ORD_NON_INTERACTIVE="" is treated as unset and prompts on a TTY.
-        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "");
-        let mut yes_input = io::Cursor::new(b"y\n".to_vec());
-        assert!(run_repair_confirmation(
-            &base_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut yes_input,
-            &mut out,
-        )
-        .unwrap());
-        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
-
-        // 4. Active agent run returns NeedsYes without reading stdin.
-        let agent_ctx = base_ctx.clone().with_agent_credentials(
-            pqvcs_cli_core::keys::AgentCredentials::from_str_pair("00112233", "secret-key"),
-        );
-        let err = run_repair_confirmation(
-            &agent_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-
-        // 5. --yes bypasses confirmation even when non-interactive.
-        assert!(run_repair_confirmation(
-            &base_ctx.with_non_interactive(true),
-            true,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap());
-    }
-}
+mod tests;

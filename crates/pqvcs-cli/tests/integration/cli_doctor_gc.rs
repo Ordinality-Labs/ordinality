@@ -414,13 +414,14 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
     fs::write(ord.work().join("unsaved.txt"), b"precious unsaved data\n").unwrap();
 
     // 1. Agent run env (`ORD_AGENT_RUN`) must be refused.
-    // `gc::guard::in_agent_env` reads `std::env::var_os` directly, so keep a
-    // child process here to pass process-level env vars without touching globals.
-    let agent_run_out = ord
-        .command(["gc", "--force", "--json"])
-        .env("ORD_AGENT_RUN", "0123456789abcdef0123456789abcdef")
-        .output()
-        .unwrap();
+    let agent_run_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["gc", "--force", "--json"],
+        &[(
+            "ORD_AGENT_RUN",
+            Some(std::ffi::OsStr::new("0123456789abcdef0123456789abcdef")),
+        )],
+    );
     assert_ne!(agent_run_out.status.code(), Some(0));
     let agent_run_err = String::from_utf8(agent_run_out.stderr).unwrap();
     assert!(
@@ -431,11 +432,14 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
     assert!(sidecar_path.exists());
 
     // 2. Agent key env (`ORD_AGENT_KEY`) must also be refused.
-    let agent_key_out = ord
-        .command(["gc", "--force", "--json"])
-        .env("ORD_AGENT_KEY", "some-agent-key-value")
-        .output()
-        .unwrap();
+    let agent_key_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["gc", "--force", "--json"],
+        &[(
+            "ORD_AGENT_KEY",
+            Some(std::ffi::OsStr::new("some-agent-key-value")),
+        )],
+    );
     assert_ne!(agent_key_out.status.code(), Some(0));
     let agent_key_err = String::from_utf8(agent_key_out.stderr).unwrap();
     assert!(

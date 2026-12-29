@@ -10,8 +10,6 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
 #[cfg(test)]
 use pqvcs_kernel::store::ObjectStore;
-#[cfg(test)]
-use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;

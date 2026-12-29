@@ -17,6 +17,7 @@ HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "editors",
     "infra",
     "sidecars",
+    "scripts",
 )
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
 LOCKFILE_NAMES = frozenset(
@@ -69,7 +70,7 @@ ASYNC_TOOL_MATCHER_TOKENS = CLAUDE_EDIT_MATCHER_TOKENS | frozenset(
 CLAUDE_POST_TOOL_EXTENDED_MATCHERS = frozenset({"Agent", "Skill"})
 CLAUDE_STOP_HOOK_EVENTS = frozenset({"Stop", "StopFailure", "SubagentStop"})
 MAX_CLAUDE_EDIT_HOOK_TIMEOUT = 10
-MAX_CLAUDE_SESSION_START_TIMEOUT = 10
+MAX_CLAUDE_SESSION_START_TIMEOUT = 5
 MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 30
 
 FORBIDDEN_STREAM_GUIDE_PHRASES: tuple[str, ...] = (

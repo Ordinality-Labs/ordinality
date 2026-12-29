@@ -235,36 +235,29 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     assert_eq!(after_disable.last_sync, SyncHealth::Synced);
     assert!(!after_disable.sync_enabled);
 
-    let verify_after = ord.run_in_process(["verify", "--json"]);
-    assert_eq!(
-        verify_after.status.code(),
-        Some(0),
-        "{}",
-        text(&verify_after.stderr)
-    );
-    assert_eq!(verify_after.stdout, verify_before.stdout);
+    let va = ord.run_in_process(["verify", "--json"]);
+    assert_eq!(va.status.code(), Some(0), "{}", text(&va.stderr));
+    assert_eq!(va.stdout, verify_before.stdout);
 
     let unenrolled = ord.dir().join("unenrolled-verifier");
     fs::create_dir(&unenrolled).unwrap();
     fs::copy(&proof, unenrolled.join("exported-proof.ocp")).unwrap();
     assert!(!unenrolled.join(".ord").exists());
-    let proof_verify = ord
-        .command_in(
-            &unenrolled,
-            ["proof", "verify", "exported-proof.ocp", "--trust-anchors"],
-        )
-        .arg(ord.work().join(".ord/signers"))
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert_eq!(
-        proof_verify.status.code(),
-        Some(0),
-        "{}",
-        text(&proof_verify.stderr)
+    let signers = ord.work().join(".ord/signers");
+    let pv = ord.run_in_process_in(
+        &unenrolled,
+        [
+            "proof",
+            "verify",
+            "exported-proof.ocp",
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--json",
+        ],
     );
-    assert!(text(&proof_verify.stdout).contains("\"accepted\":true"));
-    assert!(text(&proof_verify.stdout).contains("\"code\":\"OK\""));
+    assert_eq!(pv.status.code(), Some(0), "{}", text(&pv.stderr));
+    let pv_out = text(&pv.stdout);
+    assert!(pv_out.contains("\"accepted\":true") && pv_out.contains("\"code\":\"OK\""));
 
     let enabled = ord.run_in_process(["hosted", "enable-sync"]);
     assert_eq!(enabled.status.code(), Some(0), "{}", text(&enabled.stderr));

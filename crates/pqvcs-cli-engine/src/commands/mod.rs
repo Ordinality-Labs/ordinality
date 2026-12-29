@@ -3,6 +3,7 @@
 pub mod agent_scope;
 pub mod apply_core;
 mod bridge_finish;
+pub mod remote_gate;
 /// Active-bisect guard and random-bytes helper shared by CLI command crates.
 pub mod bisect {
     use std::collections::BTreeMap;
@@ -234,6 +235,7 @@ pub mod integrate;
 pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;
+pub mod rebase_state;
 pub mod restore_paths;
 pub mod save_helpers;
 pub mod shelve_store;
@@ -248,8 +250,8 @@ pub use self::bridge_finish::{
 };
 use crate::error::CliError;
 use crate::keys::{KeyStoreProvider, SignerProvider, VerifiedKeyStore};
-use crate::ops::OpIndex;
 pub use crate::ops::{open_index_read_only, open_index_write};
+use crate::ops::{record_batch_coalesced_with_op_ids, CheckpointPolicy, OpIndex, PendingOp};
 
 /// Replays `.ord/oplog` from byte 0 without consulting `.ord/opindex.cache`,
 /// for read-only repository diagnostics such as `ord doctor` that must verify
@@ -270,8 +272,12 @@ use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 pub use pqvcs_cli_bridge_api::BridgeContext;
-use pqvcs_cli_bridge_api::{ExportResumePolicy, GitUnavailablePolicy, ImportSummary};
+use pqvcs_cli_bridge_api::{
+    ExportResumePolicy, GitUnavailablePolicy, ImportSummary, StagedImportOutcome,
+};
 pub use pqvcs_cli_runtime::RunContext;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::KernelError;
 
 /// Callback hook for closing dead agent runs during pre-snapshot recovery,
 /// injected by the CLI facade from `pqvcs-cli-agent` so `pqvcs-cli-engine`
@@ -369,7 +375,7 @@ pub fn prepare_before_snapshot_for_recovery(
     .map(|(_, ctx)| ctx)
 }
 
-fn prepare_before_snapshot_with_policy<S, K, F>(
+fn prepare_before_import_with_policy<S, K, F>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &S,
@@ -377,7 +383,7 @@ fn prepare_before_snapshot_with_policy<S, K, F>(
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
     close_dead_runs: F,
-) -> Result<(ImportSummary, BridgeContext), CliError>
+) -> Result<(bool, BridgeContext), CliError>
 where
     S: SignerProvider + ?Sized,
     K: KeyStoreProvider + ?Sized,
@@ -413,6 +419,33 @@ where
     if let Some(state) = cached_state {
         ctx.set_wc_state(state);
     }
+    Ok((colocated, ctx))
+}
+
+fn prepare_before_snapshot_with_policy<S, K, F>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &S,
+    key_store: &K,
+    resume_policy: ExportResumePolicy,
+    unavailable_policy: GitUnavailablePolicy,
+    close_dead_runs: F,
+) -> Result<(ImportSummary, BridgeContext), CliError>
+where
+    S: SignerProvider + ?Sized,
+    K: KeyStoreProvider + ?Sized,
+    F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
+{
+    let (colocated, mut ctx) = prepare_before_import_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        resume_policy,
+        unavailable_policy,
+        close_dead_runs,
+    )?;
+    let dyn_signer = DynSignerAdapter(signer);
     let summary = if colocated {
         let ops_before = idx.ops().len();
         let summary = pqvcs_cli_bridge_api::import_before_snapshot(
@@ -432,6 +465,144 @@ where
     Ok((summary, ctx))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn prepare_with_snapshot_policy<S, K, F>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &S,
+    key_store: &K,
+    include: &[Vec<u8>],
+    resume_policy: ExportResumePolicy,
+    unavailable_policy: GitUnavailablePolicy,
+    check_portability: bool,
+    retain_snapshot_tree: bool,
+    close_dead_runs: F,
+) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError>
+where
+    S: SignerProvider + ?Sized,
+    K: KeyStoreProvider + ?Sized,
+    F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
+{
+    let (colocated, mut ctx) = prepare_before_import_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        resume_policy,
+        unavailable_policy,
+        close_dead_runs,
+    )?;
+    if !colocated {
+        let report = wc::scan::snapshot_with_context_options(
+            repo,
+            idx,
+            signer,
+            include,
+            &mut ctx,
+            check_portability,
+            retain_snapshot_tree,
+        )?;
+        return Ok((report, ImportSummary::default(), ctx));
+    }
+
+    let batch = repo.store().batch();
+    let mut staged = match pqvcs_cli_bridge_api::stage_import_before_snapshot(
+        repo,
+        idx,
+        &batch,
+        &mut ctx,
+        unavailable_policy,
+    )? {
+        StagedImportOutcome::NoOp(import_summary) => {
+            drop(batch);
+            let report = wc::scan::snapshot_with_context_options(
+                repo,
+                idx,
+                signer,
+                include,
+                &mut ctx,
+                check_portability,
+                retain_snapshot_tree,
+            )?;
+            return Ok((report, import_summary, ctx));
+        }
+        StagedImportOutcome::Staged(staged) => staged,
+    };
+
+    let import_mutated_wc_state = staged.wc_state.is_some();
+    let cached_wc_state = staged.wc_state.take().or_else(|| ctx.take_wc_state());
+    let rules = pqvcs_cli_bridge_api::git_wc_rules(repo, Some(&mut ctx))?;
+    let mut scan = wc::scan::scan_revision_with_store_from_view(
+        repo,
+        idx,
+        &staged.view_id,
+        &staged.view,
+        include,
+        &[],
+        &batch,
+        None,
+        rules,
+        cached_wc_state,
+        check_portability,
+        retain_snapshot_tree,
+    )?;
+
+    // Barrier 1: flush all staged GIT_IMPORT and SNAPSHOT loose objects once.
+    batch.finish()?;
+
+    // Barrier 2: commit [GIT_IMPORT] or [GIT_IMPORT, SNAPSHOT] in one oplog append.
+    let import_sync_id = staged.sync_id.clone();
+    let mut pending_ops = Vec::with_capacity(2);
+    pending_ops.push(PendingOp {
+        op_type: op_type::GIT_IMPORT,
+        view: &staged.view,
+        created: std::slice::from_ref(&import_sync_id),
+        second_input: None,
+    });
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    let (op_ids, _) = record_batch_coalesced_with_op_ids(
+        repo,
+        idx,
+        signer.resolve()?,
+        &pending_ops,
+        None,
+        false,
+        CheckpointPolicy::Write,
+    )?;
+    let import_op_id = op_ids
+        .first()
+        .ok_or(KernelError::InvalidParams(
+            "coalesced import returned no op id",
+        ))?
+        .clone();
+    if scan.changed.is_some() {
+        scan.report.op = op_ids.get(1).cloned();
+    }
+
+    let import_summary = staged.summary.clone();
+    staged.finish_after_commit(repo, idx, &import_op_id, &mut ctx)?;
+
+    if import_mutated_wc_state {
+        scan.state.save(repo)?;
+    } else if scan.changed.is_some() || scan.save_state() {
+        scan.persist_state(repo)?;
+    }
+    let snapshot_tree = scan.take_snapshot_tree();
+    ctx.set_wc_state(scan.state);
+    if let Some(tree) = snapshot_tree {
+        ctx.set_snapshot_tree(tree);
+    }
+
+    Ok((scan.report, import_summary, ctx))
+}
+
 /// What every writing command does before its own work, in this order
 /// (M3 design.md, "Architecture"): retry Pending_Paths, resume a pending
 /// Checkout, resume a colocated Git export, close dead Agent_Runs (signed by
@@ -445,8 +616,18 @@ pub fn prepare(
     key_store: &(impl KeyStoreProvider + ?Sized),
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
-    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
-    let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    let (report, _, ctx) = prepare_with_snapshot_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        include,
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+        true,
+        true,
+        close_dead_runs_via_hook,
+    )?;
     Ok((report, ctx))
 }
 
@@ -460,9 +641,18 @@ pub fn prepare_for_status(
     signer: &(impl SignerProvider + ?Sized),
     key_store: &(impl KeyStoreProvider + ?Sized),
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
-    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
-    let report =
-        wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false, true)?;
+    let (report, _, ctx) = prepare_with_snapshot_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        &[],
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+        false,
+        true,
+        close_dead_runs_via_hook,
+    )?;
     Ok((report, ctx))
 }
 
@@ -477,16 +667,18 @@ pub fn prepare_for_recovery(
     key_store: &(impl KeyStoreProvider + ?Sized),
     include: &[Vec<u8>],
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
-    let (_, mut ctx) = prepare_before_snapshot_with_policy(
+    let (report, _, ctx) = prepare_with_snapshot_policy(
         repo,
         idx,
         signer,
         key_store,
+        include,
         ExportResumePolicy::AllowRecoverySupersede,
         GitUnavailablePolicy::WarnAndContinue,
+        true,
+        true,
         close_dead_runs_via_hook,
     )?;
-    let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
     Ok((report, ctx))
 }
 
@@ -499,15 +691,16 @@ pub fn prepare_sync(
     key_store: &(impl KeyStoreProvider + ?Sized),
     unavailable_policy: GitUnavailablePolicy,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
-    let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
+    prepare_with_snapshot_policy(
         repo,
         idx,
         signer,
         key_store,
+        &[],
         ExportResumePolicy::Strict,
         unavailable_policy,
+        true,
+        true,
         close_dead_runs_via_hook,
-    )?;
-    let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
-    Ok((snapshot, import_summary, ctx))
+    )
 }

@@ -249,6 +249,24 @@ pub(super) fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + 
         .filter_map(|line| parse_line(line.strip_suffix(b"\r").unwrap_or(line)))
 }
 
+/// Like [`file_patterns`], yielding `(line_number, raw_line, pattern)` where
+/// `line_number` is 1-based and `raw_line` has any leading BOM (on line 1)
+/// and trailing CR stripped. Used only by diagnostic provenance queries so
+/// hot-path [`super::IgnoreRules`] stays free of extra allocations.
+pub(super) fn file_patterns_with_lines(
+    contents: &[u8],
+) -> impl Iterator<Item = (usize, &[u8], Pattern)> + '_ {
+    let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
+    contents
+        .split(|&b| b == b'\n')
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let stripped = line.strip_suffix(b"\r").unwrap_or(line);
+            let pattern = parse_line(stripped)?;
+            Some((i.saturating_add(1), stripped, pattern))
+        })
+}
+
 impl Pattern {
     pub(super) fn matches<'a>(
         &self,

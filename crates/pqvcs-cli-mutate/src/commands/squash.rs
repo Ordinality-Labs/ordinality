@@ -4,7 +4,7 @@
 //! descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -86,7 +86,13 @@ pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    squash_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    squash_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -122,10 +128,12 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord squash -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord squash",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {

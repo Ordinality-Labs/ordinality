@@ -94,7 +94,7 @@ fn agent_metadata_rejects_empty_and_oversized_message() {
     let ord = OrdHarness::shared("agent-message-validation");
     init_repo(&ord);
 
-    let empty = ord.run(["agent", "-m", "", "--", "true"]);
+    let empty = ord.run_in_process(["agent", "-m", "", "--", "true"]);
     assert_eq!(empty.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&empty.stderr).contains("--message"),
@@ -103,7 +103,7 @@ fn agent_metadata_rejects_empty_and_oversized_message() {
     );
 
     let too_long = "a".repeat(4_097);
-    let oversized = ord.run(["agent", "--message", &too_long, "--", "true"]);
+    let oversized = ord.run_in_process(["agent", "--message", &too_long, "--", "true"]);
     assert_eq!(oversized.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&oversized.stderr).contains("--message"),

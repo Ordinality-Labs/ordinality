@@ -30,16 +30,22 @@ use crate::repo::{bad, flush_dir};
 mod agent;
 mod alias;
 mod template;
-use agent::{merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_TTL_STR};
+mod template_preset;
+use agent::{
+    merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
+    DEFAULT_AGENT_TTL_STR,
+};
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
-    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
-    AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
+    RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
+    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
 };
+pub use template_preset::{BuiltinLogTemplate, BUILTIN_LOG_TEMPLATES};
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -70,6 +76,9 @@ const DEFAULT_DIFF_CONTEXT: usize = 3;
 /// Built-in default unified diff context line count as a string.
 const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
 
+/// Built-in default for `merge.reuse_resolutions`.
+const DEFAULT_MERGE_REUSE_RESOLUTIONS_STR: &str = "true";
+
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
@@ -96,8 +105,11 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "cherry-pick",
     "pick",
+    "revert",
+    "backout",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",
@@ -174,54 +186,6 @@ impl PrefScope {
     }
 }
 
-/// Supported fields under `agent.profile.<name>.<field>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AgentProfileField {
-    /// Agent workload name (`name`).
-    Name,
-    /// Delegation duration in hours (`hours`).
-    Hours,
-    /// Delegation TTL duration (`ttl`, e.g. `15m`, `2h`).
-    Ttl,
-    /// Wall-clock command timeout (`timeout`, e.g. `30s`, `15m`).
-    Timeout,
-    /// Action on out-of-scope edits (`on_scope_violation`: `revert` or `keep`).
-    OnScopeViolation,
-    /// Comma-separated allowed repository-relative path globs (`scope`).
-    Scope,
-    /// Comma-separated denied repository-relative path globs (`deny_paths`).
-    DenyPaths,
-}
-
-impl AgentProfileField {
-    /// Parses a profile field suffix.
-    pub fn parse(field: &str) -> Option<Self> {
-        match field {
-            "name" => Some(Self::Name),
-            "hours" => Some(Self::Hours),
-            "ttl" => Some(Self::Ttl),
-            "timeout" => Some(Self::Timeout),
-            "on_scope_violation" => Some(Self::OnScopeViolation),
-            "scope" => Some(Self::Scope),
-            "deny_paths" => Some(Self::DenyPaths),
-            _ => None,
-        }
-    }
-
-    /// Canonical string form of this profile field.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Hours => "hours",
-            Self::Ttl => "ttl",
-            Self::Timeout => "timeout",
-            Self::OnScopeViolation => "on_scope_violation",
-            Self::Scope => "scope",
-            Self::DenyPaths => "deny_paths",
-        }
-    }
-}
-
 /// Supported preference keys in the layered preference store.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PrefKey {
@@ -247,10 +211,14 @@ pub enum PrefKey {
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
     MergeToolCmd,
+    /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
+    MergeReuseResolutions,
     /// Default revset expression for `ord log` (`log.default_revset`).
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Default ignore-revs file path for `ord blame` (`blame.ignoreRevsFile`).
+    BlameIgnoreRevsFile,
     /// Custom revset expression for `trunk()` (`revset.trunk`).
     RevsetTrunk,
     /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
@@ -265,6 +233,8 @@ pub enum PrefKey {
     AgentDefaultTimeout,
     /// Default action on out-of-scope edits (`agent.on_scope_violation`).
     AgentOnScopeViolation,
+    /// Policy for remote push and pull request actions inside agent runs (`agent.remote_actions`).
+    AgentRemoteActions,
     /// Default allowed repository-relative path globs (`agent.default_scope`).
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
@@ -280,6 +250,8 @@ pub enum PrefKey {
     Alias(String),
     /// Revset alias (`revset-alias.<name>`).
     RevsetAlias(String),
+    /// Log template alias (`template-alias.<name>`).
+    TemplateAlias(String),
 }
 
 /// Repository storage configuration key names accepted by `ord config`.
@@ -326,12 +298,20 @@ impl PrefKey {
         ("merge.tool", "preference: default merge tool preset"),
         ("merge.tool_cmd", "preference: custom merge tool command"),
         (
+            "merge.reuse_resolutions",
+            "preference: automatically reuse cached conflict resolutions",
+        ),
+        (
             "log.default_revset",
             "preference: default revset for ord log",
         ),
         (
             "log.template",
             "preference: default row template for ord log",
+        ),
+        (
+            "blame.ignoreRevsFile",
+            "preference: default ignore-revs file for ord blame",
         ),
         ("revset.trunk", "preference: revset expression for trunk()"),
         (
@@ -366,6 +346,14 @@ impl PrefKey {
             "agent.deny_paths",
             "preference: denied repository-relative path globs",
         ),
+        (
+            "agent.on_scope_violation",
+            "preference: action on out-of-scope agent edits (revert, keep, or prompt)",
+        ),
+        (
+            "agent.remote_actions",
+            "preference: remote push/PR policy inside agent runs (deny, prompt, or allow)",
+        ),
     ];
 
     /// Parses a preference key string, validating namespace, profile, and alias names.
@@ -382,8 +370,10 @@ impl PrefKey {
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
+            "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "blame.ignoreRevsFile" => Ok(Self::BlameIgnoreRevsFile),
             "revset.trunk" => Ok(Self::RevsetTrunk),
             "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
@@ -391,6 +381,7 @@ impl PrefKey {
             "agent.default_ttl" => Ok(Self::AgentDefaultTtl),
             "agent.default_timeout" => Ok(Self::AgentDefaultTimeout),
             "agent.on_scope_violation" => Ok(Self::AgentOnScopeViolation),
+            "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
             _ => {
@@ -414,6 +405,10 @@ impl PrefKey {
                     validate_revset_alias_name(name)?;
                     return Ok(Self::RevsetAlias(name.to_owned()));
                 }
+                if let Some(name) = key.strip_prefix("template-alias.") {
+                    template_preset::validate_template_alias_name(name)?;
+                    return Ok(Self::TemplateAlias(name.to_owned()));
+                }
                 Err(CliError::ConfigUnknownKey(key.to_owned()))
             }
         }
@@ -433,8 +428,10 @@ impl PrefKey {
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
+            Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::BlameIgnoreRevsFile => "blame.ignoreRevsFile".to_owned(),
             Self::RevsetTrunk => "revset.trunk".to_owned(),
             Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
@@ -442,6 +439,7 @@ impl PrefKey {
             Self::AgentDefaultTtl => "agent.default_ttl".to_owned(),
             Self::AgentDefaultTimeout => "agent.default_timeout".to_owned(),
             Self::AgentOnScopeViolation => "agent.on_scope_violation".to_owned(),
+            Self::AgentRemoteActions => "agent.remote_actions".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
             Self::AgentProfile { name, field } => {
@@ -449,6 +447,7 @@ impl PrefKey {
             }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
+            Self::TemplateAlias(name) => format!("template-alias.{name}"),
         }
     }
 
@@ -459,11 +458,13 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
             Self::AgentDefaultTtl => Some(DEFAULT_AGENT_TTL_STR),
             Self::AgentOnScopeViolation => Some(DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR),
+            Self::AgentRemoteActions => Some(DEFAULT_AGENT_REMOTE_ACTIONS_STR),
             Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
             _ => None,
         }
@@ -518,7 +519,7 @@ pub fn validate_revset_alias_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_valid_alias_ident(name: &str) -> bool {
+pub(super) fn is_valid_alias_ident(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_ALIAS_NAME_LEN {
         return false;
     }
@@ -829,6 +830,15 @@ impl LayeredPreferences {
     pub fn revset_immutable_heads(&self) -> Option<&str> {
         self.configured_get(&PrefKey::RevsetImmutableHeads)
             .map(|(v, _)| v)
+    }
+
+    /// Whether automatic conflict resolution replay from `.ord/resolution-cache/`
+    /// is enabled (Local > Global > built-in default `true`).
+    pub fn merge_reuse_resolutions(&self) -> bool {
+        match self.configured_get(&PrefKey::MergeReuseResolutions) {
+            Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
+            None => true,
+        }
     }
 }
 

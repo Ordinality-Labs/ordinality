@@ -23,6 +23,7 @@ use pqvcs_server_proofs_core::publication_roles::{
     PublicationProofItem, PublicationProofRole, PublicationRoleError, PublicationRoleErrorKind,
     PublicationRoleInput, VerifiedPublicationRoles,
 };
+use pqvcs_wire::base64::encode_standard_bytes;
 use pqvcs_wire::capsule;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -202,37 +203,13 @@ fn consistency32(leaves: &[[u8; 32]], old_size: usize, new_size: usize) -> Vec<[
     out
 }
 
-fn base64_encode(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
-}
-
 fn note(origin: &[u8], size: u64, root: [u8; 32]) -> ParsedPublicationNote {
     let mut text = Vec::new();
     text.extend_from_slice(origin);
     text.push(b'\n');
     text.extend_from_slice(size.to_string().as_bytes());
     text.push(b'\n');
-    text.extend_from_slice(&base64_encode(&root));
+    text.extend_from_slice(&encode_standard_bytes(&root));
     text.push(b'\n');
     ParsedPublicationNote {
         digest32: sha256(&text),

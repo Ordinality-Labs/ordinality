@@ -8,11 +8,14 @@ use std::process::Output;
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use pqvcs_cli_test_support::git::{colocated_repo, git_ok, git_text, ok, ord_command};
+use pqvcs_cli_test_support::git::{
+    colocated_repo, git_ok, git_text, ok_ord_in_process, run_ord_in_process,
+    run_ord_in_process_with_env,
+};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    ord_command(ord, args).output().unwrap()
+    run_ord_in_process(ord, args)
 }
 
 fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
@@ -22,11 +25,11 @@ fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
 
 #[test]
 fn standalone_branch_and_switch_lifecycle() {
-    let ord = OrdHarness::new("branch-switch-standalone");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("branch-switch-standalone");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("app.txt"), b"base\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base commit"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base commit"]);
 
     // Invalid branch names are rejected.
     for bad in [
@@ -57,7 +60,7 @@ fn standalone_branch_and_switch_lifecycle() {
     );
 
     // Create a branch at `@-` (default).
-    let set_out = ok(ord_command(&ord, &["branch", "set", "feat/auth"]));
+    let set_out = ok_ord_in_process(&ord, &["branch", "set", "feat/auth"]);
     assert!(
         stdout(&set_out).contains("created branch feat/auth"),
         "{}",
@@ -85,7 +88,7 @@ fn standalone_branch_and_switch_lifecycle() {
     assert!(stderr(&dup).contains("already exists"), "{}", stderr(&dup));
 
     // Create and switch to a new feature branch.
-    let sw_create = ok(ord_command(&ord, &["switch", "-c", "feat/payments"]));
+    let sw_create = ok_ord_in_process(&ord, &["switch", "-c", "feat/payments"]);
     assert!(
         stdout(&sw_create).contains("switched to new branch feat/payments"),
         "{}",
@@ -102,7 +105,7 @@ fn standalone_branch_and_switch_lifecycle() {
         let (idx, _) = pqvcs_cli::ops::OpIndex::open_read_only(&repo).unwrap();
         idx.ops().last().unwrap().op_id.render()
     };
-    let op_show = ok(ord_command(&ord, &["op", "show", &latest_op]));
+    let op_show = ok_ord_in_process(&ord, &["op", "show", &latest_op]);
     assert!(
         stdout(&op_show).contains("feat/payments"),
         "{}",
@@ -111,9 +114,9 @@ fn standalone_branch_and_switch_lifecycle() {
 
     // Editing and saving now advances `feat/payments`, leaving `main` at base.
     fs::write(ord.work().join("app.txt"), b"payments v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "add payments"]));
+    ok_ord_in_process(&ord, &["save", "-m", "add payments"]);
 
-    let log_all = ok(ord_command(&ord, &["log", "--all"]));
+    let log_all = ok_ord_in_process(&ord, &["log", "--all"]);
     let log_text = stdout(&log_all);
     assert!(log_text.contains("feat/payments"), "{log_text}");
     assert!(log_text.contains("main"), "{log_text}");
@@ -121,14 +124,14 @@ fn standalone_branch_and_switch_lifecycle() {
     assert!(log_text.contains("base commit"), "{log_text}");
 
     // `ord branch list` marks the active branch with `* `.
-    let list_out = ok(ord_command(&ord, &["branch", "list"]));
+    let list_out = ok_ord_in_process(&ord, &["branch", "list"]);
     let list_text = stdout(&list_out);
     assert!(list_text.contains("* feat/payments"), "{list_text}");
     assert!(list_text.contains("  main"), "{list_text}");
     assert!(list_text.contains("  feat/auth"), "{list_text}");
 
     // Moving an existing branch with `--force` works.
-    let move_out = ok(ord_command(
+    let move_out = ok_ord_in_process(
         &ord,
         &[
             "branch",
@@ -138,7 +141,7 @@ fn standalone_branch_and_switch_lifecycle() {
             "feat/payments",
             "--force",
         ],
-    ));
+    );
     assert!(
         stdout(&move_out).contains("moved branch feat/auth"),
         "{}",
@@ -155,10 +158,7 @@ fn standalone_branch_and_switch_lifecycle() {
     );
 
     // Deleting the active branch with `--force` succeeds and detaches HEAD.
-    let del_force = ok(ord_command(
-        &ord,
-        &["branch", "delete", "feat/payments", "--force"],
-    ));
+    let del_force = ok_ord_in_process(&ord, &["branch", "delete", "feat/payments", "--force"]);
     assert!(
         stdout(&del_force).contains("HEAD is now detached"),
         "{}",
@@ -168,20 +168,14 @@ fn standalone_branch_and_switch_lifecycle() {
 
     // Saving while detached does not advance `main` or `feat/auth`.
     fs::write(ord.work().join("app.txt"), b"detached work\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "detached commit"]));
-    let show_main = ok(ord_command(
-        &ord,
-        &["file", "show", "-r", "main", "app.txt"],
-    ));
+    ok_ord_in_process(&ord, &["save", "-m", "detached commit"]);
+    let show_main = ok_ord_in_process(&ord, &["file", "show", "-r", "main", "app.txt"]);
     assert_eq!(stdout(&show_main), "base\n");
-    let show_auth = ok(ord_command(
-        &ord,
-        &["file", "show", "-r", "feat/auth", "app.txt"],
-    ));
+    let show_auth = ok_ord_in_process(&ord, &["file", "show", "-r", "feat/auth", "app.txt"]);
     assert_eq!(stdout(&show_auth), "payments v1\n");
 
     // Switching back to `main` restores `main`'s working tree and attaches HEAD.
-    let sw_main = ok(ord_command(&ord, &["switch", "main"]));
+    let sw_main = ok_ord_in_process(&ord, &["switch", "main"]);
     assert!(
         stdout(&sw_main).contains("switched to branch main"),
         "{}",
@@ -197,7 +191,7 @@ fn standalone_branch_and_switch_lifecycle() {
     );
 
     // Deleting a non-active branch succeeds without `--force`.
-    let del_auth = ok(ord_command(&ord, &["branch", "delete", "feat/auth"]));
+    let del_auth = ok_ord_in_process(&ord, &["branch", "delete", "feat/auth"]);
     assert!(
         stdout(&del_auth).contains("deleted branch feat/auth"),
         "{}",
@@ -205,33 +199,33 @@ fn standalone_branch_and_switch_lifecycle() {
     );
 
     // Repository verifies cleanly offline.
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn undo_and_redo_restore_branches_working_tree_and_head() {
-    let ord = OrdHarness::new("branch-switch-undo");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("branch-switch-undo");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("file.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
 
     // 1. Undo/redo `ord branch set`.
-    ok(ord_command(&ord, &["branch", "set", "topic"]));
-    assert!(stdout(&ok(ord_command(&ord, &["branch", "list"]))).contains("topic"));
-    ok(ord_command(&ord, &["undo"]));
-    assert!(!stdout(&ok(ord_command(&ord, &["branch", "list"]))).contains("topic"));
-    ok(ord_command(&ord, &["redo"]));
-    assert!(stdout(&ok(ord_command(&ord, &["branch", "list"]))).contains("topic"));
+    ok_ord_in_process(&ord, &["branch", "set", "topic"]);
+    assert!(stdout(&ok_ord_in_process(&ord, &["branch", "list"])).contains("topic"));
+    ok_ord_in_process(&ord, &["undo"]);
+    assert!(!stdout(&ok_ord_in_process(&ord, &["branch", "list"])).contains("topic"));
+    ok_ord_in_process(&ord, &["redo"]);
+    assert!(stdout(&ok_ord_in_process(&ord, &["branch", "list"])).contains("topic"));
 
     // 2. Switch to `topic`, advance it, then edit unsaved file and switch back to `main`.
-    ok(ord_command(&ord, &["switch", "topic"]));
+    ok_ord_in_process(&ord, &["switch", "topic"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"topic".to_vec()))
     );
     fs::write(ord.work().join("file.txt"), b"topic-v2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "topic v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "topic v2"]);
 
     // Make an unsaved edit before switching back to `main`: default switch refuses, `--discard` succeeds.
     fs::write(ord.work().join("file.txt"), b"topic-unsaved\n").unwrap();
@@ -241,7 +235,7 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "topic-unsaved\n"
     );
-    ok(ord_command(&ord, &["switch", "main", "--discard"]));
+    ok_ord_in_process(&ord, &["switch", "main", "--discard"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "main-v1\n"
@@ -252,7 +246,7 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
     );
 
     // Undo `ord switch main`: restores working tree (including snapshotted edits) and `.ord/head`.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "topic-unsaved\n"
@@ -263,7 +257,7 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
     );
 
     // Redo restores `main` and its working tree.
-    ok(ord_command(&ord, &["redo"]));
+    ok_ord_in_process(&ord, &["redo"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "main-v1\n"
@@ -274,41 +268,41 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
     );
 
     // 3. Undo `ord switch -c temp` removes `temp` and restores `.ord/head` to `main`.
-    ok(ord_command(&ord, &["switch", "-c", "temp"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "temp"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"temp".to_vec()))
     );
-    ok(ord_command(&ord, &["undo"]));
-    assert!(!stdout(&ok(ord_command(&ord, &["branch", "list"]))).contains("temp"));
+    ok_ord_in_process(&ord, &["undo"]);
+    assert!(!stdout(&ok_ord_in_process(&ord, &["branch", "list"])).contains("temp"));
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"main".to_vec()))
     );
 
     // 4. Undo `ord branch delete --force` restores the deleted active branch AND `.ord/head`.
-    ok(ord_command(&ord, &["switch", "topic"]));
-    ok(ord_command(&ord, &["branch", "delete", "topic", "--force"]));
+    ok_ord_in_process(&ord, &["switch", "topic"]);
+    ok_ord_in_process(&ord, &["branch", "delete", "topic", "--force"]);
     assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
-    ok(ord_command(&ord, &["undo"]));
-    assert!(stdout(&ok(ord_command(&ord, &["branch", "list"]))).contains("* topic"));
+    ok_ord_in_process(&ord, &["undo"]);
+    assert!(stdout(&ok_ord_in_process(&ord, &["branch", "list"])).contains("* topic"));
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"topic".to_vec()))
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn switch_dry_run_and_json_envelopes() {
-    let ord = OrdHarness::new("branch-switch-dry-run-json");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("branch-switch-dry-run-json");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
 
-    let set_json = ok(ord_command(&ord, &["branch", "set", "feat/x", "--json"]));
+    let set_json = ok_ord_in_process(&ord, &["branch", "set", "feat/x", "--json"]);
     let set_text = stdout(&set_json);
     assert!(
         set_text.contains("\"schema\":\"ordinality.cli.v1\""),
@@ -321,7 +315,7 @@ fn switch_dry_run_and_json_envelopes() {
     assert!(set_text.contains("\"name\":\"feat/x\""), "{set_text}");
     assert!(set_text.contains("\"created\":true"), "{set_text}");
 
-    let sw_json = ok(ord_command(&ord, &["switch", "feat/x", "--json"]));
+    let sw_json = ok_ord_in_process(&ord, &["switch", "feat/x", "--json"]);
     let sw_text = stdout(&sw_json);
     assert!(
         sw_text.contains("\"schema\":\"ordinality.cli.v1\""),
@@ -332,9 +326,9 @@ fn switch_dry_run_and_json_envelopes() {
     assert!(sw_text.contains("\"branch\":\"feat/x\""), "{sw_text}");
 
     fs::write(ord.work().join("hello.txt"), b"v2-on-feat\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v2"]);
 
-    let list_json = ok(ord_command(&ord, &["branch", "list", "--json"]));
+    let list_json = ok_ord_in_process(&ord, &["branch", "list", "--json"]);
     let list_text = stdout(&list_json);
     assert!(
         list_text.contains("\"schema\":\"ordinality.cli.v1\""),
@@ -352,17 +346,17 @@ fn switch_dry_run_and_json_envelopes() {
     let head_before = fs::read(ord.work().join(".ord/head")).unwrap();
     let file_before = fs::read(ord.work().join("hello.txt")).unwrap();
 
-    let dry_text = stdout(&ok(ord_command(&ord, &["switch", "main", "--dry-run"])));
+    let dry_text = stdout(&ok_ord_in_process(&ord, &["switch", "main", "--dry-run"]));
     assert!(
         dry_text.contains("would switch to branch main"),
         "{dry_text}"
     );
     assert!(dry_text.contains("revert hello.txt"), "{dry_text}");
 
-    let dry_json = stdout(&ok(ord_command(
+    let dry_json = stdout(&ok_ord_in_process(
         &ord,
         &["switch", "main", "--dry-run", "--json"],
-    )));
+    ));
     assert!(
         dry_json.contains("\"schema\":\"ordinality.cli.v1\""),
         "{dry_json}"
@@ -393,7 +387,7 @@ fn switch_dry_run_and_json_envelopes() {
         stderr(&err_json)
     );
 
-    let del_json = ok(ord_command(&ord, &["branch", "delete", "main", "--json"]));
+    let del_json = ok_ord_in_process(&ord, &["branch", "delete", "main", "--json"]);
     let del_text = stdout(&del_json);
     assert!(
         del_text.contains("\"command\":\"branch delete\""),
@@ -407,10 +401,10 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
     let ord = colocated_repo("branch-switch-colocated");
 
     fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
 
     // Create and switch to `feat/ui` via `ord switch -c`.
-    ok(ord_command(&ord, &["switch", "-c", "feat/ui"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "feat/ui"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/feat/ui"
@@ -424,14 +418,14 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
 
     // Save a commit on `feat/ui`.
     fs::write(ord.work().join("code.txt"), b"ui-v2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "ui change"]));
+    ok_ord_in_process(&ord, &["save", "-m", "ui change"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/feat/ui"
     );
 
     // Switch back to `main` via `ord switch main`.
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["switch", "main"]);
     assert_eq!(
         fs::read_to_string(ord.work().join("code.txt")).unwrap(),
         "main-v1\n"
@@ -458,7 +452,7 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
     );
 
     // Undo `ord switch main` restores Git HEAD to `feat/ui` and its working tree.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/feat/ui"
@@ -482,7 +476,7 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
     fs::remove_file(&merge_head).unwrap();
 
     // `ord switch --detach main` detaches Git HEAD.
-    ok(ord_command(&ord, &["switch", "--detach", "main"]));
+    ok_ord_in_process(&ord, &["switch", "--detach", "main"]);
     assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
     let sym = std::process::Command::new("git")
         .current_dir(ord.work())
@@ -492,33 +486,38 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
     assert!(!sym.status.success(), "Git HEAD should be detached");
 
     // Deleting a branch in Git and switching in Git reconciles `.ord/head` on import.
-    ok(ord_command(&ord, &["switch", "feat/ui"]));
+    ok_ord_in_process(&ord, &["switch", "feat/ui"]);
     git_ok(&ord, &["checkout", "-q", "main"]);
     git_ok(&ord, &["branch", "-D", "feat/ui"]);
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"main".to_vec()))
     );
 
     // `ord branch delete` removes the ref in Git too.
-    ok(ord_command(&ord, &["branch", "set", "temp-del"]));
+    ok_ord_in_process(&ord, &["branch", "set", "temp-del"]);
     assert!(!git_text(&ord, &["for-each-ref", "refs/heads/temp-del"])
         .trim()
         .is_empty());
-    ok(ord_command(&ord, &["branch", "delete", "temp-del"]));
+    ok_ord_in_process(&ord, &["branch", "delete", "temp-del"]);
     assert!(git_text(&ord, &["for-each-ref", "refs/heads/temp-del"])
         .trim()
         .is_empty());
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 fn ord_without_git(ord: &OrdHarness, args: &[&str]) -> Output {
     let missing_git = std::env::temp_dir().join("ord-nonexistent-git-binary");
-    let mut cmd = ord_command(ord, args);
-    cmd.env("ORD_GIT", missing_git);
-    ok(cmd)
+    let out = run_ord_in_process_with_env(
+        ord,
+        &ord.work(),
+        args,
+        &[("ORD_GIT", Some(missing_git.as_os_str()))],
+    );
+    assert!(out.status.success(), "ord {args:?}: {out:?}");
+    out
 }
 
 #[test]
@@ -526,14 +525,14 @@ fn colocated_drift_preserves_local_head_and_reattaches_git_head_on_export() {
     let ord = colocated_repo("branch-drift-preserves-head");
 
     fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "feature"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "feature"]);
     fs::write(ord.work().join("feat.txt"), b"feat-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "feat v1"]);
 
     // Return to `main` so the sync point has Git HEAD on `main`.
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["switch", "main"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/main"
@@ -554,14 +553,14 @@ fn colocated_drift_preserves_local_head_and_reattaches_git_head_on_export() {
     git_ok(&ord, &["commit", "-m", "main drift"]);
 
     // Colocated import must preserve `.ord/head` as `Attached("feature")`.
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"feature".to_vec()))
     );
 
     // Subsequent export attaches Git HEAD to `refs/heads/feature`.
-    ok(ord_command(&ord, &["git", "sync"]));
+    ok_ord_in_process(&ord, &["git", "sync"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/feature"
@@ -573,7 +572,7 @@ fn colocated_drift_preserves_local_head_and_reattaches_git_head_on_export() {
 
     // A later `ord save` advances `feature` rather than detaching or moving `main`.
     fs::write(ord.work().join("feat.txt"), b"feat-v3\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat v3"]));
+    ok_ord_in_process(&ord, &["save", "-m", "feat v3"]);
     assert_eq!(
         git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
         "refs/heads/feature"
@@ -583,7 +582,7 @@ fn colocated_drift_preserves_local_head_and_reattaches_git_head_on_export() {
         "feat v3"
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -591,7 +590,7 @@ fn colocated_unrelated_git_ref_update_preserves_local_head() {
     let ord = colocated_repo("branch-unrelated-ref-head");
 
     fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
 
     // Ordinality creates and advances `feature` without exporting to Git, so
     // Git HEAD stays on `main` (matching the last sync point).
@@ -609,13 +608,13 @@ fn colocated_unrelated_git_ref_update_preserves_local_head() {
 
     // Import runs for the new Git refs, but `git_head_changed` is false, so
     // `.ord/head` must remain attached to `feature`.
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"feature".to_vec()))
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -623,9 +622,9 @@ fn colocated_same_commit_git_switch_and_detach_update_local_head() {
     let ord = colocated_repo("branch-same-commit-switch");
 
     fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
-    ok(ord_command(&ord, &["branch", "set", "other"]));
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
+    ok_ord_in_process(&ord, &["branch", "set", "other"]);
+    ok_ord_in_process(&ord, &["switch", "main"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"main".to_vec()))
@@ -634,7 +633,7 @@ fn colocated_same_commit_git_switch_and_detach_update_local_head() {
     // Switching in Git to another branch pointing at the same commit must
     // adopt Git HEAD and update `.ord/head`.
     git_ok(&ord, &["switch", "-q", "other"]);
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"other".to_vec()))
@@ -642,10 +641,10 @@ fn colocated_same_commit_git_switch_and_detach_update_local_head() {
 
     // Detaching Git HEAD at the same commit must also update `.ord/head`.
     git_ok(&ord, &["checkout", "-q", "--detach"]);
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -653,14 +652,14 @@ fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
     let ord = colocated_repo("branch-deleted-drift-reconcile");
 
     fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "main v1"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "feature"]));
+    ok_ord_in_process(&ord, &["switch", "-c", "feature"]);
     fs::write(ord.work().join("feat.txt"), b"feat-v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "feat v1"]);
 
     // Return to `main` so Git HEAD is on `main` while `feature` points to `feat v1`.
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["switch", "main"]);
 
     // Ordinality switches to `feature` while Git bridge is offline (so `working_copy`
     // parent is `feat v1` and `.ord/head` is `Attached("feature")`, while Git HEAD
@@ -677,17 +676,17 @@ fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
     // Non-adopting import removes `feature` from `prepared.view` while keeping
     // `working_copy` on `feat v1`, so `.ord/head` must reconcile to `Detached`
     // rather than remaining a dangling `Attached("feature")`.
-    ok(ord_command(&ord, &["status"]));
+    ok_ord_in_process(&ord, &["status"]);
     assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
 
     // Undoing the `GIT_IMPORT` op restores the recorded `.ord/head` transition.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord_in_process(&ord, &["undo"]);
     assert_eq!(
         read_local_head(&ord),
         Some(LocalHead::Attached(b"feature".to_vec()))
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -710,16 +709,16 @@ fn strip_ansi(s: &str) -> String {
 
 #[test]
 fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
-    let ord = OrdHarness::new("branch-presentation");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("branch-presentation");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("app.txt"), b"v1\n").unwrap();
     let hostile_desc = "desc \x1b[31mred\nline";
-    ok(ord_command(&ord, &["save", "-m", hostile_desc]));
-    ok(ord_command(&ord, &["branch", "set", "feat/styled"]));
+    ok_ord_in_process(&ord, &["save", "-m", hostile_desc]);
+    ok_ord_in_process(&ord, &["branch", "set", "feat/styled"]);
 
     // `--color=always` emits ANSI SGR and matches `--color=never` after stripping.
-    let colored = ok(ord_command(
+    let colored = ok_ord_in_process(
         &ord,
         &[
             "--color=always",
@@ -728,8 +727,8 @@ fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
             "branch",
             "list",
         ],
-    ));
-    let plain = ok(ord_command(
+    );
+    let plain = ok_ord_in_process(
         &ord,
         &[
             "--color=never",
@@ -738,7 +737,7 @@ fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
             "branch",
             "list",
         ],
-    ));
+    );
     let colored_text = stdout(&colored);
     let plain_text = stdout(&plain);
     assert!(
@@ -758,10 +757,10 @@ fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
     );
 
     // `--time=relative` vs `--time=utc`.
-    let rel = stdout(&ok(ord_command(
+    let rel = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "--time=relative", "branch", "list"],
-    )));
+    ));
     assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
     assert!(
         plain_text.contains('T') && plain_text.contains('Z'),
@@ -769,14 +768,11 @@ fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
     );
 
     // `--quiet` suppresses list stdout.
-    let quiet_list = ok(ord_command(&ord, &["--quiet", "branch", "list"]));
+    let quiet_list = ok_ord_in_process(&ord, &["--quiet", "branch", "list"]);
     assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
 
     // Mutation styling parity and `--quiet` suppression of stdout and snapshot warnings.
-    let set_colored = ok(ord_command(
-        &ord,
-        &["--color=always", "branch", "set", "feat/color"],
-    ));
+    let set_colored = ok_ord_in_process(&ord, &["--color=always", "branch", "set", "feat/color"]);
     let set_colored_text = stdout(&set_colored);
     assert!(
         set_colored_text.contains("\x1b[1;32mcreated\x1b[0m"),
@@ -790,38 +786,35 @@ fn branch_presentation_styling_time_quiet_escaping_and_json_parity() {
     // Trigger a snapshot warning via a tracked directory turned into a nested `.git` repo.
     fs::create_dir_all(ord.work().join("nested")).unwrap();
     fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    ok_ord_in_process(&ord, &["save", "-m", "track nested"]);
     fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
-    let warn_normal = ok(ord_command(&ord, &["branch", "set", "feat/warn"]));
+    let warn_normal = ok_ord_in_process(&ord, &["branch", "set", "feat/warn"]);
     assert!(
         stderr(&warn_normal).contains("ord: warning:"),
         "{}",
         stderr(&warn_normal)
     );
-    let warn_quiet = ok(ord_command(
-        &ord,
-        &["--quiet", "branch", "delete", "feat/warn"],
-    ));
+    let warn_quiet = ok_ord_in_process(&ord, &["--quiet", "branch", "delete", "feat/warn"]);
     assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
     assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
 
     // `--json` output stays uncolored even with `--color=always`.
-    let json_colored = stdout(&ok(ord_command(
+    let json_colored = stdout(&ok_ord_in_process(
         &ord,
         &["--color=always", "branch", "list", "--json"],
-    )));
-    let json_plain = stdout(&ok(ord_command(
+    ));
+    let json_plain = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "branch", "list", "--json"],
-    )));
+    ));
     assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
     assert_eq!(json_colored, json_plain);
 }
 
 #[test]
 fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
-    let ord = OrdHarness::new("switch-delta-journal");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("switch-delta-journal");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
     for i in 0..60usize {
         fs::write(
             ord.work().join(format!("f{i:03}.txt")),
@@ -829,17 +822,17 @@ fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
         )
         .unwrap();
     }
-    ok(ord_command(&ord, &["save", "-m", "v1"]));
-    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
+    ok_ord_in_process(&ord, &["switch", "-c", "v2"]);
     fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v2"]);
 
     let base_path = ord.work().join(".ord/wc-state");
     let jpath = ord.work().join(".ord/wc-state.journal");
     let base_bytes = fs::read(&base_path).unwrap();
     let jlen_before = fs::metadata(&jpath).map(|m| m.len()).unwrap_or(0);
 
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["switch", "main"]);
     assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
     assert_eq!(
         fs::read(&base_path).unwrap(),
@@ -854,23 +847,23 @@ fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
         fs::metadata(&jpath).unwrap().len() > jlen_before,
         "single-file ord switch must append a delta frame to .ord/wc-state.journal"
     );
-    ok(ord_command(&ord, &["status"]));
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["status"]);
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
     let ord = colocated_repo("branch-list-shared-rev");
     fs::write(ord.work().join("app.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "shared commit"]));
+    ok_ord_in_process(&ord, &["save", "-m", "shared commit"]);
 
     // Point multiple branches at the same revision as `main`, plus one on a second revision.
-    ok(ord_command(&ord, &["branch", "set", "alias/a"]));
-    ok(ord_command(&ord, &["branch", "set", "alias/b"]));
-    ok(ord_command(&ord, &["switch", "-c", "other"]));
+    ok_ord_in_process(&ord, &["branch", "set", "alias/a"]);
+    ok_ord_in_process(&ord, &["branch", "set", "alias/b"]);
+    ok_ord_in_process(&ord, &["switch", "-c", "other"]);
     fs::write(ord.work().join("app.txt"), b"v2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "other commit"]));
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["save", "-m", "other commit"]);
+    ok_ord_in_process(&ord, &["switch", "main"]);
 
     // Configure an upstream tracking branch for `main`.
     let main_sha = git_text(&ord, &["rev-parse", "refs/heads/main"])
@@ -897,10 +890,10 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
     git_ok(&ord, &["config", "branch.main.merge", "refs/heads/main"]);
 
     // Attached HEAD: human (`-v`) and `--json` parity.
-    let human = stdout(&ok(ord_command(
+    let human = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "branch", "list", "-v"],
-    )));
+    ));
     assert!(human.contains("* main"), "{human}");
     assert!(human.contains("[origin/main]"), "{human}");
     assert!(human.contains("  alias/a"), "{human}");
@@ -909,7 +902,7 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
     assert_eq!(human.matches("shared commit").count(), 3, "{human}");
     assert_eq!(human.matches("other commit").count(), 1, "{human}");
 
-    let attached_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    let attached_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
     assert!(
         attached_json.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"branch list\",\"ok\":true,\"data\":{\"head\":{\"state\":\"attached\",\"branch\":\"main\"},\"branches\":["
@@ -933,8 +926,11 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
     );
 
     // Detached HEAD: `head.state == "detached"`, `head.branch == null`, no active marker.
-    ok(ord_command(&ord, &["switch", "--detach", "main"]));
-    let detached_human = stdout(&ok(ord_command(&ord, &["--color=never", "branch", "list"])));
+    ok_ord_in_process(&ord, &["switch", "--detach", "main"]);
+    let detached_human = stdout(&ok_ord_in_process(
+        &ord,
+        &["--color=never", "branch", "list"],
+    ));
     assert!(!detached_human.contains("* "), "{detached_human}");
     assert_eq!(
         detached_human.matches("shared commit").count(),
@@ -942,7 +938,7 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
         "{detached_human}"
     );
 
-    let detached_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    let detached_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
     assert!(
         detached_json.contains("\"head\":{\"state\":\"detached\",\"branch\":null},\"branches\":["),
         "{detached_json}"
@@ -955,7 +951,7 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
 
     // Corrupt `.ord/head`: emits `warning` after `branches` in JSON and stderr warning in human mode.
     fs::write(ord.work().join(".ord/head"), b"corrupt-head-bytes").unwrap();
-    let warn_human = ok(ord_command(&ord, &["--color=never", "branch", "list"]));
+    let warn_human = ok_ord_in_process(&ord, &["--color=never", "branch", "list"]);
     assert!(
         stderr(&warn_human).contains("showing local branches without an active marker"),
         "{}",
@@ -968,7 +964,7 @@ fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
         stdout(&warn_human)
     );
 
-    let warn_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    let warn_json = stdout(&ok_ord_in_process(&ord, &["branch", "list", "--json"]));
     assert!(
         warn_json.contains("\"head\":{\"state\":\"detached\",\"branch\":null},\"branches\":["),
         "{warn_json}"

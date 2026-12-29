@@ -75,20 +75,26 @@ fn hook_file(root: impl AsRef<Path>, name: &str) -> PathBuf {
 #[test]
 fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     let ord = OrdHarness::shared("dry-run-save");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("base.txt"), b"v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "initial"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "initial"]).status.code(),
+        Some(0)
+    );
 
     // Enable tracked hooks and install sentinel pre-save & post-save hooks that fail if invoked.
     assert_eq!(
-        ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"])
+        ord.run_in_process(["config", "set", "allow_tracked_pre_save_hook", "true"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "set", "allow_tracked_hooks", "true"])
+        ord.run_in_process(["config", "set", "allow_tracked_hooks", "true"])
             .status
             .code(),
         Some(0)
@@ -101,7 +107,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     // 1. Clean working copy: --dry-run without --allow-empty fails with NothingToSave,
     //    while --allow-empty --dry-run --json succeeds without mutating anything.
     let before_clean = snapshot_tree(ord.work());
-    let nothing = ord.run(["save", "--dry-run", "--json"]);
+    let nothing = ord.run_in_process(["save", "--dry-run", "--json"]);
     assert_eq!(nothing.status.code(), Some(1));
     assert!(
         stderr(&nothing).contains("\"ok\":false"),
@@ -110,7 +116,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     );
     assert_eq!(snapshot_tree(ord.work()), before_clean);
 
-    let empty_dry = ord.run(["save", "--dry-run", "--allow-empty", "--json"]);
+    let empty_dry = ord.run_in_process(["save", "--dry-run", "--allow-empty", "--json"]);
     assert_eq!(empty_dry.status.code(), Some(0), "{}", stderr(&empty_dry));
     assert!(empty_dry.stderr.is_empty(), "{}", stderr(&empty_dry));
     let empty_text = stdout(&empty_dry);
@@ -133,7 +139,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     fs::write(ord.work().join("added.txt"), b"hello\n").unwrap();
     let before_dirty = snapshot_tree(ord.work());
 
-    let human = ord.run(["save", "--dry-run"]);
+    let human = ord.run_in_process(["save", "--dry-run"]);
     assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
     let human_text = stdout(&human);
     assert!(human_text.contains("would save"), "{human_text}");
@@ -144,7 +150,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     assert_eq!(snapshot_tree(ord.work()), before_dirty);
 
     // --json without -m succeeds in --dry-run mode.
-    let json_full = ord.run(["save", "--dry-run", "--json"]);
+    let json_full = ord.run_in_process(["save", "--dry-run", "--json"]);
     assert_eq!(json_full.status.code(), Some(0), "{}", stderr(&json_full));
     assert!(json_full.stderr.is_empty(), "{}", stderr(&json_full));
     let json_text = stdout(&json_full);
@@ -166,7 +172,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     assert_eq!(snapshot_tree(ord.work()), before_dirty);
 
     // Path-scoped save --dry-run --json includes only the requested path.
-    let json_scoped = ord.run(["save", "--dry-run", "--json", "base.txt"]);
+    let json_scoped = ord.run_in_process(["save", "--dry-run", "--json", "base.txt"]);
     assert_eq!(
         json_scoped.status.code(),
         Some(0),
@@ -182,7 +188,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     assert_eq!(snapshot_tree(ord.work()), before_dirty);
 
     // --amend --dry-run --json previews amending @- without writing.
-    let json_amend = ord.run(["save", "--dry-run", "--amend", "--json"]);
+    let json_amend = ord.run_in_process(["save", "--dry-run", "--amend", "--json"]);
     assert_eq!(json_amend.status.code(), Some(0), "{}", stderr(&json_amend));
     let amend_text = stdout(&json_amend);
     for needle in [
@@ -201,7 +207,8 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     assert_eq!(snapshot_tree(ord.work()), before_dirty);
 
     // --include override works in --dry-run mode.
-    let json_include = ord.run(["save", "--dry-run", "--include", "added.txt", "--json"]);
+    let json_include =
+        ord.run_in_process(["save", "--dry-run", "--include", "added.txt", "--json"]);
     assert_eq!(
         json_include.status.code(),
         Some(0),
@@ -240,19 +247,19 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
 
     // 3. Active bisect is refused during `ord save --dry-run`.
     assert_eq!(
-        ord.run(["save", "--no-verify", "-m", "second"])
+        ord.run_in_process(["save", "--no-verify", "-m", "second"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["bisect", "start", "--bad", "@-", "--good", "@--"])
+        ord.run_in_process(["bisect", "start", "--bad", "@-", "--good", "@--"])
             .status
             .code(),
         Some(0)
     );
     let before_bisect = snapshot_tree(ord.work());
-    let bisect_dry = ord.run(["save", "--dry-run", "--allow-empty"]);
+    let bisect_dry = ord.run_in_process(["save", "--dry-run", "--allow-empty"]);
     assert_eq!(bisect_dry.status.code(), Some(1));
     assert!(
         stderr(&bisect_dry).contains("bisect"),
@@ -265,31 +272,51 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
 #[test]
 fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() {
     let ord = OrdHarness::shared("dry-run-resolve");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("conflict.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("other.txt"), b"base-other\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
-    assert_eq!(ord.run(["tag", "set", "base"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "base"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["tag", "set", "base"]).status.code(),
+        Some(0)
+    );
 
     // Left branch edits both files.
     fs::write(ord.work().join("conflict.txt"), b"left\n").unwrap();
     fs::write(ord.work().join("other.txt"), b"left-other\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "left"]).status.code(), Some(0));
-    assert_eq!(ord.run(["tag", "set", "left"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "left"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["tag", "set", "left"]).status.code(),
+        Some(0)
+    );
 
     // Right branch diverges from base and edits both files.
     assert_eq!(
-        ord.run(["rebase", "-r", "@", "-d", "base"]).status.code(),
+        ord.run_in_process(["rebase", "-r", "@", "-d", "base"])
+            .status
+            .code(),
         Some(0)
     );
     fs::write(ord.work().join("conflict.txt"), b"right\n").unwrap();
     fs::write(ord.work().join("other.txt"), b"right-other\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "right"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "right"]).status.code(),
+        Some(0)
+    );
 
     // Merge produces conflicts in both files on @.
     assert_eq!(
-        ord.run(["merge", "@-", "left", "-m", "merge"])
+        ord.run_in_process(["merge", "@-", "left", "-m", "merge"])
             .status
             .code(),
         Some(0)
@@ -312,7 +339,7 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
         ][..],
         &["resolve", "--dry-run", "--tool", "vimdiff", "conflict.txt"][..],
     ] {
-        let out = ord.run(bad);
+        let out = ord.run_in_process(bad);
         assert_eq!(
             out.status.code(),
             Some(2),
@@ -320,7 +347,7 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
         );
     }
     // Bare --dry-run without --take or --mark-resolved fails cleanly.
-    let bare = ord.run(["resolve", "--dry-run"]);
+    let bare = ord.run_in_process(["resolve", "--dry-run"]);
     assert_eq!(bare.status.code(), Some(1));
     assert!(
         stderr(&bare).contains("--dry-run requires --take or --mark-resolved"),
@@ -330,7 +357,7 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     assert_eq!(snapshot_tree(ord.work()), before_wc_conflict);
 
     // --take ours conflict.txt --dry-run (human + --json)
-    let take_human = ord.run(["resolve", "--dry-run", "--take", "ours", "conflict.txt"]);
+    let take_human = ord.run_in_process(["resolve", "--dry-run", "--take", "ours", "conflict.txt"]);
     assert_eq!(take_human.status.code(), Some(0), "{}", stderr(&take_human));
     assert!(
         stdout(&take_human).contains("would resolve conflict.txt (took ours)"),
@@ -339,7 +366,8 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     );
     assert_eq!(snapshot_tree(ord.work()), before_wc_conflict);
 
-    let take_json = ord.run(["resolve", "--dry-run", "--take", "ours", "--all", "--json"]);
+    let take_json =
+        ord.run_in_process(["resolve", "--dry-run", "--take", "ours", "--all", "--json"]);
     assert_eq!(take_json.status.code(), Some(0), "{}", stderr(&take_json));
     assert!(take_json.stderr.is_empty(), "{}", stderr(&take_json));
     let take_text = stdout(&take_json);
@@ -363,7 +391,8 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     assert_eq!(snapshot_tree(ord.work()), before_wc_conflict);
 
     // --mark-resolved --dry-run refuses while markers remain on disk.
-    let markers_err = ord.run(["resolve", "--dry-run", "--mark-resolved", "conflict.txt"]);
+    let markers_err =
+        ord.run_in_process(["resolve", "--dry-run", "--mark-resolved", "conflict.txt"]);
     assert_eq!(markers_err.status.code(), Some(1));
     assert!(
         stderr(&markers_err).contains("conflict markers"),
@@ -375,7 +404,7 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     // Edit conflict.txt to remove markers, then preview --mark-resolved --dry-run.
     fs::write(ord.work().join("conflict.txt"), b"manual resolution\n").unwrap();
     let before_mark = snapshot_tree(ord.work());
-    let mark_json = ord.run([
+    let mark_json = ord.run_in_process([
         "resolve",
         "--dry-run",
         "--mark-resolved",
@@ -404,20 +433,29 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     // Save the conflicted merge (using allow-empty after reverting our manual edit
     // or just save the current state so @- still has conflict on `other.txt`).
     assert_eq!(
-        ord.run(["save", "-m", "conflicted parent"]).status.code(),
+        ord.run_in_process(["save", "-m", "conflicted parent"])
+            .status
+            .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["tag", "set", "conflicted-parent"]).status.code(),
+        ord.run_in_process(["tag", "set", "conflicted-parent"])
+            .status
+            .code(),
         Some(0)
     );
     // In descendant @, overwrite `other.txt` with a different value so replaying
     // @ onto a resolved `other.txt` triggers a replay conflict.
     fs::write(ord.work().join("other.txt"), b"descendant-edit\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "descendant"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "descendant"])
+            .status
+            .code(),
+        Some(0)
+    );
 
     let before_desc = snapshot_tree(ord.work());
-    let desc_human = ord.run([
+    let desc_human = ord.run_in_process([
         "resolve",
         "-r",
         "conflicted-parent",
@@ -438,7 +476,7 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
     );
     assert_eq!(snapshot_tree(ord.work()), before_desc);
 
-    let desc_json = ord.run([
+    let desc_json = ord.run_in_process([
         "resolve",
         "-r",
         "conflicted-parent",
@@ -473,30 +511,39 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
 #[test]
 fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     let ord = OrdHarness::shared("dry-run-tag");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v1"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v1"]).status.code(),
+        Some(0)
+    );
     fs::write(ord.work().join("a.txt"), b"v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "v2"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "v2"]).status.code(),
+        Some(0)
+    );
 
     let before_create = snapshot_tree(ord.work());
 
     // Validations enforced under --dry-run.
-    let bad_name = ord.run(["tag", "set", "--dry-run", "--", "-bad"]);
+    let bad_name = ord.run_in_process(["tag", "set", "--dry-run", "--", "-bad"]);
     assert_eq!(bad_name.status.code(), Some(1));
     assert!(stderr(&bad_name).contains("invalid tag name"));
 
-    let wc_ref = ord.run(["tag", "set", "v1", "-r", "@", "--dry-run"]);
+    let wc_ref = ord.run_in_process(["tag", "set", "v1", "-r", "@", "--dry-run"]);
     assert_eq!(wc_ref.status.code(), Some(1));
     assert!(stderr(&wc_ref).contains("working-copy"));
 
-    let missing_del = ord.run(["tag", "delete", "missing", "--dry-run"]);
+    let missing_del = ord.run_in_process(["tag", "delete", "missing", "--dry-run"]);
     assert_eq!(missing_del.status.code(), Some(1));
     assert!(stderr(&missing_del).contains("does not exist"));
 
     // Preview tag creation (human + --json).
-    let create_human = ord.run(["tag", "set", "v1.0.0", "-r", "@--", "--dry-run"]);
+    let create_human = ord.run_in_process(["tag", "set", "v1.0.0", "-r", "@--", "--dry-run"]);
     assert_eq!(
         create_human.status.code(),
         Some(0),
@@ -509,7 +556,8 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
         stdout(&create_human)
     );
 
-    let create_json = ord.run(["tag", "set", "v1.0.0", "-r", "@--", "--dry-run", "--json"]);
+    let create_json =
+        ord.run_in_process(["tag", "set", "v1.0.0", "-r", "@--", "--dry-run", "--json"]);
     assert_eq!(
         create_json.status.code(),
         Some(0),
@@ -535,7 +583,7 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     assert_eq!(snapshot_tree(ord.work()), before_create);
 
     // Create the tag for real with --json and verify live output has dry_run: false.
-    let live_set = ord.run(["tag", "set", "v1.0.0", "-r", "@--", "--json"]);
+    let live_set = ord.run_in_process(["tag", "set", "v1.0.0", "-r", "@--", "--json"]);
     assert_eq!(live_set.status.code(), Some(0), "{}", stderr(&live_set));
     let live_text = stdout(&live_set);
     assert!(live_text.contains("\"dry_run\":false"), "{live_text}");
@@ -544,16 +592,17 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     let before_move = snapshot_tree(ord.work());
 
     // Prefix collision and missing --force refused under --dry-run.
-    let prefix_err = ord.run(["tag", "set", "v1.0.0/sub", "--dry-run"]);
+    let prefix_err = ord.run_in_process(["tag", "set", "v1.0.0/sub", "--dry-run"]);
     assert_eq!(prefix_err.status.code(), Some(1));
     assert!(stderr(&prefix_err).contains("conflicts with existing tag"));
 
-    let no_force = ord.run(["tag", "set", "v1.0.0", "--dry-run"]);
+    let no_force = ord.run_in_process(["tag", "set", "v1.0.0", "--dry-run"]);
     assert_eq!(no_force.status.code(), Some(1));
     assert!(stderr(&no_force).contains("already exists"));
 
     // Preview tag move with --force (human + --json).
-    let move_human = ord.run(["tag", "set", "v1.0.0", "-r", "@-", "--force", "--dry-run"]);
+    let move_human =
+        ord.run_in_process(["tag", "set", "v1.0.0", "-r", "@-", "--force", "--dry-run"]);
     assert_eq!(move_human.status.code(), Some(0), "{}", stderr(&move_human));
     let move_human_text = stdout(&move_human);
     assert!(
@@ -562,7 +611,7 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     );
     assert!(move_human_text.contains("(was "), "{move_human_text}");
 
-    let move_json = ord.run([
+    let move_json = ord.run_in_process([
         "tag",
         "set",
         "v1.0.0",
@@ -591,7 +640,7 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     }
 
     // Preview tag delete (human + --json).
-    let del_human = ord.run(["tag", "delete", "v1.0.0", "--dry-run"]);
+    let del_human = ord.run_in_process(["tag", "delete", "v1.0.0", "--dry-run"]);
     assert_eq!(del_human.status.code(), Some(0), "{}", stderr(&del_human));
     assert!(
         stdout(&del_human).contains("would delete tag v1.0.0 (was "),
@@ -599,7 +648,7 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
         stdout(&del_human)
     );
 
-    let del_json = ord.run(["tag", "delete", "v1.0.0", "--dry-run", "--json"]);
+    let del_json = ord.run_in_process(["tag", "delete", "v1.0.0", "--dry-run", "--json"]);
     assert_eq!(del_json.status.code(), Some(0), "{}", stderr(&del_json));
     assert!(del_json.stderr.is_empty(), "{}", stderr(&del_json));
     let del_text = stdout(&del_json);
@@ -616,7 +665,7 @@ fn tag_dry_run_previews_create_move_delete_and_enforces_validations() {
     assert_eq!(snapshot_tree(ord.work()), before_move);
 
     // Live delete --json also works cleanly.
-    let live_del = ord.run(["tag", "delete", "v1.0.0", "--json"]);
+    let live_del = ord.run_in_process(["tag", "delete", "v1.0.0", "--json"]);
     assert_eq!(live_del.status.code(), Some(0), "{}", stderr(&live_del));
     assert!(stdout(&live_del).contains("\"dry_run\":false"));
 }

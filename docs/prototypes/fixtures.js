@@ -1107,34 +1107,33 @@ window.ORD_FIXTURES = {
 
   keyTrustBlame: {
     keys: [
-      {
-        key_id: '4a91e0c8f2a1d3b0917e44c28810ab34cd56ef78901234567890abcdef1234567890abcdef1234567890abcdef123456',
-        short_id: '4a91e0c8f2a1',
-        label: 'workstation-primary',
-        trusted: true,
-        scope: 'global',
-        active_device: true,
-        in_repository: true
-      },
-      {
-        key_id: '8f2a9c8f2a3041b9d204a6c8e910f3b211223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
-        short_id: '8f2a9c8f2a30',
-        label: 'ci-release-signer',
-        trusted: true,
-        scope: 'local',
-        active_device: false,
-        in_repository: true
-      },
-      {
-        key_id: '9c3f11d05a6249c1b802e4d1a093f847aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899',
-        short_id: '9c3f11d05a62',
-        label: 'teammate-laptop',
-        trusted: false,
-        scope: 'none',
-        active_device: false,
-        in_repository: true
-      }
+      { key_id: '4a91e0c8f2a1d3b0917e44c28810ab34cd56ef78901234567890abcdef1234567890abcdef1234567890abcdef123456', short_id: '4a91e0c8f2a1', label: 'workstation-primary', trusted: true, scope: 'global', active_device: true, in_repository: true, revoked: false, revocation_reason: null, archived: false },
+      { key_id: '8f2a9c8f2a3041b9d204a6c8e910f3b211223344556677889900aabbccddeeff11223344556677889900aabbccddeeff', short_id: '8f2a9c8f2a30', label: 'ci-release-signer', trusted: true, scope: 'local', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false },
+      { key_id: '9c3f11d05a6249c1b802e4d1a093f847aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899', short_id: '9c3f11d05a62', label: 'teammate-laptop', trusted: false, scope: 'none', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false }
     ],
+    archivedKeys: [],
+    manifest: {
+      file: 'team-signers.manifest',
+      last_exported: null,
+      pending_import: [
+        {
+          key_id: 'd7e42a19c08b31f54a6c9e0b1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+          short_id: 'd7e42a19c08b',
+          label: 'secops-auditor',
+          trusted: true,
+          scope: 'local',
+          active_device: false,
+          in_repository: true,
+          revoked: false,
+          revocation_reason: null,
+          archived: false
+        }
+      ],
+      imported_count: 0,
+      dry_run_summary: null,
+      note: 'Plain-text team signer manifest for offline key distribution.',
+      format: 'ordinality/signer-manifest/v1', export_mode: 'all', include_public_key: true
+    },
     blameFiles: {
       'src/auth/token.rs': [
         { line: 42, rev: '72b09f3e', signer: 'workstation-primary', key_short: '4a91e0c8f2a1', code: 'pub fn verify_ttl(claims: &Claims) -> bool {' },
@@ -1185,57 +1184,58 @@ window.ORD_FIXTURES = {
 
   hostedPolicy: {
     status: {
-      enrolled: true,
-      sync_enabled: true,
-      team: '00112233445566778899aabbccddeeff',
-      target: 'refs/heads/main',
-      authority_journal: 'aa11bb22cc33dd44ee55ff6677889900',
+      enrolled: true, sync_enabled: true, team: '00112233445566778899aabbccddeeff',
+      target: 'refs/heads/main', authority_journal: 'aa11bb22cc33dd44ee55ff6677889900',
       trusted_policy_publisher: '5f1e2d3c4b5a69788796a5b4c3d2e1f0',
-      witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
-      active_policy_version: 3
+      witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d', active_policy_version: 3
+    },
+    enrollment: {
+      preview_file: 'enrollment-preview.bin',
+      publisher_key_file: 'policy-publisher.pub',
+      pin_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765',
+      publisher_trusted: true,
+      enrolled_at: '2026-12-23T15:00:00Z'
+    },
+    tlsSession: {
+      endpoint: 'https://appliance.local:8448/v1/oidc/exchange',
+      credentials_file: '.ord/hosted-credentials.conf',
+      proof_file: '.ord/proofs/pcc_8f2a9c41.ocp',
+      authenticated: false,
+      subject: null,
+      remote_policy_version: 4,
+      last_sync: 'not synced (offline default)',
+      pushed_proofs: 0
     },
     previewPresets: {
       'strict-evidence': {
-        label: 'Strict Evidence Only',
-        target: 'refs/heads/main',
+        label: 'Strict Evidence Only', target: 'refs/heads/main',
         grants: ['enrolled_reader', 'policy_publisher', 'evidence_writer'],
         transfers: ['policy_distribution', 'evidence_retention'],
         evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes'],
-        retention_days: 90,
-        cancellation_export_days: 30,
+        retention_days: 90, cancellation_export_days: 30,
         preview_digest: '7c4e91a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765'
       },
       'full-audit': {
-        label: 'Full Team Audit',
-        target: 'refs/heads/main',
+        label: 'Full Team Audit', target: 'refs/heads/main',
         grants: ['enrolled_reader', 'policy_publisher', 'witness_submitter', 'evidence_writer', 'audit_reader'],
         transfers: ['policy_distribution', 'witness_operations', 'evidence_retention', 'review_sharing'],
         evidence: ['enrollment_metadata', 'policy_releases', 'accepted_proof_bytes', 'acw_evidence', 'witness_evidence'],
-        retention_days: 365,
-        cancellation_export_days: 60,
+        retention_days: 365, cancellation_export_days: 60,
         preview_digest: '2a9f44c81e0d73b56c21f8a9e7d6c5b4321098abcdef7654321098abcdef7654'
       }
     },
     policyReleases: [
       {
-        id: 'policy-release-v3.rec',
-        version: 3,
-        publisher: '5f1e2d3c4b5a6978',
-        signature_valid: true,
-        chain_continuous: true,
-        activated: true,
+        id: 'policy-release-v3.rec', version: 3, publisher: '5f1e2d3c4b5a6978',
+        signature_valid: true, chain_continuous: true, activated: true,
         rule_deltas: [
           '+ require offline .ocp proof on refs/heads/main',
           '~ deny_paths += .github/workflows/**'
         ]
       },
       {
-        id: 'policy-release-v4-draft.rec',
-        version: 4,
-        publisher: '5f1e2d3c4b5a6978',
-        signature_valid: true,
-        chain_continuous: true,
-        activated: false,
+        id: 'policy-release-v4-draft.rec', version: 4, publisher: '5f1e2d3c4b5a6978',
+        signature_valid: true, chain_continuous: true, activated: false,
         rule_deltas: [
           '+ require max agent delegation <= 8h on release/*',
           '+ deny_paths += src/crypto/**',

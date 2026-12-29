@@ -254,7 +254,7 @@ fn redact_doctor_checks(
 /// Generates a sanitized diagnostic bundle in Markdown or JSON without
 /// blocking on `.ord/lock`.
 pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let snapshot = doctor::collect_diagnostics(ctx);
+    let snapshot = doctor::collect_diagnostics(ctx, None);
     let mut extra_paths: Vec<PathBuf> = Vec::new();
     if let Some(repo) = snapshot.opened_repo.as_ref() {
         extra_paths.push(repo.root().to_path_buf());
@@ -263,7 +263,7 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
     }
 
     let env_diag = EnvDiagnostic {
-        key_dir_env_set: std::env::var_os("PQVCS_KEY_DIR").is_some(),
+        key_dir_env_set: pqvcs_cli_core::env::var_os("PQVCS_KEY_DIR").is_some(),
         git_version: snapshot.git_version.clone(),
         git_unavailable: snapshot.git_unavailable,
         doctor_checks: redact_doctor_checks(&snapshot.checks, &extra_paths),

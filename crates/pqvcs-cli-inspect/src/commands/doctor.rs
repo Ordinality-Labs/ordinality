@@ -19,7 +19,7 @@ use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::PackIndexIssue;
+use pqvcs_kernel_store::PackIndexIssue;
 
 use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
@@ -33,6 +33,7 @@ use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::{LockProbeStatus, Repo};
 use crate::term::Style;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
@@ -105,17 +106,28 @@ pub(crate) struct DoctorSnapshot {
 
 /// Collects strictly read-only, non-blocking environment and repository
 /// diagnostics via [`Repo::open_read_only_nonblocking`].
-pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
+pub(crate) fn collect_diagnostics(
+    ctx: &RunContext,
+    mut progress: Option<&mut ProgressReporter<'_>>,
+) -> DoctorSnapshot {
     let presentation = ctx.presentation();
     let work_dir = ctx.repo_dir();
-    presentation.verbose(&format!(
-        "running doctor in {}",
-        escape(work_dir.as_os_str().as_encoded_bytes())
-    ));
+    if presentation.is_verbose() {
+        if let Some(p) = progress.as_deref_mut() {
+            p.clear();
+        }
+        presentation.verbose(&format!(
+            "running doctor in {}",
+            escape(work_dir.as_os_str().as_encoded_bytes())
+        ));
+    }
 
     let mut checks = Vec::with_capacity(4);
 
     // 1. Device key store check.
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("checking device key store...");
+    }
     let key_store = match ctx.key_store() {
         Ok(store) => {
             let dir_display = escape(store.dir().as_os_str().as_encoded_bytes());
@@ -167,6 +179,9 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     let mut repo_open_error: Option<String> = None;
     let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("opening repository...");
+    }
     match Repo::open_read_only_nonblocking(work_dir) {
         Err(CliError::NoRepository) => {
             checks.push(DoctorCheck {
@@ -282,7 +297,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                                 ),
                             });
                         }
-                        match orphan::scan_repo(&repo, &idx, lock_status) {
+                        match orphan::scan_repo(&repo, &idx, lock_status, progress.as_deref_mut()) {
                             Ok(report) => {
                                 match &report.metadata_status {
                                     WorkingCopyMetadataStatus::Ok => {}
@@ -352,10 +367,16 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     if presentation.is_verbose()
         && let Ok(path) = global_preferences_path()
     {
+        if let Some(p) = progress.as_deref_mut() {
+            p.clear();
+        }
         presentation.verbose(&format!(
             "global preferences path: {}",
             escape(path.as_os_str().as_encoded_bytes())
         ));
+    }
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("loading preferences...");
     }
     match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
         Ok(layered) => {
@@ -384,6 +405,9 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     }
 
     // 4. Git binary and colocation check.
+    if let Some(p) = progress {
+        p.phase("probing git installation...");
+    }
     let git_search_dir = opened_repo.as_ref().map_or(work_dir, |repo| repo.root());
     let mut git_version = None;
     let mut git_unavailable = None;
@@ -440,7 +464,9 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.fix {
         return repair::run_fix(args, ctx);
     }
-    let snapshot = collect_diagnostics(ctx);
+    let mut progress = ProgressReporter::new(ctx);
+    let snapshot = collect_diagnostics(ctx, Some(&mut progress));
+    progress.finish();
     emit_report(ctx, &snapshot, None, args.strict)
 }
 

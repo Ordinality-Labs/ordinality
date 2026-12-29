@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
@@ -372,28 +371,50 @@ fn confirm_key_import(
     if yes {
         return Ok(true);
     }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
     let prompt =
         format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let trimmed = answer.trim().to_ascii_lowercase();
-    Ok(matches!(trimmed.as_str(), "y" | "yes"))
+    ctx.confirm_prompt(yes, &prompt)
 }
+
+#[cfg(test)]
+fn confirm_key_import_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
+    if yes {
+        return Ok(true);
+    }
+    let prompt =
+        format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, &mut input, &mut output)
+}
+
+#[cfg(test)]
+fn confirm_key_import_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt =
+        format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
+}
+
+#[cfg(test)]
+mod confirm_tests;
+#[cfg(test)]
+mod tests;

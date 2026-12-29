@@ -82,7 +82,7 @@ In Ordinality, every state change is recorded as a signed operation in
 | `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, and `--dry-run`. |
 | `git push` | `ord git push` | Exports local `ord` revisions to `.git` and pushes (supports `--stack`). |
 | `git worktree add <dir>` | `ord workspace add <dir>` | Creates a linked working copy sharing one `.ord` object store and oplog. |
-| `git sparse-checkout ...` | `ord sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
+| `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
 
 ### Everyday editing and inspection
 
@@ -118,6 +118,7 @@ In Ordinality, every state change is recorded as a signed operation in
 | `git rebase <dest>` | `ord rebase -d <dest>` | Rebases revisions and preserves conflicts as first-class state instead of aborting. |
 | `git merge <rev>` | `ord merge <rev>` | Creates a multi-parent merge revision. |
 | `git cherry-pick <rev>` | `ord cherry-pick <rev>` | Replays revisions linearly onto the active branch (alias `pick`). |
+| `git revert <rev>` | `ord revert <rev>` | Creates inverse commit(s) on the active branch without rewriting history; supports `--parent` / `-m` for merges and `--no-commit` (alias `backout`). |
 | `git rebase -i` (squash/fixup) | `ord squash` / `ord absorb` | `ord squash` folds changes; `ord absorb` folds unambiguous hunks into ancestor revisions. |
 | `git reset -p` / split commit | `ord split` | Partitions a revision into two sequential revisions by path. |
 | `git commit --no-edit` copy | `ord duplicate` | Copies revisions with new Change IDs onto an optional destination. |

@@ -68,6 +68,12 @@ const PROOF_BEGIN_MARKER: &str = "<!-- ord-proof:begin -->";
 const PROOF_END_MARKER: &str = "<!-- ord-proof:end -->";
 const LEGACY_PROOF_HEADER: &str = "---\nOrdinality Proof Receipt (.ocp)";
 
+/// Returns true when `body` already contains a marker-delimited or legacy
+/// Ordinality `.ocp` proof receipt block.
+pub(super) fn has_proof_block(body: &str) -> bool {
+    body.contains(PROOF_BEGIN_MARKER) || body.contains(LEGACY_PROOF_HEADER)
+}
+
 pub(super) fn format_proof_block(summary: &ProofReceiptSummary) -> String {
     let mut block = String::new();
     let _ = writeln!(block, "{PROOF_BEGIN_MARKER}");
@@ -392,7 +398,7 @@ fn check_proof_file(
                     if let Ok(BoundedFile::Bytes(obj_bytes)) =
                         regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
                         && let Ok(decoded) =
-                            pqvcs_kernel::store::decode_loose_sha384_hex(&hex_id, obj_bytes)
+                            pqvcs_kernel_store::decode_loose_sha384_hex(&hex_id, obj_bytes)
                     {
                         objects.insert(object_id, decoded);
                     }
@@ -473,7 +479,7 @@ fn verify_proof_file(
                     if let Ok(BoundedFile::Bytes(obj_bytes)) =
                         regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
                         && let Ok(decoded) =
-                            pqvcs_kernel::store::decode_loose_sha384_hex(&hex_id, obj_bytes)
+                            pqvcs_kernel_store::decode_loose_sha384_hex(&hex_id, obj_bytes)
                     {
                         objects.insert(object_id, decoded);
                     }

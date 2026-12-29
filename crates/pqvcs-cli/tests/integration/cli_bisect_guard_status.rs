@@ -55,22 +55,27 @@ fn oplog_count(ord: &OrdHarness) -> usize {
 
 #[test]
 fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
-    let ord = OrdHarness::new("bisect-status");
+    let ord = OrdHarness::shared("bisect-status");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     let mut saved_revs = Vec::new();
     for i in 1..=5 {
         fs::write(ord.work().join("f.txt"), format!("version-{i}\n")).unwrap();
         assert_eq!(
-            ord.run(["save", "-m", &format!("c{i}")]).status.code(),
+            ord.run_in_process(["save", "-m", &format!("c{i}")])
+                .status
+                .code(),
             Some(0)
         );
         saved_revs.push(last_saved_rev(&ord));
     }
 
     // Inactive bisect: `ord status --json` includes `"bisect":null`.
-    let before_json = ord.run(["status", "--json"]);
+    let before_json = ord.run_in_process(["status", "--json"]);
     assert_eq!(
         before_json.status.code(),
         Some(0),
@@ -84,7 +89,7 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
     );
 
     // Start bisect; candidate is an earlier historical revision (f.txt != version-5).
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start = ord.run_in_process(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
     assert_ne!(
         fs::read_to_string(ord.work().join("f.txt")).unwrap(),
@@ -97,7 +102,7 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
 
     // Plain `ord status` must NOT snapshot into `.ord/oplog` or `.ord/objects`,
     // must show the bisect banner, and must report `changes: none` for the unmodified candidate.
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
     let text = stdout(&status);
     assert!(text.contains("bisect: in progress"), "{text}");
@@ -115,7 +120,7 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
     );
 
     // `ord status --json` must also stay read-only and emit a populated `bisect` object.
-    let status_json = ord.run(["status", "--json"]);
+    let status_json = ord.run_in_process(["status", "--json"]);
     assert_eq!(
         status_json.status.code(),
         Some(0),
@@ -140,7 +145,7 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
 
     // Making a local edit on top of the checked-out candidate tree reports ONLY that local edit.
     fs::write(ord.work().join("scratch.txt"), "local debug\n").unwrap();
-    let dirty_status = ord.run(["status"]);
+    let dirty_status = ord.run_in_process(["status"]);
     assert_eq!(
         dirty_status.status.code(),
         Some(0),
@@ -163,7 +168,7 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
     fs::remove_file(ord.work().join("scratch.txt")).unwrap();
 
     // Drive bisect to isolation and verify isolated culprit banner + JSON.
-    let run = ord.run([
+    let run = ord.run_in_process([
         "bisect",
         "run",
         "--",
@@ -173,14 +178,14 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
     ]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let iso_status = ord.run(["status"]);
+    let iso_status = ord.run_in_process(["status"]);
     assert_eq!(iso_status.status.code(), Some(0), "{}", stderr(&iso_status));
     let iso_text = stdout(&iso_status);
     assert!(iso_text.contains("bisect: culprit isolated"), "{iso_text}");
     assert!(iso_text.contains("ord bisect reset"), "{iso_text}");
     assert!(iso_text.contains("changes: none"), "{iso_text}");
 
-    let iso_json = ord.run(["status", "--json"]);
+    let iso_json = ord.run_in_process(["status", "--json"]);
     assert_eq!(iso_json.status.code(), Some(0), "{}", stderr(&iso_json));
     assert!(
         stdout(&iso_json).contains("\"bisect\":{\"state\":\"isolated\""),
@@ -190,8 +195,11 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
     assert_eq!(oplog_count(&ord), ops_before);
 
     // After `ord bisect reset`, `"bisect":null` returns.
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
-    let after_json = ord.run(["status", "--json"]);
+    assert_eq!(
+        ord.run_in_process(["bisect", "reset"]).status.code(),
+        Some(0)
+    );
+    let after_json = ord.run_in_process(["status", "--json"]);
     assert_eq!(after_json.status.code(), Some(0), "{}", stderr(&after_json));
     assert!(
         stdout(&after_json).contains("\"bisect\":null"),
@@ -204,13 +212,22 @@ fn status_during_bisect_is_read_only_shows_banner_and_diffs_checked_out_tree() {
 fn centralized_bisect_guard_refuses_previously_unguarded_commands_and_dry_runs() {
     let ord = colocated_repo("bisect-central-guard");
     fs::write(ord.work().join("f.txt"), "v1\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c1"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c1"]).status.code(),
+        Some(0)
+    );
     let c1 = last_saved_rev(&ord);
     fs::write(ord.work().join("f.txt"), "v2\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c2"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c2"]).status.code(),
+        Some(0)
+    );
     let c2 = last_saved_rev(&ord);
     fs::write(ord.work().join("f.txt"), "v3\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "c3"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "c3"]).status.code(),
+        Some(0)
+    );
 
     // Create a valid unified patch file outside the working copy to test `ord apply`.
     let patch_path = ord.dir().join("test.patch");
@@ -221,7 +238,7 @@ fn centralized_bisect_guard_refuses_previously_unguarded_commands_and_dry_runs()
     .unwrap();
 
     // Start bisect.
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &c1]);
+    let start = ord.run_in_process(["bisect", "start", "--bad", "@", "--good", &c1]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
     let ops_before = oplog_count(&ord);
@@ -280,7 +297,7 @@ fn centralized_bisect_guard_refuses_previously_unguarded_commands_and_dry_runs()
     ];
 
     for args in &blocked_commands {
-        let res = ord.run(args.iter().map(String::as_str));
+        let res = ord.run_in_process(args.iter().map(String::as_str));
         assert_ne!(
             res.status.code(),
             Some(0),
@@ -301,26 +318,34 @@ fn centralized_bisect_guard_refuses_previously_unguarded_commands_and_dry_runs()
     );
     assert!(ord.work().join(".ord/bisect-state.json").exists());
 
-    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["bisect", "reset"]).status.code(),
+        Some(0)
+    );
 }
 
 #[test]
 fn status_during_bisect_acquires_read_lock_only_and_leaves_lock_info_untouched() {
-    let ord = OrdHarness::new("bisect-status-read-lock-only");
+    let ord = OrdHarness::shared("bisect-status-read-lock-only");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     let mut saved_revs = Vec::new();
     for i in 1..=3 {
         fs::write(ord.work().join("f.txt"), format!("version-{i}\n")).unwrap();
         assert_eq!(
-            ord.run(["save", "-m", &format!("c{i}")]).status.code(),
+            ord.run_in_process(["save", "-m", &format!("c{i}")])
+                .status
+                .code(),
             Some(0)
         );
         saved_revs.push(last_saved_rev(&ord));
     }
 
-    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    let start = ord.run_in_process(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
     assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
 
     let lock_info_path = ord.work().join(".ord/lock.info");
@@ -332,7 +357,7 @@ fn status_during_bisect_acquires_read_lock_only_and_leaves_lock_info_untouched()
     // `LockMode::Write`, it would block and fail under a short lock timeout.
     let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
 
-    let status = ord.run(["--lock-timeout", "50ms", "status"]);
+    let status = ord.run_in_process(["--lock-timeout", "50ms", "status"]);
     assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
     assert!(stdout(&status).contains("bisect: in progress"));
     assert!(
@@ -340,7 +365,7 @@ fn status_during_bisect_acquires_read_lock_only_and_leaves_lock_info_untouched()
         "ord status during bisect must never create or write .ord/lock.info"
     );
 
-    let status_json = ord.run(["--lock-timeout", "50ms", "status", "--json"]);
+    let status_json = ord.run_in_process(["--lock-timeout", "50ms", "status", "--json"]);
     assert_eq!(
         status_json.status.code(),
         Some(0),

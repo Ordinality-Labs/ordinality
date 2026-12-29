@@ -1,0 +1,650 @@
+/* Key Lifecycle, Trust Manifest, Hosted Enrollment, and Opt-in TLS Sync controls
+ * for #key-trust-blame and #hosted-policy-gates. Loaded before view-trust-hosted.js.
+ */
+(function () {
+  'use strict';
+
+  function create(ctx) {
+    var announceStatus = ctx.announceStatus;
+    var appendCliLog = ctx.appendCliLog;
+    var cliEnvelope = ctx.cliEnvelope;
+    var copyValueText = ctx.copyValueText;
+    var escapeHtml = ctx.escapeHtml;
+    var preserveFocus = ctx.preserveFocus;
+
+    function getSelectedKey(state) {
+      var keys = (state.data.keyTrustBlame && state.data.keyTrustBlame.keys) || [];
+      if (!keys.length) return null;
+      var found = keys.find(function (k) {
+        return k.short_id === state.selectedKeyShortId;
+      });
+      if (!found) {
+        state.selectedKeyShortId = keys[0].short_id;
+        return keys[0];
+      }
+      return found;
+    }
+
+    function setKeyFeedback(msg) {
+      var el = document.getElementById('key-trust-feedback');
+      if (el) el.textContent = msg;
+      announceStatus(msg);
+    }
+
+    function setHostedFeedback(msg) {
+      var el = document.getElementById('hosted-sync-feedback');
+      if (el) el.textContent = msg;
+      announceStatus(msg);
+    }
+
+    function useLocalScope() {
+      var cb = document.getElementById('key-local-scope-checkbox');
+      return cb ? Boolean(cb.checked) : true;
+    }
+
+    function formatManifestText(kt, showPending) {
+      var lines = kt.keys.map(function (k) {
+        var status = k.revoked
+          ? 'revoked'
+          : k.archived
+            ? 'archived'
+            : k.trusted
+              ? 'trusted:' + k.scope
+              : 'untrusted';
+        return k.label + '  ' + k.short_id + '  ' + status;
+      });
+      if (showPending && kt.manifest && kt.manifest.pending_import && kt.manifest.pending_import.length) {
+        kt.manifest.pending_import.forEach(function (p) {
+          lines.push('+ ' + p.label + '  ' + p.short_id + '  (pending import)');
+        });
+      }
+      return lines.join('\n');
+    }
+
+    function rotateActiveKey(state, labelOverride) {
+      var kt = state.data.keyTrustBlame;
+      var active = kt.keys.find(function (k) {
+        return k.active_device;
+      }) || kt.keys[0];
+      if (!active) return;
+      var counter = state.keyRotateCounter || 1;
+      state.keyRotateCounter = counter + 1;
+      var nextLabel = String(labelOverride || state.keyLabelDraft || '').trim() || active.label + '-r' + counter;
+      var hexSuffix = ('0000' + (0xa100 + counter * 17).toString(16)).slice(-4);
+      var newShort = ('f4' + hexSuffix + 'e9c2a8').slice(0, 12);
+      var newKeyId = (newShort + active.key_id.slice(12)).slice(0, 96);
+      var prevLabel = active.label;
+      var prevShort = active.short_id;
+
+      active.active_device = false;
+      active.archived = true;
+      active.label = prevLabel + ' (archived)';
+      if (!Array.isArray(kt.archivedKeys)) kt.archivedKeys = [];
+      kt.archivedKeys.unshift({
+        key_id: active.key_id,
+        short_id: prevShort,
+        label: prevLabel,
+        archived_at: '2026-12-27T17:45:00Z'
+      });
+
+      var freshKey = {
+        key_id: newKeyId,
+        short_id: newShort,
+        label: nextLabel,
+        trusted: true,
+        scope: useLocalScope() ? 'local' : 'global',
+        active_device: true,
+        in_repository: true,
+        revoked: false,
+        revocation_reason: null,
+        archived: false
+      };
+      kt.keys.unshift(freshKey);
+      state.selectedKeyShortId = newShort;
+      state.keyLabelDraft = '';
+
+      var scopeFlag = useLocalScope() ? ' --local' : '';
+      appendCliLog(
+        '$ ord key rotate --label ' + nextLabel + scopeFlag + ' --json',
+        cliEnvelope('key rotate', {
+          archived_key: prevShort,
+          active_key: newShort,
+          label: nextLabel,
+          scope: freshKey.scope
+        })
+      );
+      setKeyFeedback('Rotated device key: archived ' + prevShort + ', activated ' + nextLabel + ' (' + newShort + ').');
+    }
+
+    function revokeKeyById(state, shortId, reasonOverride) {
+      var kt = state.data.keyTrustBlame;
+      var target = kt.keys.find(function (k) {
+        return k.short_id === shortId;
+      });
+      if (!target) return;
+      if (target.active_device) {
+        setKeyFeedback('Rotate the active device key before revoking ' + target.label + '.');
+        return;
+      }
+      var reason = String(reasonOverride || state.keyRevokeReasonDraft || '').trim() || 'lost-device';
+      target.revoked = true;
+      target.trusted = false;
+      target.scope = 'none';
+      target.revocation_reason = reason;
+      state.selectedKeyShortId = target.short_id;
+      state.keyRevokeReasonDraft = '';
+
+      var scopeFlag = useLocalScope() ? ' --local' : '';
+      appendCliLog(
+        '$ ord key revoke ' + target.short_id + ' --reason ' + reason + scopeFlag + ' --json',
+        cliEnvelope('key revoke', {
+          key_id: target.short_id,
+          label: target.label,
+          revoked: true,
+          reason: reason
+        })
+      );
+      setKeyFeedback('Revoked ' + target.label + ' (' + target.short_id + '): ' + reason + '.');
+    }
+
+    function labelKeyById(state, shortId, labelOverride) {
+      var kt = state.data.keyTrustBlame;
+      var target = kt.keys.find(function (k) {
+        return k.short_id === shortId;
+      });
+      if (!target) return;
+      var nextLabel = String(labelOverride || state.keyLabelDraft || '').trim();
+      if (!nextLabel) {
+        state.selectedKeyShortId = target.short_id;
+        state.keyLabelDraft = target.label;
+        setKeyFeedback('Enter a new label for ' + target.label + ' and click Save Label.');
+        return false;
+      }
+      var oldLabel = target.label;
+      target.label = nextLabel;
+      state.selectedKeyShortId = target.short_id;
+      state.keyLabelDraft = '';
+
+      var scopeFlag = useLocalScope() ? ' --local' : '';
+      appendCliLog(
+        '$ ord key label ' + target.short_id + ' ' + nextLabel + scopeFlag + ' --json',
+        cliEnvelope('key label', {
+          key_id: target.short_id,
+          previous_label: oldLabel,
+          label: nextLabel
+        })
+      );
+      setKeyFeedback('Relabeled ' + target.short_id + ' from ' + oldLabel + ' to ' + nextLabel + '.');
+      return true;
+    }
+
+    function exportKeyById(state, shortId) {
+      var kt = state.data.keyTrustBlame;
+      var target = kt.keys.find(function (k) {
+        return k.short_id === shortId;
+      });
+      if (!target) return;
+      state.selectedKeyShortId = target.short_id;
+      var outFile = target.label.replace(/[^a-zA-Z0-9._-]+/g, '-') + '.pub';
+      var payload = 'pqvcs/publickey/v1 key_id=' + target.key_id + ' label=' + target.label;
+      copyValueText('Public key (' + outFile + ')', payload, document.getElementById('key-trust-feedback'));
+      appendCliLog(
+        '$ ord key export ' + target.short_id + ' --output ' + outFile + ' --json',
+        cliEnvelope('key export', {
+          key_id: target.short_id,
+          label: target.label,
+          format: 'pqvcs/publickey/v1',
+          output: outFile
+        })
+      );
+    }
+
+    function renderKeyLifecycleBar(state, onRerender) {
+      var barEl = document.getElementById('key-lifecycle-bar');
+      if (!barEl) return;
+      var kt = state.data.keyTrustBlame;
+      var selected = getSelectedKey(state);
+      var manifest = kt.manifest || { file: 'team-signers.manifest', pending_import: [], imported_count: 0 };
+      var pendingCount = (manifest.pending_import || []).length;
+      var entryLabel =
+        kt.keys.length + ' signer entries' + (state.keyManifestDryRun && pendingCount ? ' · +' + pendingCount + ' pending' : '');
+
+      preserveFocus(barEl, function () {
+        barEl.innerHTML =
+          '<div class="card-header">' +
+          '<h2 class="panel-heading">Key Lifecycle &amp; Trust Manifest</h2>' +
+          '<span class="mono text-muted" style="font-size: 11px;">rotate \u00b7 revoke \u00b7 label \u00b7 export \u00b7 export-manifest \u00b7 import</span>' +
+          '</div>' +
+          '<div class="lifecycle-split">' +
+          '<div class="lifecycle-pane">' +
+          '<div class="lifecycle-pane-head">' +
+          '<h3 class="section-label">SELECTED KEY</h3>' +
+          '<span class="mono lifecycle-selected-key" id="key-selected-readout">' +
+          (selected ? escapeHtml(selected.label + ' (' + selected.short_id + ')') : 'None') +
+          '</span>' +
+          '</div>' +
+          '<div class="lifecycle-inputs-row">' +
+          '<input type="text" id="key-label-input" class="compact-input" aria-label="New key label" placeholder="New label (optional)" value="' +
+          escapeHtml(state.keyLabelDraft || '') +
+          '">' +
+          '<input type="text" id="key-revoke-reason-input" class="compact-input" aria-label="Revocation reason" placeholder="Revocation reason" value="' +
+          escapeHtml(state.keyRevokeReasonDraft || '') +
+          '">' +
+          '</div>' +
+          '<div class="lifecycle-actions-row">' +
+          '<button type="button" class="btn btn-sm" id="key-rotate-btn">Rotate Key</button>' +
+          '<button type="button" class="btn btn-sm" id="key-label-save-btn">Save Label</button>' +
+          '<button type="button" class="btn btn-sm" id="key-revoke-btn"' +
+          (selected && (selected.active_device || selected.revoked) ? ' disabled' : '') +
+          '>Revoke Key</button>' +
+          '<button type="button" class="btn btn-sm" id="key-export-btn">Export Public Key</button>' +
+          '</div>' +
+          '</div>' +
+          '<div class="lifecycle-pane">' +
+          '<div class="lifecycle-pane-head">' +
+          '<span class="mono lifecycle-manifest-title">' +
+          escapeHtml(manifest.file || 'team-signers.manifest') +
+          '</span>' +
+          '<span class="text-muted lifecycle-manifest-count" id="key-manifest-count">' +
+          escapeHtml(entryLabel) +
+          '</span>' +
+          '</div>' +
+          '<pre class="manifest-preview-pre" id="key-manifest-preview">' +
+          escapeHtml(formatManifestText(kt, state.keyManifestDryRun)) +
+          '</pre>' +
+          '<div class="lifecycle-actions-row lifecycle-actions-end">' +
+          '<button type="button" class="btn btn-sm" id="key-export-manifest-btn">Export Manifest</button>' +
+          '<button type="button" class="btn btn-sm" id="key-import-dryrun-btn">Dry-Run Import</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="key-import-apply-btn"' +
+          (pendingCount === 0 ? ' disabled' : '') +
+          '>Apply Import</button>' +
+          '</div>' +
+          '</div>' +
+          '</div>';
+
+        var labelInput = document.getElementById('key-label-input');
+        if (labelInput) {
+          labelInput.addEventListener('input', function (e) {
+            state.keyLabelDraft = e.target.value;
+          });
+        }
+        var revokeInput = document.getElementById('key-revoke-reason-input');
+        if (revokeInput) {
+          revokeInput.addEventListener('input', function (e) {
+            state.keyRevokeReasonDraft = e.target.value;
+          });
+        }
+
+        document.getElementById('key-rotate-btn').addEventListener('click', function () {
+          rotateActiveKey(state, state.keyLabelDraft);
+          onRerender();
+        });
+
+        document.getElementById('key-label-save-btn').addEventListener('click', function () {
+          var target = getSelectedKey(state);
+          if (!target) return;
+          if (labelKeyById(state, target.short_id, state.keyLabelDraft)) {
+            onRerender();
+          }
+        });
+
+        document.getElementById('key-revoke-btn').addEventListener('click', function () {
+          var target = getSelectedKey(state);
+          if (!target) return;
+          revokeKeyById(state, target.short_id, state.keyRevokeReasonDraft);
+          onRerender();
+        });
+
+        document.getElementById('key-export-btn').addEventListener('click', function () {
+          var target = getSelectedKey(state);
+          if (!target) return;
+          exportKeyById(state, target.short_id);
+          onRerender();
+        });
+
+        document.getElementById('key-export-manifest-btn').addEventListener('click', function () {
+          var manifestFile = manifest.file || 'team-signers.manifest';
+          var text = formatManifestText(kt, false);
+          manifest.last_exported = '2026-12-27T17:46:00Z';
+          copyValueText('Team manifest (' + manifestFile + ')', text, document.getElementById('key-trust-feedback'));
+          appendCliLog(
+            '$ ord key export-manifest --all --output ' + manifestFile + ' --json',
+            cliEnvelope('key export-manifest', {
+              output: manifestFile,
+              entries: kt.keys.length
+            })
+          );
+          onRerender();
+        });
+
+        document.getElementById('key-import-dryrun-btn').addEventListener('click', function () {
+          var manifestFile = manifest.file || 'team-signers.manifest';
+          var scopeFlag = useLocalScope() ? ' --local' : '';
+          state.keyManifestDryRun = true;
+          var planned = (manifest.pending_import || []).map(function (p) {
+            return p.label + ' (' + p.short_id + ')';
+          });
+          manifest.dry_run_summary = planned.length
+            ? 'Dry-run: ' + planned.length + ' signer(s) ready to import (' + planned.join(', ') + ').'
+            : 'Dry-run: trust store is already up to date with ' + manifestFile + '.';
+          appendCliLog(
+            '$ ord key import ' + manifestFile + ' --dry-run' + scopeFlag + ' --json',
+            cliEnvelope('key import', {
+              manifest: manifestFile,
+              dry_run: true,
+              planned_additions: planned
+            })
+          );
+          setKeyFeedback(manifest.dry_run_summary);
+          onRerender();
+        });
+
+        document.getElementById('key-import-apply-btn').addEventListener('click', function () {
+          var manifestFile = manifest.file || 'team-signers.manifest';
+          var scopeFlag = useLocalScope() ? ' --local' : '';
+          var pending = manifest.pending_import || [];
+          if (!pending.length) return;
+          var added = [];
+          pending.forEach(function (entry) {
+            var exists = kt.keys.some(function (k) {
+              return k.short_id === entry.short_id;
+            });
+            if (!exists) {
+              var imported = Object.assign({}, entry, {
+                trusted: true,
+                scope: useLocalScope() ? 'local' : 'global'
+              });
+              kt.keys.push(imported);
+              added.push(imported.short_id);
+            }
+          });
+          manifest.pending_import = [];
+          manifest.imported_count = (manifest.imported_count || 0) + added.length;
+          state.keyManifestDryRun = false;
+          appendCliLog(
+            '$ ord key import ' + manifestFile + ' --yes' + scopeFlag + ' --json',
+            cliEnvelope('key import', {
+              manifest: manifestFile,
+              dry_run: false,
+              imported: added
+            })
+          );
+          setKeyFeedback('Imported ' + added.length + ' signer key(s) from ' + manifestFile + '.');
+          onRerender();
+        });
+      }, {
+        getKey: function (el) {
+          return el ? el.id : null;
+        }
+      });
+    }
+
+    function renderHostedSyncBar(state, onRerender) {
+      var barEl = document.getElementById('hosted-sync-bar');
+      if (!barEl) return;
+      var hp = state.data.hostedPolicy;
+      var st = hp.status;
+      var enrollment = hp.enrollment || {
+        preview_file: 'enrollment-preview.bin',
+        publisher_key_file: 'policy-publisher.pub',
+        pin_digest: '',
+        publisher_trusted: true
+      };
+      var tls = hp.tlsSession || {
+        endpoint: 'https://appliance.local:8448/v1/oidc/exchange',
+        credentials_file: '.ord/hosted-credentials.conf',
+        proof_file: '.ord/proofs/pcc_8f2a9c41.ocp',
+        authenticated: false,
+        subject: null,
+        remote_policy_version: st.active_policy_version + 1,
+        last_sync: 'not synced (offline default)',
+        pushed_proofs: 0
+      };
+      var preset = hp.previewPresets[state.selectedHostedPreset] || hp.previewPresets['strict-evidence'];
+      var tlsEnabled = Boolean(state.hostedClientMode);
+      var pinLabel = st.enrolled
+        ? st.target + ' \u00b7 pin ' + (enrollment.pin_digest || preset.preview_digest).slice(0, 10) + '...'
+        : 'unenrolled (local proofs preserved)';
+      var tlsStatusText = !tlsEnabled
+        ? 'disabled (offline default build)'
+        : tls.authenticated
+          ? 'mTLS active (' + (tls.subject || 'operator') + ') \u00b7 ' + tls.last_sync
+          : 'enabled \u00b7 not logged in';
+
+      preserveFocus(barEl, function () {
+        barEl.innerHTML =
+          '<div class="card-header hosted-bar-header">' +
+          '<h2 class="panel-heading">Hosted Enrollment &amp; Opt-in TLS Sync</h2>' +
+          '<span class="badge ' +
+          (tlsEnabled ? 'badge-accent' : 'badge-ok') +
+          '" id="hosted-client-mode-badge">' +
+          (tlsEnabled ? 'hosted-client (TLS)' : 'offline mode (default)') +
+          '</span>' +
+          '</div>' +
+          '<div class="hosted-sync-split">' +
+          '<div class="hosted-sync-pane">' +
+          '<div class="hosted-pane-head">' +
+          '<h3 class="section-label">OFFLINE ENROLLMENT</h3>' +
+          '<span class="mono text-muted hosted-pin-summary" id="hosted-pin-summary">' +
+          escapeHtml(pinLabel) +
+          '</span>' +
+          '</div>' +
+          '<div class="hosted-enroll-row">' +
+          '<input type="text" id="hosted-approve-digest-input" class="compact-input mono" aria-label="Approve preview digest" placeholder="Approve digest..." value="' +
+          escapeHtml(state.hostedApproveDigestInput || '') +
+          '">' +
+          '<button type="button" class="btn btn-sm" id="hosted-use-preview-digest-btn">Use Preview</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="hosted-enroll-btn">Enroll</button>' +
+          '<button type="button" class="btn btn-sm" id="hosted-unenroll-btn"' +
+          (!st.enrolled ? ' disabled' : '') +
+          '>Unenroll</button>' +
+          '<button type="button" class="btn btn-sm" id="hosted-trust-publisher-btn">Trust Publisher</button>' +
+          '</div>' +
+          '</div>' +
+          '<div class="hosted-sync-pane">' +
+          '<div class="hosted-pane-head">' +
+          '<label class="checkbox-label hosted-client-toggle">' +
+          '<input type="checkbox" id="hosted-client-mode-checkbox"' +
+          (tlsEnabled ? ' checked' : '') +
+          '>' +
+          '<span>Opt-in <code class="mono">--features hosted-client</code> (TLS)</span>' +
+          '</label>' +
+          '<span class="mono text-muted hosted-tls-status" id="hosted-tls-status">' +
+          escapeHtml(tlsStatusText) +
+          '</span>' +
+          '</div>' +
+          '<div class="hosted-tls-actions">' +
+          '<button type="button" class="btn btn-sm" id="hosted-login-btn"' +
+          (!tlsEnabled ? ' disabled' : '') +
+          '>Login</button>' +
+          '<button type="button" class="btn btn-sm" id="hosted-policy-pull-btn"' +
+          (!tlsEnabled ? ' disabled' : '') +
+          '>Policy Pull</button>' +
+          '<button type="button" class="btn btn-sm" id="hosted-proof-push-btn"' +
+          (!tlsEnabled ? ' disabled' : '') +
+          '>Proof Push</button>' +
+          '<button type="button" class="btn btn-sm" id="hosted-sync-status-btn"' +
+          (!tlsEnabled ? ' disabled' : '') +
+          '>Sync Status</button>' +
+          '</div>' +
+          '</div>' +
+          '</div>';
+
+        var digestInput = document.getElementById('hosted-approve-digest-input');
+        if (digestInput) {
+          digestInput.addEventListener('input', function (e) {
+            state.hostedApproveDigestInput = e.target.value;
+          });
+        }
+
+        document.getElementById('hosted-use-preview-digest-btn').addEventListener('click', function () {
+          state.hostedApproveDigestInput = preset.preview_digest;
+          setHostedFeedback('Loaded preview digest ' + preset.preview_digest.slice(0, 12) + '... into Enroll.');
+          onRerender();
+        });
+
+        document.getElementById('hosted-enroll-btn').addEventListener('click', function () {
+          var supplied = String(state.hostedApproveDigestInput || '').trim() || preset.preview_digest;
+          if (supplied !== preset.preview_digest) {
+            setHostedFeedback('Digest mismatch: copy the active preview digest before enrolling.');
+            return;
+          }
+          var replaceFlag = st.enrolled ? ' --replace' : '';
+          st.enrolled = true;
+          st.sync_enabled = true;
+          st.target = preset.target;
+          enrollment.pin_digest = preset.preview_digest;
+          enrollment.enrolled_at = '2026-12-27T17:46:00Z';
+          state.hostedApproveDigestInput = preset.preview_digest;
+          appendCliLog(
+            '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag + ' --json',
+            cliEnvelope('hosted enroll', {
+              enrolled: true,
+              target: st.target,
+              pin_digest: preset.preview_digest,
+              replaced: Boolean(replaceFlag)
+            })
+          );
+          setHostedFeedback('Pinned enrollment for ' + st.target + ' (' + preset.preview_digest.slice(0, 12) + '...).');
+          onRerender();
+        });
+
+        document.getElementById('hosted-unenroll-btn').addEventListener('click', function () {
+          if (!st.enrolled) return;
+          st.enrolled = false;
+          st.sync_enabled = false;
+          appendCliLog(
+            '$ ord hosted unenroll --yes --json',
+            cliEnvelope('hosted unenroll', {
+              enrolled: false,
+              local_proofs_preserved: true
+            })
+          );
+          setHostedFeedback('Removed local enrollment pin; local proofs and staged policies preserved.');
+          onRerender();
+        });
+
+        document.getElementById('hosted-trust-publisher-btn').addEventListener('click', function () {
+          enrollment.publisher_trusted = true;
+          appendCliLog(
+            '$ ord hosted trust-publisher ' + enrollment.publisher_key_file + ' --json',
+            cliEnvelope('hosted trust-publisher', {
+              key_file: enrollment.publisher_key_file,
+              publisher: st.trusted_policy_publisher,
+              trusted: true
+            })
+          );
+          setHostedFeedback('Installed trusted policy publisher key from ' + enrollment.publisher_key_file + '.');
+          onRerender();
+        });
+
+        document.getElementById('hosted-client-mode-checkbox').addEventListener('change', function (e) {
+          state.hostedClientMode = Boolean(e.target.checked);
+          var msg = state.hostedClientMode
+            ? 'Enabled simulated --features hosted-client (TLS) controls.'
+            : 'Returned to default offline hosted mode; TLS sync buttons disabled.';
+          setHostedFeedback(msg);
+          onRerender();
+        });
+
+        document.getElementById('hosted-login-btn').addEventListener('click', function () {
+          if (!state.hostedClientMode) return;
+          tls.authenticated = true;
+          tls.subject = 'oidc:operator@team.local';
+          tls.last_sync = 'mTLS issued';
+          appendCliLog(
+            '$ ord hosted login --endpoint ' + tls.endpoint + ' --json',
+            cliEnvelope('hosted login', {
+              endpoint: tls.endpoint,
+              credentials_file: tls.credentials_file,
+              subject: tls.subject,
+              authenticated: true
+            })
+          );
+          setHostedFeedback('Simulated OIDC login complete; mTLS credentials written to ' + tls.credentials_file + '.');
+          onRerender();
+        });
+
+        document.getElementById('hosted-policy-pull-btn').addEventListener('click', function () {
+          if (!state.hostedClientMode) return;
+          if (!st.sync_enabled) {
+            setHostedFeedback('Blocked locally by sync gate: run Enable Sync before policy-pull.');
+            return;
+          }
+          var pendingRel = hp.policyReleases.find(function (r) {
+            return !r.activated;
+          });
+          if (pendingRel) {
+            pendingRel.activated = true;
+            st.active_policy_version = pendingRel.version;
+          }
+          tls.last_sync = 'policy v' + st.active_policy_version + ' pulled';
+          appendCliLog(
+            '$ ord hosted policy-pull --json',
+            cliEnvelope('hosted policy-pull', {
+              target: st.target,
+              active_policy_version: st.active_policy_version,
+              verified: true
+            })
+          );
+          setHostedFeedback('Pulled and verified signed policy v' + st.active_policy_version + ' over simulated TLS.');
+          onRerender();
+        });
+
+        document.getElementById('hosted-proof-push-btn').addEventListener('click', function () {
+          if (!state.hostedClientMode) return;
+          if (!st.sync_enabled) {
+            setHostedFeedback('Blocked locally by sync gate: run Enable Sync before proof-push.');
+            return;
+          }
+          tls.pushed_proofs = (tls.pushed_proofs || 0) + 1;
+          tls.last_sync = tls.pushed_proofs + ' proof(s) pushed';
+          appendCliLog(
+            '$ ord hosted proof-push ' + tls.proof_file + ' --json',
+            cliEnvelope('hosted proof-push', {
+              proof: tls.proof_file,
+              accepted: true,
+              pushed_proofs: tls.pushed_proofs
+            })
+          );
+          setHostedFeedback('Pushed ' + tls.proof_file + ' to pinned appliance (simulated TLS).');
+          onRerender();
+        });
+
+        document.getElementById('hosted-sync-status-btn').addEventListener('click', function () {
+          if (!state.hostedClientMode) return;
+          tls.last_sync = 'checked v' + st.active_policy_version + '/v' + tls.remote_policy_version;
+          appendCliLog(
+            '$ ord hosted sync-status --json',
+            cliEnvelope('hosted sync-status', {
+              enrolled: st.enrolled,
+              sync_enabled: st.sync_enabled,
+              local_policy_version: st.active_policy_version,
+              remote_policy_version: tls.remote_policy_version,
+              authenticated: tls.authenticated
+            })
+          );
+          setHostedFeedback(
+            'Sync status: local v' + st.active_policy_version + ', remote v' + tls.remote_policy_version + '.'
+          );
+          onRerender();
+        });
+      }, {
+        getKey: function (el) {
+          return el ? el.id : null;
+        }
+      });
+    }
+
+    return {
+      rotateActiveKey: rotateActiveKey,
+      revokeKeyById: revokeKeyById,
+      labelKeyById: labelKeyById,
+      exportKeyById: exportKeyById,
+      renderKeyLifecycleBar: renderKeyLifecycleBar,
+      renderHostedSyncBar: renderHostedSyncBar
+    };
+  }
+
+  window.OrdTrustHostedControls = { create: create };
+})();

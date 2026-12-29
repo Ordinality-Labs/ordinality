@@ -68,7 +68,8 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
             warnings: Vec::new(),
             verified_stats_by_commit: HashMap::new(),
         };
-        exporter.resolve(&rev3, &wc).unwrap();
+        let working_copies = std::collections::HashSet::from([&wc]);
+        exporter.resolve(&rev3, &working_copies).unwrap();
         assert_eq!(exporter.commits.len(), 3);
         exporter.commits.iter().map(|c| c.record.clone()).collect()
     };

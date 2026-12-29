@@ -597,18 +597,122 @@
       defaultRevisionIndex: 2,
       nextSnapshotNumber: 4093,
       revisions: APP_REPO_MAIN_REVISIONS,
+      workspaces: [
+        { name: 'default', root: '/workspace/app-repo', rev: '#4091', stale: false, isDefault: true },
+        { name: 'review-wt', root: '/workspace/app-repo-review', rev: '#4090', stale: false, isDefault: false },
+        { name: 'ci-stale', root: '/workspace/app-repo-ci-stale', rev: '#4089', stale: true, isDefault: false },
+      ],
+      activeWorkspaceName: 'default',
+      sparse: {
+        enabled: true,
+        cone: false,
+        patterns: ['src/auth/**'],
+      },
+      patchShelf: [
+        {
+          id: 'stash-0',
+          kind: 'stash',
+          ref: 'stash@{0}',
+          name: 'token-leeway-wip',
+          message: 'WIP token leeway clamp',
+          files: ['src/auth/token.rs'],
+          diff:
+            'diff --ord a/src/auth/token.rs b/src/auth/token.rs\n@@ -14,3 +14,4 @@ impl TokenValidator {\n- let leeway = Duration::seconds(60);\n+ let leeway = Duration::seconds(15);',
+        },
+        {
+          id: 'shelf-session-guard',
+          kind: 'shelve',
+          ref: 'shelf/session-guard',
+          name: 'session-guard',
+          message: 'Strict SameSite session guard',
+          files: ['src/auth/session.rs'],
+          diff:
+            'diff --ord a/src/auth/session.rs b/src/auth/session.rs\n@@ -42,3 +42,4 @@ impl SessionStore {\n+ self.require_same_site_strict = true;',
+        },
+      ],
+      bisect: {
+        active: false,
+        good: [],
+        bad: [],
+        skipped: [],
+        midpointId: null,
+        stepsLeft: 0,
+        culpritId: null,
+      },
     },
     'my-team/app-repo@feat/auth-v2': {
       fileOrder: ['src/auth/oauth2.rs', 'src/auth/pkce.rs', 'Cargo.toml'],
       defaultRevisionIndex: 2,
       nextSnapshotNumber: 5104,
       revisions: APP_REPO_AUTH_V2_REVISIONS,
+      workspaces: [
+        { name: 'default', root: '/workspace/app-repo-auth-v2', rev: '#5103', stale: false, isDefault: true },
+        { name: 'pkce-lab', root: '/workspace/app-repo-pkce-lab', rev: '#5102', stale: false, isDefault: false },
+      ],
+      activeWorkspaceName: 'default',
+      sparse: {
+        enabled: false,
+        cone: false,
+        patterns: [],
+      },
+      patchShelf: [
+        {
+          id: 'stash-auth-0',
+          kind: 'stash',
+          ref: 'stash@{0}',
+          name: 'pkce-zeroize-wip',
+          message: 'WIP zeroize verifier buffer',
+          files: ['src/auth/pkce.rs'],
+          diff:
+            'diff --ord a/src/auth/pkce.rs b/src/auth/pkce.rs\n@@ -12,2 +12,3 @@ impl CodeVerifier {\n+ self.0.zeroize_after_read()',
+        },
+      ],
+      bisect: {
+        active: false,
+        good: [],
+        bad: [],
+        skipped: [],
+        midpointId: null,
+        stepsLeft: 0,
+        culpritId: null,
+      },
     },
     'my-team/core-sdk@main': {
       fileOrder: ['crates/sdk/src/signer.rs', 'crates/sdk/src/verify.rs', 'crates/sdk/Cargo.toml'],
       defaultRevisionIndex: 2,
       nextSnapshotNumber: 2204,
       revisions: CORE_SDK_MAIN_REVISIONS,
+      workspaces: [
+        { name: 'default', root: '/workspace/core-sdk', rev: '#2203', stale: false, isDefault: true },
+        { name: 'verify-bench', root: '/workspace/core-sdk-bench', rev: '#2202', stale: true, isDefault: false },
+      ],
+      activeWorkspaceName: 'default',
+      sparse: {
+        enabled: false,
+        cone: false,
+        patterns: [],
+      },
+      patchShelf: [
+        {
+          id: 'shelf-domain-tag',
+          kind: 'shelve',
+          ref: 'shelf/domain-tag-check',
+          name: 'domain-tag-check',
+          message: 'Domain tag strict verifier',
+          files: ['crates/sdk/src/verify.rs'],
+          diff:
+            'diff --ord a/crates/sdk/src/verify.rs b/crates/sdk/src/verify.rs\n@@ -40,2 +40,3 @@ impl ProofVerifier {\n+ bundle.check_domain_tag("ord-proof-v0")?;',
+        },
+      ],
+      bisect: {
+        active: false,
+        good: [],
+        bad: [],
+        skipped: [],
+        midpointId: null,
+        stepsLeft: 0,
+        culpritId: null,
+      },
     },
   };
 

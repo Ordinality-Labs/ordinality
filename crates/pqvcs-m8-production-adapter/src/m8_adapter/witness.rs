@@ -36,6 +36,7 @@ use pqvcs_server_proofs::witness_quorum::WitnessQuorumVerifiers;
 use pqvcs_server_proofs::witness_quorum_v2::{
     WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
 };
+use pqvcs_wire::base64::{decode_canonical, encode_standard_bytes};
 use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionCut, RosterTransitionVerifier, VerifiedRosterEpoch,
@@ -329,48 +330,6 @@ impl KeyIdDerivation for KernelKeyIds {
     }
 }
 
-fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
-    const TABLE: [i8; 256] = {
-        let mut t = [-1i8; 256];
-        let alpha = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut i = 0;
-        while i < 64 {
-            t[alpha[i] as usize] = i as i8;
-            i += 1;
-        }
-        t
-    };
-    if !input.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(input.len() / 4 * 3);
-    for chunk in input.as_chunks::<4>().0 {
-        let mut vals = [0u32; 4];
-        let mut pad = 0;
-        for (i, &b) in chunk.iter().enumerate() {
-            if b == b'=' {
-                pad += 1;
-                vals[i] = 0;
-            } else {
-                let v = TABLE[b as usize];
-                if v < 0 {
-                    return None;
-                }
-                vals[i] = v as u32;
-            }
-        }
-        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
-}
-
 #[derive(Debug)]
 struct KernelNoteVerifier {
     keys: BTreeMap<Vec<u8>, PublicKey>,
@@ -386,7 +345,7 @@ impl NoteSignatureVerifier for KernelNoteVerifier {
             let rest = line.strip_prefix("— ")?;
             let (label, b64_sig) = rest.split_once(' ')?;
             let pk = self.keys.get(label.as_bytes())?;
-            let raw_sig = base64_decode(b64_sig.as_bytes())?;
+            let raw_sig = decode_canonical(b64_sig)?;
             let sig = Signature::new(pk.alg(), raw_sig);
             verify_signature(pk, note_text, &sig).ok()?;
             verified.push(label.as_bytes().to_vec());
@@ -773,7 +732,7 @@ impl QuorumFixture {
             text.extend_from_slice(b"\n");
             text.extend_from_slice(tree_size.to_string().as_bytes());
             text.extend_from_slice(b"\n");
-            text.extend_from_slice(base64_encode_bytes(&head.tree_root).as_slice());
+            text.extend_from_slice(encode_standard_bytes(&head.tree_root).as_slice());
             text.extend_from_slice(b"\n");
             text
         };
@@ -964,30 +923,6 @@ impl QuorumFixture {
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: transition verify failed: {err}"))?;
         Ok((next, package))
     }
-}
-
-fn base64_encode_bytes(bytes: &[u8]) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let value = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(value >> 18) as usize & 63]);
-        out.push(ALPHABET[(value >> 12) as usize & 63]);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(value >> 6) as usize & 63]
-        } else {
-            b'='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[value as usize & 63]
-        } else {
-            b'='
-        });
-    }
-    out
 }
 
 fn witness_custody_sequences(statuses: &[LiveWitnessStatus]) -> Vec<String> {

@@ -39,5 +39,9 @@ pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features 
 [dev-dependencies]
 proptest.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` for Unix dev/test builds.
+libc.workspace = true
+
 [lints]
 workspace = true

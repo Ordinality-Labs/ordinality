@@ -57,8 +57,13 @@ def discover_junit_files(inputs: Iterable[Path]) -> list[Path]:
     return found
 
 
-def parse_junit_xml(path: Path) -> list[tuple[str, str, float]]:
-    """Parse a cargo-nextest JUnit XML file into (binary_id, test_name, seconds) tuples."""
+def parse_junit_xml(path: Path, *, skip_failed: bool = True) -> list[tuple[str, str, float]]:
+    """Parse a cargo-nextest JUnit XML file into (binary_id, test_name, seconds) tuples.
+
+    When ``skip_failed`` is True (the default), ``<testcase>`` elements containing
+    ``<failure>`` or ``<error>`` children are ignored so aborted or timed-out flaky
+    runs do not skew aggregated duration weights.
+    """
     tree = ET.parse(path)
     root = tree.getroot()
 
@@ -75,6 +80,10 @@ def parse_junit_xml(path: Path) -> list[tuple[str, str, float]]:
         suite_name = (suite.get("name") or "").strip()
         for case in suite.findall("testcase"):
             if case.find("skipped") is not None:
+                continue
+            if skip_failed and (
+                case.find("failure") is not None or case.find("error") is not None
+            ):
                 continue
             test_name = (case.get("name") or "").strip()
             binary_id = (case.get("classname") or suite_name).strip()
@@ -311,6 +320,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Optional minimum max absolute weight drift in seconds; records drift_exceeded in --drift-report.",
     )
     parser.add_argument(
+        "--skip-failed",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Ignore failed or errored JUnit testcase durations when aggregating weights (default: true).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print summary and manifest preview without writing the output file.",
@@ -334,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     all_records: list[tuple[str, str, float]] = []
     for xml_path in xml_files:
         try:
-            all_records.extend(parse_junit_xml(xml_path))
+            all_records.extend(parse_junit_xml(xml_path, skip_failed=args.skip_failed))
         except (OSError, ET.ParseError, ValueError) as exc:
             print(f"ERROR: Failed to parse {xml_path}: {exc}", file=sys.stderr)
             return 1

@@ -15,6 +15,7 @@ fn run_scan(
     scan_revision_with_store_and_rules_configured(
         &f.repo,
         &f.idx,
+        None,
         &[],
         &[],
         &[],

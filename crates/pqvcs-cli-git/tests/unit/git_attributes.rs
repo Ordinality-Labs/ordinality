@@ -458,22 +458,7 @@ fn has_lfs_filter_detects_direct_macro_and_info_rules() {
 
 #[test]
 fn from_tree_cached_reads_each_unique_tree_once() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let dir = TestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
@@ -497,17 +482,14 @@ fn from_tree_cached_reads_each_unique_tree_once() {
         ],
     );
 
-    let counting = CountingStore {
-        inner: repo.store(),
-        gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(repo.store());
     let mut cache = TreeCache::new(&counting);
     let cfg = config(AutoCrlf::False, Eol::Lf);
     let attrs = Attributes::from_tree_cached(&repo, &mut cache, &root, &cfg).unwrap();
     assert_eq!(attrs.for_path(b"a/note.txt").unwrap().text, Text::Set);
     assert_eq!(attrs.for_path(b"b/note.txt").unwrap().text, Text::Set);
     assert_eq!(
-        counting.gets.borrow().as_slice(),
+        counting.get_ids().as_slice(),
         &[root, shared_sub],
         "each unique Tree must be read from the object store at most once"
     );
@@ -633,22 +615,7 @@ fn delegated_rule_scopes_isolate_sibling_directories_and_prefix_boundaries() {
 
 #[test]
 fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let dir = TestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
@@ -710,10 +677,7 @@ fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
         },
     );
 
-    let counting = CountingStore {
-        inner: repo.store(),
-        gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(repo.store());
     let from_entries = Attributes::from_entries_in(&repo, &counting, &entries, &cfg).unwrap();
     let from_tree = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
 
@@ -733,7 +697,7 @@ fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
             String::from_utf8_lossy(path)
         );
     }
-    let gets = counting.gets.borrow();
+    let gets = counting.get_ids();
     assert!(!gets.contains(&root_id));
     assert!(!gets.contains(&sub_tree));
     assert!(!gets.contains(&sym_tree));

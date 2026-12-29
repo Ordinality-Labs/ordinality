@@ -16,11 +16,15 @@
 //! witness tails are counted in the span denominator instead of being dropped
 //! from the median.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+mod fast_hash;
 mod retry;
+use self::fast_hash::{
+    validate_group_contiguity, FastBuildHasher, FastHashMap, FastHashSet, StorageGroupKey,
+};
 use self::retry::{record_retry_binding, RetryBindings, RetryCounters};
 
 use crate::m4_experiment2::{
@@ -1011,15 +1015,16 @@ fn validate_attempt(
 #[derive(Debug)]
 enum GroupPromises {
     Single([u8; 48]),
-    Multiple(BTreeSet<[u8; 48]>),
+    Multiple(FastHashSet<[u8; 48]>),
 }
 
 impl GroupPromises {
-    fn insert(&mut self, promise: [u8; 48]) {
+    fn insert(&mut self, promise: [u8; 48], expected_frames: usize) {
         match self {
             Self::Single(existing) => {
                 if *existing != promise {
-                    let mut set = BTreeSet::new();
+                    let mut set =
+                        HashSet::with_capacity_and_hasher(expected_frames.max(2), FastBuildHasher);
                     set.insert(*existing);
                     set.insert(promise);
                     *self = Self::Multiple(set);
@@ -1170,8 +1175,6 @@ fn validate_measurement_denominators(
     Ok(())
 }
 
-type StorageGroupKey = ([u8; 16], u64);
-
 fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformanceError> {
     if row.provenance != StoragePerformanceProvenance::Df02RealLinuxStorage {
         return Err(StoragePerformanceError::WrongEvidenceProvenance);
@@ -1240,7 +1243,15 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
     let mut timeout_count = 0u64;
     let mut previous_sequence: Option<u64> = None;
 
-    let mut groups: BTreeMap<StorageGroupKey, StorageGroupEntry> = BTreeMap::new();
+    let expected_frames = usize::try_from(row.group_frames).unwrap_or(usize::MAX);
+    let estimated_groups = row
+        .attempts
+        .len()
+        .checked_div(expected_frames)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let mut groups: FastHashMap<StorageGroupKey, StorageGroupEntry> =
+        HashMap::with_capacity_and_hasher(estimated_groups, FastBuildHasher);
     let mut group_hwm_conflict = false;
 
     let mut bindings = RetryBindings::with_capacity(row.attempts.len());
@@ -1248,7 +1259,12 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
     let mut retry_and_serial_error: Option<StoragePerformanceError> = None;
 
     let mut hot_main_repo: Option<[u8; 16]> = None;
-    let mut disjoint_owners: BTreeMap<&[u8], u32> = BTreeMap::new();
+    let mut disjoint_owners: FastHashMap<&[u8], u32> =
+        if row.topology == StorageWorkloadTopology::DisjointWriters {
+            HashMap::with_capacity_and_hasher(writers_len, FastBuildHasher)
+        } else {
+            HashMap::with_hasher(FastBuildHasher)
+        };
     let mut topology_error: Option<&'static str> = None;
 
     for attempt in &row.attempts {
@@ -1281,7 +1297,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
         }
 
         if let Some(fact) = attempt.durable.as_ref().or(attempt.finality.as_ref()) {
-            match groups.entry((fact.repository, fact.serial)) {
+            match groups.entry(StorageGroupKey(fact.repository, fact.serial)) {
                 Entry::Vacant(vacant) => {
                     vacant.insert(StorageGroupEntry {
                         promises: GroupPromises::Single(fact.promise_digest),
@@ -1294,7 +1310,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
                     if entry.hwm_digest != fact.hwm_digest {
                         group_hwm_conflict = true;
                     }
-                    entry.promises.insert(fact.promise_digest);
+                    entry.promises.insert(fact.promise_digest, expected_frames);
                     if entry.head_digest != fact.head_digest && retry_and_serial_error.is_none() {
                         retry_and_serial_error =
                             Some(StoragePerformanceError::SerializationConflict);
@@ -1356,28 +1372,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
     if groups.is_empty() {
         return Err(StoragePerformanceError::GroupSweepMismatch);
     }
-    let expected_frames = usize::try_from(row.group_frames).unwrap_or(usize::MAX);
-    let mut current_repo: Option<[u8; 16]> = None;
-    let mut expected_serial: Option<u64> = None;
-    for (&(repository, serial), entry) in &groups {
-        if entry.promises.len() != expected_frames {
-            return Err(StoragePerformanceError::GroupSweepMismatch);
-        }
-        if current_repo != Some(repository) {
-            current_repo = Some(repository);
-            expected_serial = None;
-        }
-        if let Some(expected) = expected_serial
-            && serial != expected
-        {
-            return Err(StoragePerformanceError::GroupSweepMismatch);
-        }
-        expected_serial = Some(
-            serial
-                .checked_add(1)
-                .ok_or(StoragePerformanceError::GroupSweepMismatch)?,
-        );
-    }
+    validate_group_contiguity(&groups, expected_frames)?;
     if let Some(error) = retry_and_serial_error {
         return Err(error);
     }

@@ -58,6 +58,7 @@ use pqvcs_server_proofs_custody::intake_fence::{
     IntakeChallenge, IntakeLeaf, IntakeResponse, MonitorPins, MonitorTicket, QuorumStatus, Signed,
     VerifyError,
 };
+use pqvcs_wire::base64::decode_canonical;
 use pqvcs_wire::capsule::Capsule;
 use pqvcs_wire::signer_roster::Roster;
 
@@ -543,67 +544,6 @@ fn note_error(field: &'static str, offset: usize) -> NoteTimeError {
     NoteTimeError::InvalidNote { field, offset }
 }
 
-fn base64_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte.wrapping_sub(b'A')),
-        b'a'..=b'z' => Some(byte.wrapping_sub(b'a').saturating_add(26)),
-        b'0'..=b'9' => Some(byte.wrapping_sub(b'0').saturating_add(52)),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
-/// Decodes canonical padded standard base64.  The bit arithmetic is bounded:
-/// at most seven unread bits are carried between input sextets.
-fn decode_base64_canonical(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-    if padding > 2 {
-        return None;
-    }
-    let data_len = bytes.len().saturating_sub(padding);
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'=' {
-            if index < data_len {
-                return None;
-            }
-        } else if index >= data_len || base64_value(*byte).is_none() {
-            return None;
-        }
-    }
-
-    let mut out = Vec::with_capacity(data_len.saturating_mul(3).checked_div(4)?);
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    for byte in bytes.iter().take(data_len) {
-        let value = base64_value(*byte)?;
-        acc = acc.wrapping_shl(6) | u32::from(value);
-        bits = bits.saturating_add(6);
-        if bits >= 8 {
-            bits = bits.saturating_sub(8);
-            let decoded = acc.wrapping_shr(bits) & 0xff;
-            out.push(u8::try_from(decoded).ok()?);
-            let mask = 1u32.wrapping_shl(bits).wrapping_sub(1);
-            acc &= mask;
-        }
-    }
-    let expected_bits = match padding {
-        0 => 0,
-        1 => 2,
-        2 => 4,
-        _ => return None,
-    };
-    if bits == expected_bits && acc == 0 {
-        Some(out)
-    } else {
-        None
-    }
-}
-
 fn ascii_control_offset(bytes: &[u8]) -> Option<usize> {
     bytes
         .iter()
@@ -697,7 +637,7 @@ pub fn parse_publication_note(
         {
             return Err(note_error("signatureKey", line_at));
         }
-        let Some(signature) = decode_base64_canonical(encoded_signature) else {
+        let Some(signature) = decode_canonical(encoded_signature) else {
             return Err(note_error("signatureBytes", line_at));
         };
         if signature.len() < 4 {
@@ -747,7 +687,7 @@ pub fn parse_publication_note(
     let Some((root_at, root_line)) = lines.get(2) else {
         return Err(note_error("root", base));
     };
-    let Some(root_bytes) = decode_base64_canonical(root_line) else {
+    let Some(root_bytes) = decode_canonical(root_line) else {
         return Err(note_error("root", base.saturating_add(*root_at)));
     };
     if root_bytes.len() != SHA256_LEN {

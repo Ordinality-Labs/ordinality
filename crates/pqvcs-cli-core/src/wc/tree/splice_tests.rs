@@ -422,7 +422,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
             )],
         )
         .unwrap();
-    let reads_after_first = counting.read_ids().len();
+    let reads_after_first = counting.get_ids().len();
     assert!(reads_after_first > 0);
 
     // Second splice on the same TreeCache reads zero unchanged sibling subtrees.
@@ -436,7 +436,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
         )
         .unwrap();
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_first,
         "second splice on warm TreeCache should perform zero extra reads"
     );
@@ -455,7 +455,7 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
         )
         .unwrap();
     assert_eq!(
-        handoff_counting.read_ids().len(),
+        handoff_counting.get_ids().len(),
         0,
         "splice via CachedTrees handoff should perform zero extra reads for cached trees & stats"
     );

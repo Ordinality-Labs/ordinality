@@ -96,10 +96,10 @@ fn bounded_operations_reads_only_adjacent_syncs_and_zero_commits() {
         "{out}"
     );
     assert_eq!(
-        [0, 1, 2, 3].map(|i| counted.count(&m.sync_ids[i])),
+        [0, 1, 2, 3].map(|i| counted.get_count_for(&m.sync_ids[i])),
         [0, 0, 1, 1]
     );
-    assert!(m.commit_ids.iter().all(|c| counted.count(c) == 0));
+    assert!(m.commit_ids.iter().all(|c| counted.get_count_for(c) == 0));
 
     // limit=2 displays sync 3 and sync 2: shared predecessor sync 2 is decoded at most once, sync 0 read 0 times.
     let counted = CountingStore::new(m.f.repo.store());
@@ -110,10 +110,10 @@ fn bounded_operations_reads_only_adjacent_syncs_and_zero_commits() {
         "{out}"
     );
     assert_eq!(
-        [0, 1, 2, 3].map(|i| counted.count(&m.sync_ids[i])),
+        [0, 1, 2, 3].map(|i| counted.get_count_for(&m.sync_ids[i])),
         [0, 1, 1, 1]
     );
-    assert!(m.commit_ids.iter().all(|c| counted.count(c) == 0));
+    assert!(m.commit_ids.iter().all(|c| counted.get_count_for(c) == 0));
 }
 
 #[test]
@@ -130,10 +130,10 @@ fn git_operation_info_handles_first_and_subsequent_syncs_without_history_replay(
         vec![b"HEAD".to_vec(), b"refs/heads/main".to_vec()]
     );
     assert_eq!(
-        [0, 1, 2, 3].map(|i| counted.count(&m.sync_ids[i])),
+        [0, 1, 2, 3].map(|i| counted.get_count_for(&m.sync_ids[i])),
         [1, 0, 0, 0]
     );
-    assert!(m.commit_ids.iter().all(|c| counted.count(c) == 0));
+    assert!(m.commit_ids.iter().all(|c| counted.get_count_for(c) == 0));
 
     // Subsequent sync reads only itself and its immediate predecessor, and caches repeated lookups.
     let counted = CountingStore::new(m.f.repo.store());
@@ -146,8 +146,8 @@ fn git_operation_info_handles_first_and_subsequent_syncs_without_history_replay(
     );
     let _ = listing.git_operation_info(&m.git_ops[3]).unwrap().unwrap();
     assert_eq!(
-        [0, 1, 2, 3].map(|i| counted.count(&m.sync_ids[i])),
+        [0, 1, 2, 3].map(|i| counted.get_count_for(&m.sync_ids[i])),
         [0, 0, 1, 1]
     );
-    assert!(m.commit_ids.iter().all(|c| counted.count(c) == 0));
+    assert!(m.commit_ids.iter().all(|c| counted.get_count_for(c) == 0));
 }

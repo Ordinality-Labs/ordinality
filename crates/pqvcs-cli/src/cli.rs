@@ -22,6 +22,8 @@ mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
 mod help;
+#[cfg(test)]
+mod help_topic_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -42,6 +44,7 @@ use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
 use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
+use dispatch::parse_lock_timeout;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
 use startup::{StartupPrefsMode, StartupState, StartupUiContext};
@@ -53,6 +56,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
 use crate::commands::describe::{self, DescribeArgs};
@@ -68,6 +72,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
@@ -93,15 +98,15 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
-use crate::commands::{cherry_pick, CherryPickArgs};
+use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
-use self::help::{
-    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
-};
+#[cfg(test)]
+use self::help::help_topic_text;
+use self::help::{CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -186,8 +191,6 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-use dispatch::parse_lock_timeout;
-
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -250,10 +253,15 @@ enum Command {
     /// Replay revisions linearly onto the active branch or working copy.
     #[command(name = "cherry-pick", visible_alias = "pick")]
     CherryPick(CherryPickArgs),
+    /// Create inverse commits that undo the changes of one or more revisions.
+    #[command(visible_alias = "backout")]
+    Revert(RevertArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Preview or remove ignored and oversized untracked artifacts from the working copy.
+    Clean(CleanArgs),
     /// Park and reapply uncommitted working-copy edits as named local shelves.
     #[command(subcommand)]
     Shelve(ShelveCommand),
@@ -290,13 +298,14 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
+    #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
     #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
     /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
@@ -332,6 +341,18 @@ pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
+/// Builds the full top-level `clap::Command` definition for dynamic completion
+/// fallback without constructing categorized help strings.
+fn build_cli_command_for_completion() -> ClapCommand {
+    complete::attach_completers(Cli::command())
+}
+
+/// Builds the full top-level `clap::Command` definition for `ord help --all`.
+#[cfg(test)]
+pub(crate) fn build_all_cli_command() -> ClapCommand {
+    complete::attach_completers(help::with_all_categorized_help(Cli::command()))
+}
+
 fn is_json_mode(cli: &Cli) -> bool {
     cli.global.json
         || matches!(
@@ -342,7 +363,14 @@ fn is_json_mode(cli: &Cli) -> bool {
 
 fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
     match command {
-        Command::Version(_) | Command::Completions(_) => StartupPrefsMode::None,
+        Command::Version(_)
+        | Command::Completions(_)
+        | Command::Config(
+            ConfigCommand::Get(_)
+            | ConfigCommand::Set(_)
+            | ConfigCommand::Unset(_)
+            | ConfigCommand::Path(_),
+        ) => StartupPrefsMode::None,
         Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
         _ => StartupPrefsMode::Repository,
     }
@@ -479,11 +507,16 @@ fn run_with_sinks(
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
+        Command::Merge(a) if a.from_rehearsal.is_some() => {
+            merge_rehearsal::merge_from_rehearsal(a, &ctx)
+        }
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
+        Command::Revert(a) => revert::revert(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Clean(a) => clean::clean(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),

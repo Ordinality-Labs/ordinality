@@ -164,7 +164,7 @@ pub(super) fn rescue_items(
                     let before_view = load_view(store, input_view)?;
                     let before_wc = repo
                         .workspace_working_copy(&before_view)
-                        .unwrap_or(&before_view.working_copy);
+                        .unwrap_or_else(|_| before_view.default_working_copy());
                     let before_change = load_change(store, before_wc)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;

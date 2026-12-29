@@ -17,10 +17,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, publish_policy,
-    record_witness, register_repository, revoke_user_credential, BootstrapOptions, BootstrapOutput,
-    JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
+    record_witness, register_repository, remote_configure_oidc, remote_export_audit,
+    remote_register_repository, remote_revoke_user, revoke_user_credential, AdminAuthConfig,
+    BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding,
+    RegisterRepoOptions, RemoteAdminClientConfig, SiemPushConfig,
 };
-use pqvcs_hosted_service::license::{current_time_ms, inspect_license_file_with_usage};
+use pqvcs_hosted_service::license::{
+    current_time_ms, inspect_license_file_with_usage, DeploymentMode,
+};
 
 fn main() {
     if let Err(err) = run() {
@@ -91,6 +95,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 println!(
                     "pqvcs-appliance bootstrap --output-dir <DIR> [--postgres-url <URL>] [--skip-db]\n\
                      [--license-file <FILE>] [--license-issuer-key <PUBKEY_FILE>] [--local-evaluation-pilot]\n\
+                     [--deployment-mode <self-hosted-single-tenant|self-hosted-local-evaluation>]\n\
                      [--service-bind <ADDR>] [--service-endpoint <HOST:PORT>] [--service-identity <DNS>]\n\
                      [--witness1-bind <ADDR>] [--witness2-bind <ADDR>] [--backup-bind <ADDR>] [--telemetry-bind <ADDR>]\n\
                      [--target <REF>] [--client-identity <DNS>] [--operator-identity <DNS>]"
@@ -173,13 +178,30 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 )?));
             }
             "--local-evaluation-pilot" => opts.local_evaluation_pilot = true,
+            "--deployment-mode" => {
+                let raw = next_arg(args, &mut i, "--deployment-mode")?;
+                let parsed = DeploymentMode::parse(&raw).ok_or_else(|| {
+                    format!(
+                        "invalid --deployment-mode `{raw}` \
+                         (expected `self-hosted-single-tenant` or `self-hosted-local-evaluation`)"
+                    )
+                })?;
+                opts.deployment_mode = Some(parsed);
+            }
             other => return Err(format!("unknown bootstrap flag `{other}`")),
         }
         i += 1;
     }
 
     let out: BootstrapOutput = bootstrap_appliance(&opts)?;
+    if out.deployment_mode.is_local_evaluation() {
+        eprintln!(
+            "WARNING: NON-PRODUCTION LOCAL EVALUATION MODE ({}) — local self-signed pilot license accepted; NOT for production use.",
+            out.deployment_mode
+        );
+    }
     println!("Appliance bootstrapped in {}", out.output_dir.display());
+    println!("  deployment_mode:      {}", out.deployment_mode);
     println!("  service_config:       {}", out.service_config.display());
     println!(
         "  enrollment_bundle:    {}",
@@ -382,8 +404,85 @@ fn current_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
+#[derive(Default)]
+struct RemoteFlags {
+    admin_endpoint: Option<String>,
+    credentials: Option<PathBuf>,
+    ca_cert: Option<PathBuf>,
+    admin_token: Option<String>,
+    admin_token_env: Option<String>,
+    server_name: Option<String>,
+}
+
+impl RemoteFlags {
+    fn try_parse(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
+        match args[*i].as_str() {
+            "--admin-endpoint" => {
+                self.admin_endpoint = Some(next_arg(args, i, "--admin-endpoint")?);
+                Ok(true)
+            }
+            "--credentials" => {
+                self.credentials = Some(PathBuf::from(next_arg(args, i, "--credentials")?));
+                Ok(true)
+            }
+            "--ca-cert" => {
+                self.ca_cert = Some(PathBuf::from(next_arg(args, i, "--ca-cert")?));
+                Ok(true)
+            }
+            "--admin-token" => {
+                self.admin_token = Some(next_arg(args, i, "--admin-token")?);
+                Ok(true)
+            }
+            "--admin-token-env" => {
+                self.admin_token_env = Some(next_arg(args, i, "--admin-token-env")?);
+                Ok(true)
+            }
+            "--server-name" => {
+                self.server_name = Some(next_arg(args, i, "--server-name")?);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn into_client_config(self) -> Result<Option<RemoteAdminClientConfig>, String> {
+        let Some(admin_endpoint) = self.admin_endpoint else {
+            return Ok(None);
+        };
+        let admin_token = match (self.admin_token, self.admin_token_env) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "specify either --admin-token or --admin-token-env, not both".to_owned(),
+                );
+            }
+            (Some(tok), None) => Some(tok),
+            (None, Some(env_name)) => Some(
+                std::env::var(&env_name)
+                    .map_err(|_| format!("environment variable `{env_name}` is not set"))?,
+            ),
+            (None, None) => std::env::var("PQVCS_ADMIN_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+        };
+        if self.credentials.is_none() && admin_token.is_none() {
+            return Err(
+                "remote admin calls require --credentials <FILE>, --admin-token, --admin-token-env, or PQVCS_ADMIN_TOKEN"
+                    .to_owned(),
+            );
+        }
+        Ok(Some(RemoteAdminClientConfig {
+            admin_endpoint,
+            ca_cert_file: self.ca_cert,
+            operator_credentials_file: self.credentials,
+            admin_token,
+            server_name: self.server_name,
+        }))
+    }
+}
+
 fn run_repo_add(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
+    let mut remote = RemoteFlags::default();
     let mut opts = RegisterRepoOptions {
         now_ms: current_unix_ms(),
         ..RegisterRepoOptions::default()
@@ -393,8 +492,8 @@ fn run_repo_add(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance repo-add --appliance-dir <DIR> [--repository-id <HEX>]\n\
-                     [--target <REF>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]"
+                    "pqvcs-appliance repo-add (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] [--admin-token-env <ENV>] | --appliance-dir <DIR>)\n\
+                     [--repository-id <HEX>] [--target <REF>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]"
                 );
                 return Ok(());
             }
@@ -412,12 +511,24 @@ fn run_repo_add(args: &[String]) -> Result<(), String> {
             "--repository-profile" => {
                 opts.repository_signature_profile = next_arg(args, &mut i, "--repository-profile")?;
             }
-            other => return Err(format!("unknown repo-add flag `{other}`")),
+            other => {
+                if !remote.try_parse(args, &mut i)? {
+                    return Err(format!("unknown repo-add flag `{other}`"));
+                }
+            }
         }
         i += 1;
     }
-    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
-    let record = register_repository(&dir, &opts)?;
+    let record = match (remote.into_client_config()?, appliance_dir) {
+        (Some(_), Some(_)) => {
+            return Err("specify either --admin-endpoint or --appliance-dir, not both".to_owned());
+        }
+        (Some(cfg), None) => remote_register_repository(&cfg, &opts)?,
+        (None, Some(dir)) => register_repository(&dir, &opts)?,
+        (None, None) => {
+            return Err("either --admin-endpoint or --appliance-dir is required".to_owned())
+        }
+    };
     println!("Registered repository {}", record.repository_id_hex);
     println!("  enrollment_bundle: {}", record.enrollment_bundle_file);
     println!("  preview_digest:    {}", record.preview_digest_hex);
@@ -457,6 +568,7 @@ fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
 
 fn run_oidc_configure(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
+    let mut remote = RemoteFlags::default();
     let mut issuer: Option<String> = None;
     let mut audience: Option<String> = None;
     let mut groups_claim = "groups".to_owned();
@@ -472,8 +584,8 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance oidc-configure --appliance-dir <DIR> --issuer <URL> --audience <AUD>\n\
-                     (--jwks-file <JSON> | --jwks-uri <HTTPS_URL>) --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
+                    "pqvcs-appliance oidc-configure (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>)\n\
+                     --issuer <URL> --audience <AUD> (--jwks-file <JSON> | --jwks-uri <HTTPS_URL>) --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
                      [--jwks-refresh-secs <SECS>] [--jwks-ca-cert <PATH>] [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]"
                 );
                 return Ok(());
@@ -505,12 +617,15 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
                 let raw = next_arg(args, &mut i, "--group-binding")?;
                 group_bindings.push(parse_group_binding_spec(&raw)?);
             }
-            other => return Err(format!("unknown oidc-configure flag `{other}`")),
+            other => {
+                if !remote.try_parse(args, &mut i)? {
+                    return Err(format!("unknown oidc-configure flag `{other}`"));
+                }
+            }
         }
         i += 1;
     }
 
-    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
     if jwks_file.is_none() && jwks_uri.is_none() {
         return Err("either --jwks-file or --jwks-uri is required".to_owned());
     }
@@ -543,20 +658,48 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
         jwks_ca_cert_file,
         group_bindings,
     };
-    configure_oidc(&dir, cfg, current_unix_ms())?;
-    println!("Configured OIDC IAM on {}", dir.display());
+    match (remote.into_client_config()?, appliance_dir) {
+        (Some(_), Some(_)) => {
+            return Err("specify either --admin-endpoint or --appliance-dir, not both".to_owned());
+        }
+        (Some(remote_cfg), None) => {
+            remote_configure_oidc(&remote_cfg, &cfg)?;
+            println!("Configured OIDC IAM on {}", remote_cfg.admin_endpoint);
+        }
+        (None, Some(dir)) => {
+            configure_oidc(&dir, cfg, current_unix_ms())?;
+            println!("Configured OIDC IAM on {}", dir.display());
+        }
+        (None, None) => {
+            return Err("either --admin-endpoint or --appliance-dir is required".to_owned())
+        }
+    }
     Ok(())
 }
 
 fn run_oidc_serve(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
     let mut bind: SocketAddr = SocketAddr::from(([0, 0, 0, 0], 8448));
+    let mut admin_token_env: Option<String> = None;
+    let mut scim_token_env: Option<String> = None;
+    let mut siem_webhook_url: Option<String> = std::env::var("PQVCS_SIEM_WEBHOOK_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let mut siem_auth_header_env: Option<String> = None;
+    let mut siem_ca_cert: Option<String> = std::env::var("PQVCS_SIEM_CA_CERT")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let mut siem_state_file: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
-                println!("pqvcs-appliance oidc-serve --appliance-dir <DIR> [--bind <ADDR>]");
+                println!(
+                    "pqvcs-appliance oidc-serve --appliance-dir <DIR> [--bind <ADDR>]\n\
+                     [--admin-token-env <ENV>] [--scim-token-env <ENV>]\n\
+                     [--siem-webhook-url <URL>] [--siem-auth-header-env <ENV>] [--siem-ca-cert <PATH>] [--siem-state-file <PATH>]"
+                );
                 return Ok(());
             }
             "--appliance-dir" => {
@@ -568,15 +711,86 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
                     .parse::<SocketAddr>()
                     .map_err(|_| format!("invalid --bind `{raw}`"))?;
             }
+            "--admin-token-env" => {
+                admin_token_env = Some(next_arg(args, &mut i, "--admin-token-env")?);
+            }
+            "--scim-token-env" => {
+                scim_token_env = Some(next_arg(args, &mut i, "--scim-token-env")?);
+            }
+            "--siem-webhook-url" => {
+                siem_webhook_url = Some(next_arg(args, &mut i, "--siem-webhook-url")?);
+            }
+            "--siem-auth-header-env" => {
+                siem_auth_header_env = Some(next_arg(args, &mut i, "--siem-auth-header-env")?);
+            }
+            "--siem-ca-cert" => {
+                siem_ca_cert = Some(next_arg(args, &mut i, "--siem-ca-cert")?);
+            }
+            "--siem-state-file" => {
+                siem_state_file = Some(PathBuf::from(next_arg(args, &mut i, "--siem-state-file")?));
+            }
             other => return Err(format!("unknown oidc-serve flag `{other}`")),
         }
         i += 1;
     }
 
     let dir = appliance_dir.ok_or("--appliance-dir is required")?;
-    let server = OidcExchangeServer::bind(dir, bind)?;
+    if let Ok(bytes) = std::fs::read(dir.join("service-config.json"))
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && val
+            .get("deploymentMode")
+            .and_then(serde_json::Value::as_str)
+            .and_then(DeploymentMode::parse)
+            .is_some_and(DeploymentMode::is_local_evaluation)
+    {
+        eprintln!(
+            "WARNING: pqvcs-appliance oidc-serve starting in NON-PRODUCTION LOCAL EVALUATION MODE \
+             (deploymentMode=self-hosted-local-evaluation) — NOT for production use."
+        );
+    }
+    let mut auth = AdminAuthConfig::default();
+    if let Some(env_name) = admin_token_env {
+        let tok = std::env::var(&env_name)
+            .map_err(|_| format!("environment variable `{env_name}` is not set"))?;
+        auth = auth.with_admin_token("admin-api", &tok)?;
+    } else if let Ok(tok) = std::env::var("PQVCS_ADMIN_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        auth = auth.with_admin_token("admin-api", &tok)?;
+    }
+    if let Some(env_name) = scim_token_env {
+        let tok = std::env::var(&env_name)
+            .map_err(|_| format!("environment variable `{env_name}` is not set"))?;
+        auth = auth.with_scim_token("idp-scim", &tok)?;
+    } else if let Ok(tok) = std::env::var("PQVCS_SCIM_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        auth = auth.with_scim_token("idp-scim", &tok)?;
+    }
+
+    let mut server = OidcExchangeServer::bind(dir.clone(), bind)?.with_admin_auth(auth);
+    if let Some(sink_url) = siem_webhook_url {
+        let auth_header = if let Some(env_name) = siem_auth_header_env {
+            Some(
+                std::env::var(&env_name)
+                    .map_err(|_| format!("environment variable `{env_name}` is not set"))?,
+            )
+        } else {
+            std::env::var("PQVCS_SIEM_AUTH_HEADER")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        };
+        let state_file =
+            siem_state_file.unwrap_or_else(|| dir.join("data/audit/siem-forwarder-offset.json"));
+        let mut siem_cfg =
+            SiemPushConfig::new(dir.join("data/audit/events.jsonl"), state_file, sink_url);
+        siem_cfg.auth_header = auth_header;
+        siem_cfg.ca_cert_file = siem_ca_cert;
+        siem_cfg.validate()?;
+        server = server.with_siem_push(siem_cfg);
+    }
     let addr = server.local_addr()?;
-    println!("OIDC TLS 1.3 exchange server listening on https://{addr}/v1/oidc/exchange");
+    println!("Appliance TLS 1.3 HTTPS server listening on https://{addr} (/v1/oidc/exchange, /v1/admin/*, /scim/v2/*)");
     let stop = AtomicBool::new(false);
     server.serve_loop(&stop);
     Ok(())
@@ -584,6 +798,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
 
 fn run_user_revoke(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
+    let mut remote = RemoteFlags::default();
     let mut subject: Option<String> = None;
 
     let mut i = 0;
@@ -591,7 +806,7 @@ fn run_user_revoke(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance user-revoke --appliance-dir <DIR> --subject <SUB_OR_IDENTITY>"
+                    "pqvcs-appliance user-revoke (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>) --subject <SUB_OR_IDENTITY>"
                 );
                 return Ok(());
             }
@@ -599,14 +814,26 @@ fn run_user_revoke(args: &[String]) -> Result<(), String> {
                 appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
             }
             "--subject" => subject = Some(next_arg(args, &mut i, "--subject")?),
-            other => return Err(format!("unknown user-revoke flag `{other}`")),
+            other => {
+                if !remote.try_parse(args, &mut i)? {
+                    return Err(format!("unknown user-revoke flag `{other}`"));
+                }
+            }
         }
         i += 1;
     }
 
-    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
     let target = subject.ok_or("--subject is required")?;
-    let res = revoke_user_credential(&dir, &target, current_unix_ms())?;
+    let res = match (remote.into_client_config()?, appliance_dir) {
+        (Some(_), Some(_)) => {
+            return Err("specify either --admin-endpoint or --appliance-dir, not both".to_owned());
+        }
+        (Some(cfg), None) => remote_revoke_user(&cfg, &target)?,
+        (None, Some(dir)) => revoke_user_credential(&dir, &target, current_unix_ms())?,
+        (None, None) => {
+            return Err("either --admin-endpoint or --appliance-dir is required".to_owned())
+        }
+    };
     println!(
         "Revoked {} credential(s) for `{}` (leaf digests: {})",
         res.revoked_identities.len(),
@@ -618,26 +845,41 @@ fn run_user_revoke(args: &[String]) -> Result<(), String> {
 
 fn run_audit_export(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
+    let mut remote = RemoteFlags::default();
     let mut output: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
-                println!("pqvcs-appliance audit-export --appliance-dir <DIR> [--output <PATH>]");
+                println!(
+                    "pqvcs-appliance audit-export (--admin-endpoint <HTTPS_URL> [--credentials <FILE>] [--ca-cert <FILE>] | --appliance-dir <DIR>) [--output <PATH>]"
+                );
                 return Ok(());
             }
             "--appliance-dir" => {
                 appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
             }
             "--output" => output = Some(PathBuf::from(next_arg(args, &mut i, "--output")?)),
-            other => return Err(format!("unknown audit-export flag `{other}`")),
+            other => {
+                if !remote.try_parse(args, &mut i)? {
+                    return Err(format!("unknown audit-export flag `{other}`"));
+                }
+            }
         }
         i += 1;
     }
 
-    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
-    let content = export_audit_jsonl(&dir, output.as_deref())?;
+    let content = match (remote.into_client_config()?, appliance_dir) {
+        (Some(_), Some(_)) => {
+            return Err("specify either --admin-endpoint or --appliance-dir, not both".to_owned());
+        }
+        (Some(cfg), None) => remote_export_audit(&cfg, output.as_deref())?,
+        (None, Some(dir)) => export_audit_jsonl(&dir, output.as_deref())?,
+        (None, None) => {
+            return Err("either --admin-endpoint or --appliance-dir is required".to_owned())
+        }
+    };
     if let Some(out) = output {
         println!(
             "Exported {} SIEM JSONL audit line(s) to {}",

@@ -42,6 +42,9 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     if let Some(bisect) = &status.bisect {
         super::bisect::render_bisect_banner(&mut out, bisect, style);
     }
+    if let Some(rebase) = &status.rebase {
+        super::rebase::render_rebase_banner(&mut out, rebase, style);
+    }
     let wc_u = change_unique
         .get(&status.working_copy)
         .copied()
@@ -154,13 +157,13 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     if !status.too_large.is_empty() {
         line(&mut out, &style.warning("too large to add automatically:"));
         for item in &status.too_large {
+            let quoted = shell_quote(&escape(&item.path));
             line(
                 &mut out,
                 &format!(
-                    "  {} ({} bytes); add with: ord save --include {}",
+                    "  {} ({} bytes); add with: ord save --include {quoted} or ord file track {quoted}",
                     escape(&item.path),
                     item.bytes,
-                    shell_quote(&escape(&item.path))
                 ),
             );
         }

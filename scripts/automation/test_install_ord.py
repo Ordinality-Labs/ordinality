@@ -29,6 +29,10 @@ SIGN_VERSION_JSON = (
     '{"schema":"ordinality.sign.v1","command":"version","ok":true,'
     '"data":{"product":"pqvcs-sign","version":"0.1.0"}}'
 )
+TUI_VERSION_JSON = (
+    '{"schema":"ordinality.tui.v1","command":"version","ok":true,'
+    '"data":{"product":"ord-tui","version":"0.1.0"}}'
+)
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -58,6 +62,19 @@ def _make_sign_stub(path: Path, tag: str = "v1") -> Path:
         f"# {tag}\n"
         'if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then\n'
         f"  printf '%s\\n' '{SIGN_VERSION_JSON}'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+    )
+
+
+def _make_tui_stub(path: Path, tag: str = "v1") -> Path:
+    return _write_exec(
+        path,
+        "#!/bin/sh\n"
+        f"# {tag}\n"
+        'if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then\n'
+        f"  printf '%s\\n' '{TUI_VERSION_JSON}'\n"
         "  exit 0\n"
         "fi\n"
         "exit 1\n",
@@ -235,6 +252,116 @@ class InstallOrdShellTests(unittest.TestCase):
                 (prefix / "pqvcs-sign").read_bytes(), sign_v2.read_bytes()
             )
             self.assertNotEqual(sign_bin.read_bytes(), sign_v2.read_bytes())
+
+    def test_with_tui_discovers_sibling_supports_upgrade_and_refuses_foreign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ord_bin = _make_ord_stub(root / "build" / "ord", tag="v1")
+            tui_bin = _make_tui_stub(root / "build" / "ord-tui", tag="v1")
+            prefix = root / "prefix"
+
+            res = self._run_sh(
+                ["--bin", str(ord_bin), "--with-tui", "--prefix", str(prefix)],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+            self.assertTrue((prefix / "ordinality").is_file())
+            self.assertTrue((prefix / "ord-tui").is_file())
+
+            # Replacing ord-tui without --upgrade fails cleanly.
+            tui_v2 = _make_tui_stub(root / "build2" / "ord-tui", tag="v2")
+            refused = self._run_sh(
+                ["--bin", str(ord_bin), "--tui-bin", str(tui_v2), "--prefix", str(prefix)],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("--upgrade", refused.stderr)
+
+            # With --upgrade, ord-tui is atomically upgraded.
+            upgraded = self._run_sh(
+                [
+                    "--bin",
+                    str(ord_bin),
+                    "--tui-bin",
+                    str(tui_v2),
+                    "--upgrade",
+                    "--prefix",
+                    str(prefix),
+                ],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+            self.assertIn("upgraded Ordinality ord-tui", upgraded.stdout)
+            self.assertEqual((prefix / "ord-tui").read_bytes(), tui_v2.read_bytes())
+            self.assertNotEqual(tui_bin.read_bytes(), tui_v2.read_bytes())
+
+            # Unidentified file at <prefix>/ord-tui is never overwritten even with --upgrade.
+            foreign_prefix = root / "foreign-prefix"
+            foreign_tui = _write_exec(foreign_prefix / "ord-tui", "#!/bin/sh\necho foreign\n")
+            blocked = self._run_sh(
+                [
+                    "--bin",
+                    str(ord_bin),
+                    "--tui-bin",
+                    str(tui_v2),
+                    "--upgrade",
+                    "--prefix",
+                    str(foreign_prefix),
+                ],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("refusing to overwrite", blocked.stderr)
+            self.assertEqual(foreign_tui.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign\n")
+            self.assertFalse((foreign_prefix / "ord").exists())
+
+    def test_with_tui_downloads_and_verifies_prebuilt_archive(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            dist.mkdir()
+            ord_stub = _make_ord_stub(root / "src" / "ord", tag="v1")
+            tui_stub = _make_tui_stub(root / "src" / "ord-tui", tag="v1")
+            ord_archive = dist / f"ord-v0.1.0-{target}.tar.gz"
+            tui_archive = dist / f"ord-tui-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_stub})
+            tui_sha = _create_tar_gz(tui_archive, {"ord-tui": tui_stub})
+            (dist / "SHA256SUMS").write_text(
+                f"{ord_sha}  {ord_archive.name}\n{tui_sha}  {tui_archive.name}\n",
+                encoding="utf-8",
+            )
+            gh_dir = root / "gh-bin"
+            gh_log = root / "gh.log"
+            _make_fake_gh(gh_dir, gh_log)
+            prefix = root / "prefix"
+            env = {
+                "PATH": f"{gh_dir}:/usr/bin:/bin",
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": dist.as_uri(),
+            }
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(SH_INSTALLER),
+                    "--with-tui",
+                    "--version",
+                    "v0.1.0",
+                    "--prefix",
+                    str(prefix),
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+            self.assertTrue((prefix / "ord-tui").is_file())
+            log_text = gh_log.read_text(encoding="utf-8")
+            self.assertIn(f"{tui_archive.name} --repo Ordinality-Labs/ordinality", log_text)
 
     def test_collision_on_pqvcs_sign_aborts_before_writing_any_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -464,6 +591,178 @@ class InstallOrdShellTests(unittest.TestCase):
             self.assertIn("SHA-256 checksum mismatch", bad_res.stderr)
             self.assertFalse(bad_prefix.exists())
 
+    def test_installs_bundled_assets_and_respects_no_assets_alias_only_and_overwrite_guard(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            src_dir = root / "src"
+            src_dir.mkdir()
+            assets_dir = root / "assets"
+            assets_dir.mkdir()
+
+            ord_bin = _make_ord_stub(src_dir / "ord")
+            sign_bin = _make_sign_stub(src_dir / "pqvcs-sign")
+
+            def _asset(rel: str, text: str) -> Path:
+                p = assets_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8")
+                return p
+
+            ord_files: dict[str, Path] = {
+                "ord": ord_bin,
+                "completions/ord.bash": _asset("ord/completions/ord.bash", "# ord bash v1\n"),
+                "completions/_ord": _asset("ord/completions/_ord", "# ord zsh v1\n"),
+                "completions/ord.fish": _asset("ord/completions/ord.fish", "# ord fish v1\n"),
+                "completions/_ord.ps1": _asset("ord/completions/_ord.ps1", "# ord ps1 v1\n"),
+                "completions/ordinality.bash": _asset("ord/completions/ordinality.bash", "# ordinality bash v1\n"),
+                "completions/_ordinality": _asset("ord/completions/_ordinality", "# ordinality zsh v1\n"),
+                "completions/ordinality.fish": _asset("ord/completions/ordinality.fish", "# ordinality fish v1\n"),
+                "completions/_ordinality.ps1": _asset("ord/completions/_ordinality.ps1", "# ordinality ps1 v1\n"),
+                "share/man/man1/ord.1": _asset("ord/man/ord.1", ".TH ORD 1\n"),
+                "share/man/man1/ord-git-push.1": _asset("ord/man/ord-git-push.1", ".TH ORD-GIT-PUSH 1\n"),
+                "share/man/man1/ordinality.1": _asset("ord/man/ordinality.1", ".TH ORDINALITY 1\n"),
+                "share/man/man1/ordinality-git-push.1": _asset("ord/man/ordinality-git-push.1", ".TH ORDINALITY-GIT-PUSH 1\n"),
+            }
+            sign_files: dict[str, Path] = {
+                "pqvcs-sign": sign_bin,
+                "completions/pqvcs-sign.bash": _asset("sign/completions/pqvcs-sign.bash", "# sign bash v1\n"),
+                "completions/_pqvcs-sign": _asset("sign/completions/_pqvcs-sign", "# sign zsh v1\n"),
+                "completions/pqvcs-sign.fish": _asset("sign/completions/pqvcs-sign.fish", "# sign fish v1\n"),
+                "completions/_pqvcs-sign.ps1": _asset("sign/completions/_pqvcs-sign.ps1", "# sign ps1 v1\n"),
+                "share/man/man1/pqvcs-sign.1": _asset("sign/man/pqvcs-sign.1", ".TH PQVCS-SIGN 1\n"),
+                "share/man/man1/pqvcs-sign-keygen.1": _asset("sign/man/pqvcs-sign-keygen.1", ".TH PQVCS-SIGN-KEYGEN 1\n"),
+            }
+
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            sign_archive = release_dir / f"pqvcs-sign-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, ord_files)
+            sign_sha = _create_tar_gz(sign_archive, sign_files)
+            (release_dir / "SHA256SUMS").write_text(
+                f"{ord_sha}  {ord_archive.name}\n{sign_sha}  {sign_archive.name}\n",
+                encoding="utf-8",
+            )
+
+            env = {
+                "PATH": _make_path_without_gh(root / "no-gh-bin"),
+                "HOME": str(root / "home"),
+                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+            }
+            (root / "home").mkdir()
+
+            # 1. Full install with --with-sign into <root>/custom/bin derives <root>/custom/share.
+            prefix_full = root / "custom" / "bin"
+            share_full = root / "custom" / "share"
+            # Pre-seed an unrelated user completion file to verify non-clobber without --upgrade.
+            existing_comp = share_full / "bash-completion" / "completions" / "ord"
+            existing_comp.parent.mkdir(parents=True, exist_ok=True)
+            existing_comp.write_text("# user custom completion\n", encoding="utf-8")
+
+            res = subprocess.run(
+                [
+                    "bash", str(SH_INSTALLER),
+                    "--version", "v0.1.0",
+                    "--with-sign",
+                    "--prefix", str(prefix_full),
+                    "--skip-attestation",
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            # Pre-existing unrelated file must be preserved without --upgrade.
+            self.assertEqual(existing_comp.read_text(encoding="utf-8"), "# user custom completion\n")
+            self.assertIn("skipping existing asset", res.stderr)
+            # Other bundled assets for ord, ordinality, and pqvcs-sign are installed.
+            for rel in (
+                "bash-completion/completions/ordinality",
+                "bash-completion/completions/pqvcs-sign",
+                "zsh/site-functions/_ord",
+                "zsh/site-functions/_ordinality",
+                "zsh/site-functions/_pqvcs-sign",
+                "fish/vendor_completions.d/ord.fish",
+                "fish/vendor_completions.d/ordinality.fish",
+                "fish/vendor_completions.d/pqvcs-sign.fish",
+                "powershell/completions/_ord.ps1",
+                "powershell/completions/_ordinality.ps1",
+                "powershell/completions/_pqvcs-sign.ps1",
+                "man/man1/ord.1",
+                "man/man1/ord-git-push.1",
+                "man/man1/ordinality.1",
+                "man/man1/ordinality-git-push.1",
+                "man/man1/pqvcs-sign.1",
+                "man/man1/pqvcs-sign-keygen.1",
+            ):
+                self.assertTrue((share_full / rel).is_file(), f"missing installed asset: {rel}")
+
+            # 2. --upgrade replaces the existing completion file.
+            res_up = subprocess.run(
+                [
+                    "bash", str(SH_INSTALLER),
+                    "--version", "v0.1.0",
+                    "--with-sign",
+                    "--upgrade",
+                    "--prefix", str(prefix_full),
+                    "--skip-attestation",
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_up.returncode, 0, res_up.stderr)
+            self.assertEqual(existing_comp.read_text(encoding="utf-8"), "# ord bash v1\n")
+
+            # 3. --no-assets skips installing completions and man pages.
+            prefix_no_assets = root / "no-assets" / "bin"
+            share_no_assets = root / "no-assets" / "share"
+            res_no_assets = subprocess.run(
+                [
+                    "bash", str(SH_INSTALLER),
+                    "--version", "v0.1.0",
+                    "--no-assets",
+                    "--prefix", str(prefix_no_assets),
+                    "--skip-attestation",
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_no_assets.returncode, 0, res_no_assets.stderr)
+            self.assertTrue((prefix_no_assets / "ord").is_file())
+            self.assertFalse(share_no_assets.exists())
+
+            # 4. --alias-only installs ordinality assets and omits ord assets.
+            prefix_alias = root / "alias-only" / "bin"
+            share_alias = root / "alias-only" / "share"
+            res_alias = subprocess.run(
+                [
+                    "bash", str(SH_INSTALLER),
+                    "--version", "v0.1.0",
+                    "--alias-only",
+                    "--prefix", str(prefix_alias),
+                    "--skip-attestation",
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_alias.returncode, 0, res_alias.stderr)
+            self.assertTrue((share_alias / "bash-completion/completions/ordinality").is_file())
+            self.assertTrue((share_alias / "man/man1/ordinality-git-push.1").is_file())
+            self.assertFalse((share_alias / "bash-completion/completions/ord").exists())
+            self.assertFalse((share_alias / "man/man1/ord.1").exists())
+
 
 class InstallOrdPowerShellContractTests(unittest.TestCase):
     def test_ps1_enforces_attestation_and_strips_secrets_before_extraction(self) -> None:
@@ -481,6 +780,21 @@ class InstallOrdPowerShellContractTests(unittest.TestCase):
         extract_idx = text.index('$extractDir = Join-Path $stagePath ("extract-$Tool")')
         self.assertLess(sha_idx, att_idx)
         self.assertLess(att_idx, extract_idx)
+
+    def test_ps1_supports_bundled_assets_and_no_assets_flag(self) -> None:
+        text = PS1_INSTALLER.read_text(encoding="utf-8")
+        for token in (
+            "[switch]$NoAssets",
+            "Resolve-ShareDir",
+            "Install-BundledAssets",
+            "bash-completion",
+            "site-functions",
+            "vendor_completions.d",
+            "man1",
+            "skipping existing asset",
+        ):
+            self.assertIn(token, text)
+        self.assertNotIn("$PROFILE", text)
 
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh is not installed")

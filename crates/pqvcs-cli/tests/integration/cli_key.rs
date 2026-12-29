@@ -117,6 +117,7 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     let other_id = hex::encode(b.other.key().key_id().as_bytes());
     let you12 = &you_id[..12];
     let other12 = &other_id[..12];
+    let r2_prefix = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
     // Unlabeled fallback matches baseline output.
@@ -160,14 +161,17 @@ fn labels_appear_across_log_who_annotate_blame_and_verify_with_escaping() {
     );
     assert!(!who_path.contains('\x1b'), "{who_path}");
 
-    let annotate = stdout(&ok(ord.run_in_process(["file", "annotate", "a.txt"])));
+    let annotate =
+        stdout(&ok(ord.run_in_process([
+            "file", "annotate", "-r", &r2_prefix, "a.txt",
+        ])));
     assert!(
         annotate.contains(&format!("{escaped_label} {other12}")),
         "{annotate}"
     );
     assert!(!annotate.contains('\x1b'), "{annotate}");
 
-    let blame = stdout(&ok(ord.run_in_process(["blame", "a.txt"])));
+    let blame = stdout(&ok(ord.run_in_process(["blame", "-r", &r2_prefix, "a.txt"])));
     assert_eq!(blame, annotate);
 
     // `ord verify` and `ord key list` also escape control bytes.
@@ -358,40 +362,39 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
     let original_bytes = fs::read(&key_path).unwrap();
 
     // Valid key: `log`, `who`, `key list` (in repo and outside repo), and `key export` work.
-    let log_ok = stdout(&ok(ord.run(["log", "-n", "1"])));
+    let log_ok = stdout(&ok(ord.run_in_process(["log", "-n", "1"])));
     assert!(log_ok.contains(&format!("you {you12}")), "{log_ok}");
 
-    let who_ok = stdout(&ok(ord.run(["who"])));
+    let who_ok = stdout(&ok(ord.run_in_process(["who"])));
     assert!(
         who_ok.contains(&format!("Key_ID:    {full_id}")),
         "{who_ok}"
     );
 
-    let list_ok = stdout(&ok(ord.run(["key", "list"])));
+    let list_ok = stdout(&ok(ord.run_in_process(["key", "list"])));
     assert!(list_ok.contains(you12), "{list_ok}");
     assert!(!list_ok.contains(&full_id), "{list_ok}");
-    let list_full = stdout(&ok(ord.run(["key", "list", "--full"])));
+    let list_full = stdout(&ok(ord.run_in_process(["key", "list", "--full"])));
     assert!(list_full.contains(&full_id), "{list_full}");
 
     let outside = ord.dir().join("outside-repo");
     fs::create_dir_all(&outside).unwrap();
-    let list_norepo = stdout(&ok(ord
-        .command_in(&outside, ["key", "list", "--json"])
-        .output()
-        .unwrap()));
+    let list_norepo = stdout(&ok(
+        ord.run_in_process_in(&outside, ["key", "list", "--json"])
+    ));
     assert!(
         list_norepo.contains(&format!("\"key_id\":\"{full_id}\""))
             && list_norepo.contains("\"active_device\":true"),
         "{list_norepo}"
     );
 
-    let export_ok = ok(ord.run(["key", "export"]));
+    let export_ok = ok(ord.run_in_process(["key", "export"]));
     assert!(!export_ok.stdout.is_empty());
 
     // Malformed key file: `log` warns and falls back to `other device`, while
     // `who`, `key list`, and `key export` fail cleanly.
     fs::write(&key_path, b"not-a-secret-key\n").unwrap();
-    let log_damaged = ok(ord.run(["log", "-n", "1"]));
+    let log_damaged = ok(ord.run_in_process(["log", "-n", "1"]));
     let log_damaged_out = stdout(&log_damaged);
     let log_damaged_err = String::from_utf8_lossy(&log_damaged.stderr);
     assert!(
@@ -402,15 +405,13 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
         log_damaged_err.contains("can't read the device key"),
         "{log_damaged_err}"
     );
-    assert!(!ord.run(["who"]).status.success());
-    assert!(!ord.run(["key", "list"]).status.success());
+    assert!(!ord.run_in_process(["who"]).status.success());
+    assert!(!ord.run_in_process(["key", "list"]).status.success());
     assert!(!ord
-        .command_in(&outside, ["key", "list"])
-        .output()
-        .unwrap()
+        .run_in_process_in(&outside, ["key", "list"])
         .status
         .success());
-    assert!(!ord.run(["key", "export"]).status.success());
+    assert!(!ord.run_in_process(["key", "export"]).status.success());
 
     // Restore valid key and verify Unix permission rejection on read-only paths.
     fs::write(&key_path, &original_bytes).unwrap();
@@ -418,15 +419,15 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
-        let log_perm = ok(ord.run(["log", "-n", "1"]));
+        let log_perm = ok(ord.run_in_process(["log", "-n", "1"]));
         assert!(
             String::from_utf8_lossy(&log_perm.stderr).contains("can't read the device key"),
             "{}",
             String::from_utf8_lossy(&log_perm.stderr)
         );
-        assert!(!ord.run(["who"]).status.success());
-        assert!(!ord.run(["key", "list"]).status.success());
-        assert!(!ord.run(["key", "export"]).status.success());
+        assert!(!ord.run_in_process(["who"]).status.success());
+        assert!(!ord.run_in_process(["key", "list"]).status.success());
+        assert!(!ord.run_in_process(["key", "export"]).status.success());
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -443,31 +444,35 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
     *tampered_id_bytes.last_mut().unwrap() ^= 0x01;
     let tampered_id = hex::encode(&tampered_id_bytes);
 
-    let who_tampered = stdout(&ok(ord.run(["who"])));
+    let who_tampered = stdout(&ok(ord.run_in_process(["who"])));
     assert!(
         who_tampered.contains(&format!("Key_ID:    {tampered_id}")),
         "{who_tampered}"
     );
-    let export_tampered = ord.run(["key", "export"]);
+    let export_tampered = ord.run_in_process(["key", "export"]);
     assert!(!export_tampered.status.success());
 }
 
 #[test]
 fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns() {
     let ord = OrdHarness::new("verify-local-trust-only");
-    ok(ord.run(["init", "--no-git"]));
-    let pub_bytes = ok(ord.run(["key", "export"])).stdout;
+    ok(ord.run_in_process(["init", "--no-git"]));
+    let pub_bytes = ok(ord.run_in_process(["key", "export"])).stdout;
     let decoded = PublicKeyFile::decode(&pub_bytes).unwrap();
     let key_id = hex::encode(decoded.key.key_id().as_bytes());
-    ok(ord.run(["key", "trust", &key_id, "--local", "--label", "repo-dev"]));
+    ok(ord.run_in_process(["key", "trust", &key_id, "--local", "--label", "repo-dev"]));
 
     let run_without_key_env = |args: &[&str]| {
-        let mut cmd = ord.command_in(&ord.work(), args.iter().copied());
-        cmd.env_remove("PQVCS_KEY_DIR")
-            .env_remove("HOME")
-            .env_remove("XDG_DATA_HOME")
-            .env_remove("LOCALAPPDATA");
-        cmd.output().unwrap()
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args.iter().copied(),
+            &[
+                ("PQVCS_KEY_DIR", None),
+                ("HOME", None),
+                ("XDG_DATA_HOME", None),
+                ("LOCALAPPDATA", None),
+            ],
+        )
     };
 
     // Default `ord verify` fails with exit 1 when KeyStore::device_default() cannot resolve.

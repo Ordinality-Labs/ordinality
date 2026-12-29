@@ -1,7 +1,7 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -103,7 +103,13 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    save_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    save_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -167,10 +173,12 @@ fn save_with_terminal_and_input(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
         ));
     }
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord save -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord save",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
+        )?;
     }
     if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
@@ -418,7 +426,9 @@ fn save_with_terminal_and_input(
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
-    let batch = repo.store().batch();
+    let batch = repo
+        .store()
+        .batch_with_pack_config(super::auto_pack::batch_pack_config(repo.config()));
     let scan = if let Some(pre) = pre_editor_scan {
         let can_reuse = pre.scan.report.warnings.is_empty()
             && pre.scan.report.too_large.is_empty()

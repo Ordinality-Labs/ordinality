@@ -4,7 +4,7 @@
 //! new `ChangeId` with the remaining changes.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -73,7 +73,13 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    split_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    split_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -96,10 +102,12 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord split -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord split",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {

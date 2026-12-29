@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_runtime::RunContext;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::history::ChangeId;
 
@@ -204,6 +205,63 @@ pub fn resolve_editor_for_repo(repo: &Repo) -> Result<EditorCommand, CliError> {
         git_editor.as_deref(),
         find_fallback_editor,
     )
+}
+
+/// Returns whether an explicit editor is configured via `$VISUAL`, `$EDITOR`,
+/// repository/global `core.editor`, or colocated Git `core.editor`.
+pub fn has_explicit_editor(repo: &Repo) -> Result<bool, CliError> {
+    let has_env = |var: &str| {
+        crate::env::var(var)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    if has_env("VISUAL") || has_env("EDITOR") {
+        return Ok(true);
+    }
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    if non_empty_trimmed(prefs.local().get(&PrefKey::CoreEditor))
+        .or_else(|| non_empty_trimmed(prefs.global().get(&PrefKey::CoreEditor)))
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(non_empty_trimmed(read_colocated_git_editor(repo).as_deref()).is_some())
+}
+
+/// Resolves the interactive editor for `repo` while enforcing non-interactive
+/// run-context guards.
+///
+/// Always fails fast with [`CliError::InteractiveRequired`] whenever
+/// `--non-interactive`, `ORD_NON_INTERACTIVE`, or an active agent run is set,
+/// even if `$VISUAL`, `$EDITOR`, or `core.editor` is configured.
+///
+/// When non-interactive mode is not enforced and `stdin_is_terminal` is
+/// `false`, an explicitly configured editor (`$VISUAL`, `$EDITOR`,
+/// `core.editor`, or colocated Git `core.editor`) is still permitted so
+/// scripted workflows continue to work; otherwise returns
+/// [`CliError::InteractiveRequired`].
+pub fn resolve_interactive_editor_for_repo(
+    repo: &Repo,
+    ctx: &RunContext,
+    stdin_is_terminal: bool,
+    command: &str,
+    hint: &str,
+) -> Result<EditorCommand, CliError> {
+    if ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            format!("{command} cannot launch an interactive editor in non-interactive mode"),
+            hint,
+        ));
+    }
+    if !stdin_is_terminal && !has_explicit_editor(repo)? {
+        return Err(CliError::interactive_required(
+            format!(
+                "{command} requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
+            ),
+            hint,
+        ));
+    }
+    resolve_editor_for_repo(repo)
 }
 
 /// Resolves the interactive editor without a repository context (`$VISUAL`,
@@ -706,3 +764,6 @@ mod tests {
         assert!(!file_path.exists());
     }
 }
+
+#[cfg(test)]
+mod guard_tests;

@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
-use crate::display::escape;
+
+mod oidc;
 
 fn merkle_node_hash(alg: pqvcs_kernel::hash::HashAlgorithm, left: &[u8], right: &[u8]) -> Vec<u8> {
     alg.digest_slices(&[&[0x01], left, right])
@@ -327,155 +328,6 @@ fn backend_batch_verify_shared_32_leaf_tlog_checkpoint_verifies_once() {
 }
 
 #[test]
-fn backend_batch_verify_shared_oidc_attestation_verifies_once_and_enforces_window() {
-    use aws_lc_rs::rand::SystemRandom;
-    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_FIXED_SIGNING};
-    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
-    use pqvcs_kernel::crypto::{KeyPair, Profile};
-    use pqvcs_kernel::hash::HashAlgorithm;
-
-    use crate::base64::encode_standard;
-    use crate::json::Json;
-    use crate::oidc::{OfflineJwks, OIDC_ATTESTATION_SCHEMA, OIDC_AUDIENCE_PREFIX};
-
-    let encode_url_no_pad = |data: &[u8]| {
-        encode_standard(data)
-            .replace('+', "-")
-            .replace('/', "_")
-            .trim_end_matches('=')
-            .to_owned()
-    };
-
-    let dir = std::env::temp_dir().join(format!("pqvcs-sign-oidc-batch-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-
-    // Generate P-256 OIDC issuer key and offline JWKS.
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-    let oidc_kp =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
-    let pub_uncompressed = oidc_kp.public_key().as_ref();
-    let x_b64 = encode_url_no_pad(&pub_uncompressed[1..33]);
-    let y_b64 = encode_url_no_pad(&pub_uncompressed[33..65]);
-    let jwks_json = format!(
-        r#"{{"keys":[{{"kty":"EC","crv":"P-256","alg":"ES256","kid":"batch-kid","x":"{x_b64}","y":"{y_b64}"}}]}}"#
-    );
-    let offline_jwks = OfflineJwks::parse(&jwks_json).unwrap();
-    let issuer = "https://oidc.example.test";
-    let repo = "Ordinality-Labs/ordinality";
-
-    // Generate ephemeral signing key and build shared oidc-attestation.json.
-    let eph = KeyPair::generate(Profile::Default).unwrap();
-    let eph_id_hex = hex::encode(eph.key_id().as_bytes());
-    let nbf = 1_750_000_000u64;
-    let exp = nbf + 600;
-
-    let header_b64 = encode_url_no_pad(br#"{"alg":"ES256","kid":"batch-kid","typ":"JWT"}"#);
-    let claims_json = format!(
-        r#"{{"iss":"{issuer}","sub":"repo:{repo}:ref:refs/heads/main","aud":"{OIDC_AUDIENCE_PREFIX}{eph_id_hex}","repository":"{repo}","nbf":{nbf},"iat":{nbf},"exp":{exp}}}"#
-    );
-    let claims_b64 = encode_url_no_pad(claims_json.as_bytes());
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let jwt_sig = oidc_kp.sign(&rng, signing_input.as_bytes()).unwrap();
-    let jwt = format!("{signing_input}.{}", encode_url_no_pad(jwt_sig.as_ref()));
-
-    let created_at_ms = nbf * 1000;
-    let mut binding = Vec::new();
-    binding.extend_from_slice(b"pqvcs/oidc-attestation/v1\0");
-    binding.extend_from_slice(&(eph.key_id().as_bytes().len() as u32).to_be_bytes());
-    binding.extend_from_slice(eph.key_id().as_bytes());
-    binding.extend_from_slice(&(jwt.len() as u32).to_be_bytes());
-    binding.extend_from_slice(jwt.as_bytes());
-    binding.extend_from_slice(&0u32.to_be_bytes());
-    binding.extend_from_slice(&created_at_ms.to_be_bytes());
-    let binding_sig = eph.sign(&binding).unwrap();
-
-    let att_doc = Json::Object(vec![
-        ("schema", Json::text(OIDC_ATTESTATION_SCHEMA)),
-        ("ephemeral_key_id", Json::text(eph_id_hex)),
-        ("ephemeral_algorithm", Json::text(escape(eph.alg().id()))),
-        (
-            "ephemeral_public_key",
-            Json::text(hex::encode(eph.public().encode())),
-        ),
-        ("oidc_token", Json::text(jwt)),
-        ("created_at_ms", Json::Number(created_at_ms)),
-        (
-            "binding_signature",
-            Json::text(hex::encode(binding_sig.bytes())),
-        ),
-    ])
-    .render();
-    fs::write(dir.join("oidc-attestation.json"), att_doc).unwrap();
-
-    // Sign 8 files: 7 inside the OIDC validity window, 1 outside (index 5).
-    let mut files = Vec::new();
-    for i in 0..8usize {
-        let name = format!("oidc-item-{i:02}.bin");
-        let path = dir.join(&name);
-        let data = vec![u8::try_from(i + 1).unwrap(); 1024];
-        fs::write(&path, &data).unwrap();
-        let (digest, length) =
-            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
-        let signing_time_ms = if i == 5 {
-            (exp + 1000) * 1000 // Outside [nbf - 300s, exp + 300s]
-        } else {
-            (nbf + 60 + i as u64) * 1000
-        };
-        let sig = SignatureFile::sign(
-            &eph,
-            digest,
-            length,
-            Claims::new(signing_time_ms).with_name(name.as_bytes()),
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
-        fs::write(dir.join(format!("{name}.pqsig")), sig).unwrap();
-        files.push(path);
-    }
-
-    let mut args = test_verify_args(files.clone(), Vec::new());
-    args.oidc_issuer = Some(issuer.to_owned());
-    args.oidc_repo = Some(repo.to_owned());
-
-    let ctx = VerifyContext {
-        pins: Vec::new(),
-        revocations: None,
-        oidc_jwks: Some(JwksResolver::from_offline_jwks(issuer, offline_jwks)),
-        oidc_mode: true,
-        tsa_keys: None,
-        tlog_key: None,
-        tlog_root: None,
-        require_tlog: false,
-        batch_cache: BatchVerifyCache::default(),
-    };
-
-    let outcomes = verify_batch_with_workers(&files, &ctx, &args, 4);
-    assert_eq!(outcomes.len(), 8);
-    for (i, outcome) in outcomes.into_iter().enumerate() {
-        if i == 5 {
-            let err = outcome.unwrap_err();
-            assert_eq!(err.stable_kind(), "oidc_verification_failed");
-            assert!(err.to_string().contains("signing_time"), "{err}");
-        } else {
-            let (_, _, att, _) = outcome.unwrap_or_else(|e| panic!("file {i} failed: {e}"));
-            let att = att.expect("expected verified OIDC attestation");
-            assert_eq!(att.key_id, eph.key_id());
-            assert_eq!(att.repository.as_deref(), Some(repo));
-        }
-    }
-    assert_eq!(
-        ctx.batch_cache.oidc_attestation_verifications(),
-        1,
-        "shared OIDC attestation must be verified exactly once across all files"
-    );
-
-    fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn rekor_single_flight_cache_runs_verifier_once_for_concurrent_misses_and_never_caches_errors() {
     use std::sync::{Arc, Barrier};
 
@@ -594,7 +446,8 @@ fn run_rekor_batch_checkpoint_case(
     use crate::base64::encode_standard;
     use crate::json::Json;
     use crate::rekor::{
-        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+        derive_rekor_key_id, rekor_log_id_for_public_key, rekor_set_payload, rfc6962_leaf_hash,
+        REKOR_PROOF_SCHEMA,
     };
 
     let dir = std::env::temp_dir().join(format!(
@@ -609,7 +462,7 @@ fn run_rekor_batch_checkpoint_case(
     let integrated_time = 1_750_000_000u64;
     let origin = format!("rekor.example.test - {label}");
     let log_id = rekor_log_id_for_public_key(pk_bytes).unwrap();
-    let log_key_id = derive_rekor_key_id(pk_bytes, &origin);
+    let log_key_id = derive_rekor_key_id(label, pk_bytes, &origin);
 
     let mut files = Vec::with_capacity(file_count);
     let mut stmt_ids = Vec::with_capacity(file_count);
@@ -662,6 +515,8 @@ fn run_rekor_batch_checkpoint_case(
 
     let render_proof = |i: usize, cp: &str, hashes: &[Vec<u8>]| -> String {
         let hashes_json: Vec<Json> = hashes.iter().map(|h| Json::text(hex::encode(h))).collect();
+        let set_payload = rekor_set_payload(&bodies_b64[i], integrated_time, &log_id, i as u64);
+        let set_b64 = encode_standard(&sign_checkpoint(&set_payload));
         Json::Object(vec![
             ("schema", Json::text(REKOR_PROOF_SCHEMA)),
             ("statement_id", Json::text(&stmt_ids[i])),
@@ -670,7 +525,8 @@ fn run_rekor_batch_checkpoint_case(
             ("log_index", Json::Number(i as u64)),
             ("integrated_time", Json::Number(integrated_time)),
             ("body", Json::text(&bodies_b64[i])),
-            ("signed_entry_timestamp", Json::Null),
+            ("signed_entry_timestamp", Json::text(set_b64)),
+            ("checkpoint_key_algorithm", Json::text(label)),
             ("checkpoint_public_key", Json::text(hex::encode(pk_bytes))),
             (
                 "inclusion_proof",
@@ -835,4 +691,160 @@ fn backend_batch_verify_shared_rekor_checkpoint_verifies_once_ecdsa_p256_and_ed2
     run_rekor_batch_checkpoint_case("ed25519", &ed_kp.public_key_bytes(), |msg| {
         ed_kp.sign(msg).to_vec()
     });
+}
+
+#[test]
+fn backend_batch_verify_checks_tlog_before_artifact_matching_single_file_order() {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::merkle::leaf_hash;
+
+    use crate::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
+
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-tlog-ord-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let (signer, unpinned, log_key) = (
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+    );
+    let (file_count, integrated_ms, checkpoint_ms) =
+        (4usize, 1_750_000_000_000u64, 1_750_000_000_100u64);
+    let origin = "ordinality.example/tlog/v1";
+
+    let (mut files, mut statement_ids, mut leaves) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..file_count {
+        let name = format!("order-{i:02}.bin");
+        let path = dir.join(&name);
+        let data = vec![u8::try_from(i + 1).unwrap(); 1024 + i * 19];
+        fs::write(&path, &data).unwrap();
+        let (digest, len) =
+            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+        let sf = SignatureFile::sign(
+            if i == 3 { &unpinned } else { &signer },
+            digest,
+            len,
+            Claims::new(integrated_ms).with_name(name.as_bytes()),
+        )
+        .unwrap();
+        statement_ids.push(sf.statement_id().unwrap().to_string());
+        leaves.push(leaf_hash(
+            HashAlgorithm::Sha384,
+            &tlog_leaf_payload(&sf.signed.payload, integrated_ms),
+        ));
+        fs::write(dir.join(format!("{name}.pqsig")), sf.encode().unwrap()).unwrap();
+        files.push(path);
+    }
+
+    let (root, proofs) = build_pow2_merkle_tree(HashAlgorithm::Sha384, &leaves);
+    let root_hex = hex::encode(&root);
+    let cp_payload = tlog_checkpoint_payload(
+        origin,
+        file_count as u64,
+        HashAlgorithm::Sha384,
+        &root,
+        checkpoint_ms,
+    );
+    let cp_sig = log_key.sign(&cp_payload).unwrap();
+
+    for (i, (stmt_id, proof)) in statement_ids.iter().zip(proofs.iter()).enumerate() {
+        let json = render_tlog_proof_json(
+            stmt_id,
+            i as u64,
+            integrated_ms,
+            proof,
+            origin,
+            file_count as u64,
+            HashAlgorithm::Sha384,
+            &root,
+            checkpoint_ms,
+            log_key.public(),
+            &cp_sig,
+        );
+        fs::write(dir.join(format!("order-{i:02}.bin.pqsig.tlog.json")), json).unwrap();
+    }
+
+    // File 1: tampered artifact + tampered inclusion proof.
+    let mut d1 = fs::read(&files[1]).unwrap();
+    d1[0] ^= 0xff;
+    fs::write(&files[1], d1).unwrap();
+    let p1 = dir.join("order-01.bin.pqsig.tlog.json");
+    let mut bad_sib = proofs[1][0].clone();
+    bad_sib[0] ^= 0xff;
+    fs::write(
+        &p1,
+        fs::read_to_string(&p1)
+            .unwrap()
+            .replace(&hex::encode(&proofs[1][0]), &hex::encode(bad_sib)),
+    )
+    .unwrap();
+
+    // File 2: tampered artifact + missing tlog proof.
+    let mut d2 = fs::read(&files[2]).unwrap();
+    d2[0] ^= 0xff;
+    fs::write(&files[2], d2).unwrap();
+    fs::remove_file(dir.join("order-02.bin.pqsig.tlog.json")).unwrap();
+
+    // File 3: unpinned signer key + tampered checkpoint signature.
+    let p3 = dir.join("order-03.bin.pqsig.tlog.json");
+    let mut bad_sig = cp_sig.bytes().to_vec();
+    bad_sig[0] ^= 0xff;
+    fs::write(
+        &p3,
+        fs::read_to_string(&p3)
+            .unwrap()
+            .replace(&hex::encode(cp_sig.bytes()), &hex::encode(bad_sig)),
+    )
+    .unwrap();
+
+    let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
+    args.tlog_key = Some(log_key.key_id());
+    args.tlog_root = Some(root_hex.clone());
+    let make_ctx = || VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(log_key.key_id()),
+        tlog_root: Some(root_hex.clone()),
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+
+    for workers in [1usize, 2usize] {
+        let ctx = make_ctx();
+        let outcomes = verify_batch_with_workers(&files, &ctx, &args, workers);
+        assert!(
+            outcomes[0].is_ok(),
+            "workers={workers}: valid file 0 should pass"
+        );
+        for (idx, outcome) in outcomes.into_iter().enumerate().skip(1) {
+            let err = outcome.unwrap_err();
+            assert_eq!(
+                err.stable_kind(),
+                "tlog_verification_failed",
+                "workers={workers} file {idx}: {err}"
+            );
+        }
+        assert_eq!(ctx.batch_cache.tlog_checkpoint_verifications(), 2);
+    }
+
+    let single_ctx = make_ctx();
+    for parallelism in [1usize, 2usize] {
+        for (idx, file) in files.iter().enumerate().skip(1) {
+            let err =
+                verify_one_with_parallelism(file, &single_ctx, &args, parallelism).unwrap_err();
+            assert_eq!(
+                err.stable_kind(),
+                "tlog_verification_failed",
+                "single p={parallelism} file {idx}: {err}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
 }

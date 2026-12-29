@@ -6,36 +6,10 @@ use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
-use super::{build_cli_command, expand_cli_aliases_from, help_topic_text, parse_lock_timeout, Cli};
+use super::{build_cli_command, expand_cli_aliases_from, parse_lock_timeout, Cli};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
-}
-
-#[test]
-fn help_topics_cover_all_revset_functions_and_template_placeholders() {
-    let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
-    for func in crate::revset::REVSET_FUNCTIONS {
-        assert!(
-            revsets.contains(&format!("{func}(")),
-            "ord help revsets missing {func}(...)"
-        );
-    }
-    for op in ["A..B", "..B", "A..", "A & B", "A ~ B", "A | B"] {
-        assert!(revsets.contains(op), "ord help revsets missing {op}");
-    }
-
-    let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
-    for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
-        assert!(
-            templates.contains(&format!("{{{name}}}")),
-            "ord help templates missing {{{name}}}"
-        );
-    }
-
-    assert_eq!(help_topic_text(&os_args(&["help"])), None);
-    assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
-    assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
 }
 
 fn count_subcommands(cmd: &ClapCommand) -> usize {
@@ -834,6 +808,9 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
         &["cherry-pick", "-f", "@"],
         &["cherry-pick", "-n", "--no-commit", "@"],
         &["pick", "-f", "@"],
+        &["revert", "-f", "@"],
+        &["revert", "-n", "--no-commit", "-m", "1", "@"],
+        &["backout", "-f", "@"],
         &["resolve", "-f", "--all"],
         &["restore", "-f", "a.txt"],
         &["apply", "-f", "patch.diff"],

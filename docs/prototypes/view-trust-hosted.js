@@ -17,6 +17,9 @@
     var renderOpDiffEvolog = ctx.renderOpDiffEvolog;
     var switchView = ctx.switchView;
     var syncSelectOptions = ctx.syncSelectOptions || function () {};
+    var controls = window.OrdTrustHostedControls
+      ? window.OrdTrustHostedControls.create(ctx)
+      : null;
 
     /* ── View 8: Key Trust & Blame Rendering ──────────────────────────────── */
 
@@ -26,38 +29,153 @@
       preserveFocus(keyListEl, function () {
         keyListEl.innerHTML = kt.keys
           .map(function (k) {
-            var trustBadge = k.trusted
-              ? '<span class="badge badge-ok">trusted (' + escapeHtml(k.scope) + ')</span>'
-              : '<span class="badge badge-warn">untrusted</span>';
+            var isSelected = state.selectedKeyShortId === k.short_id;
+            var trustBadge = k.revoked
+              ? '<span class="badge badge-danger" title="' +
+                escapeHtml(k.revocation_reason || 'revoked') +
+                '">revoked</span>'
+              : k.archived
+                ? '<span class="badge badge-muted">archived</span>'
+                : k.trusted
+                  ? '<span class="badge badge-ok">trusted (' + escapeHtml(k.scope) + ')</span>'
+                  : '<span class="badge badge-warn">untrusted</span>';
             var actionLabel = k.trusted ? 'Untrust' : 'Trust';
             var actionAriaLabel = actionLabel + ' ' + k.label + ' (' + k.short_id + ')';
-            var actionBtn = k.active_device
-              ? '<span class="code-chip">active device</span>'
-              : '<button type="button" class="btn btn-sm" data-toggle-key-trust="' +
+            var actionButtons = '';
+            if (k.active_device) {
+              actionButtons =
+                '<span class="code-chip">active device</span>' +
+                '<button type="button" class="btn btn-sm" data-key-rotate="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Rotate ' +
+                escapeHtml(k.label) +
+                '">Rotate</button>' +
+                '<button type="button" class="btn btn-sm" data-key-export="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Export ' +
+                escapeHtml(k.label) +
+                '">Export</button>';
+            } else if (k.revoked) {
+              actionButtons =
+                '<button type="button" class="btn btn-sm" data-key-label="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Label ' +
+                escapeHtml(k.label) +
+                '">Label</button>' +
+                '<button type="button" class="btn btn-sm" data-key-export="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Export ' +
+                escapeHtml(k.label) +
+                '">Export</button>';
+            } else if (k.archived) {
+              actionButtons =
+                '<button type="button" class="btn btn-sm" data-key-export="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Export ' +
+                escapeHtml(k.label) +
+                '">Export</button>' +
+                '<button type="button" class="btn btn-sm" data-toggle-key-trust="' +
                 escapeHtml(k.short_id) +
                 '" aria-label="' +
                 escapeHtml(actionAriaLabel) +
                 '">' +
                 actionLabel +
                 '</button>';
+            } else {
+              actionButtons =
+                '<button type="button" class="btn btn-sm" data-key-label="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Label ' +
+                escapeHtml(k.label) +
+                '">Label</button>' +
+                '<button type="button" class="btn btn-sm" data-key-revoke="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="Revoke ' +
+                escapeHtml(k.label) +
+                '">Revoke</button>' +
+                '<button type="button" class="btn btn-sm" data-toggle-key-trust="' +
+                escapeHtml(k.short_id) +
+                '" aria-label="' +
+                escapeHtml(actionAriaLabel) +
+                '">' +
+                actionLabel +
+                '</button>';
+            }
             return (
-              '<div class="evolog-item">' +
+              '<div class="evolog-item key-item' +
+              (isSelected ? ' is-selected' : '') +
+              '" data-select-key="' +
+              escapeHtml(k.short_id) +
+              '">' +
               '<div class="evolog-head">' +
-              '<strong style="font-size: 12px;">' +
+              '<button type="button" class="key-select-btn" data-select-key-btn="' +
+              escapeHtml(k.short_id) +
+              '" aria-pressed="' +
+              String(isSelected) +
+              '">' +
               escapeHtml(k.label) +
-              '</strong>' +
+              '</button>' +
               trustBadge +
               '</div>' +
-              '<div class="evolog-head" style="margin-bottom: 0;">' +
+              '<div class="evolog-head key-row-foot" style="margin-bottom: 0;">' +
               '<span class="mono text-muted" style="font-size: 11px;">' +
               escapeHtml(k.short_id) +
               '...</span>' +
-              actionBtn +
+              '<div class="key-row-actions">' +
+              actionButtons +
+              '</div>' +
               '</div>' +
               '</div>'
             );
           })
           .join('');
+
+        keyListEl.querySelectorAll('[data-select-key-btn]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            state.selectedKeyShortId = btn.getAttribute('data-select-key-btn');
+            renderKeyTrustBlame();
+          });
+        });
+
+        keyListEl.querySelectorAll('[data-key-rotate]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (controls) {
+              controls.rotateActiveKey(state, state.keyLabelDraft);
+              renderKeyTrustBlame();
+            }
+          });
+        });
+
+        keyListEl.querySelectorAll('[data-key-export]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (controls) {
+              controls.exportKeyById(state, btn.getAttribute('data-key-export'));
+              renderKeyTrustBlame();
+            }
+          });
+        });
+
+        keyListEl.querySelectorAll('[data-key-label]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var shortId = btn.getAttribute('data-key-label');
+            state.selectedKeyShortId = shortId;
+            if (controls) {
+              controls.labelKeyById(state, shortId, state.keyLabelDraft);
+              renderKeyTrustBlame();
+              var inp = document.getElementById('key-label-input');
+              if (inp && !state.keyLabelDraft) inp.focus();
+            }
+          });
+        });
+
+        keyListEl.querySelectorAll('[data-key-revoke]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (controls) {
+              controls.revokeKeyById(state, btn.getAttribute('data-key-revoke'), state.keyRevokeReasonDraft);
+              renderKeyTrustBlame();
+            }
+          });
+        });
 
         keyListEl.querySelectorAll('[data-toggle-key-trust]').forEach(function (btn) {
           btn.addEventListener('click', function () {
@@ -65,7 +183,8 @@
             var target = kt.keys.find(function (item) {
               return item.short_id === shortId;
             });
-            if (!target || target.active_device) return;
+            if (!target || target.active_device || target.revoked) return;
+            state.selectedKeyShortId = target.short_id;
             var useLocal = document.getElementById('key-local-scope-checkbox').checked;
             var scopeFlag = useLocal ? ' --local' : '';
             if (target.trusted) {
@@ -101,6 +220,17 @@
             renderKeyTrustBlame();
           });
         });
+      }, {
+        getKey: function (el) {
+          if (!el || !el.getAttribute) return null;
+          if (el.hasAttribute('data-toggle-key-trust')) return 'trust:' + el.getAttribute('data-toggle-key-trust');
+          if (el.hasAttribute('data-key-rotate')) return 'rotate:' + el.getAttribute('data-key-rotate');
+          if (el.hasAttribute('data-key-export')) return 'export:' + el.getAttribute('data-key-export');
+          if (el.hasAttribute('data-key-label')) return 'label:' + el.getAttribute('data-key-label');
+          if (el.hasAttribute('data-key-revoke')) return 'revoke:' + el.getAttribute('data-key-revoke');
+          if (el.hasAttribute('data-select-key-btn')) return 'select:' + el.getAttribute('data-select-key-btn');
+          return null;
+        }
       });
 
       /* Blame Table */
@@ -297,6 +427,9 @@
         }
       });
       document.getElementById('provenance-advisory-note').textContent = prov.advisory_note;
+      if (controls) {
+        controls.renderKeyLifecycleBar(state, renderKeyTrustBlame);
+      }
     }
 
     /* ── View 9: Hosted Policy Gates Rendering ────────────────────────────── */
@@ -311,8 +444,16 @@
         }) || hp.policyReleases[0];
 
       var syncBadge = document.getElementById('hosted-sync-badge');
-      syncBadge.textContent = st.sync_enabled ? 'sync enabled' : 'sync disabled';
-      syncBadge.className = st.sync_enabled ? 'badge badge-ok' : 'badge badge-warn';
+      syncBadge.textContent = !st.enrolled
+        ? 'unenrolled'
+        : st.sync_enabled
+          ? 'sync enabled'
+          : 'sync disabled';
+      syncBadge.className = !st.enrolled
+        ? 'badge badge-warn'
+        : st.sync_enabled
+          ? 'badge badge-ok'
+          : 'badge badge-warn';
 
       var targetOpts = ['refs/heads/main', 'refs/heads/release/1.4', 'refs/heads/staging'];
       if (targetOpts.indexOf(st.target) === -1) targetOpts.unshift(st.target);
@@ -729,6 +870,9 @@
       }
       if (activateBtn) {
         activateBtn.disabled = release.activated;
+      }
+      if (controls) {
+        controls.renderHostedSyncBar(state, renderHostedPolicy);
       }
     }
 

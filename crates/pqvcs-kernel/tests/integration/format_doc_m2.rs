@@ -253,3 +253,73 @@ fn every_conflict_origin_code_is_documented() {
         "expected at least 3 ConflictOrigin codes, found {checked}"
     );
 }
+
+#[test]
+fn every_packfile_version_and_comp_mode_is_documented() {
+    let doc = std::fs::read_to_string(repo_root().join("docs/m2/format.md")).unwrap();
+    let sec10 = section(&doc, "## 10. ", "## 11. ");
+
+    // Parse every `PACK_MAGIC_V*` and `COMP_*` definition directly from
+    // `crates/pqvcs-kernel-store/src/pack.rs` so adding a new packfile version
+    // or compression mode fails CI until Section 10 is updated.
+    let pack_src =
+        std::fs::read_to_string(repo_root().join("crates/pqvcs-kernel-store/src/pack.rs")).unwrap();
+
+    let mut magic_count = 0usize;
+    let mut comp_count = 0usize;
+
+    for raw_line in pack_src.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("const PACK_MAGIC_V") {
+            let (ver_str, rhs) = rest
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed PACK_MAGIC_V line: {line}"));
+            let ver_num: u8 = ver_str
+                .split(':')
+                .next()
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap_or_else(|e| panic!("bad version number in `{line}`: {e}"));
+            let expected_literal = format!(r#"b"ORDPACK\x{ver_num:02}""#);
+            assert!(
+                rhs.contains(&expected_literal),
+                "unexpected PACK_MAGIC_V{ver_num} literal in `{line}`"
+            );
+            let doc_magic = format!("`ORDPACK\\x{ver_num:02}`");
+            let doc_hex = format!("4f52445041434b{ver_num:02}");
+            assert!(
+                sec10.contains(&doc_magic) && sec10.contains(&doc_hex),
+                "docs/m2/format.md Section 10 is missing packfile magic {doc_magic} (`{doc_hex}`)"
+            );
+            magic_count += 1;
+        } else if let Some(rest) = line
+            .strip_prefix("pub const COMP_")
+            .or_else(|| line.strip_prefix("const COMP_"))
+        {
+            let (name_and_ty, rhs) = rest
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed COMP_ line: {line}"));
+            let name = format!("COMP_{}", name_and_ty.split(':').next().unwrap().trim());
+            let code_str = rhs.trim().trim_end_matches(';').trim();
+            let code: u8 = code_str
+                .parse()
+                .unwrap_or_else(|e| panic!("bad comp mode code in `{line}`: {e}"));
+            let row_marker = format!("| `{code}` | `{name}` |");
+            assert!(
+                sec10.contains(&row_marker),
+                "docs/m2/format.md Section 10 comp mode table is missing `{row_marker}`"
+            );
+            comp_count += 1;
+        }
+    }
+
+    assert!(
+        magic_count >= 3,
+        "expected at least 3 PACK_MAGIC_V* constants in pack.rs, found {magic_count}"
+    );
+    assert!(
+        comp_count >= 6,
+        "expected at least 6 COMP_* constants in pack.rs, found {comp_count}"
+    );
+}

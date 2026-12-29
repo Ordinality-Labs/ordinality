@@ -15,10 +15,11 @@ use super::super::file_search::{
 };
 use super::super::integrate::load_change;
 use super::super::log::print_paged;
+use super::super::wc_overlay::resolve_read_only_revision;
 use super::super::{open_index_read_only, RunContext};
 use super::{
     bytes_to_json_str, flatten_revision_tree, matches_any_filter, normalize_path_filters,
-    resolve_path_filters, resolve_revision, FileSearchArgs,
+    resolve_path_filters, FileSearchArgs,
 };
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
@@ -49,9 +50,11 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = open_index_read_only(&repo)?;
     super::super::warn_if_git_stale(ctx, &repo, &idx);
-    let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(repo.store(), &rev_id)?;
-    let entries = flatten_revision_tree(&repo, &change.tree)?;
+    let resolved =
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters)?;
+    let rev_id = resolved.rev_id;
+    let change = load_change(&resolved.overlay, &rev_id)?;
+    let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
     let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
 
     if ctx.is_json() {
@@ -76,7 +79,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                         let path_str = bytes_to_json_str(path);
                         search_file_streaming_with_scratch(
-                            repo.store(),
+                            &resolved.overlay,
                             &entry.target,
                             &matcher,
                             &mut scratch,
@@ -136,7 +139,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         let styled_path = style.path(&escape(path));
         if args.files_with_matches {
             let mut matched = false;
-            stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
+            stream_text_lines(&resolved.overlay, &entry.target, |_line_no, line| {
                 if matcher.is_match_with_scratch(line, &mut scratch) {
                     matched = true;
                     ControlFlow::Break(())
@@ -149,7 +152,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         } else if args.count {
             let mut match_count = 0usize;
-            stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
+            stream_text_lines(&resolved.overlay, &entry.target, |_line_no, line| {
                 if matcher.is_match_with_scratch(line, &mut scratch) {
                     match_count = match_count.saturating_add(1);
                 }
@@ -169,7 +172,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             let mut after_remaining = 0usize;
             let mut last_emitted_line: Option<usize> = None;
 
-            stream_text_lines(repo.store(), &entry.target, |line_no, line| {
+            stream_text_lines(&resolved.overlay, &entry.target, |line_no, line| {
                 let matched = if style.is_enabled() {
                     matcher.match_and_find_spans(line, &mut scratch, &mut spans)
                 } else {

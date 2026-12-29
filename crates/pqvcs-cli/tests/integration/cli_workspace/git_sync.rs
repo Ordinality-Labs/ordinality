@@ -6,18 +6,18 @@ use std::fs;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
+use pqvcs_cli_test_support::git::{
+    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in,
+};
 use pqvcs_cli_test_support::{stderr, stdout};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
-
-use super::ord_in;
 
 #[test]
 fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning() {
     let ord = colocated_repo("ws-git-sync-v2");
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
     // Single-workspace colocated repo must continue encoding GitSyncRecord as v1.
     {
@@ -34,23 +34,23 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
 
     // Create two additional branches (`feature` and `other`) from base, then
     // return primary (`default`) to `main`.
-    ok(ord_command(&ord, &["branch", "create", "feature"]));
-    ok(ord_command(&ord, &["checkout", "feature"]));
+    ok_ord_in_process(&ord, &["branch", "create", "feature"]);
+    ok_ord_in_process(&ord, &["checkout", "feature"]);
     fs::write(ord.work().join("feature.txt"), b"feature\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feature commit"]));
+    ok_ord_in_process(&ord, &["save", "-m", "feature commit"]);
 
-    ok(ord_command(&ord, &["checkout", "main"]));
-    ok(ord_command(&ord, &["branch", "create", "other"]));
-    ok(ord_command(&ord, &["checkout", "other"]));
+    ok_ord_in_process(&ord, &["checkout", "main"]);
+    ok_ord_in_process(&ord, &["branch", "create", "other"]);
+    ok_ord_in_process(&ord, &["checkout", "other"]);
     fs::write(ord.work().join("other.txt"), b"other\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "other commit"]));
+    ok_ord_in_process(&ord, &["save", "-m", "other commit"]);
 
-    ok(ord_command(&ord, &["checkout", "main"]));
-    ok(ord_command(&ord, &["git", "sync"]));
+    ok_ord_in_process(&ord, &["checkout", "main"]);
+    ok_ord_in_process(&ord, &["git", "sync"]);
 
     // Add a secondary linked Git worktree workspace and put it on `feature`.
     let wt1 = ord.work().parent().unwrap().join("wt-worker");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -59,9 +59,9 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
             "--name",
             "worker",
         ],
-    ));
-    ok(ord_in(&ord, &wt1, &["checkout", "feature"]));
-    ok(ord_in(&ord, &wt1, &["git", "sync"]));
+    );
+    ok_ord_in_process_in(&ord, &wt1, &["checkout", "feature"]);
+    ok_ord_in_process_in(&ord, &wt1, &["git", "sync"]);
 
     // Multi-workspace sync record must encode as pqvcs/gitsync/v2 and record
     // both `default` (main) and `worker` (feature).
@@ -94,7 +94,7 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
     // workspaces on distinct branches must report zero pending import and zero
     // drift warnings.
     for _ in 0..2 {
-        let primary_status = ok(ord_command(&ord, &["status"]));
+        let primary_status = ok_ord_in_process(&ord, &["status"]);
         assert!(
             !stderr(&primary_status).contains("drift")
                 && !stderr(&primary_status).contains("out of sync")
@@ -102,7 +102,7 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
             "unexpected primary drift warning: {}",
             stderr(&primary_status)
         );
-        let worker_status = ok(ord_in(&ord, &wt1, &["status"]));
+        let worker_status = ok_ord_in_process_in(&ord, &wt1, &["status"]);
         assert!(
             !stderr(&worker_status).contains("drift")
                 && !stderr(&worker_status).contains("out of sync")
@@ -138,7 +138,7 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
         "git checkout other in wt1 failed: {}",
         stderr(&checkout_out)
     );
-    let sync_wt1 = ok(ord_in(&ord, &wt1, &["git", "sync"]));
+    let sync_wt1 = ok_ord_in_process_in(&ord, &wt1, &["git", "sync"]);
     assert!(
         !stderr(&sync_wt1).contains("ord/parked/HEAD"),
         "unexpected parked HEAD warning: {}",
@@ -148,7 +148,7 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
         fs::read_to_string(wt1.join("other.txt")).unwrap(),
         "other\n"
     );
-    let branches = ok(ord_command(&ord, &["branch", "list"]));
+    let branches = ok_ord_in_process(&ord, &["branch", "list"]);
     assert!(
         !stdout(&branches).contains("ord/parked/HEAD"),
         "unexpected parked HEAD branch in:\n{}",
@@ -166,11 +166,11 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
     }
 
     // `ord verify` must accept mixed v1 and v2 GitSyncRecords.
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 
     // `ord undo` and `ord redo` in `wt1` must restore per-workspace sync HEAD
     // from the oplog without corrupting the primary workspace HEAD.
-    ok(ord_in(&ord, &wt1, &["undo"]));
+    ok_ord_in_process_in(&ord, &wt1, &["undo"]);
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -190,7 +190,7 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
             ))
         );
     }
-    ok(ord_in(&ord, &wt1, &["redo"]));
+    ok_ord_in_process_in(&ord, &wt1, &["redo"]);
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -213,9 +213,9 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
 
     // Forgetting `worker` and running a subsequent sync in primary must prune
     // `worker` from the sync record and return to pqvcs/gitsync/v1.
-    ok(ord_command(&ord, &["workspace", "forget", "worker"]));
+    ok_ord_in_process(&ord, &["workspace", "forget", "worker"]);
     fs::write(ord.work().join("after_forget.txt"), b"done\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "after forget"]));
+    ok_ord_in_process(&ord, &["save", "-m", "after forget"]);
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -231,17 +231,17 @@ fn colocated_multi_workspace_no_drift_git_checkout_undo_redo_and_forget_pruning(
         assert_eq!(sync.head_for_workspace(b"worker"), None);
     }
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn colocated_multi_workspace_isolates_skip_worktree_and_last_index_state() {
     let ord = colocated_repo("ws-local-git-state");
     fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "init"]));
+    ok_ord_in_process(&ord, &["save", "-m", "init"]);
 
     let wt1 = ord.work().parent().unwrap().join("wt-state");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -250,12 +250,12 @@ fn colocated_multi_workspace_isolates_skip_worktree_and_last_index_state() {
             "--name",
             "worker",
         ],
-    ));
+    );
 
     // Save in secondary workspace so its index reset runs and writes
     // `last-index-state` under `wt1/.ord/git/`.
     fs::write(wt1.join("b.txt"), b"b\n").unwrap();
-    ok(ord_in(&ord, &wt1, &["save", "-m", "worker save"]));
+    ok_ord_in_process_in(&ord, &wt1, &["save", "-m", "worker save"]);
     assert!(
         wt1.join(".ord/git/last-index-state").is_file(),
         "expected per-workspace last-index-state under secondary .ord/git/"
@@ -310,14 +310,14 @@ fn colocated_multi_workspace_isolates_skip_worktree_and_last_index_state() {
 fn colocated_multi_workspace_worktree_config_cache_isolation_and_read_only_safety() {
     let ord = colocated_repo("ws-worktree-config-cache");
     fs::write(ord.work().join("file.txt"), b"hello\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "init"]));
+    ok_ord_in_process(&ord, &["save", "-m", "init"]);
 
     // Enable per-worktree Git configuration.
     git_ok(&ord, &["config", "extensions.worktreeConfig", "true"]);
     git_ok(&ord, &["config", "--worktree", "core.autocrlf", "false"]);
 
     let wt1 = ord.work().parent().unwrap().join("wt-cfg");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -326,7 +326,7 @@ fn colocated_multi_workspace_worktree_config_cache_isolation_and_read_only_safet
             "--name",
             "cfg-worker",
         ],
-    ));
+    );
     let wt_cfg_out = std::process::Command::new("git")
         .current_dir(&wt1)
         .args(["config", "--worktree", "core.autocrlf", "input"])

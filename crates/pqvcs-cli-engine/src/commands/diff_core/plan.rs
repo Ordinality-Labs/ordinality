@@ -121,101 +121,26 @@ pub fn plan_tree_diffs(
     let mut matched_add = vec![false; added.len()];
 
     if let Some(threshold) = rename_threshold {
-        // Pass 1: exact content hash match (`ObjectId` equality -> 100% similarity).
-        for (ai, (add_path, add_entry)) in added.iter().enumerate() {
-            if matched_add.get(ai).copied().unwrap_or(true) {
-                continue;
-            }
-            for (di, (del_path, del_entry)) in deleted.iter().enumerate() {
-                if matched_del.get(di).copied().unwrap_or(true) {
-                    continue;
-                }
-                if del_entry.target == add_entry.target {
-                    if let Some(slot) = matched_del.get_mut(di) {
-                        *slot = true;
-                    }
-                    if let Some(slot) = matched_add.get_mut(ai) {
-                        *slot = true;
-                    }
-                    planned.push(PlannedDiffEntry {
-                        path: add_path.clone(),
-                        old_path: Some(del_path.clone()),
-                        similarity: Some(100),
-                        change: DiffChangeKind::Renamed,
-                        before: Some(del_entry.clone()),
-                        after: Some(add_entry.clone()),
-                    });
-                    break;
-                }
-            }
-        }
-
-        // Pass 2: fuzzy similarity matching for remaining deleted/added pairs.
-        let rem_del: Vec<usize> = (0..deleted.len())
-            .filter(|&i| !matched_del.get(i).copied().unwrap_or(true))
-            .take(MAX_FUZZY_CANDIDATES)
-            .collect();
-        let rem_add: Vec<usize> = (0..added.len())
-            .filter(|&i| !matched_add.get(i).copied().unwrap_or(true))
-            .take(MAX_FUZZY_CANDIDATES)
-            .collect();
-
-        if !rem_del.is_empty() && !rem_add.is_empty() {
-            let mut del_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-            for &di in &rem_del {
-                if let Some((_, entry)) = deleted.get(di) {
-                    let bytes = read_file(store, &entry.target)?;
-                    if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                        del_blobs.insert(di, bytes);
-                    }
-                }
-            }
-            let mut add_blobs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-            for &ai in &rem_add {
-                if let Some((_, entry)) = added.get(ai) {
-                    let bytes = read_file(store, &entry.target)?;
-                    if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                        add_blobs.insert(ai, bytes);
-                    }
-                }
-            }
-
-            let mut candidates: Vec<(u8, usize, usize)> = Vec::new();
-            for (&di, d_bytes) in &del_blobs {
-                for (&ai, a_bytes) in &add_blobs {
-                    let sim = compute_similarity(d_bytes, a_bytes);
-                    if sim >= threshold {
-                        candidates.push((sim, di, ai));
-                    }
-                }
-            }
-            // Highest similarity first; deterministic tie-break by indices.
-            candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-
-            for (sim, di, ai) in candidates {
-                if matched_del.get(di).copied().unwrap_or(true)
-                    || matched_add.get(ai).copied().unwrap_or(true)
-                {
-                    continue;
-                }
-                if let (Some((del_path, del_entry)), Some((add_path, add_entry))) =
-                    (deleted.get(di), added.get(ai))
-                {
-                    if let Some(slot) = matched_del.get_mut(di) {
-                        *slot = true;
-                    }
-                    if let Some(slot) = matched_add.get_mut(ai) {
-                        *slot = true;
-                    }
-                    planned.push(PlannedDiffEntry {
-                        path: add_path.clone(),
-                        old_path: Some(del_path.clone()),
-                        similarity: Some(sim),
-                        change: DiffChangeKind::Renamed,
-                        before: Some(del_entry.clone()),
-                        after: Some(add_entry.clone()),
-                    });
-                }
+        let pairs = super::rename::match_rename_pairs(
+            store,
+            &deleted,
+            &added,
+            threshold,
+            &mut matched_del,
+            &mut matched_add,
+        )?;
+        for pair in pairs {
+            if let (Some((del_path, del_entry)), Some((add_path, add_entry))) =
+                (deleted.get(pair.deleted_idx), added.get(pair.added_idx))
+            {
+                planned.push(PlannedDiffEntry {
+                    path: add_path.clone(),
+                    old_path: Some(del_path.clone()),
+                    similarity: Some(pair.similarity),
+                    change: DiffChangeKind::Renamed,
+                    before: Some(del_entry.clone()),
+                    after: Some(add_entry.clone()),
+                });
             }
         }
     }

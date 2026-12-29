@@ -21,6 +21,7 @@ pub use crate::digest::sha384;
 pub use crate::proof_types::{EvidenceKind, SignatureVerificationRefusal};
 pub use pqvcs_server_error::error;
 
+pub mod base64;
 pub mod capsule;
 pub mod config;
 pub mod digest;

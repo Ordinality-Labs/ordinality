@@ -2,7 +2,7 @@
 //! [`NameFolding`] clash filtering.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
@@ -14,6 +14,25 @@ use crate::wc::checkout::{clash_losers, split_last};
 use crate::wc::portable::{fold_key, NameFolding};
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, TreeBudget, TreeCache};
+
+/// Shared traversal state for materialization planning.
+struct PlanCtx<'a> {
+    cache: TreeCache<'a>,
+    budget: TreeBudget,
+    /// Memoized results of whether a directory [`Tree`] contains any
+    /// [`EntryKind::Submodule`] at any depth.
+    submodule_memo: HashMap<ObjectId, bool>,
+}
+
+impl<'a> PlanCtx<'a> {
+    fn new(store: &'a dyn ObjectStore) -> Self {
+        Self {
+            cache: TreeCache::new(store),
+            budget: TreeBudget::default(),
+            submodule_memo: HashMap::new(),
+        }
+    }
+}
 
 /// Planned disk operations for [`super::materialize_tree_diff`].
 pub(super) struct DiffPlan {
@@ -28,11 +47,10 @@ pub(super) fn plan_tree_full(
     tree_id: &ObjectId,
     folding: NameFolding,
 ) -> Result<Vec<(Vec<u8>, Entry)>, CliError> {
-    let mut cache = TreeCache::new(store);
-    let mut budget = TreeBudget::default();
-    let root = cache.load(tree_id)?;
+    let mut ctx = PlanCtx::new(store);
+    let root = ctx.cache.load(tree_id)?;
     let mut writes = Vec::new();
-    collect_full_tree(&mut cache, &mut budget, &root, b"", 0, folding, &mut writes)?;
+    collect_full_tree(&mut ctx, &root, b"", 0, folding, &mut writes)?;
     Ok(writes)
 }
 
@@ -46,17 +64,15 @@ pub(super) fn plan_tree_diff(
     to_tree: &ObjectId,
     folding: NameFolding,
 ) -> Result<DiffPlan, CliError> {
-    let mut cache = TreeCache::new(store);
-    let mut budget = TreeBudget::default();
-    let from = cache.load(from_tree)?;
-    let to = cache.load(to_tree)?;
+    let mut ctx = PlanCtx::new(store);
+    let from = ctx.cache.load(from_tree)?;
+    let to = ctx.cache.load(to_tree)?;
     let mut plan = DiffPlan {
         removals: Vec::new(),
         writes: Vec::new(),
     };
     diff_trees_walk(
-        &mut cache,
-        &mut budget,
+        &mut ctx,
         Some(&from),
         Some(&to),
         b"",
@@ -69,25 +85,140 @@ pub(super) fn plan_tree_diff(
     Ok(plan)
 }
 
-fn dir_clash_losers(tree: &Tree, folding: NameFolding) -> BTreeSet<usize> {
-    if !folding.any() {
-        return BTreeSet::new();
+fn dir_clash_losers(
+    ctx: &mut PlanCtx<'_>,
+    tree: &Tree,
+    prefix: &[u8],
+    depth: usize,
+    folding: NameFolding,
+) -> Result<BTreeSet<usize>, CliError> {
+    let entries = tree.entries();
+    if !folding.any() || entries.len() < 2 {
+        return Ok(BTreeSet::new());
     }
-    let names: Vec<&[u8]> = tree.entries().iter().map(|e| e.name.as_slice()).collect();
-    clash_losers(&names, folding)
+    if !entries
+        .iter()
+        .any(|e| matches!(e.kind, EntryKind::Submodule | EntryKind::Directory))
+    {
+        let names: Vec<&[u8]> = entries.iter().map(|e| e.name.as_slice()).collect();
+        return Ok(clash_losers(&names, folding));
+    }
+
+    // Group indices by folded key, preserving deterministic byte order within
+    // each group (`Tree::entries` is sorted by raw name bytes, but we sort
+    // explicitly as a defensive invariant).
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&i| {
+        (
+            entries
+                .get(i)
+                .map(|e| e.name.as_slice())
+                .unwrap_or_default(),
+            i,
+        )
+    });
+
+    let mut groups: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+    for idx in order {
+        let name = entries
+            .get(idx)
+            .map(|e| e.name.as_slice())
+            .unwrap_or_default();
+        groups.entry(folding.key(name)).or_default().push(idx);
+    }
+
+    let child_depth = depth.saturating_add(1);
+    let mut losers = BTreeSet::new();
+    for group in groups.into_values() {
+        if group.len() < 2 {
+            continue;
+        }
+        let winner = pick_clash_winner(ctx, entries, &group, prefix, child_depth)?;
+        for idx in group {
+            if idx != winner {
+                losers.insert(idx);
+            }
+        }
+    }
+    Ok(losers)
+}
+
+/// Picks the winning entry index from a byte-ordered clash group of length >= 2.
+///
+/// Precedence (highest to lowest):
+/// 1. `EntryKind::Submodule`
+/// 2. `EntryKind::Directory` containing a nested submodule
+/// 3. Any other entry
+///
+/// Within the same tier, the earliest entry in byte order wins.
+/// Evaluated lazily so the byte-order first directory (`group[0]`) is not
+/// loaded before directory prefetching unless a later candidate actually
+/// contains a submodule.
+fn pick_clash_winner(
+    ctx: &mut PlanCtx<'_>,
+    entries: &[TreeEntry],
+    group: &[usize],
+    prefix: &[u8],
+    child_depth: usize,
+) -> Result<usize, CliError> {
+    let Some((&first_idx, rest)) = group.split_first() else {
+        return Ok(0);
+    };
+    let Some(first_entry) = entries.get(first_idx) else {
+        return Ok(first_idx);
+    };
+    if first_entry.kind == EntryKind::Submodule {
+        return Ok(first_idx);
+    }
+
+    // Tier 0: earliest direct submodule in the remaining candidates.
+    for &idx in rest {
+        if entries
+            .get(idx)
+            .is_some_and(|e| e.kind == EntryKind::Submodule)
+        {
+            return Ok(idx);
+        }
+    }
+
+    // Tier 1: check remaining directory candidates for nested submodules first.
+    let mut later_nested_winner: Option<usize> = None;
+    for &idx in rest {
+        if let Some(entry) = entries.get(idx)
+            && entry.kind == EntryKind::Directory
+            && entry_contains_submodule(ctx, entry, prefix, child_depth)?
+        {
+            later_nested_winner = Some(idx);
+            break;
+        }
+    }
+
+    let Some(later_idx) = later_nested_winner else {
+        // No later candidate is a submodule or contains one; byte-order first
+        // wins without needing to inspect `first_entry`.
+        return Ok(first_idx);
+    };
+
+    // Only inspect `first_entry` if a later candidate actually contains a
+    // submodule; if `first_entry` also contains one, byte order keeps it first.
+    if first_entry.kind == EntryKind::Directory
+        && entry_contains_submodule(ctx, first_entry, prefix, child_depth)?
+    {
+        return Ok(first_idx);
+    }
+    Ok(later_idx)
 }
 
 fn collect_full_tree(
-    cache: &mut TreeCache<'_>,
-    budget: &mut TreeBudget,
+    ctx: &mut PlanCtx<'_>,
     tree: &Tree,
     prefix: &[u8],
     depth: usize,
     folding: NameFolding,
     writes: &mut Vec<(Vec<u8>, Entry)>,
 ) -> Result<(), CliError> {
-    budget.enter(tree, prefix)?;
-    let losers = dir_clash_losers(tree, folding);
+    ctx.budget.enter(tree, prefix)?;
+    let losers = dir_clash_losers(ctx, tree, prefix, depth, folding)?;
     let prefetch_ids: Vec<&ObjectId> = tree
         .entries()
         .iter()
@@ -95,7 +226,7 @@ fn collect_full_tree(
         .filter(|(idx, entry)| entry.kind == EntryKind::Directory && !losers.contains(idx))
         .map(|(_, entry)| &entry.target)
         .collect();
-    cache.prefetch_trees(&prefetch_ids);
+    ctx.cache.prefetch_trees(&prefetch_ids);
     let child_depth = depth.saturating_add(1);
     for (idx, entry) in tree.entries().iter().enumerate() {
         if losers.contains(&idx) || entry.kind == EntryKind::Submodule {
@@ -103,8 +234,8 @@ fn collect_full_tree(
         }
         let path = join(prefix, &entry.name);
         if entry.kind == EntryKind::Directory {
-            if let Some(sub) = cache.try_load(&entry.target)? {
-                collect_full_tree(cache, budget, &sub, &path, child_depth, folding, writes)?;
+            if let Some(sub) = ctx.cache.try_load(&entry.target)? {
+                collect_full_tree(ctx, &sub, &path, child_depth, folding, writes)?;
             }
             continue;
         }
@@ -119,33 +250,158 @@ fn collect_full_tree(
     Ok(())
 }
 
-/// Returns whether `tree` contains any [`EntryKind::Submodule`] at any depth.
+/// Returns whether `entry` is a submodule or a directory containing any
+/// [`EntryKind::Submodule`] at any depth, respecting [`TreeBudget`].
+fn entry_contains_submodule(
+    ctx: &mut PlanCtx<'_>,
+    entry: &TreeEntry,
+    prefix: &[u8],
+    child_depth: usize,
+) -> Result<bool, CliError> {
+    if entry.kind == EntryKind::Submodule {
+        return Ok(true);
+    }
+    if entry.kind != EntryKind::Directory {
+        return Ok(false);
+    }
+    if let Some(&cached) = ctx.submodule_memo.get(&entry.target) {
+        return Ok(cached);
+    }
+    let path = join(prefix, &entry.name);
+    let Some(sub) = ctx.cache.try_load(&entry.target)? else {
+        ctx.submodule_memo.insert(entry.target.clone(), false);
+        return Ok(false);
+    };
+    let has = tree_contains_submodule(ctx, &entry.target, &sub, &path, child_depth)?;
+    Ok(has)
+}
+
+/// Returns whether `tree` contains any [`EntryKind::Submodule`] at any depth,
+/// enforcing [`TreeBudget`] depth and node limits and memoizing by [`ObjectId`].
 fn tree_contains_submodule(
-    cache: &mut TreeCache<'_>,
-    budget: &TreeBudget,
+    ctx: &mut PlanCtx<'_>,
+    tree_id: &ObjectId,
     tree: &Tree,
+    prefix: &[u8],
     depth: usize,
 ) -> Result<bool, CliError> {
-    budget.check_depth(depth)?;
+    if let Some(&cached) = ctx.submodule_memo.get(tree_id) {
+        return Ok(cached);
+    }
+    ctx.budget.enter_raw(
+        depth,
+        prefix.len(),
+        tree.entries().iter().map(|entry| entry.name.len()),
+    )?;
     let child_depth = depth.saturating_add(1);
     for entry in tree.entries() {
         if entry.kind == EntryKind::Submodule {
+            ctx.submodule_memo.insert(tree_id.clone(), true);
             return Ok(true);
         }
-        if entry.kind == EntryKind::Directory
-            && let Some(sub) = cache.try_load(&entry.target)?
-            && tree_contains_submodule(cache, budget, &sub, child_depth)?
-        {
-            return Ok(true);
+        if entry.kind == EntryKind::Directory {
+            if let Some(&cached) = ctx.submodule_memo.get(&entry.target) {
+                if cached {
+                    ctx.submodule_memo.insert(tree_id.clone(), true);
+                    return Ok(true);
+                }
+                continue;
+            }
+            if let Some(sub) = ctx.cache.try_load(&entry.target)? {
+                let child_path = join(prefix, &entry.name);
+                if tree_contains_submodule(ctx, &entry.target, &sub, &child_path, child_depth)? {
+                    ctx.submodule_memo.insert(tree_id.clone(), true);
+                    return Ok(true);
+                }
+            }
         }
     }
+    ctx.submodule_memo.insert(tree_id.clone(), false);
     Ok(false)
+}
+
+/// Folded keys of submodules and submodule-containing directories that collide
+/// across `from` and `to` under different exact spellings.
+struct CrossTreeProtected {
+    from: HashSet<Vec<u8>>,
+    to: HashSet<Vec<u8>>,
+}
+
+/// Computes folded keys of submodules and submodule-containing directories in
+/// `from` and `to` that collide across trees under different exact spellings.
+fn cross_tree_protected_keys(
+    ctx: &mut PlanCtx<'_>,
+    from: Option<&Tree>,
+    to: Option<&Tree>,
+    prefix: &[u8],
+    child_depth: usize,
+    folding: NameFolding,
+) -> Result<CrossTreeProtected, CliError> {
+    let (Some(from_tree), Some(to_tree)) = (from, to) else {
+        return Ok(CrossTreeProtected {
+            from: HashSet::new(),
+            to: HashSet::new(),
+        });
+    };
+    if !folding.any() {
+        return Ok(CrossTreeProtected {
+            from: HashSet::new(),
+            to: HashSet::new(),
+        });
+    }
+
+    let mut from_by_key: HashMap<Vec<u8>, Vec<&TreeEntry>> = HashMap::new();
+    for entry in from_tree.entries() {
+        from_by_key
+            .entry(folding.key(&entry.name))
+            .or_default()
+            .push(entry);
+    }
+    let mut to_by_key: HashMap<Vec<u8>, Vec<&TreeEntry>> = HashMap::new();
+    for entry in to_tree.entries() {
+        let key = folding.key(&entry.name);
+        if from_by_key.contains_key(&key) {
+            to_by_key.entry(key).or_default().push(entry);
+        }
+    }
+
+    let mut from_protected = HashSet::new();
+    let mut to_protected = HashSet::new();
+
+    for (key, to_entries) in to_by_key {
+        let Some(from_entries) = from_by_key.get(&key) else {
+            continue;
+        };
+        // Skip keys where both trees have only a single identical-spelling
+        // entry: `handle_matched_entry` already guards exact-byte matches.
+        if let ([fe], [te]) = (from_entries.as_slice(), to_entries.as_slice())
+            && fe.name == te.name
+        {
+            continue;
+        }
+        for entry in from_entries {
+            if entry_contains_submodule(ctx, entry, prefix, child_depth)? {
+                from_protected.insert(key.clone());
+                break;
+            }
+        }
+        for entry in &to_entries {
+            if entry_contains_submodule(ctx, entry, prefix, child_depth)? {
+                to_protected.insert(key.clone());
+                break;
+            }
+        }
+    }
+
+    Ok(CrossTreeProtected {
+        from: from_protected,
+        to: to_protected,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn diff_trees_walk(
-    cache: &mut TreeCache<'_>,
-    budget: &mut TreeBudget,
+    ctx: &mut PlanCtx<'_>,
     from: Option<&Tree>,
     to: Option<&Tree>,
     prefix: &[u8],
@@ -159,34 +415,47 @@ fn diff_trees_walk(
         return Ok(());
     }
     if let Some(t) = to {
-        budget.enter(t, prefix)?;
+        ctx.budget.enter(t, prefix)?;
     } else if let Some(f) = from {
-        budget.enter(f, prefix)?;
+        ctx.budget.enter(f, prefix)?;
     }
 
     let from_losers = if !in_from_loser {
-        from.map(|t| dir_clash_losers(t, folding))
-            .unwrap_or_default()
+        match from {
+            Some(t) => dir_clash_losers(ctx, t, prefix, depth, folding)?,
+            None => BTreeSet::new(),
+        }
     } else {
         BTreeSet::new()
     };
     let to_losers = if !in_to_loser {
-        to.map(|t| dir_clash_losers(t, folding)).unwrap_or_default()
+        match to {
+            Some(t) => dir_clash_losers(ctx, t, prefix, depth, folding)?,
+            None => BTreeSet::new(),
+        }
     } else {
         BTreeSet::new()
     };
 
+    let child_depth = depth.saturating_add(1);
+    let CrossTreeProtected {
+        from: from_protected,
+        to: to_protected,
+    } = cross_tree_protected_keys(ctx, from, to, prefix, child_depth, folding)?;
+
     prefetch_diff_walk_children(
-        cache,
+        &mut ctx.cache,
         from,
         to,
+        folding,
         in_from_loser,
         in_to_loser,
         &from_losers,
         &to_losers,
+        &from_protected,
+        &to_protected,
     );
 
-    let child_depth = depth.saturating_add(1);
     let mut from_iter = from
         .into_iter()
         .flat_map(|t| t.entries().iter().enumerate())
@@ -202,26 +471,26 @@ fn diff_trees_walk(
                 Ordering::Less => {
                     from_iter.next();
                     handle_removed_entry(
-                        cache,
-                        budget,
+                        ctx,
                         from_e,
                         prefix,
                         child_depth,
                         folding,
                         in_from_loser || from_losers.contains(&fi),
+                        &to_protected,
                         plan,
                     )?;
                 }
                 Ordering::Greater => {
                     to_iter.next();
                     handle_added_entry(
-                        cache,
-                        budget,
+                        ctx,
                         to_e,
                         prefix,
                         child_depth,
                         folding,
                         in_to_loser || to_losers.contains(&ti),
+                        &from_protected,
                         plan,
                     )?;
                 }
@@ -229,8 +498,7 @@ fn diff_trees_walk(
                     from_iter.next();
                     to_iter.next();
                     handle_matched_entry(
-                        cache,
-                        budget,
+                        ctx,
                         from_e,
                         to_e,
                         prefix,
@@ -238,6 +506,8 @@ fn diff_trees_walk(
                         folding,
                         in_from_loser || from_losers.contains(&fi),
                         in_to_loser || to_losers.contains(&ti),
+                        &from_protected,
+                        &to_protected,
                         plan,
                     )?;
                 }
@@ -245,26 +515,26 @@ fn diff_trees_walk(
             (Some(&(fi, from_e)), None) => {
                 from_iter.next();
                 handle_removed_entry(
-                    cache,
-                    budget,
+                    ctx,
                     from_e,
                     prefix,
                     child_depth,
                     folding,
                     in_from_loser || from_losers.contains(&fi),
+                    &to_protected,
                     plan,
                 )?;
             }
             (None, Some(&(ti, to_e))) => {
                 to_iter.next();
                 handle_added_entry(
-                    cache,
-                    budget,
+                    ctx,
                     to_e,
                     prefix,
                     child_depth,
                     folding,
                     in_to_loser || to_losers.contains(&ti),
+                    &from_protected,
                     plan,
                 )?;
             }
@@ -279,10 +549,13 @@ fn prefetch_diff_walk_children(
     cache: &mut TreeCache<'_>,
     from: Option<&Tree>,
     to: Option<&Tree>,
+    folding: NameFolding,
     in_from_loser: bool,
     in_to_loser: bool,
     from_losers: &BTreeSet<usize>,
     to_losers: &BTreeSet<usize>,
+    from_protected: &HashSet<Vec<u8>>,
+    to_protected: &HashSet<Vec<u8>>,
 ) {
     let mut candidates: Vec<&ObjectId> = Vec::new();
     let mut from_iter = from
@@ -294,6 +567,10 @@ fn prefetch_diff_walk_children(
         .flat_map(|t| t.entries().iter().enumerate())
         .peekable();
 
+    let is_suppressed = |name: &[u8], protected: &HashSet<Vec<u8>>| -> bool {
+        !protected.is_empty() && protected.contains(&folding.key(name))
+    };
+
     loop {
         match (from_iter.peek(), to_iter.peek()) {
             (Some(&(fi, from_e)), Some(&(ti, to_e))) => match from_e.name.cmp(&to_e.name) {
@@ -301,6 +578,7 @@ fn prefetch_diff_walk_children(
                     from_iter.next();
                     if !(in_from_loser || from_losers.contains(&fi))
                         && from_e.kind == EntryKind::Directory
+                        && !is_suppressed(&from_e.name, to_protected)
                     {
                         candidates.push(&from_e.target);
                     }
@@ -309,6 +587,7 @@ fn prefetch_diff_walk_children(
                     to_iter.next();
                     if !(in_to_loser || to_losers.contains(&ti))
                         && to_e.kind == EntryKind::Directory
+                        && !is_suppressed(&to_e.name, from_protected)
                     {
                         candidates.push(&to_e.target);
                     }
@@ -324,12 +603,16 @@ fn prefetch_diff_walk_children(
                     match (from_is_loser, to_is_loser) {
                         (true, true) => {}
                         (true, false) => {
-                            if to_e.kind == EntryKind::Directory {
+                            if to_e.kind == EntryKind::Directory
+                                && !is_suppressed(&to_e.name, from_protected)
+                            {
                                 candidates.push(&to_e.target);
                             }
                         }
                         (false, true) => {
-                            if from_e.kind == EntryKind::Directory {
+                            if from_e.kind == EntryKind::Directory
+                                && !is_suppressed(&from_e.name, to_protected)
+                            {
                                 candidates.push(&from_e.target);
                             }
                         }
@@ -351,13 +634,17 @@ fn prefetch_diff_walk_children(
                 from_iter.next();
                 if !(in_from_loser || from_losers.contains(&fi))
                     && from_e.kind == EntryKind::Directory
+                    && !is_suppressed(&from_e.name, to_protected)
                 {
                     candidates.push(&from_e.target);
                 }
             }
             (None, Some(&(ti, to_e))) => {
                 to_iter.next();
-                if !(in_to_loser || to_losers.contains(&ti)) && to_e.kind == EntryKind::Directory {
+                if !(in_to_loser || to_losers.contains(&ti))
+                    && to_e.kind == EntryKind::Directory
+                    && !is_suppressed(&to_e.name, from_protected)
+                {
                     candidates.push(&to_e.target);
                 }
             }
@@ -370,25 +657,27 @@ fn prefetch_diff_walk_children(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_removed_entry(
-    cache: &mut TreeCache<'_>,
-    budget: &mut TreeBudget,
+    ctx: &mut PlanCtx<'_>,
     from_e: &TreeEntry,
     prefix: &[u8],
     child_depth: usize,
     folding: NameFolding,
     from_is_loser: bool,
+    to_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
 ) -> Result<(), CliError> {
     if from_e.kind == EntryKind::Submodule || from_is_loser {
         return Ok(());
     }
+    if !to_protected.is_empty() && to_protected.contains(&folding.key(&from_e.name)) {
+        return Ok(());
+    }
     let path = join(prefix, &from_e.name);
     if from_e.kind == EntryKind::Directory
-        && let Some(from_sub) = cache.try_load(&from_e.target)?
+        && let Some(from_sub) = ctx.cache.try_load(&from_e.target)?
     {
         return diff_trees_walk(
-            cache,
-            budget,
+            ctx,
             Some(&from_sub),
             None,
             &path,
@@ -405,24 +694,26 @@ fn handle_removed_entry(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_added_entry(
-    cache: &mut TreeCache<'_>,
-    budget: &mut TreeBudget,
+    ctx: &mut PlanCtx<'_>,
     to_e: &TreeEntry,
     prefix: &[u8],
     child_depth: usize,
     folding: NameFolding,
     to_is_loser: bool,
+    from_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
 ) -> Result<(), CliError> {
     if to_e.kind == EntryKind::Submodule || to_is_loser {
         return Ok(());
     }
+    if !from_protected.is_empty() && from_protected.contains(&folding.key(&to_e.name)) {
+        return Ok(());
+    }
     let path = join(prefix, &to_e.name);
     if to_e.kind == EntryKind::Directory {
-        if let Some(to_sub) = cache.try_load(&to_e.target)? {
+        if let Some(to_sub) = ctx.cache.try_load(&to_e.target)? {
             diff_trees_walk(
-                cache,
-                budget,
+                ctx,
                 None,
                 Some(&to_sub),
                 &path,
@@ -447,8 +738,7 @@ fn handle_added_entry(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_matched_entry(
-    cache: &mut TreeCache<'_>,
-    budget: &mut TreeBudget,
+    ctx: &mut PlanCtx<'_>,
     from_e: &TreeEntry,
     to_e: &TreeEntry,
     prefix: &[u8],
@@ -456,6 +746,8 @@ fn handle_matched_entry(
     folding: NameFolding,
     from_is_loser: bool,
     to_is_loser: bool,
+    from_protected: &HashSet<Vec<u8>>,
+    to_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
 ) -> Result<(), CliError> {
     // Submodule in either tree: leave disk untouched (Requirement 11.2).
@@ -465,29 +757,31 @@ fn handle_matched_entry(
 
     match (from_is_loser, to_is_loser) {
         (true, true) => return Ok(()),
-        // Promoted from clash loser to winner: materialize `to_e` even if unchanged.
+        // Promoted from clash loser to winner: materialize `to_e` even if unchanged,
+        // unless its folded key collides with a submodule in `from`.
         (true, false) => {
             return handle_added_entry(
-                cache,
-                budget,
+                ctx,
                 to_e,
                 prefix,
                 child_depth,
                 folding,
                 false,
+                from_protected,
                 plan,
             );
         }
-        // Demoted from winner to clash loser: remove `from_e` so the new winner can take its place.
+        // Demoted from winner to clash loser: remove `from_e` so the new winner can take its place,
+        // unless its folded key collides with a submodule in `to`.
         (false, true) => {
             return handle_removed_entry(
-                cache,
-                budget,
+                ctx,
                 from_e,
                 prefix,
                 child_depth,
                 folding,
                 false,
+                to_protected,
                 plan,
             );
         }
@@ -500,20 +794,19 @@ fn handle_matched_entry(
 
     let path = join(prefix, &to_e.name);
     let from_sub = if from_e.kind == EntryKind::Directory {
-        cache.try_load(&from_e.target)?
+        ctx.cache.try_load(&from_e.target)?
     } else {
         None
     };
     let to_sub = if to_e.kind == EntryKind::Directory {
-        cache.try_load(&to_e.target)?
+        ctx.cache.try_load(&to_e.target)?
     } else {
         None
     };
 
     match (from_sub, to_sub) {
         (Some(f_sub), Some(t_sub)) => diff_trees_walk(
-            cache,
-            budget,
+            ctx,
             Some(&f_sub),
             Some(&t_sub),
             &path,
@@ -528,8 +821,7 @@ fn handle_matched_entry(
             // of the old directory, and only overwrite `path` if the old
             // directory does not contain a nested submodule checkout.
             diff_trees_walk(
-                cache,
-                budget,
+                ctx,
                 Some(&f_sub),
                 None,
                 &path,
@@ -539,7 +831,7 @@ fn handle_matched_entry(
                 true,
                 plan,
             )?;
-            if !tree_contains_submodule(cache, budget, &f_sub, child_depth)? {
+            if !tree_contains_submodule(ctx, &from_e.target, &f_sub, &path, child_depth)? {
                 plan.writes.push((
                     path,
                     Entry {
@@ -553,8 +845,7 @@ fn handle_matched_entry(
         (None, Some(t_sub)) => {
             plan.removals.push(path.clone());
             diff_trees_walk(
-                cache,
-                budget,
+                ctx,
                 None,
                 Some(&t_sub),
                 &path,

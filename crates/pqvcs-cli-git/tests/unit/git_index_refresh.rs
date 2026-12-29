@@ -808,3 +808,178 @@ fn refresh_dirc_entries_updates_in_memory_and_falls_back_on_broken_filter() {
         "FallbackToGit must leave entries unmutated"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_ancestor_leaves_entry_zeroed_and_blocks_external_gitattributes() {
+    use pqvcs_cli_git::git::index::dirc::{self, StatFields};
+    use std::os::unix::fs::symlink;
+
+    let Some((scratch, git)) = init_scratch("symlink-ancestor") else {
+        return;
+    };
+    commit_bytes(&scratch, "base.txt", b"base\n");
+    let first = head_hex(&scratch);
+    commit_bytes(&scratch, "sub/a.txt", b"hello\n");
+    let second = head_hex(&scratch);
+
+    // Configure a broken required filter; only the external .gitattributes enables it.
+    git_ok(&scratch, &["config", "filter.broken.clean", "exit 1"]);
+    git_ok(&scratch, &["config", "filter.broken.required", "true"]);
+
+    let outside = scratch.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("a.txt"), b"hello\n").unwrap();
+    fs::write(outside.join(".gitattributes"), b"*.txt filter=broken\n").unwrap();
+
+    fs::remove_dir_all(scratch.work.join("sub")).unwrap();
+    symlink(&outside, scratch.work.join("sub")).unwrap();
+
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Unchanged,
+        "symlink ancestor must not read external .gitattributes or stamp external file"
+    );
+    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+    let entry = parsed
+        .entries
+        .iter()
+        .find(|e| e.path == b"sub/a.txt")
+        .unwrap();
+    assert_eq!(
+        entry.stat,
+        StatFields::default(),
+        "tracked entry behind symlink ancestor must remain zeroed"
+    );
+    let status_in_process = write_index_and_status(&scratch, &buf);
+
+    // Compare against native `git update-index -q --refresh`.
+    let native_buf = prepare_zeroed_index(&scratch, &first, &second);
+    fs::write(scratch.git_dir().join("index"), &native_buf).unwrap();
+    let _ = run_git(&scratch, &["update-index", "-q", "--refresh"]);
+    let status_native = String::from_utf8(
+        git_ok(&scratch, &["status", "--porcelain", "--untracked-files=no"]).stdout,
+    )
+    .unwrap();
+    assert_eq!(status_in_process, status_native);
+
+    // When sub/.gitattributes is tracked and blocked by a symlink ancestor, fall back to Git.
+    fs::remove_file(scratch.work.join("sub")).unwrap();
+    fs::create_dir_all(scratch.work.join("sub")).unwrap();
+    commit_bytes(&scratch, "sub/.gitattributes", b"*.txt text\n");
+    commit_bytes(&scratch, "sub/b.txt", b"world\n");
+    let third = head_hex(&scratch);
+
+    fs::remove_dir_all(scratch.work.join("sub")).unwrap();
+    symlink(&outside, scratch.work.join("sub")).unwrap();
+
+    let mut buf = prepare_zeroed_index(&scratch, &second, &third);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::FallbackToGit,
+        "tracked .gitattributes blocked by symlink ancestor must fall back to Git"
+    );
+}
+
+#[test]
+fn ignorecase_rejects_case_mismatched_sibling_and_falls_back_on_case_collision() {
+    use pqvcs_cli_git::git::index::dirc::{self, DircEntry, StatFields};
+    use pqvcs_cli_git::git::index::refresh::refresh_dirc_entries;
+
+    let Some((scratch, git)) = init_scratch("ignorecase-exact") else {
+        return;
+    };
+    git_ok(&scratch, &["config", "--local", "core.ignorecase", "true"]);
+    commit_bytes(&scratch, "base.txt", b"base\n");
+    let first = head_hex(&scratch);
+    commit_bytes(&scratch, "Sub/Item.txt", b"hello\n");
+    let second = head_hex(&scratch);
+
+    // Replace `Sub/Item.txt` on disk with lowercase `sub/item.txt` while the index
+    // tracks `Sub/Item.txt`.
+    fs::remove_dir_all(scratch.work.join("Sub")).unwrap();
+    fs::create_dir_all(scratch.work.join("sub")).unwrap();
+    fs::write(scratch.work.join("sub/item.txt"), b"hello\n").unwrap();
+
+    let mut cfg = make_cfg(AutoCrlf::False);
+    cfg.ignorecase = true;
+
+    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+    let outcome = refresh_zeroed_entries(
+        &git,
+        &cfg,
+        &mut buf,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Unchanged,
+        "core.ignorecase must not stamp stat metadata from differently cased sibling"
+    );
+    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+    let entry = parsed
+        .entries
+        .iter()
+        .find(|e| e.path == b"Sub/Item.txt")
+        .unwrap();
+    assert_eq!(entry.stat, StatFields::default());
+    let status_in_process = write_index_and_status(&scratch, &buf);
+
+    let native_buf = prepare_zeroed_index(&scratch, &first, &second);
+    fs::write(scratch.git_dir().join("index"), &native_buf).unwrap();
+    let _ = run_git(&scratch, &["update-index", "-q", "--refresh"]);
+    let status_native = String::from_utf8(
+        git_ok(&scratch, &["status", "--porcelain", "--untracked-files=no"]).stdout,
+    )
+    .unwrap();
+    assert_eq!(status_in_process, status_native);
+
+    // Case-colliding index entries under core.ignorecase must fall back to Git.
+    let mut entries = vec![
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: entry.oid.to_vec(),
+            skip_worktree: false,
+            path: b"Case.txt".to_vec(),
+        },
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: entry.oid.to_vec(),
+            skip_worktree: false,
+            path: b"case.txt".to_vec(),
+        },
+    ];
+    let outcome_dirc = refresh_dirc_entries(
+        &git,
+        &cfg,
+        &mut entries,
+        SystemTime::now() + Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(outcome_dirc, TargetedRefresh::FallbackToGit);
+    assert!(entries.iter().all(|e| e.stat == StatFields::default()));
+
+    let mut serialized = dirc::serialize_dirc(ObjectFormat::Sha1, &entries).unwrap();
+    let outcome_buf = refresh_zeroed_entries(
+        &git,
+        &cfg,
+        &mut serialized,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(outcome_buf, TargetedRefresh::FallbackToGit);
+}

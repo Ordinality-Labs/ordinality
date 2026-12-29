@@ -2,13 +2,15 @@
 //! the result of probing one candidate.
 
 /// Where a candidate came from. The derived order is the collection order:
-/// explicit arguments, ord branches, Git refs, then GitHub pull requests.
+/// explicit arguments, ord branches, ord workspaces, Git refs, then forge requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Source {
     /// A `--candidate` argument.
     Explicit,
     /// A branch of the current View.
     OrdBranch,
+    /// A secondary workspace of the current View.
+    OrdWorkspace,
     /// A Git branch ref of a colocated repository.
     GitRef,
     /// An open GitHub pull request, listed only with `--github` or `--forge`.
@@ -23,6 +25,7 @@ impl Source {
         match self {
             Self::Explicit => "explicit",
             Self::OrdBranch => "ord-branch",
+            Self::OrdWorkspace => "ord-workspace",
             Self::GitRef => "git-ref",
             Self::GithubPr => "github-pr",
             Self::GitlabMr => "gitlab-mr",
