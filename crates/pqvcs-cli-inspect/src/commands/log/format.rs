@@ -8,7 +8,7 @@ use clap::ValueEnum;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Change;
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -158,6 +158,43 @@ pub(in crate::commands) struct ExportInput<'a> {
     pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
     pub files_by_rev: Option<&'a ExportFilesMap>,
+}
+
+pub(super) struct LogRefMaps {
+    pub branch_map: HashMap<ObjectId, Vec<String>>,
+    pub tag_map: HashMap<ObjectId, Vec<String>>,
+    pub remote_map: HashMap<ObjectId, Vec<String>>,
+}
+
+pub(super) fn collect_log_ref_maps<S: ObjectStore>(
+    listing: &mut Listing<'_, S>,
+    view: Option<&View>,
+    need_remotes: bool,
+) -> Result<LogRefMaps, CliError> {
+    let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    if let Some(view) = view {
+        for (name, rev) in view.branches() {
+            branch_map
+                .entry(rev.clone())
+                .or_default()
+                .push(escape(name));
+        }
+        for (name, rev) in view.tags() {
+            tag_map.entry(rev.clone()).or_default().push(escape(name));
+        }
+    }
+    if need_remotes {
+        for (name, rev) in listing.git_remote_branches()? {
+            remote_map.entry(rev).or_default().push(escape(&name));
+        }
+    }
+    Ok(LogRefMaps {
+        branch_map,
+        tag_map,
+        remote_map,
+    })
 }
 
 pub(in crate::commands) fn collect_html_export_files(

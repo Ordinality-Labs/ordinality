@@ -377,6 +377,48 @@ pub(super) fn follow_revision_file_details(
     Ok(rendered.lines().map(str::to_owned).collect())
 }
 
+/// Formats a `FollowRevInfo` rename transition as `R <old_path> -> <new_path>`,
+/// matching `--name-status` rename rendering.
+pub(super) fn follow_rename_detail_line(info: &FollowRevInfo, style: Style) -> Option<String> {
+    let rename = info.rename.as_ref()?;
+    let code = style.kind_changed("R");
+    Some(format!(
+        "{code} {} -> {}",
+        escape(&rename.old_path),
+        escape(&info.path)
+    ))
+}
+
+/// Builds per-revision rename detail lines for eager `ord log --follow` text
+/// rendering when `--template`, `--stat`, `--name-status`, and `--patch` are all unset.
+pub(super) fn follow_rename_details_map(
+    ordered: &[ObjectId],
+    follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
+    query: &super::RevisionQuery<'_>,
+    style: Style,
+) -> HashMap<ObjectId, Vec<String>> {
+    if query.stat
+        || query.name_status
+        || query.patch
+        || query.template.is_some()
+        || query.format != super::LogFormat::Text
+    {
+        return HashMap::new();
+    }
+    let Some(info_map) = follow_info else {
+        return HashMap::new();
+    };
+    ordered
+        .iter()
+        .filter_map(|id| {
+            info_map
+                .get(id)
+                .and_then(|info| follow_rename_detail_line(info, style))
+                .map(|line| (id.clone(), vec![line]))
+        })
+        .collect()
+}
+
 /// Renders unified diff patch lines for a followed revision using its active
 /// path and optional rename pair.
 #[allow(clippy::too_many_arguments)]

@@ -32,40 +32,15 @@ const CARD_HEIGHT: usize = 52;
 const MAX_SVG_DESC_CHARS: usize = 70;
 const MAX_SVG_REFS_CHARS: usize = 52;
 
-const LANE_COLORS: [&str; 6] = [
-    "#0284c7", // sky-600
-    "#059669", // emerald-600
-    "#d97706", // amber-600
-    "#7c3aed", // violet-600
-    "#e11d48", // rose-600
-    "#0891b2", // cyan-600
-];
+const LANE_COLOR_COUNT: usize = 6;
+const RUN_ACCENT_COUNT: usize = 6;
 
-const RUN_ACCENTS: [&str; 6] = [
-    "#2151da", // cobalt
-    "#0369a1", // sky
-    "#0f766e", // teal
-    "#9a3412", // amber
-    "#be185d", // rose
-    "#166534", // forest
-];
-
-fn lane_color(col: usize) -> &'static str {
-    col.checked_rem(LANE_COLORS.len())
-        .and_then(|i| LANE_COLORS.get(i))
-        .copied()
-        .unwrap_or("#475569")
+fn lane_color_index(col: usize) -> usize {
+    col.checked_rem(LANE_COLOR_COUNT).unwrap_or(0)
 }
 
 fn run_accent_index(cluster_idx: usize) -> usize {
-    cluster_idx.checked_rem(RUN_ACCENTS.len()).unwrap_or(0)
-}
-
-fn run_accent(cluster_idx: usize) -> &'static str {
-    RUN_ACCENTS
-        .get(run_accent_index(cluster_idx))
-        .copied()
-        .unwrap_or("#2151da")
+    cluster_idx.checked_rem(RUN_ACCENT_COUNT).unwrap_or(0)
 }
 
 /// Escapes untrusted text for HTML attributes, HTML text nodes, and SVG `<text>` nodes.
@@ -370,13 +345,13 @@ fn build_json_payload(
         if c_idx > 0 {
             out.push(',');
         }
+        let accent_idx = run_accent_index(c_idx);
         let _ = write!(
             out,
-            "{{\"runId\":\"{}\",\"safeId\":\"{}\",\"count\":{},\"accent\":\"{}\"}}",
+            "{{\"runId\":\"{}\",\"safeId\":\"{}\",\"count\":{},\"accent\":\"var(--run-accent-{accent_idx})\"}}",
             escape_json_string(&cluster.run_id),
             escape_json_string(&cluster.safe_id),
             cluster.node_indices.len(),
-            run_accent(c_idx),
         );
     }
     out.push_str("]}");
@@ -396,10 +371,8 @@ fn render_svg(
         .saturating_add(nodes.len().saturating_mul(ROW_HEIGHT))
         .saturating_add(36);
 
-    let mut run_accent_by_id: HashMap<&str, &'static str> = HashMap::new();
     let mut run_accent_idx_by_id: HashMap<&str, usize> = HashMap::new();
     for (c_idx, cluster) in clusters.iter().enumerate() {
-        run_accent_by_id.insert(cluster.run_id.as_str(), run_accent(c_idx));
         run_accent_idx_by_id.insert(cluster.run_id.as_str(), run_accent_index(c_idx));
     }
 
@@ -475,11 +448,14 @@ fn render_svg(
         let col = lanes.get(row).copied().unwrap_or(0);
         let x1 = node_center_x(col);
         let y1 = node_center_y(row);
-        let stroke = node
+        let color_class = node
             .run_id
             .as_deref()
-            .and_then(|r| run_accent_by_id.get(r).copied())
-            .unwrap_or_else(|| lane_color(col));
+            .and_then(|r| run_accent_idx_by_id.get(r).copied())
+            .map_or_else(
+                || format!("lane-color-{}", lane_color_index(col)),
+                |idx| format!("run-accent-{idx}"),
+            );
         let run_attr = node.run_id.as_deref().map(escape_html).unwrap_or_default();
         for parent in &node.parents {
             let Some(&p_row) = index_by_id.get(parent) else {
@@ -496,7 +472,7 @@ fn render_svg(
             };
             let _ = writeln!(
                 svg,
-                "  <path class=\"dag-edge\" data-from=\"{row}\" data-to=\"{p_row}\" data-run=\"{run_attr}\" d=\"{path}\" stroke=\"{stroke}\" stroke-width=\"2.2\" stroke-linecap=\"round\"/>"
+                "  <path class=\"dag-edge {color_class}\" data-from=\"{row}\" data-to=\"{p_row}\" data-run=\"{run_attr}\" d=\"{path}\" stroke-width=\"2.2\" stroke-linecap=\"round\"/>"
             );
         }
     }
@@ -511,11 +487,14 @@ fn render_svg(
         let dom_id = node_ids.get(&node.id).map_or("", String::as_str);
         let run_attr = node.run_id.as_deref().map(escape_html).unwrap_or_default();
         let k_class = kind_class(node.kind, node.has_conflict);
-        let accent = node
+        let color_class = node
             .run_id
             .as_deref()
-            .and_then(|r| run_accent_by_id.get(r).copied())
-            .unwrap_or_else(|| lane_color(col));
+            .and_then(|r| run_accent_idx_by_id.get(r).copied())
+            .map_or_else(
+                || format!("lane-color-{}", lane_color_index(col)),
+                |idx| format!("run-accent-{idx}"),
+            );
         let refs_summary = truncate_chars(&format_refs_summary(node), MAX_SVG_REFS_CHARS);
         let rendered_desc = if node.description.is_empty() {
             "(no description)".to_owned()
@@ -537,8 +516,9 @@ fn render_svg(
 
         let _ = writeln!(
             svg,
-            "  <g class=\"dag-node kind-{k_class}\" data-idx=\"{row}\" data-id=\"{}\" data-run=\"{run_attr}\" tabindex=\"0\" role=\"button\" aria-pressed=\"false\" aria-label=\"{aria}\">",
-            escape_html(dom_id)
+            "  <g class=\"dag-node kind-{k_class}\" data-idx=\"{row}\" data-id=\"{}\" data-run=\"{run_attr}\" data-kind=\"{k_class}\" data-conflict=\"{}\" tabindex=\"0\" role=\"button\" aria-pressed=\"false\" aria-label=\"{aria}\">",
+            escape_html(dom_id),
+            node.has_conflict
         );
 
         // Connector stub from node glyph to its revision card.
@@ -590,21 +570,21 @@ fn render_svg(
                 let right = cx.saturating_add(13);
                 let _ = writeln!(
                     svg,
-                    "    <polygon class=\"node-glyph glyph-agent\" points=\"{cx},{top} {right},{cy} {cx},{bottom} {left},{cy}\" stroke=\"{accent}\" stroke-width=\"2.3\"/>"
+                    "    <polygon class=\"node-glyph glyph-agent {color_class}\" points=\"{cx},{top} {right},{cy} {cx},{bottom} {left},{cy}\" stroke-width=\"2.3\"/>"
                 );
                 let _ = writeln!(
                     svg,
-                    "    <circle cx=\"{cx}\" cy=\"{cy}\" r=\"3.5\" fill=\"{accent}\"/>"
+                    "    <circle class=\"glyph-dot {color_class}\" cx=\"{cx}\" cy=\"{cy}\" r=\"3.5\"/>"
                 );
             }
             NodeKind::Regular => {
                 let _ = writeln!(
                     svg,
-                    "    <circle class=\"node-glyph glyph-regular\" cx=\"{cx}\" cy=\"{cy}\" r=\"9.5\" stroke=\"{accent}\" stroke-width=\"2.5\"/>"
+                    "    <circle class=\"node-glyph glyph-regular {color_class}\" cx=\"{cx}\" cy=\"{cy}\" r=\"9.5\" stroke-width=\"2.5\"/>"
                 );
                 let _ = writeln!(
                     svg,
-                    "    <circle cx=\"{cx}\" cy=\"{cy}\" r=\"3\" fill=\"{accent}\"/>"
+                    "    <circle class=\"glyph-dot {color_class}\" cx=\"{cx}\" cy=\"{cy}\" r=\"3\"/>"
                 );
             }
         }
@@ -718,7 +698,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("  <div class=\"brand\"><h1 class=\"brand-title\">Ordinality DAG Viewer</h1>");
     let _ = write!(
         out,
-        "<span class=\"stats\">{} {rev_word} &middot; {} {run_word}",
+        "<span class=\"stats\">{} {rev_word} &middot; {} {run_word}</span>",
         nodes.len(),
         clusters.len()
     );
@@ -728,9 +708,12 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
         } else {
             "conflicts"
         };
-        let _ = write!(out, " &middot; {conflict_count} {conflict_word}");
+        let _ = write!(
+            out,
+            "<button id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\" aria-label=\"Filter conflicted revisions ({conflict_count} {conflict_word})\">{conflict_count} {conflict_word}</button>"
+        );
     }
-    out.push_str("</span></div>\n");
+    out.push_str("</div>\n");
 
     if nodes.is_empty() {
         out.push_str("</header>\n");
@@ -743,10 +726,11 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
 
     // Interactive toolbar controls.
     out.push_str("  <div class=\"controls\">\n");
-    out.push_str("    <select id=\"run-filter\" aria-label=\"Filter by agent run\">\n");
+    out.push_str("    <select id=\"run-filter\" aria-label=\"Filter by agent run or status\">\n");
     out.push_str("      <option value=\"all\">All revisions</option>\n");
     out.push_str("      <option value=\"agents\">Agent runs only</option>\n");
     out.push_str("      <option value=\"human\">Non-agent only</option>\n");
+    out.push_str("      <option value=\"conflicts\">Conflicts only</option>\n");
     for cluster in &clusters {
         let escaped_run = escape_html(&cluster.run_id);
         let _ = writeln!(
@@ -768,7 +752,7 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("    <button id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\">-</button>\n");
     out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\"><span id=\"zoom-label\">100%</span></button>\n");
     out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
-    out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\">Fit</button>\n");
+    out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\">Fit</button>\n");
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>\n");
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
@@ -791,11 +775,13 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     out.push_str("<main class=\"workspace\">\n");
     out.push_str("  <section id=\"dag-viewport\" class=\"viewport\">\n");
     out.push_str(&svg);
-    out.push_str("    <div class=\"legend\" aria-label=\"Legend\">\n");
-    out.push_str("      <span><i class=\"dot wc\"></i>Working copy (@)</span>\n");
-    out.push_str("      <span><i class=\"dot agent\"></i>Agent run</span>\n");
-    out.push_str("      <span><i class=\"dot conflict\"></i>Conflicted (!)</span>\n");
-    out.push_str("      <span><i class=\"dot regular\"></i>Regular</span>\n");
+    out.push_str(
+        "    <div class=\"legend\" role=\"group\" aria-label=\"Filter by revision kind\">\n",
+    );
+    out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"working-copy\" aria-pressed=\"false\"><i class=\"dot wc\"></i>Working copy (@)</button>\n");
+    out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"agent\" aria-pressed=\"false\"><i class=\"dot agent\"></i>Agent run</button>\n");
+    out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"conflicted\" aria-pressed=\"false\"><i class=\"dot conflict\"></i>Conflicted (!)</button>\n");
+    out.push_str("      <button type=\"button\" class=\"legend-btn\" data-kind=\"regular\" aria-pressed=\"false\"><i class=\"dot regular\"></i>Regular</button>\n");
     out.push_str("    </div>\n");
     out.push_str("    <div id=\"shortcut-guide\" class=\"shortcut-guide\" role=\"dialog\" aria-label=\"Keyboard shortcuts\" hidden>\n");
     out.push_str("      <div class=\"shortcut-guide-header\">\n");
