@@ -310,11 +310,675 @@
     );
   }
 
+  /* ── Centralized Reactive Store & Pub-Sub Event Bus ───────────────────── */
+  var MORE_VIEW_IDS = [
+    'rehearsal-matrix',
+    'agent-guardrails',
+    'op-diff-evolog',
+    'key-trust-blame',
+    'hosted-policy-gates'
+  ];
+
+  function createWorkbenchStore() {
+    var appState = null;
+    var hooks = {};
+    var listeners = {};
+    var keyedListeners = {};
+    var unreadImpacts = {};
+    var impactedBundles = {};
+    var impactedActionIds = {};
+    var impactedOpIds = {};
+    var signerMeta = {};
+    var lastRevocationBanner = null;
+    var pendingViews = {};
+    var rafId = null;
+
+    function on(eventType, handler) {
+      if (typeof handler !== 'function') return function () {};
+      if (!listeners[eventType]) listeners[eventType] = [];
+      listeners[eventType].push(handler);
+      return function () { off(eventType, handler); };
+    }
+    function off(eventType, handler) {
+      if (!listeners[eventType]) return;
+      listeners[eventType] = listeners[eventType].filter(function (fn) { return fn !== handler; });
+    }
+    function subscribe(key, eventType, handler) {
+      var mapKey = String(key) + '::' + String(eventType);
+      if (keyedListeners[mapKey]) off(eventType, keyedListeners[mapKey]);
+      keyedListeners[mapKey] = handler;
+      return on(eventType, handler);
+    }
+    function emit(eventType, payload) {
+      var run = function (fn) { try { fn(payload, eventType); } catch (_err) {} };
+      (listeners[eventType] || []).slice().forEach(run);
+      (listeners['*'] || []).slice().forEach(run);
+    }
+
+    function resolveKeyAliases(key, data) {
+      var aliases = [];
+      if (!key) return aliases;
+      if (key.label) aliases.push(key.label);
+      if (key.short_id) aliases.push(key.short_id);
+      var bundles = (data && data.proofBundles) || [];
+      var trustedMap = (data && data.trustedSigners) || {};
+      var allSigners = Object.keys(trustedMap);
+      bundles.forEach(function (b) {
+        if (b && b.signer && allSigners.indexOf(b.signer) === -1) allSigners.push(b.signer);
+      });
+      var keys = (data && data.keyTrustBlame && data.keyTrustBlame.keys) || [];
+      var exactLabels = {};
+      keys.forEach(function (k) {
+        if (k.label) exactLabels[k.label] = true;
+      });
+      if (key.active_device) {
+        allSigners.forEach(function (s) {
+          if (!exactLabels[s] && s.indexOf('human-') === 0 && aliases.indexOf(s) === -1) {
+            aliases.push(s);
+          }
+        });
+      } else if (!key.archived) {
+        var shortPrefix = String(key.short_id || '').slice(0, 6);
+        bundles.forEach(function (b) {
+          if (
+            b &&
+            b.signer &&
+            !exactLabels[b.signer] &&
+            shortPrefix &&
+            String(b.bundleId || '').indexOf(shortPrefix) !== -1 &&
+            aliases.indexOf(b.signer) === -1
+          ) {
+            aliases.push(b.signer);
+          }
+        });
+        if (aliases.length === 2 && key.trusted) {
+          allSigners.forEach(function (s) {
+            if (!exactLabels[s] && s.indexOf('agent-') === 0 && aliases.indexOf(s) === -1) {
+              aliases.push(s);
+            }
+          });
+        }
+      }
+      return aliases;
+    }
+
+    function findKeyForSigner(signerId) {
+      if (!appState || !appState.data || !appState.data.keyTrustBlame) return null;
+      var keys = appState.data.keyTrustBlame.keys || [];
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k.short_id === signerId || k.label === signerId) return k;
+        var aliases = resolveKeyAliases(k, appState.data);
+        if (aliases.indexOf(signerId) !== -1) return k;
+      }
+      return null;
+    }
+
+    function syncSignerTrustFromState() {
+      signerMeta = {};
+      if (!appState || !appState.data) return;
+      var data = appState.data;
+      if (!appState.trustedSigners) appState.trustedSigners = {};
+      var keys = (data.keyTrustBlame && data.keyTrustBlame.keys) || [];
+      keys.forEach(function (k) {
+        var aliases = resolveKeyAliases(k, data);
+        var entry = {
+          trusted: Boolean(k.trusted) && !k.revoked,
+          revoked: Boolean(k.revoked),
+          reason: k.revocation_reason || null,
+          keyShortId: k.short_id,
+          keyLabel: k.label,
+          aliases: aliases,
+          syncedFromKeyTrust: false
+        };
+        aliases.forEach(function (alias) {
+          signerMeta[alias] = entry;
+          if (Object.prototype.hasOwnProperty.call(appState.trustedSigners, alias)) {
+            appState.trustedSigners[alias] = entry.trusted;
+          }
+        });
+      });
+    }
+
+    function getSignerStatus(signerId) {
+      if (signerMeta[signerId]) return signerMeta[signerId];
+      var trusted = appState && appState.trustedSigners && Object.prototype.hasOwnProperty.call(appState.trustedSigners, signerId)
+        ? Boolean(appState.trustedSigners[signerId])
+        : true;
+      return { trusted: trusted, revoked: false, reason: null, keyShortId: null, keyLabel: signerId, aliases: [signerId], syncedFromKeyTrust: false };
+    }
+    function isSignerTrusted(signerId) { return Boolean(getSignerStatus(signerId).trusted); }
+
+    function markViewImpact(viewName, severity) {
+      if (!viewName) return;
+      if (appState && appState.activeView === viewName) return;
+      var cur = unreadImpacts[viewName] || { count: 0, severity: 'info' };
+      cur.count += 1;
+      if (severity === 'danger') cur.severity = 'danger';
+      unreadImpacts[viewName] = cur;
+      syncNavImpactBadges(appState ? appState.activeView : '');
+      emit('impact:changed', { unreadImpacts: unreadImpacts });
+    }
+
+    function clearViewImpact(viewName) {
+      if (!viewName || !unreadImpacts[viewName]) return;
+      delete unreadImpacts[viewName];
+      syncNavImpactBadges(appState ? appState.activeView : viewName);
+      emit('impact:changed', { unreadImpacts: unreadImpacts });
+    }
+
+    function syncNavImpactBadges(activeView) {
+      var tabs = document.querySelectorAll('.unified-header .nav-tab[data-view]');
+      tabs.forEach(function (tab) {
+        var view = tab.getAttribute('data-view');
+        var impact = unreadImpacts[view];
+        var existing = tab.querySelector('.nav-impact-badge');
+        if (impact && impact.count > 0 && view !== activeView) {
+          if (!existing) {
+            existing = document.createElement('span');
+            existing.className = 'nav-impact-badge';
+            tab.appendChild(existing);
+          }
+          existing.textContent = String(impact.count);
+          existing.setAttribute('data-impact-count', String(impact.count));
+          existing.setAttribute(
+            'aria-label',
+            impact.count + (impact.count === 1 ? ' cross-view update' : ' cross-view updates')
+          );
+          existing.classList.toggle('is-danger', impact.severity === 'danger');
+        } else if (existing) {
+          existing.remove();
+        }
+      });
+
+      var moreSummary = document.querySelector('#more-views-menu > .more-views-summary');
+      if (moreSummary) {
+        var totalMore = 0;
+        var hasDanger = false;
+        MORE_VIEW_IDS.forEach(function (v) {
+          if (v !== activeView && unreadImpacts[v] && unreadImpacts[v].count > 0) {
+            totalMore += unreadImpacts[v].count;
+            if (unreadImpacts[v].severity === 'danger') hasDanger = true;
+          }
+        });
+        var existingMore = moreSummary.querySelector('.nav-impact-badge');
+        if (totalMore > 0) {
+          if (!existingMore) {
+            existingMore = document.createElement('span');
+            existingMore.className = 'nav-impact-badge';
+            moreSummary.appendChild(existingMore);
+          }
+          existingMore.textContent = String(totalMore);
+          existingMore.setAttribute('data-impact-count', String(totalMore));
+          existingMore.setAttribute(
+            'aria-label',
+            totalMore + (totalMore === 1 ? ' More Views update' : ' More Views updates')
+          );
+          existingMore.classList.toggle('is-danger', hasDanger);
+        } else if (existingMore) {
+          existingMore.remove();
+        }
+      }
+    }
+
+    function scheduleRender(views) {
+      (views || []).forEach(function (v) {
+        pendingViews[v] = true;
+      });
+      if (rafId !== null) return;
+      var run = function () {
+        rafId = null;
+        flushPendingRenders();
+      };
+      if (typeof global.requestAnimationFrame === 'function') {
+        rafId = global.requestAnimationFrame(run);
+      } else {
+        rafId = global.setTimeout(run, 0);
+      }
+    }
+
+    function flushPendingRenders(onlyView) {
+      if (onlyView) {
+        if (!pendingViews[onlyView]) return;
+        delete pendingViews[onlyView];
+        if (typeof hooks.renderView === 'function') hooks.renderView(onlyView);
+        return;
+      }
+      var list = Object.keys(pendingViews);
+      pendingViews = {};
+      list.forEach(function (v) {
+        if (typeof hooks.renderView === 'function') hooks.renderView(v);
+      });
+    }
+
+    function defaultHumanNode() {
+      var tree = (appState && appState.data && appState.data.actionLogTree) || [];
+      var found = tree.find(function (n) {
+        return n && n.kind === 'human';
+      });
+      return found ? found.id : 'human:dan';
+    }
+
+    function activeDeviceLabel() {
+      var keys =
+        (appState &&
+          appState.data &&
+          appState.data.keyTrustBlame &&
+          appState.data.keyTrustBlame.keys) ||
+        [];
+      var active = keys.find(function (k) {
+        return k.active_device;
+      });
+      return active ? active.label : 'workstation-primary';
+    }
+
+    function mutateSignerKey(action, payload) {
+      if (!appState || !appState.data) return null;
+      var opts = payload || {};
+      var sourceView = opts.sourceView || appState.activeView || 'key-trust-blame';
+      var key = opts.key || findKeyForSigner(opts.shortId || opts.signerId);
+      var signerIds = [];
+      if (key) {
+        signerIds = resolveKeyAliases(key, appState.data);
+      } else if (opts.signerId) {
+        signerIds = [opts.signerId];
+      }
+
+      if (action === 'revoke' && key) {
+        key.revoked = true;
+        key.trusted = false;
+        key.scope = 'none';
+        key.revocation_reason = opts.reason || key.revocation_reason || 'lost-device';
+      } else if (action === 'untrust') {
+        if (key) {
+          key.trusted = false;
+          key.scope = 'none';
+        }
+      } else if (action === 'trust') {
+        if (key && !key.revoked) {
+          key.trusted = true;
+          key.scope = opts.scope || 'local';
+        }
+      }
+
+      var trustedVal =
+        action === 'revoke' || action === 'untrust'
+          ? false
+          : action === 'trust'
+            ? true
+            : key
+              ? Boolean(key.trusted) && !key.revoked
+              : true;
+      var revokedVal = action === 'revoke' || Boolean(key && key.revoked);
+      var reasonVal = revokedVal ? (opts.reason || (key && key.revocation_reason) || 'lost-device') : null;
+
+      var metaEntry = {
+        trusted: trustedVal,
+        revoked: revokedVal,
+        reason: reasonVal,
+        keyShortId: key ? key.short_id : opts.shortId || null,
+        keyLabel: key ? key.label : opts.signerId || '',
+        aliases: signerIds,
+        syncedFromKeyTrust: sourceView === 'key-trust-blame'
+      };
+
+      signerIds.forEach(function (alias) {
+        signerMeta[alias] = metaEntry;
+        appState.trustedSigners[alias] = trustedVal;
+      });
+
+      var affectedBundles = [];
+      (appState.data.proofBundles || []).forEach(function (b) {
+        if (signerIds.indexOf(b.signer) !== -1) {
+          affectedBundles.push(b.bundleId);
+          delete appState.proofVerifications[b.bundleId];
+          delete appState.resolverProofStatus[b.bundleId];
+          if (sourceView === 'key-trust-blame') {
+            appState.proofDirty[b.bundleId] = false;
+            impactedBundles[b.bundleId] = {
+              reason: reasonVal,
+              action: action,
+              signer: b.signer
+            };
+          } else {
+            appState.proofDirty[b.bundleId] = true;
+          }
+        }
+      });
+
+      if (sourceView === 'key-trust-blame' && affectedBundles.length > 0 && (action === 'revoke' || action === 'untrust')) {
+        var primaryBundle = (appState.data.proofBundles || []).find(function (b) {
+          return b.bundleId === affectedBundles[0];
+        });
+        lastRevocationBanner = {
+          action: action,
+          signer: primaryBundle ? primaryBundle.signer : metaEntry.keyLabel,
+          keyLabel: metaEntry.keyLabel,
+          keyShortId: metaEntry.keyShortId,
+          reason: reasonVal || 'untrusted locally',
+          bundleIds: affectedBundles.slice()
+        };
+      } else if (action === 'trust' && lastRevocationBanner && signerIds.indexOf(lastRevocationBanner.signer) !== -1) {
+        lastRevocationBanner = null;
+      }
+
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var targetLabel = key ? key.label : opts.signerId || 'signer';
+        var shortLabel = key ? key.short_id : opts.shortId || targetLabel;
+        var title =
+          action === 'revoke'
+            ? 'Signer Key Revoked'
+            : action === 'rotate'
+              ? 'Device Key Rotated'
+              : action === 'import'
+                ? 'Signer Manifest Imported'
+                : trustedVal
+                  ? 'Signer Key Trusted'
+                  : 'Signer Key Untrusted';
+        var verb =
+          action === 'revoke'
+            ? 'revoked signer key'
+            : action === 'rotate'
+              ? 'rotated device key to'
+              : action === 'import'
+                ? 'imported signer manifest'
+                : trustedVal
+                  ? 'trusted signer key'
+                  : 'untrusted signer key';
+        var summaryText =
+          targetLabel +
+          (action === 'revoke' && reasonVal ? ' (' + reasonVal + ')' : ' (' + shortLabel + ')');
+        actionEntry = hooks.recordActionLogEntry({
+          title: title,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: ['.ord/trust'],
+          proofId: affectedBundles[0] || undefined,
+          summary: verb + ' ' + summaryText,
+          summaryHtml:
+            '<span class="actor-human">Key Trust</span> ' +
+            escapeHtml(verb) +
+            ' <span class="summary-mono">' +
+            escapeHtml(summaryText) +
+            '</span>',
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      if (sourceView !== 'offline-proofs' && (affectedBundles.length > 0 || action === 'revoke' || action === 'untrust' || action === 'trust')) {
+        markViewImpact('offline-proofs', action === 'revoke' || !trustedVal ? 'danger' : 'info');
+      }
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+      if (sourceView !== 'key-trust-blame' && key) {
+        markViewImpact('key-trust-blame', 'info');
+      }
+
+      var viewsToRender = ['action-log', 'offline-proofs', 'conflict-resolver'];
+      if (sourceView !== 'key-trust-blame') viewsToRender.push('key-trust-blame');
+      scheduleRender(viewsToRender);
+
+      var eventPayload = {
+        action: action,
+        key: key,
+        signerIds: signerIds,
+        trusted: trustedVal,
+        revoked: revokedVal,
+        reason: reasonVal,
+        affectedBundles: affectedBundles,
+        actionEntry: actionEntry,
+        sourceView: sourceView
+      };
+      emit('signer-trust:changed', eventPayload);
+      return eventPayload;
+    }
+
+    function getHostedSyncStatus() {
+      var st =
+        appState &&
+        appState.data &&
+        appState.data.hostedPolicy &&
+        appState.data.hostedPolicy.status;
+      return {
+        syncEnabled: st ? Boolean(st.sync_enabled) : true,
+        enrolled: st ? Boolean(st.enrolled) : true,
+        target: st ? st.target : 'refs/heads/main',
+        activePolicyVersion: st ? st.active_policy_version : 1
+      };
+    }
+
+    function setHostedSyncEnabled(enabled, meta) {
+      if (!appState || !appState.data || !appState.data.hostedPolicy) return null;
+      var opts = meta || {};
+      var sourceView = opts.sourceView || appState.activeView || 'hosted-policy-gates';
+      var st = appState.data.hostedPolicy.status;
+      st.sync_enabled = Boolean(enabled);
+      if (opts.enrolled !== undefined) {
+        st.enrolled = Boolean(opts.enrolled);
+      }
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var stateLabel = st.sync_enabled ? 'Hosted Sync Enabled' : 'Hosted Sync Disabled';
+        var desc = st.sync_enabled
+          ? 'enabled hosted transfer sync gate for ' + st.target
+          : 'disabled hosted transfer sync gate (local-only mode) for ' + st.target;
+        actionEntry = hooks.recordActionLogEntry({
+          title: stateLabel,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: ['.ord/hosted-policy.toml'],
+          summary: desc,
+          summaryHtml:
+            '<span class="actor-human">Hosted Policy</span> ' +
+            escapeHtml(desc),
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      markViewImpact('pr-workbench', st.sync_enabled ? 'info' : 'danger');
+      markViewImpact('agent-guardrails', st.sync_enabled ? 'info' : 'danger');
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+
+      scheduleRender(['action-log', 'agent-guardrails']);
+
+      var payload = Object.assign(getHostedSyncStatus(), {
+        actionEntry: actionEntry,
+        sourceView: sourceView
+      });
+      emit('hosted-policy:sync-changed', payload);
+      return payload;
+    }
+
+    function dispatchWorkingCopyHunk(payload) {
+      if (!appState || !appState.data) return null;
+      var opts = payload || {};
+      var isRestore = opts.action === 'restore';
+      var filePath = opts.filePath || 'src/auth/token.rs';
+      var hunkHeader = opts.hunkHeader || '@@ hunk @@';
+      var sourceView = opts.sourceView || 'working-copy';
+
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var title = isRestore ? 'Hunk Restored' : 'Hunk Reverted';
+        var verb = isRestore ? 'restored hunk in' : 'reverted hunk in';
+        actionEntry = hooks.recordActionLogEntry({
+          title: title,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: [filePath],
+          summary: (isRestore ? 'Restored hunk ' : 'Reverted hunk ') + hunkHeader + ' in ' + filePath,
+          summaryHtml:
+            '<span class="actor-human">Working Copy</span> ' +
+            escapeHtml(verb) +
+            ' <span class="summary-mono">' +
+            escapeHtml(filePath) +
+            '</span>',
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      var opRecord = null;
+      if (appState.data.opDiffEvolog && Array.isArray(appState.data.opDiffEvolog.operations)) {
+        var opId = 'op_' + (actionEntry ? actionEntry.id : Date.now().toString(16).slice(-4)) + (isRestore ? 'rs' : 'rv');
+        opRecord = {
+          op_id: opId,
+          op_type: isRestore ? 'restore_hunk' : 'revert_hunk',
+          timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          signer: activeDeviceLabel(),
+          working_copy: actionEntry ? actionEntry.changeId : 'ord-change-wc',
+          description: (isRestore ? 'restore hunk ' : 'revert hunk ') + hunkHeader + ' in ' + filePath,
+          impacted: true
+        };
+        appState.data.opDiffEvolog.operations.unshift(opRecord);
+        impactedOpIds[opId] = true;
+      }
+
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+      if (sourceView !== 'op-diff-evolog' && opRecord) {
+        markViewImpact('op-diff-evolog', 'info');
+      }
+
+      scheduleRender(['action-log', 'op-diff-evolog']);
+
+      var eventPayload = {
+        action: isRestore ? 'restore' : 'revert',
+        filePath: filePath,
+        hunkHeader: hunkHeader,
+        hunkId: opts.hunkId || null,
+        revId: opts.revId || null,
+        actionEntry: actionEntry,
+        opRecord: opRecord,
+        sourceView: sourceView
+      };
+      emit('working-copy:hunk-mutated', eventPayload);
+      return eventPayload;
+    }
+
+    function init(nextState, nextHooks) {
+      appState = nextState;
+      if (nextHooks) hooks = nextHooks;
+      unreadImpacts = {};
+      impactedBundles = {};
+      impactedActionIds = {};
+      impactedOpIds = {};
+      lastRevocationBanner = null;
+      pendingViews = {};
+      if (rafId !== null) {
+        if (typeof global.cancelAnimationFrame === 'function') global.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      syncSignerTrustFromState();
+      syncNavImpactBadges(appState ? appState.activeView : '');
+    }
+
+    function reset(nextState, meta) {
+      init(nextState, hooks);
+      emit('store:reset', Object.assign({ repoId: nextState ? nextState.repoId : '' }, meta || {}));
+    }
+
+    return {
+      init: init,
+      reset: reset,
+      on: on,
+      off: off,
+      subscribe: subscribe,
+      emit: emit,
+      getSignerStatus: getSignerStatus,
+      isSignerTrusted: isSignerTrusted,
+      mutateSignerKey: mutateSignerKey,
+      getHostedSyncStatus: getHostedSyncStatus,
+      setHostedSyncEnabled: setHostedSyncEnabled,
+      dispatchWorkingCopyHunk: dispatchWorkingCopyHunk,
+      markViewImpact: markViewImpact,
+      clearViewImpact: clearViewImpact,
+      syncNavImpactBadges: syncNavImpactBadges,
+      flushPendingRenders: flushPendingRenders,
+      isBundleImpacted: function (bundleId) { return Boolean(impactedBundles[bundleId]); },
+      isActionImpacted: function (actionId) { return Boolean(impactedActionIds[actionId]); },
+      isOpImpacted: function (opId) { return Boolean(impactedOpIds[opId]); },
+      getRevocationBanner: function (bundleId) {
+        if (!lastRevocationBanner) return null;
+        return !bundleId || lastRevocationBanner.bundleIds.indexOf(bundleId) !== -1 ? lastRevocationBanner : null;
+      },
+      getUnreadImpacts: function () { return JSON.parse(JSON.stringify(unreadImpacts)); }
+    };
+  }
+
+  var workbenchStore = createWorkbenchStore();
+
+  function renderOfflineProofSyncBanner(bundle, switchViewFn) {
+    var metaEl = document.getElementById('proof-detail-meta');
+    if (!metaEl || !metaEl.parentNode) return;
+    var existing = document.getElementById('proof-sync-banner');
+    var banner = bundle ? workbenchStore.getRevocationBanner(bundle.bundleId) : null;
+    if (!banner) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (!existing) {
+      existing = document.createElement('div');
+      existing.id = 'proof-sync-banner';
+      existing.className = 'proof-sync-banner';
+      existing.setAttribute('role', 'status');
+      metaEl.parentNode.insertBefore(existing, metaEl);
+    }
+    var verb = banner.action === 'revoke' ? 'revoked' : 'untrusted';
+    existing.innerHTML =
+      '<span class="proof-sync-banner-text">Synced from Key Trust &amp; Blame: signer <code class="mono">' +
+      escapeHtml(banner.signer) +
+      '</code> ' +
+      escapeHtml(verb) +
+      ' (' +
+      escapeHtml(banner.reason) +
+      ')</span>' +
+      '<button type="button" class="link-btn proof-sync-banner-link" id="proof-sync-view-action-log">View in Action Log</button>';
+    var linkBtn = document.getElementById('proof-sync-view-action-log');
+    if (linkBtn && typeof switchViewFn === 'function') {
+      linkBtn.addEventListener('click', function () {
+        switchViewFn('action-log');
+      });
+    }
+  }
+
+  function syncPrLifecycleGate(lifecycleBar, syncBtn) {
+    if (!lifecycleBar) return;
+    var status = workbenchStore.getHostedSyncStatus();
+    var pill = document.getElementById('pr-sync-gate-status');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.id = 'pr-sync-gate-status';
+      lifecycleBar.appendChild(pill);
+    }
+    pill.className = 'pr-sync-gate-pill ' + (status.syncEnabled ? 'is-enabled' : 'is-local-only');
+    pill.textContent = status.syncEnabled ? 'Sync Gate: Enabled' : 'Sync Gate: Local-Only';
+    if (syncBtn) {
+      syncBtn.title = status.syncEnabled
+        ? 'Preview stacked branch sync'
+        : 'Hosted transfer sync disabled in Hosted Policy (local-only mode)';
+      syncBtn.classList.toggle('is-sync-gated', !status.syncEnabled);
+    }
+  }
+
   global.OrdShellBus = {
     cloneRepoFixtures: cloneRepoFixtures,
     syncSelectOptions: syncSelectOptions,
     buildRepoSelections: buildRepoSelections,
     renderActionLogRepoStructure: renderActionLogRepoStructure,
-    formatCliLogOutput: formatCliLogOutput
+    formatCliLogOutput: formatCliLogOutput,
+    store: workbenchStore,
+    renderOfflineProofSyncBanner: renderOfflineProofSyncBanner,
+    syncPrLifecycleGate: syncPrLifecycleGate
   };
 })(window);

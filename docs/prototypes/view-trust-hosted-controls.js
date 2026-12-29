@@ -124,6 +124,9 @@
       kt.keys.unshift(freshKey);
       state.selectedKeyShortId = newShort;
       state.keyLabelDraft = '';
+      if (window.OrdShellBus && window.OrdShellBus.store) {
+        window.OrdShellBus.store.mutateSignerKey('rotate', { key: freshKey, sourceView: 'key-trust-blame' });
+      }
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
@@ -149,12 +152,21 @@
         return;
       }
       var reason = String(reasonOverride || state.keyRevokeReasonDraft || '').trim() || 'lost-device';
-      target.revoked = true;
-      target.trusted = false;
-      target.scope = 'none';
-      target.revocation_reason = reason;
       state.selectedKeyShortId = target.short_id;
       state.keyRevokeReasonDraft = '';
+      if (window.OrdShellBus && window.OrdShellBus.store) {
+        window.OrdShellBus.store.mutateSignerKey('revoke', {
+          key: target,
+          shortId: target.short_id,
+          reason: reason,
+          sourceView: 'key-trust-blame'
+        });
+      } else {
+        target.revoked = true;
+        target.trusted = false;
+        target.scope = 'none';
+        target.revocation_reason = reason;
+      }
 
       var scopeFlag = useLocalScope() ? ' --local' : '';
       appendCliLog(
@@ -419,6 +431,12 @@
           manifest.pending_import = [];
           manifest.imported_count = (manifest.imported_count || 0) + added.length;
           state.keyManifestDryRun = false;
+          if (added.length && window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.mutateSignerKey('import', {
+              shortId: added[0],
+              sourceView: 'key-trust-blame'
+            });
+          }
           appendCliLog(
             '$ ord key import ' + manifestFile + ' --yes' + scopeFlag + ' --json',
             cliEnvelope('key import', {
@@ -548,12 +566,16 @@
             return;
           }
           var replaceFlag = st.enrolled ? ' --replace' : '';
-          st.enrolled = true;
-          st.sync_enabled = true;
           st.target = preset.target;
           enrollment.pin_digest = preset.preview_digest;
           enrollment.enrolled_at = '2026-12-27T17:46:00Z';
           state.hostedApproveDigestInput = preset.preview_digest;
+          if (window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.setHostedSyncEnabled(true, { enrolled: true, sourceView: 'hosted-policy-gates' });
+          } else {
+            st.enrolled = true;
+            st.sync_enabled = true;
+          }
           appendCliLog(
             '$ ord hosted enroll --approve-digest ' + preset.preview_digest + ' --from-preview ' + enrollment.preview_file + replaceFlag + ' --json',
             cliEnvelope('hosted enroll', {
@@ -569,8 +591,12 @@
 
         document.getElementById('hosted-unenroll-btn').addEventListener('click', function () {
           if (!st.enrolled) return;
-          st.enrolled = false;
-          st.sync_enabled = false;
+          if (window.OrdShellBus && window.OrdShellBus.store) {
+            window.OrdShellBus.store.setHostedSyncEnabled(false, { enrolled: false, sourceView: 'hosted-policy-gates' });
+          } else {
+            st.enrolled = false;
+            st.sync_enabled = false;
+          }
           appendCliLog(
             '$ ord hosted unenroll --yes --json',
             cliEnvelope('hosted unenroll', {

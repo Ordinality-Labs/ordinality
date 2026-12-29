@@ -10,6 +10,8 @@ use std::ffi::OsString;
 
 use clap::error::ErrorKind;
 
+mod git_hints;
+
 use super::{alias, color, dispatch};
 use crate::commands::RunContext;
 use crate::error::CliError;
@@ -80,9 +82,16 @@ pub(super) fn render_clap_error(
         u8::try_from(err.exit_code()).unwrap_or(2)
     };
 
+    let git_hint = (!is_help_or_version)
+        .then(|| git_hints::lookup_git_verb_hint(expanded_args, err))
+        .flatten();
+
     if is_json && !is_help_or_version {
         let command = infer_command(expanded_args);
-        let plain = err.render().to_string();
+        let plain = match git_hint {
+            Some(hint) => git_hints::render_git_verb_hint(hint, false),
+            None => err.render().to_string(),
+        };
         let message = plain.trim_end();
         let envelope = pqvcs_cli_runtime::json::error_with_fields(
             &command,
@@ -104,7 +113,13 @@ pub(super) fn render_clap_error(
     } else {
         ctx.stdout_is_terminal()
     };
-    let rendered = color::render_clap_error_with_tty(err, clap_color, is_terminal);
+    let rendered = match git_hint {
+        Some(hint) => {
+            let use_ansi = color::should_emit_clap_ansi_with_tty(clap_color, is_terminal);
+            git_hints::render_git_verb_hint(hint, use_ansi)
+        }
+        None => color::render_clap_error_with_tty(err, clap_color, is_terminal),
+    };
     if use_stderr {
         ctx.write_stderr(&rendered);
     } else {
