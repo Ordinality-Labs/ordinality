@@ -8,6 +8,10 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{ToolAnnotations, ToolDefinition};
 
+mod agent;
+mod resolve;
+mod workspace_pr;
+
 /// Errors produced when validating MCP `tools/call` arguments before invoking `ord`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolArgsError {
@@ -25,6 +29,16 @@ fn read_only_annotations(title: &str) -> ToolAnnotations {
     }
 }
 
+fn read_only_open_world_annotations(title: &str) -> ToolAnnotations {
+    ToolAnnotations {
+        title: title.to_owned(),
+        read_only_hint: true,
+        destructive_hint: false,
+        idempotent_hint: true,
+        open_world_hint: true,
+    }
+}
+
 fn mutation_annotations(title: &str, destructive: bool, idempotent: bool) -> ToolAnnotations {
     ToolAnnotations {
         title: title.to_owned(),
@@ -37,8 +51,8 @@ fn mutation_annotations(title: &str, destructive: bool, idempotent: bool) -> Too
 
 /// Returns the complete catalog of typed MCP tools exposed by `ord-mcp`.
 pub fn catalog() -> Vec<ToolDefinition> {
-    vec![
-        // --- Read-only tools (12) ---
+    let mut tools = vec![
+        // --- Core read-only tools ---
         crate::tools_context::context_tool_definition(),
         ToolDefinition {
             name: "ord_status".to_owned(),
@@ -114,39 +128,6 @@ pub fn catalog() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             annotations: read_only_annotations("List Branches"),
-        },
-        ToolDefinition {
-            name: "ord_agent_list".to_owned(),
-            description: "List recorded delegated agent runs (`ord agent list --json`).".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "limit": { "type": "integer", "minimum": 1, "description": "Show at most this many runs (`-n`)." },
-                    "status": {
-                        "type": "string",
-                        "enum": ["active", "completed", "failed"],
-                        "description": "Filter by agent run status."
-                    },
-                    "failed": { "type": "boolean", "description": "Show only runs that exited with a non-zero exit code." }
-                },
-                "additionalProperties": false
-            }),
-            annotations: read_only_annotations("List Agent Runs"),
-        },
-        ToolDefinition {
-            name: "ord_agent_show".to_owned(),
-            description: "Inspect details of a single delegated agent run by Run_ID prefix (`ord agent show --json`).".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["run"],
-                "properties": {
-                    "run": { "type": "string", "minLength": 1, "description": "Run_ID hex prefix of the agent run." },
-                    "stat": { "type": "boolean", "description": "Include per-file change kinds and line counts." },
-                    "patch": { "type": "boolean", "description": "Include unified patch diffs for changed files." }
-                },
-                "additionalProperties": false
-            }),
-            annotations: read_only_annotations("Show Agent Run"),
         },
         ToolDefinition {
             name: "ord_rehearse_plan".to_owned(),
@@ -290,28 +271,6 @@ pub fn catalog() -> Vec<ToolDefinition> {
             annotations: mutation_annotations("Redo Operation", true, false),
         },
         ToolDefinition {
-            name: "ord_resolve_apply".to_owned(),
-            description: "Apply a conflict resolution by taking a side or marking paths resolved (`ord resolve --json`).".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "revision": { "type": "string", "description": "Target revision to resolve (defaults to `@`)." },
-                    "take": { "type": "string", "description": "Conflict side to take (`current`/`ours`, `after`/`base`, `before`/`theirs`, `side-<N>`, or `base-<N>`)." },
-                    "mark_resolved": { "type": "boolean", "description": "Mark paths resolved using their current on-disk contents." },
-                    "allow_markers": { "type": "boolean", "description": "Allow `mark_resolved` even when conflict markers remain." },
-                    "all": { "type": "boolean", "description": "Apply to all conflicted paths in the targeted revision." },
-                    "paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Specific conflicted paths to resolve (mutually exclusive with `all`)."
-                    },
-                    "dry_run": { "type": "boolean", "description": "Preview conflict resolution without modifying repository state." }
-                },
-                "additionalProperties": false
-            }),
-            annotations: mutation_annotations("Resolve Conflicts", true, false),
-        },
-        ToolDefinition {
             name: "ord_branch_create".to_owned(),
             description: "Create a new local branch at a target revision (defaults to `@-`) (`ord branch create --json`).".to_owned(),
             input_schema: json!({
@@ -325,7 +284,13 @@ pub fn catalog() -> Vec<ToolDefinition> {
             }),
             annotations: mutation_annotations("Create Branch", false, false),
         },
-    ]
+    ];
+    tools.extend(agent::read_only_tools());
+    tools.extend(resolve::read_only_tools());
+    tools.extend(workspace_pr::read_only_tools());
+    tools.extend(agent::mutation_tools());
+    tools.extend(resolve::mutation_tools());
+    tools
 }
 
 /// Converts a tool name and JSON arguments object into `ord` CLI arguments.
@@ -348,18 +313,33 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
         "ord_log" => build_log_args(args),
         "ord_show" => build_show_args(args),
         "ord_branch_list" => build_branch_list_args(args),
-        "ord_agent_list" => build_agent_list_args(args),
-        "ord_agent_show" => build_agent_show_args(args),
+        "ord_agent_list" => agent::build_agent_list_args(args),
+        "ord_agent_show" => agent::build_agent_show_args(args),
+        "ord_agent_policy" => agent::build_agent_policy_args(args),
+        "ord_agent_checkpoint" => agent::build_agent_checkpoint_args(args),
+        "ord_agent_checkpoint_list" => agent::build_agent_checkpoint_list_args(args),
+        "ord_agent_rollback" => agent::build_agent_rollback_args(args),
+        "ord_agent_diff" => agent::build_agent_diff_args(args),
+        "ord_agent_compare" => agent::build_agent_compare_args(args),
+        "ord_agent_promote" => agent::build_agent_promote_args(args),
         "ord_rehearse_plan" => build_rehearse_plan_args(args),
         "ord_doctor" => build_doctor_args(args),
         "ord_verify" => build_verify_args(args),
         "ord_proof_show" => build_proof_show_args(args),
+        "ord_resolve_list" => resolve::build_resolve_list_args(args),
+        "ord_resolve_show" => resolve::build_resolve_show_args(args),
+        "ord_workspace_list" => workspace_pr::build_workspace_list_args(args),
+        "ord_pr_check" => workspace_pr::build_pr_check_args(args),
+        "ord_pr_status" => workspace_pr::build_pr_status_args(args),
+        "ord_pr_view" => workspace_pr::build_pr_view_args(args),
+        "ord_pr_comments" => workspace_pr::build_pr_comments_args(args),
+        "ord_pr_checks" => workspace_pr::build_pr_checks_args(args),
         "ord_save" => build_save_args(args),
         "ord_describe" => build_describe_args(args),
         "ord_switch" => build_switch_args(args),
         "ord_undo" => build_undo_args(args),
         "ord_redo" => build_redo_args(args),
-        "ord_resolve_apply" => build_resolve_apply_args(args),
+        "ord_resolve_apply" => resolve::build_resolve_apply_args(args),
         "ord_branch_create" => build_branch_create_args(args),
         other => Err(ToolArgsError::UnknownTool(other.to_owned())),
     }
@@ -521,46 +501,6 @@ fn build_branch_list_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolA
     if opt_bool(map, "verbose")? {
         out.push("--verbose".to_owned());
     }
-    Ok(out)
-}
-
-fn build_agent_list_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let mut out = vec!["agent".to_owned(), "list".to_owned()];
-    if let Some(limit) = opt_u64(map, "limit")? {
-        if limit == 0 {
-            return Err(ToolArgsError::InvalidParams(
-                "`limit` must be at least 1".to_owned(),
-            ));
-        }
-        out.push("-n".to_owned());
-        out.push(limit.to_string());
-    }
-    if let Some(status) = opt_str(map, "status")? {
-        if !matches!(status, "active" | "completed" | "failed") {
-            return Err(ToolArgsError::InvalidParams(format!(
-                "invalid `status` value `{status}` (expected active, completed, or failed)"
-            )));
-        }
-        out.push("--status".to_owned());
-        out.push(status.to_owned());
-    }
-    if opt_bool(map, "failed")? {
-        out.push("--failed".to_owned());
-    }
-    Ok(out)
-}
-
-fn build_agent_show_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let run = req_non_empty_str(map, "run")?;
-    let mut out = vec!["agent".to_owned(), "show".to_owned()];
-    if opt_bool(map, "stat")? {
-        out.push("--stat".to_owned());
-    }
-    if opt_bool(map, "patch")? {
-        out.push("--patch".to_owned());
-    }
-    out.push("--".to_owned());
-    out.push(run.to_owned());
     Ok(out)
 }
 
@@ -765,62 +705,6 @@ fn build_redo_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsErro
     }
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
-    }
-    Ok(out)
-}
-
-fn build_resolve_apply_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let revision = opt_str(map, "revision")?;
-    let take = opt_str(map, "take")?;
-    let mark_resolved = opt_bool(map, "mark_resolved")?;
-    let allow_markers = opt_bool(map, "allow_markers")?;
-    let all = opt_bool(map, "all")?;
-    let paths = opt_str_list(map, "paths")?;
-    let dry_run = opt_bool(map, "dry_run")?;
-
-    if take.is_some() == mark_resolved {
-        return Err(ToolArgsError::InvalidParams(
-            "specify exactly one of `take` or `mark_resolved: true`".to_owned(),
-        ));
-    }
-    if allow_markers && !mark_resolved {
-        return Err(ToolArgsError::InvalidParams(
-            "`allow_markers` requires `mark_resolved: true`".to_owned(),
-        ));
-    }
-    if all && !paths.is_empty() {
-        return Err(ToolArgsError::InvalidParams(
-            "`all` and `paths` are mutually exclusive".to_owned(),
-        ));
-    }
-    if !all && paths.is_empty() {
-        return Err(ToolArgsError::InvalidParams(
-            "specify either `all: true` or a non-empty `paths` array".to_owned(),
-        ));
-    }
-
-    let mut out = vec!["resolve".to_owned()];
-    if let Some(rev) = revision {
-        out.push("-r".to_owned());
-        out.push(rev.to_owned());
-    }
-    if let Some(side) = take {
-        out.push("--take".to_owned());
-        out.push(side.to_owned());
-    } else {
-        out.push("--mark-resolved".to_owned());
-        if allow_markers {
-            out.push("--allow-markers".to_owned());
-        }
-    }
-    if dry_run {
-        out.push("--dry-run".to_owned());
-    }
-    if all {
-        out.push("--all".to_owned());
-    } else {
-        out.push("--".to_owned());
-        out.extend(paths);
     }
     Ok(out)
 }
