@@ -90,6 +90,7 @@
       ws.workspaces.push({ name: nameArg, root: rootPath, rev: rev.id, stale: false, isDefault: false });
       ws.activeWorkspaceName = nameArg;
       ui.renderWorkspaceSelector();
+      if (typeof host.onWorkspaceChanged === 'function') host.onWorkspaceChanged(nameArg);
       host.setCommandOutput('Added workspace "' + nameArg + '" at ' + rootPath + ' (base ' + rev.id + ').', 0, 'Added workspace ' + nameArg + '.');
       return true;
     }
@@ -104,6 +105,7 @@
       entry.name = newName;
       if (ws.activeWorkspaceName === oldName) ws.activeWorkspaceName = newName;
       ui.renderWorkspaceSelector({ renamedFrom: oldName, renamedTo: newName });
+      if (typeof host.onWorkspaceChanged === 'function') host.onWorkspaceChanged(ws.activeWorkspaceName, oldName);
       host.setCommandOutput('Renamed workspace "' + oldName + '" to "' + newName + '".', 0, 'Renamed workspace to ' + newName + '.');
       return true;
     }
@@ -117,6 +119,7 @@
       ws.workspaces.splice(idx, 1);
       if (ws.activeWorkspaceName === targetName) ws.activeWorkspaceName = 'default';
       ui.renderWorkspaceSelector();
+      if (typeof host.onWorkspaceChanged === 'function') host.onWorkspaceChanged(ws.activeWorkspaceName, targetName);
       var verb = sub === 'remove' ? 'Removed' : 'Forgot';
       host.setCommandOutput(verb + ' workspace "' + targetName + '".', 0, verb + ' workspace ' + targetName + '.');
       return true;
