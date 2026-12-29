@@ -1,12 +1,19 @@
 //! Path-scoped tree splicing and repo-relative path normalization helpers for
 //! `ord save`.
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
+
+pub(super) fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
+    let empty = Tree::empty().encode()?;
+    Ok(ObjectId::of_encoded(repo.config().hash, &empty))
+}
 
 pub(super) fn build_scoped_tree(
     repo: &Repo,
