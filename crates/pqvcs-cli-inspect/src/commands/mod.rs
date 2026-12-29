@@ -27,6 +27,7 @@ pub mod verify_output;
 pub mod verify_repair;
 pub(crate) mod verify_repair_pack;
 pub mod version;
+pub(crate) mod wc_overlay;
 pub mod who;
 
 pub(crate) use crate::tree_path;

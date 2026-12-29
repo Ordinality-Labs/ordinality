@@ -144,6 +144,12 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # on Windows they are absent from the resolved cargo tree graph and resolve to [].
 UNIX_ONLY_PACKAGES: frozenset[str] = frozenset({"libc@0.2.191", "rustix@1.1.6"})
 
+# Packages that must never appear in a given default-feature cargo tree scope.
+# Enforced during CI graph generation so regressions fail fast before shards run.
+FORBIDDEN_SCOPE_PACKAGES: dict[str, frozenset[str]] = {
+    "pqvcs-sign": frozenset({"zstd-sys", "cryptoki"}),
+}
+
 
 class CargoCommandError(RuntimeError):
     """Structured error raised when a Cargo subprocess exits non-zero."""
@@ -207,6 +213,7 @@ def parse_scope_tree_features(
     stdout: str,
     *,
     optional_packages: frozenset[str] | set[str] = frozenset(),
+    forbidden_packages: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, list[str]]:
     parsed_specs: list[tuple[str, str, str | None]] = []
     for spec in scope_packages:
@@ -218,6 +225,7 @@ def parse_scope_tree_features(
 
     features_by_spec: dict[str, set[str]] = {spec: set() for spec in scope_packages}
     matched_counts: dict[str, int] = {spec: 0 for spec in scope_packages}
+    forbidden_hits: set[str] = set()
 
     for line in stdout.splitlines():
         if "\t" not in line:
@@ -233,6 +241,9 @@ def parse_scope_tree_features(
             else ""
         )
 
+        if pkg_name in forbidden_packages:
+            forbidden_hits.add(pkg_name)
+
         cleaned_features = raw_features.strip()
         if cleaned_features.endswith("(*)"):
             cleaned_features = cleaned_features[:-3].strip()
@@ -244,6 +255,12 @@ def parse_scope_tree_features(
                 matched_counts[spec] += 1
                 if cleaned_features:
                     features_by_spec[spec].add(cleaned_features)
+
+    if forbidden_hits:
+        raise ValueError(
+            f"generate-firewall-graph: scope '{scope_name}' matched forbidden package(s): "
+            f"{', '.join(sorted(forbidden_hits))}"
+        )
 
     missing = [
         spec
@@ -302,6 +319,7 @@ def generate_bundle(repo_root: Path, cargo_args: list[str]) -> dict[str, object]
             scope_packages,
             stdout,
             optional_packages=optional_packages,
+            forbidden_packages=FORBIDDEN_SCOPE_PACKAGES.get(scope_name, frozenset()),
         )
 
     return {

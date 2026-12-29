@@ -146,7 +146,10 @@ fn path_report_json(
     let mut matched = Vec::new();
     let start_id = match revision {
         Some(expr) => Some(revset::resolve(repo, &idx, expr)?),
-        None => listing.view()?.map(|view| view.working_copy),
+        None => listing
+            .view()?
+            .map(|view| repo.workspace_working_copy(&view).cloned())
+            .transpose()?,
     };
     if limit > 0
         && let Some(mut id) = start_id
@@ -337,7 +340,7 @@ pub(crate) fn path_report_with_listing<S: ObjectStore>(
     let mut id = match revision {
         Some(expr) => revset::resolve(repo, idx, expr)?,
         None => match listing.view()? {
-            Some(view) => view.working_copy,
+            Some(view) => repo.workspace_working_copy(&view)?.clone(),
             None => return Ok(out),
         },
     };

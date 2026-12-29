@@ -75,7 +75,11 @@ fn collect_from_tree_leaves(
     record_diff: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.budget.check_depth(depth)?;
+    plan.budget.enter_raw(
+        depth,
+        prefix.len(),
+        tree.entries().iter().map(|entry| entry.name.len()),
+    )?;
     let to_prefetch: Vec<&ObjectId> = tree
         .entries()
         .iter()
@@ -173,6 +177,11 @@ pub(super) fn plan_and_diff_trees(
             (Some(&from_e), Some(&(i, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
+                    plan.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(from_e.name.len()),
+                    )?;
                     collect_from_entry_leaves(
                         cache,
                         from_e,
@@ -225,6 +234,8 @@ pub(super) fn plan_and_diff_trees(
             },
             (Some(&from_e), None) => {
                 from_iter.next();
+                plan.budget
+                    .enter_raw(depth, prefix.len(), std::iter::once(from_e.name.len()))?;
                 collect_from_entry_leaves(
                     cache,
                     from_e,
@@ -533,6 +544,24 @@ fn plan_to_entry(
     }
 }
 
+/// Returns whether a completed normal checkout left `WcState.records`
+/// synchronized with `to` so `WcState.base_tree` may be bound to `Some(to)`.
+///
+/// Any path in `ctx.report.left` retains its stale `from`-tree record or omits
+/// an added `to`-tree record (and is skipped by Step 5 pruning), so binding
+/// `base_tree` to `Some(to)` would cause downstream `scan` and `status` fast
+/// paths to trust diverged records.
+pub(super) fn can_bind_base_tree(
+    ctx: &super::Ctx<'_>,
+    from: &ObjectId,
+    from_empty: bool,
+    to_saw_submodule: bool,
+) -> bool {
+    !to_saw_submodule
+        && ctx.report.left.is_empty()
+        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()))
+}
+
 /// Applies `next_delta` onto `old` in place, updates `base_tree` and
 /// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
 /// records or base-tree metadata changed.
@@ -624,4 +653,26 @@ pub(super) fn rescue_parent(
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = repo.workspace_working_copy(&view).cloned();
     Ok(wc.unwrap_or(view.working_copy))
+}
+
+/// Constructs a checkout [`TreeCache`] with configured blob budgets and warms
+/// `.ord/tree-stats.cache` when `from` does not already have cached root stats.
+pub(super) fn warm_tree_cache<'a>(
+    repo: &'a pqvcs_cli_core::repo::Repo,
+    cached_trees: Option<crate::wc::tree::CachedTrees>,
+    from: &ObjectId,
+    blob_budget: usize,
+    max_blob_bytes: usize,
+) -> TreeCache<'a> {
+    let store = repo.store();
+    let mut cache = match cached_trees {
+        Some(cached) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
+        }
+        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    };
+    if cache.cached_root_stats(from).is_none() {
+        cache.load_local_stats(repo);
+    }
+    cache
 }

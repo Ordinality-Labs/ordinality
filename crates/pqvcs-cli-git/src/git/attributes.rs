@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::{self, ErrorKind};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
@@ -16,6 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 use super::binary::Git;
 use super::config::{Eol, GitConfig};
 use super::objects::{parse_tree, CatFile};
+use super::worktree_resolver::{SafeRead, WorktreeResolver};
 use super::MAX_ATTRIBUTES_FILE_BYTES;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::ignore::IgnoreRules;
@@ -546,6 +547,7 @@ impl Attributes {
         cfg: &GitConfig,
         dirs: impl IntoIterator<Item = &'a [u8]>,
         tracked_attr_dirs: &HashSet<Vec<u8>>,
+        resolver: &mut WorktreeResolver,
     ) -> Result<Self, CliError> {
         let mut attrs = Self::new(cfg.ignorecase);
         let work_tree = git.work_tree();
@@ -562,7 +564,7 @@ impl Attributes {
         }
         let root_tracked = tracked_attr_dirs.contains(b"".as_slice());
         if let Some(contents) =
-            read_work_tree_attr_file(&work_tree.join(".gitattributes"), root_tracked)?
+            read_work_tree_attr_file(resolver, work_tree, b".gitattributes", root_tracked)?
         {
             attrs.add_file(b"", &contents);
         }
@@ -571,14 +573,15 @@ impl Attributes {
             if dir.is_empty() || !seen.insert(dir) {
                 continue;
             }
-            let rel = relative_attr_dir(dir)?;
             let tracked = if cfg.ignorecase {
                 tracked_attr_dirs.contains(&dir.to_ascii_lowercase())
             } else {
                 tracked_attr_dirs.contains(dir)
             };
-            let attr_path = work_tree.join(rel).join(".gitattributes");
-            if let Some(contents) = read_work_tree_attr_file(&attr_path, tracked)? {
+            let mut rel = Vec::with_capacity(dir.len().saturating_add(15));
+            rel.extend_from_slice(dir);
+            rel.extend_from_slice(b"/.gitattributes");
+            if let Some(contents) = read_work_tree_attr_file(resolver, work_tree, &rel, tracked)? {
                 attrs.add_file(dir, &contents);
             }
         }
@@ -754,64 +757,52 @@ fn needs_git_path_expansion(file: &Path) -> bool {
     bytes.first() == Some(&b'~') || bytes.starts_with(b"%(prefix)/")
 }
 
-fn read_work_tree_attr_file(path: &Path, must_exist: bool) -> Result<Option<Vec<u8>>, CliError> {
+fn read_work_tree_attr_file(
+    resolver: &mut WorktreeResolver,
+    work_tree: &Path,
+    rel_path: &[u8],
+    must_exist: bool,
+) -> Result<Option<Vec<u8>>, CliError> {
     #[cfg(debug_assertions)]
     record_disk_attribute_read();
-    match read_bounded(path, MAX_ATTRIBUTES_FILE_BYTES) {
-        Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
-        Ok(BoundedFile::NotFound) if !must_exist => Ok(None),
-        Ok(BoundedFile::NotFound) => Err(CliError::Io {
-            path: path.to_owned(),
+    let display_path = || work_tree.join(String::from_utf8_lossy(rel_path).as_ref());
+    match resolver.read_regular_file(rel_path, MAX_ATTRIBUTES_FILE_BYTES) {
+        SafeRead::Bytes(bytes) => Ok(Some(bytes)),
+        SafeRead::NotFound if !must_exist => Ok(None),
+        SafeRead::NotFound => Err(CliError::Io {
+            path: display_path(),
             source: io::Error::new(
                 ErrorKind::NotFound,
                 "tracked .gitattributes is missing from working tree",
             ),
         }),
-        Ok(BoundedFile::NotRegular) => Err(CliError::Io {
-            path: path.to_owned(),
+        SafeRead::Blocked if !must_exist => Ok(None),
+        SafeRead::Blocked => Err(CliError::Io {
+            path: display_path(),
+            source: io::Error::new(
+                ErrorKind::InvalidData,
+                "tracked .gitattributes ancestor is a symlink or non-directory",
+            ),
+        }),
+        SafeRead::NotRegular => Err(CliError::Io {
+            path: display_path(),
             source: io::Error::new(ErrorKind::InvalidData, "expected a regular file"),
         }),
-        Ok(BoundedFile::TooLarge) => Err(CliError::Io {
-            path: path.to_owned(),
+        SafeRead::TooLarge => Err(CliError::Io {
+            path: display_path(),
             source: io::Error::new(
                 ErrorKind::InvalidData,
                 "Git attributes file exceeds size limit",
             ),
         }),
-        Err(source) => Err(CliError::Io {
-            path: path.to_owned(),
+        SafeRead::InvalidPath => Err(CliError::GitData(
+            "attribute directory path contains non-normal component",
+        )),
+        SafeRead::Io(source) => Err(CliError::Io {
+            path: display_path(),
             source,
         }),
     }
-}
-
-fn relative_attr_dir(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    let path = {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        Path::new(OsStr::from_bytes(bytes))
-    };
-    #[cfg(not(unix))]
-    let path = Path::new(
-        std::str::from_utf8(bytes)
-            .map_err(|_| CliError::GitData("attribute directory path is not valid UTF-8"))?,
-    );
-
-    if path.as_os_str().is_empty() {
-        return Err(CliError::GitData("attribute directory path is empty"));
-    }
-    for component in path.components() {
-        match component {
-            Component::Normal(_) => {}
-            _ => {
-                return Err(CliError::GitData(
-                    "attribute directory path contains non-normal component",
-                ));
-            }
-        }
-    }
-    Ok(path.to_path_buf())
 }
 
 fn blank(byte: u8) -> bool {

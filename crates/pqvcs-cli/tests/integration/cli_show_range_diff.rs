@@ -765,3 +765,75 @@ fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
         ".ord/ must not be mutated by ord range-diff"
     );
 }
+
+#[test]
+fn show_side_by_side_renders_two_columns_falls_back_narrow_and_preserves_json() {
+    let ord = OrdHarness::new("show-side-by-side");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("app.rs"), "fn run() {\n    let x = 1;\n}\n").unwrap();
+    let s1 = ord.run(["save", "-m", "initial"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    fs::write(ord.work().join("app.rs"), "fn run() {\n    let x = 2;\n}\n").unwrap();
+    let s2 = ord.run(["save", "-m", "update"]);
+    assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
+
+    let plain = ord.run(["show", "@-", "-y", "--width", "84"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    let plain_text = stdout(&plain);
+    assert!(plain_text.contains("Change:"), "{plain_text}");
+    assert!(plain_text.contains("  2 -    let x = 1;"), "{plain_text}");
+    assert!(plain_text.contains("|   2 +    let x = 2;"), "{plain_text}");
+    assert!(!plain.stdout.contains(&0x1b));
+
+    let colored = ord.run([
+        "--color=always",
+        "show",
+        "@-",
+        "--side-by-side",
+        "--width",
+        "84",
+    ]);
+    assert_eq!(colored.status.code(), Some(0), "{}", stderr(&colored));
+    let colored_text = stdout(&colored);
+    assert!(
+        colored_text.contains("\x1b[1;7;31m1\x1b[0m"),
+        "{colored_text}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;7;32m2\x1b[0m"),
+        "{colored_text}"
+    );
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+
+    // Narrow fallback below 60 columns.
+    let narrow = ord.run(["show", "@-", "-y", "--width", "55"]);
+    assert_eq!(narrow.status.code(), Some(0), "{}", stderr(&narrow));
+    let narrow_text = stdout(&narrow);
+    assert!(narrow_text.contains("-    let x = 1;\n"), "{narrow_text}");
+    assert!(narrow_text.contains("+    let x = 2;\n"), "{narrow_text}");
+    assert!(!narrow_text.contains(" | "), "{narrow_text}");
+
+    // `--json` output is untouched.
+    let json_plain = ord.run(["--json", "show", "@-"]);
+    let json_sbs = ord.run(["--json", "show", "@-", "-y", "--width", "84"]);
+    assert_eq!(json_plain.status.code(), Some(0), "{}", stderr(&json_plain));
+    assert_eq!(json_sbs.status.code(), Some(0), "{}", stderr(&json_sbs));
+    assert_eq!(stdout(&json_sbs), stdout(&json_plain));
+
+    // Conflicts and `--width` requirement.
+    for bad_args in [
+        vec!["show", "-y", "--stat"],
+        vec!["show", "-y", "--word-diff"],
+        vec!["show", "--width", "80"],
+    ] {
+        let out = ord.run(bad_args.iter().copied());
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "expected clap conflict for {bad_args:?}"
+        );
+    }
+}

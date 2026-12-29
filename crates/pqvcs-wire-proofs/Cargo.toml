@@ -16,6 +16,8 @@ pqvcs-wire.workspace = true
 
 [dev-dependencies]
 pqvcs-wire-test-support.workspace = true
+# Unify `serde_core` target features (`result,std`) with `--workspace` for dev/test builds.
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

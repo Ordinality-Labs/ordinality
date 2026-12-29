@@ -1,6 +1,7 @@
 //! Regression tests ensuring `ord config path`, `ord config set`, `ord log --ops`,
 //! and `ord log -r` avoid redundant repository locks and preference reloads.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +21,11 @@ fn canonicalize_entry(path: &Path) -> PathBuf {
 fn config_path_skips_repo_lock_and_config_parse() {
     use pqvcs_cli::repo::{LockMode, Repo, LOCK_WAIT_ENV};
 
-    let ord = OrdHarness::new("prefs-path-locked");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let ord = OrdHarness::shared("prefs-path-locked");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     // Hold an exclusive write lock on `.ord/lock` so any `Repo::open` would fail
     // immediately with `LOCK_WAIT_ENV=0`.
@@ -31,18 +35,22 @@ fn config_path_skips_repo_lock_and_config_parse() {
     let expected_repo_config = expected_repo_dir.join("config");
     let expected_local_prefs = expected_repo_dir.join("preferences");
 
-    let mut auto_cmd = ord.command(["config", "path"]);
-    auto_cmd.env(LOCK_WAIT_ENV, "0");
-    let auto_out = auto_cmd.output().unwrap();
+    let auto_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "path"],
+        &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
+    );
     assert_eq!(auto_out.status.code(), Some(0), "{}", stderr(&auto_out));
     assert_eq!(
         canonicalize_entry(Path::new(stdout(&auto_out).trim())),
         expected_repo_config
     );
 
-    let mut auto_json_cmd = ord.command(["config", "path", "--json"]);
-    auto_json_cmd.env(LOCK_WAIT_ENV, "0");
-    let auto_json_out = auto_json_cmd.output().unwrap();
+    let auto_json_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "path", "--json"],
+        &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
+    );
     assert_eq!(
         auto_json_out.status.code(),
         Some(0),
@@ -56,18 +64,22 @@ fn config_path_skips_repo_lock_and_config_parse() {
         stdout(&auto_json_out)
     );
 
-    let mut local_cmd = ord.command(["config", "path", "--local"]);
-    local_cmd.env(LOCK_WAIT_ENV, "0");
-    let local_out = local_cmd.output().unwrap();
+    let local_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "path", "--local"],
+        &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
+    );
     assert_eq!(local_out.status.code(), Some(0), "{}", stderr(&local_out));
     assert_eq!(
         canonicalize_entry(Path::new(stdout(&local_out).trim())),
         expected_local_prefs
     );
 
-    let mut local_json_cmd = ord.command(["config", "path", "--local", "--json"]);
-    local_json_cmd.env(LOCK_WAIT_ENV, "0");
-    let local_json_out = local_json_cmd.output().unwrap();
+    let local_json_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "path", "--local", "--json"],
+        &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
+    );
     assert_eq!(
         local_json_out.status.code(),
         Some(0),
@@ -83,29 +95,26 @@ fn config_path_skips_repo_lock_and_config_parse() {
 
     // Outside a repository, `ord config path` still fails with NoRepository.
     let outside = TestDir::new("prefs-path-outside");
-    let outside_auto = ord
-        .command_in(outside.path(), ["config", "path"])
-        .output()
-        .unwrap();
+    let outside_auto = ord.run_in_process_in(outside.path(), ["config", "path"]);
     assert_ne!(outside_auto.status.code(), Some(0));
-    let outside_local = ord
-        .command_in(outside.path(), ["config", "path", "--local"])
-        .output()
-        .unwrap();
+    let outside_local = ord.run_in_process_in(outside.path(), ["config", "path", "--local"]);
     assert_ne!(outside_local.status.code(), Some(0));
 }
 
 #[test]
 fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
-    let ord = OrdHarness::new("prefs-merge-tool-fallback");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let ord = OrdHarness::shared("prefs-merge-tool-fallback");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     // Setting `merge.tool = custom` without any `merge.tool_cmd` fails.
-    let fail_custom = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    let fail_custom = ord.run_in_process(["config", "set", "--local", "merge.tool", "custom"]);
     assert_ne!(fail_custom.status.code(), Some(0));
 
     // Defining `merge.tool_cmd` globally allows local `merge.tool = custom`.
-    let set_global_cmd = ord.run([
+    let set_global_cmd = ord.run_in_process([
         "config",
         "set",
         "--global",
@@ -118,7 +127,7 @@ fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
         "{}",
         stderr(&set_global_cmd)
     );
-    let set_local_custom = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    let set_local_custom = ord.run_in_process(["config", "set", "--local", "merge.tool", "custom"]);
     assert_eq!(
         set_local_custom.status.code(),
         Some(0),
@@ -128,18 +137,18 @@ fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
 
     // Clear local `merge.tool` and global `merge.tool_cmd`, then define local `merge.tool_cmd`.
     assert_eq!(
-        ord.run(["config", "unset", "--local", "merge.tool"])
+        ord.run_in_process(["config", "unset", "--local", "merge.tool"])
             .status
             .code(),
         Some(0)
     );
     assert_eq!(
-        ord.run(["config", "unset", "--global", "merge.tool_cmd"])
+        ord.run_in_process(["config", "unset", "--global", "merge.tool_cmd"])
             .status
             .code(),
         Some(0)
     );
-    let set_local_cmd = ord.run([
+    let set_local_cmd = ord.run_in_process([
         "config",
         "set",
         "--local",
@@ -158,14 +167,15 @@ fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
     let global_prefs = ord.dir().join("config-home").join("preferences");
     fs::write(&global_prefs, "corrupt line without equals\n").unwrap();
 
-    let set_local_custom_again = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    let set_local_custom_again =
+        ord.run_in_process(["config", "set", "--local", "merge.tool", "custom"]);
     assert_eq!(
         set_local_custom_again.status.code(),
         Some(0),
         "{}",
         stderr(&set_local_custom_again)
     );
-    let set_local_editor = ord.run(["config", "set", "--local", "core.editor", "vim"]);
+    let set_local_editor = ord.run_in_process(["config", "set", "--local", "core.editor", "vim"]);
     assert_eq!(
         set_local_editor.status.code(),
         Some(0),
@@ -176,17 +186,17 @@ fn local_merge_tool_set_reuses_local_prefs_and_falls_back_to_global() {
 
 #[test]
 fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
-    let ord = OrdHarness::new("log-prefs-lazy");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("log-prefs-lazy");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
     fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
-    let save1 = ord.run(["save", "-m", "first commit"]);
+    let save1 = ord.run_in_process(["save", "-m", "first commit"]);
     assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
     fs::write(ord.work().join("b.txt"), b"world\n").unwrap();
-    let save2 = ord.run(["save", "-m", "second commit"]);
+    let save2 = ord.run_in_process(["save", "-m", "second commit"]);
     assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
 
-    let set_alias = ord.run([
+    let set_alias = ord.run_in_process([
         "config",
         "set",
         "--local",
@@ -195,7 +205,7 @@ fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
     ]);
     assert_eq!(set_alias.status.code(), Some(0), "{}", stderr(&set_alias));
 
-    let by_alias_out = ord.run(["log", "--no-graph", "-r", "first"]);
+    let by_alias_out = ord.run_in_process(["log", "--no-graph", "-r", "first"]);
     assert_eq!(
         by_alias_out.status.code(),
         Some(0),
@@ -206,7 +216,7 @@ fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
     assert_eq!(by_alias.len(), 1, "{by_alias:?}");
     assert!(by_alias[0].contains("first commit"), "{by_alias:?}");
 
-    let all_with_alias_out = ord.run(["log", "--no-graph", "--all", "-r", "first"]);
+    let all_with_alias_out = ord.run_in_process(["log", "--no-graph", "--all", "-r", "first"]);
     assert_eq!(
         all_with_alias_out.status.code(),
         Some(0),
@@ -233,10 +243,10 @@ fn log_ops_skips_preferences_and_log_revset_uses_preloaded_aliases() {
     fs::create_dir_all(&global_dir).unwrap();
     fs::write(global_dir.join("preferences"), "invalid pref syntax\n").unwrap();
 
-    let rev_log_fail = ord.run(["log", "-r", "@"]);
+    let rev_log_fail = ord.run_in_process(["log", "-r", "@"]);
     assert!(!rev_log_fail.status.success());
 
-    let ops_res = ord.run(["log", "--ops"]);
+    let ops_res = ord.run_in_process(["log", "--ops"]);
     assert_eq!(ops_res.status.code(), Some(0), "{}", stderr(&ops_res));
     let ops_out: Vec<String> = stdout(&ops_res).lines().map(str::to_owned).collect();
     assert!(ops_out.iter().any(|l| l.contains("save")), "{ops_out:?}");

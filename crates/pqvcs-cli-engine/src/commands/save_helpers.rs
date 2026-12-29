@@ -317,7 +317,7 @@ pub fn stage_saved_revision_with_next_tree(
         branches.push((branch, saved_revision.clone()));
     }
     let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         branches,
         view.tags().to_vec(),
         view.workspaces().to_vec(),

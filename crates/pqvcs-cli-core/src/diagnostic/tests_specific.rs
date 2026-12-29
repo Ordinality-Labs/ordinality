@@ -104,3 +104,67 @@ fn config_error_diagnostic_does_not_recommend_config_list() {
         "Config error hint should mention 'ord config path': {hint}"
     );
 }
+
+#[test]
+fn config_unknown_key_suggests_closest_pref_and_storage_keys() {
+    for (typo, expected) in [
+        ("user.nmae", "user.name"),
+        ("ui.colr", "ui.color"),
+        ("diff.contxt", "diff.context"),
+        ("agent.default_timout", "agent.default_timeout"),
+        ("mergetol", "mergetool"),
+        ("lock_timout_ms", "lock_timeout_ms"),
+    ] {
+        let diag = CliError::ConfigUnknownKey(typo.to_owned()).diagnostic();
+        assert_eq!(diag.summary, format!("unknown config key '{typo}'"));
+        assert_eq!(
+            diag.hint.as_deref(),
+            Some(
+                format!(
+                    "did you mean '{expected}'? Run 'ord config list' to see supported configuration keys"
+                )
+                .as_str()
+            )
+        );
+        let rendered = diag.render_terminal();
+        assert!(!rendered.as_bytes().contains(&0x1b));
+    }
+
+    for distant in ["completely.unknown.key", "agent.profile.dev.badfield", ""] {
+        let diag = CliError::ConfigUnknownKey(distant.to_owned()).diagnostic();
+        assert_eq!(
+            diag.hint.as_deref(),
+            Some("run 'ord config list' to see supported configuration keys")
+        );
+    }
+
+    for hostile in ["user.name\x1b", "bad\x1b[31m\r\nkey"] {
+        let diag = CliError::ConfigUnknownKey(hostile.to_owned()).diagnostic();
+        super::tests::assert_plain_user_diagnostic("hostile ConfigUnknownKey", &diag, true);
+        assert!(!diag.render_terminal().as_bytes().contains(&0x1b));
+    }
+}
+
+#[test]
+fn corrupt_local_metadata_workspace_root_emits_tailored_hint() {
+    let ws_root_path = std::path::PathBuf::from("/tmp/repo/.ord/workspaces/ws2/root");
+    let diag = CliError::corrupt_local_metadata(
+        ws_root_path,
+        "workspace root metadata is not valid UTF-8",
+    )
+    .diagnostic();
+    let hint = diag.hint.as_deref().expect("workspace root hint");
+    assert!(hint.contains("ord doctor"), "{hint}");
+    assert!(hint.contains("ord verify --repair"), "{hint}");
+    assert!(hint.contains("ord workspace forget ws2"), "{hint}");
+    assert!(hint.contains("ord workspace remove --force ws2"), "{hint}");
+
+    let generic_diag =
+        CliError::corrupt_local_metadata(std::path::PathBuf::from("/tmp/repo/.ord/head"), "bad")
+            .diagnostic();
+    let generic_hint = generic_diag.hint.as_deref().expect("generic hint");
+    assert!(
+        !generic_hint.contains("ord workspace forget"),
+        "{generic_hint}"
+    );
+}

@@ -293,7 +293,7 @@ fn by_run_prefix(
     };
     let bytes = store.get(view_id)?;
     let view = View::decode(&bytes).map_err(KernelError::from)?;
-    Ok(view.working_copy)
+    Ok(view.default_working_copy().clone())
 }
 
 /// Applies parent steps (stored in reverse right-to-left strip order) starting
@@ -352,13 +352,13 @@ fn by_revision_prefix(
     full_expr: &str,
     digits: &str,
 ) -> Result<ObjectId, CliError> {
-    let extra_wc = view
-        .map(|v| &v.working_copy)
-        .filter(|wc| !idx.revisions().contains(wc));
+    // Include any unindexed workspace working copies.
+    let extra = view.into_iter().flat_map(View::all_working_copies);
+    let extra_wcs = extra.filter_map(|(_, w)| (!idx.revisions().contains(w)).then_some(w));
     let matches: Vec<&ObjectId> = idx
         .revisions()
         .iter()
-        .chain(extra_wc)
+        .chain(extra_wcs)
         .filter(|r| hex::encode(r.digest()).starts_with(digits))
         .collect();
     match matches.as_slice() {
@@ -385,11 +385,11 @@ fn by_change_prefix(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
     // Each matching Change_ID with its latest Revision, in first-seen order.
-    let extra_wc = view
-        .map(|v| &v.working_copy)
-        .filter(|wc| !idx.revisions().contains(wc));
+    // Include any unindexed workspace working copies.
+    let extra = view.into_iter().flat_map(View::all_working_copies);
+    let extra_wcs = extra.filter_map(|(_, w)| (!idx.revisions().contains(w)).then_some(w));
     let mut found: Vec<(ChangeId, ObjectId)> = Vec::new();
-    for rev in idx.revisions().iter().chain(extra_wc) {
+    for rev in idx.revisions().iter().chain(extra_wcs) {
         let id = load_change_cached(store, rev, cache)?.id;
         let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
         if !digits.zip(nibbles).all(|(a, b)| a == *b) {

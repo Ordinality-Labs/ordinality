@@ -10,7 +10,7 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+use pqvcs_cli_test_support::git::{git, init_git, run_ord_in_process};
 use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn assert_no_init_leftovers(ord: &OrdHarness) {
@@ -203,13 +203,15 @@ fn init_refuses_when_key_store_is_inside_working_copy() {
 
     for key_dir in [inside.as_os_str(), std::ffi::OsStr::new(".keys")] {
         for var in ["ORD_KEY_DIR", "PQVCS_KEY_DIR"] {
-            let out = ord
-                .command_in(&ord.work(), ["init", "--no-git"])
-                .env_remove("ORD_KEY_DIR")
-                .env_remove("PQVCS_KEY_DIR")
-                .env(var, key_dir)
-                .output()
-                .unwrap();
+            let out = ord.run_in_process_with_env(
+                &ord.work(),
+                ["init", "--no-git"],
+                &[
+                    ("ORD_KEY_DIR", None),
+                    ("PQVCS_KEY_DIR", None),
+                    (var, Some(key_dir)),
+                ],
+            );
             assert_eq!(out.status.code(), Some(1));
             let stderr = text(&out.stderr);
             assert!(stderr.contains("ORD_KEY_DIR"), "{stderr}");
@@ -241,9 +243,7 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     assert!(tip.status.success(), "{tip:?}");
     let tip = String::from_utf8_lossy(&tip.stdout).trim().to_owned();
 
-    let mut command = ord.command(["init"]);
-    isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let out = run_ord_in_process(&ord, &["init"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);
     assert!(
@@ -292,9 +292,7 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
 #[test]
 fn init_colocated_reports_active_status_and_next_steps() {
     let ord = OrdHarness::new("init-colocated-stdout");
-    let mut command = ord.command(["init"]);
-    isolate_git(&mut command, &ord);
-    let out = command.output().unwrap();
+    let out = run_ord_in_process(&ord, &["init"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);
     assert!(

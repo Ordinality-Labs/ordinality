@@ -118,7 +118,7 @@ impl Config {
     pub fn hook_timeout(&self) -> Option<Duration> {
         resolve_hook_timeout(
             self.hook_timeout_seconds,
-            std::env::var(HOOK_TIMEOUT_ENV).ok().as_deref(),
+            crate::env::var(HOOK_TIMEOUT_ENV).ok().as_deref(),
         )
     }
 

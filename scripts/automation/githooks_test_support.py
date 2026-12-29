@@ -34,6 +34,25 @@ LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 NOOP_STUB_MARKER = "# no-op test stub"
+NOOP_UNITTEST_STUB = (
+    f"{NOOP_STUB_MARKER}\n"
+    "import unittest\n"
+    "class NoopStubTest(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        self.assertTrue(True)\n"
+)
+REAL_AUTOMATION_SAMPLE_TEST = (
+    "import unittest\n\n\n"
+    "class SampleTest(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        self.assertTrue(True)\n"
+)
+REAL_M8_LAB_SAMPLE_TEST = (
+    "import unittest\n\n\n"
+    "class SampleM8LabTest(unittest.TestCase):\n"
+    "    def test_ok(self):\n"
+    "        self.assertEqual(1 + 1, 2)\n"
+)
 
 _TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
 _TEMPLATE_CACHE_PID: int | None = None
@@ -100,10 +119,6 @@ def get_template_fixture(
         hook_repo / ".github" / "workflows" / "sample.yml",
         f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
     )
-    write_text(
-        hook_repo / "scripts" / "automation" / "test_sample.py",
-        "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-    )
     write_executable(
         hook_repo / "scripts" / "check.sh",
         "#!/usr/bin/env bash\n"
@@ -148,32 +163,100 @@ def shell_path(path: Path | str) -> str:
 
 
 def python3_noop_shim_script() -> str:
-    """Return a POSIX sh wrapper that short-circuits `# no-op test stub` scripts."""
+    """Return a POSIX sh wrapper that short-circuits `# no-op test stub` scripts and discovery."""
     return (
         "#!/bin/sh\n"
-        'case "${1:-}" in\n'
-        '  ""|-*) ;;\n'
-        "  *)\n"
-        '    if [ -f "$1" ]; then\n'
-        '      _first_line=""\n'
-        "      {\n"
-        "        IFS= read -r _first_line || true\n"
-        f'        if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
-        '          _extra_line=""\n'
-        '          while IFS= read -r _extra_line || [ -n "$_extra_line" ]; do\n'
-        '            if [ -n "$_extra_line" ]; then\n'
-        '              _first_line=""\n'
-        "              break\n"
-        "            fi\n"
-        "          done\n"
-        "        fi\n"
-        '      } < "$1" 2>/dev/null\n'
-        f'      if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
+        "_is_noop_stub_file() {\n"
+        '  [ -f "$1" ] || return 1\n'
+        '  _line=""\n'
+        "  {\n"
+        "    IFS= read -r _line || return 1\n"
+        f'    [ "$_line" = "{NOOP_STUB_MARKER}" ] || return 1\n'
+        '    while IFS= read -r _line || [ -n "$_line" ]; do\n'
+        '      [ -z "$_line" ] || return 1\n'
+        "    done\n"
+        '  } < "$1" 2>/dev/null || return 1\n'
+        "  return 0\n"
+        "}\n"
+        "_is_noop_unittest_stub_file() {\n"
+        '  _is_noop_stub_file "$1" && return 0\n'
+        '  [ -f "$1" ] || return 1\n'
+        '  _l1="" _l2="" _l3="" _l4="" _l5="" _extra=""\n'
+        "  {\n"
+        "    IFS= read -r _l1 || return 1\n"
+        f'    [ "$_l1" = "{NOOP_STUB_MARKER}" ] || return 1\n'
+        "    IFS= read -r _l2 || return 1\n"
+        '    [ "$_l2" = "import unittest" ] || return 1\n'
+        "    IFS= read -r _l3 || return 1\n"
+        '    [ "$_l3" = "class NoopStubTest(unittest.TestCase):" ] || return 1\n'
+        "    IFS= read -r _l4 || return 1\n"
+        '    [ "$_l4" = "    def test_ok(self):" ] || return 1\n'
+        "    IFS= read -r _l5 || return 1\n"
+        '    [ "$_l5" = "        self.assertTrue(True)" ] || return 1\n'
+        '    while IFS= read -r _extra || [ -n "$_extra" ]; do\n'
+        '      [ -z "$_extra" ] || return 1\n'
+        "    done\n"
+        '  } < "$1" 2>/dev/null || return 1\n'
+        "  return 0\n"
+        "}\n"
+        "_maybe_noop_discover() {\n"
+        "  shift 3\n"
+        '  _dir=""\n'
+        '  _pattern="test*.py"\n'
+        '  while [ "$#" -gt 0 ]; do\n'
+        '    case "$1" in\n'
+        "      -s)\n"
+        '        [ "$#" -ge 2 ] || return 1\n'
+        '        _dir="$2"\n'
+        "        shift 2\n"
+        "        ;;\n"
+        "      -p)\n"
+        '        [ "$#" -ge 2 ] || return 1\n'
+        '        _pattern="$2"\n'
+        "        shift 2\n"
+        "        ;;\n"
+        "      *)\n"
+        "        return 1\n"
+        "        ;;\n"
+        "    esac\n"
+        "  done\n"
+        '  [ -n "$_dir" ] && [ -d "$_dir" ] || return 1\n'
+        '  case "$_pattern" in\n'
+        '    ""|.*|*"/"*|*"|"*) return 1 ;;\n'
+        "  esac\n"
+        '  for _sub in "$_dir"/*; do\n'
+        '    if [ -d "$_sub" ] && [ -f "$_sub/__init__.py" ]; then\n'
+        "      return 1\n"
+        "    fi\n"
+        "  done\n"
+        "  _matched=0\n"
+        '  for _entry in "$_dir"/*; do\n'
+        '    [ -e "$_entry" ] || continue\n'
+        '    _base="${_entry##*/}"\n'
+        '    case "$_base" in\n'
+        "      $_pattern)\n"
+        "        _matched=1\n"
+        '        _is_noop_unittest_stub_file "$_entry" || return 1\n'
+        "        ;;\n"
+        "    esac\n"
+        "  done\n"
+        '  [ "$_matched" -eq 1 ] || return 1\n'
+        "  return 0\n"
+        "}\n"
+        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ] && [ "${3:-}" = "discover" ]; then\n'
+        '  if _maybe_noop_discover "$@"; then\n'
+        "    exit 0\n"
+        "  fi\n"
+        "else\n"
+        '  case "${1:-}" in\n'
+        '    ""|-*) ;;\n'
+        "    *)\n"
+        '      if _is_noop_stub_file "$1"; then\n'
         "        exit 0\n"
         "      fi\n"
-        "    fi\n"
-        "    ;;\n"
-        "esac\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
         f'exec "{shell_path(sys.executable)}" "$@"\n'
     )
 
@@ -203,6 +286,11 @@ def copy_hook_support_into(
         guard_git_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts" / "guard_git.py", guard_git_target)
 
+    if real_automation_runner:
+        path_maps_target = repo / "scripts" / "automation" / "path_maps.py"
+        path_maps_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", path_maps_target)
+
     for relative, use_real in (
         ("scripts/privacy-guard.py", real_privacy_guard),
         ("scripts/naming-guard.py", real_naming_guard),
@@ -224,15 +312,18 @@ def copy_hook_support_into(
 
     write_text(
         repo / "scripts" / "test_doc_honesty.py",
-        "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        NOOP_UNITTEST_STUB,
+    )
+    write_text(
+        repo / "scripts" / "automation" / "test_sample.py",
+        REAL_AUTOMATION_SAMPLE_TEST if real_automation_runner else NOOP_UNITTEST_STUB,
     )
 
     write_text(repo / "scripts" / "m8_lab" / ".gitkeep", "")
-    if real_m8_lab:
-        write_text(
-            repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
+    write_text(
+        repo / "scripts" / "m8_lab" / "test_sample.py",
+        REAL_M8_LAB_SAMPLE_TEST if real_m8_lab else NOOP_UNITTEST_STUB,
+    )
 
 
 def resolve_preinstalled_rustup_toolchain() -> str | None:
@@ -564,14 +655,19 @@ class GitHooksTestBase(unittest.TestCase):
             (("scripts/privacy-guard.py", "scripts/privacy_guard.py"), real_privacy_guard),
             (("scripts/naming-guard.py", "scripts/naming_guard.py"), real_naming_guard),
             (("scripts/check-action-pins.py", "scripts/check_action_pins.py"), real_action_pins),
-            (("scripts/automation/run_tests.py",), real_automation_runner),
+            (("scripts/automation/run_tests.py", "scripts/automation/path_maps.py"), real_automation_runner),
         ):
             for relative in rels if use_real else ():
                 shutil.copy2(ROOT / relative, self.repo / relative)
+        if real_automation_runner:
+            write_text(
+                self.repo / "scripts" / "automation" / "test_sample.py",
+                REAL_AUTOMATION_SAMPLE_TEST,
+            )
         if real_m8_lab:
             write_text(
                 self.repo / "scripts" / "m8_lab" / "test_sample.py",
-                "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+                REAL_M8_LAB_SAMPLE_TEST,
             )
         if cargo_env_fails:
             write_executable(

@@ -1,7 +1,6 @@
 //! Public-API `proof` unit tests relocated from `src/proof.rs`.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use pqvcs_cli::error::CliError;
@@ -211,22 +210,7 @@ fn warrant_for(
     }
 }
 
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn total_gets(&self) -> usize {
-        self.gets.borrow().values().sum()
-    }
-
-    fn get_count(&self, id: &ObjectId) -> usize {
-        self.gets.borrow().get(id).copied().unwrap_or(0)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     pqvcs_kernel::chunk::store_file(
@@ -503,18 +487,17 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
 
     for id in &unchanged_subtree_ids {
         assert_eq!(
-            counting.get_count(id),
+            counting.get_count_for(id),
             0,
             "unchanged subtree {id:?} must not be read"
         );
     }
 
-    for (id, &count) in counting.gets.borrow().iter() {
-        assert_eq!(
-            count, 1,
-            "object {id:?} should be read at most once, got {count}"
-        );
-    }
+    assert!(
+        counting.max_gets_per_object() <= 1,
+        "each object should be read at most once, got max {}",
+        counting.max_gets_per_object()
+    );
 
     let expected = reference_proposal_fields(
         f.repo.store(),
@@ -529,31 +512,11 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
     assert_eq!(snap.proposal.input_object_ids, expected.input_object_ids);
     assert_eq!(snap.proposal.output_object_ids, expected.output_object_ids);
 
-    counting.total_gets()
+    counting.get_count()
 }
 
 fn object(digest: [u8; DIGEST_LEN]) -> ObjectId {
     ObjectId::from_digest(HashAlgorithm::Sha384, &digest).unwrap()
-}
-
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: RefCell<HashMap<ObjectId, usize>>,
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        *self.gets.borrow_mut().entry(id.clone()).or_insert(0) += 1;
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
 }
 
 struct ReferenceProposalFields {

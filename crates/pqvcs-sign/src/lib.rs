@@ -53,6 +53,11 @@ pub use error::ToolError;
 #[doc(hidden)]
 pub use oidc::binding_payload as oidc_binding_payload;
 #[doc(hidden)]
+pub use rekor::{
+    convert_rekor_response_to_proof, derive_rekor_key_id, rekor_key_id_input, rekor_set_payload,
+    rekor_spki_der, rfc6962_leaf_hash as rekor_leaf_hash,
+};
+#[doc(hidden)]
 pub use revocation::{
     signing_payload as revocation_signing_payload, EntryKind as RevocationEntryKind,
 };

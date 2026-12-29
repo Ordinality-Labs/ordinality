@@ -680,22 +680,7 @@ fn filtered_import_batches_cat_file_and_skips_config_list() {
 
 #[test]
 fn flatten_tree_cached_reads_each_unique_tree_once() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let f = fixture();
     let file_id = ObjectId::of_encoded(f.repo.config().hash, b"leaf");
@@ -735,17 +720,14 @@ fn flatten_tree_cached_reads_each_unique_tree_once() {
         )
         .unwrap();
 
-    let counting = CountingStore {
-        inner: f.repo.store(),
-        gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(f.repo.store());
     let mut cache = TreeCache::new(&counting);
     let mut out = BTreeMap::new();
     flatten_tree_cached(&mut cache, &root, b"", &mut out).unwrap();
     assert_eq!(out.get(b"a/leaf.txt".as_slice()).unwrap().target, file_id);
     assert_eq!(out.get(b"b/leaf.txt".as_slice()).unwrap().target, file_id);
     assert_eq!(
-        counting.gets.borrow().as_slice(),
+        counting.get_ids().as_slice(),
         &[root, shared],
         "each unique Tree must be read from the object store at most once"
     );

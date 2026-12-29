@@ -1,0 +1,120 @@
+//! Coalesced single-barrier commit helper for working-copy auto-snapshots.
+
+#[cfg(target_os = "linux")]
+use std::fs;
+
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel_store::FsStoreBatch;
+
+use crate::wc::state::WcState;
+use crate::wc::tree::SnapshotTreeState;
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::keys::SignerProvider;
+use pqvcs_cli_core::ops::{record, OpIndex};
+#[cfg(target_os = "linux")]
+use pqvcs_cli_core::ops::{record_batch_coalesced_with_op_ids, CheckpointPolicy, PendingOp};
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::TreeStatsIndex;
+
+use super::helpers::{RevisionScan, SnapshotReport};
+
+/// Checks whether `.ord/objects`, `.ord` (holding `.ord/oplog`), and the
+/// workspace metadata directory (holding `.ord/wc-rev`) reside on the same
+/// Linux filesystem device (`st_dev`).
+///
+/// Compares directory `st_dev` values rather than mixing directories with
+/// regular files because Linux overlayfs assigns directories a virtual `st_dev`
+/// distinct from upper-layer regular files on the same mount.
+#[cfg(target_os = "linux")]
+fn snapshot_paths_same_dev(repo: &Repo) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let objects_path = repo.dir().join("objects");
+    let Ok(objects_dev) = fs::metadata(&objects_path).map(|m| m.dev()) else {
+        return false;
+    };
+    let Ok(oplog_dir_dev) = fs::metadata(repo.dir()).map(|m| m.dev()) else {
+        return false;
+    };
+    let Ok(ws_dir_dev) = fs::metadata(repo.workspace_dir()).map(|m| m.dev()) else {
+        return false;
+    };
+    objects_dev == oplog_dir_dev && objects_dev == ws_dir_dev
+}
+
+/// Commits a [`RevisionScan`], optionally coalescing an open [`FsStoreBatch`]
+/// with the `op_type::SNAPSHOT` oplog append, `.ord/wc-rev`, and `.ord/wc-state`
+/// delta behind one Linux `syncfs(2)` durability barrier when all paths share
+/// one filesystem device (`st_dev`).
+pub(super) fn record_scan_returning_context_with_batch(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    scan: RevisionScan,
+    batch: Option<FsStoreBatch<'_>>,
+) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
+    let RevisionScan {
+        changed,
+        mut state,
+        save_state,
+        state_delta,
+        mut report,
+        snapshot_tree,
+        pending_tree_stats,
+    } = scan;
+
+    let did_change = changed.is_some();
+    if let Some((view, rev)) = changed {
+        #[cfg(target_os = "linux")]
+        if snapshot_paths_same_dev(repo)
+            && let Some(batch) = batch
+        {
+            let published = batch.publish_without_sync()?;
+            let pending = PendingOp {
+                op_type: op_type::SNAPSHOT,
+                view: &view,
+                created: std::slice::from_ref(&rev),
+                second_input: None,
+            };
+            let (mut op_ids, syncfs_used) = record_batch_coalesced_with_op_ids(
+                repo,
+                idx,
+                signer.resolve()?,
+                std::slice::from_ref(&pending),
+                None,
+                true,
+                CheckpointPolicy::Write,
+            )?;
+            if syncfs_used {
+                published.mark_synced();
+            } else {
+                published.sync_targeted()?;
+            }
+            report.op = op_ids.pop();
+            state.save_with_delta(repo, state_delta.as_ref())?;
+            TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
+            return Ok((report, state, snapshot_tree));
+        }
+
+        if let Some(batch) = batch {
+            batch.finish()?;
+        }
+        report.op = Some(record(
+            repo,
+            idx,
+            signer.resolve()?,
+            op_type::SNAPSHOT,
+            &view,
+            std::slice::from_ref(&rev),
+            None,
+        )?);
+    } else if let Some(batch) = batch {
+        batch.finish()?;
+    }
+
+    if did_change || save_state {
+        state.save_with_delta(repo, state_delta.as_ref())?;
+        TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
+    }
+    Ok((report, state, snapshot_tree))
+}

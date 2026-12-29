@@ -35,3 +35,10 @@ docs/prototypes/**
 docs/m8/audit-wire-evidence/*.log
 docs/m8/audit-wire-evidence/*.exit
 .github/badges/**
+
+# Generated markdown wire tables and large ratchet baseline payloads (mirrored from .ignore).
+docs/m4/approved-wire-table.md
+docs/m7/candidate-wire-table.md
+docs/m7/m8-wire-dossier.md
+scripts/file-size-ratchet-baseline.json
+scripts/wildcard-ratchet-baseline.json

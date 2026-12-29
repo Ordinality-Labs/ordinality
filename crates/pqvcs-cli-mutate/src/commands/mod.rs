@@ -17,10 +17,10 @@ pub mod merge;
 pub(crate) mod merge_wave;
 pub mod rebase;
 pub(crate) mod rebase_interactive;
-pub(crate) mod rebase_todo;
 pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
+pub mod revert;
 pub mod shelve;
 pub mod sparse;
 pub mod split;
@@ -37,6 +37,6 @@ pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
     bisect, dry_run, editor, file_diff, finish_sync_with_context, finish_with_context,
     has_colocated_git, integrate, mergetool, open_index_read_only, open_index_write, prepare,
-    prepare_before_snapshot, prepare_for_recovery, prepare_sync, save_helpers as save,
-    shelve_store, undo_helpers as undo, BridgeContext, RunContext,
+    prepare_before_snapshot, prepare_for_recovery, prepare_sync, rebase_state,
+    save_helpers as save, shelve_store, undo_helpers as undo, BridgeContext, RunContext,
 };

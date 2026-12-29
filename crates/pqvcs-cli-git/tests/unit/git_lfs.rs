@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -11,7 +10,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::{Blob, FileManifest};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::Entry;
@@ -21,42 +19,7 @@ use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli_git::git::lfs::{missing_objects, object_path, object_path_in, storage_dir};
 use pqvcs_kernel::git::ObjectFormat;
 
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: RefCell<Vec<ObjectId>>,
-}
-
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn count_for(&self, id: &ObjectId) -> usize {
-        self.gets.borrow().iter().filter(|seen| *seen == id).count()
-    }
-
-    fn total(&self) -> usize {
-        self.gets.borrow().len()
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 fn temp_repo() -> (std::path::PathBuf, Repo) {
     let dir = std::env::temp_dir().join(format!(
@@ -180,19 +143,19 @@ fn missing_objects_reads_each_lfs_blob_once_and_skips_non_lfs_paths() {
     assert_eq!(missing.first().map(|m| m.pointer.size), Some(1234));
 
     // Each filter=lfs Blob path is read at most once (single-pass Blob::decode).
-    assert_eq!(counting.count_for(&missing_entry.target), 1);
-    assert_eq!(counting.count_for(&present_entry.target), 1);
-    assert_eq!(counting.count_for(&non_pointer_lfs.target), 1);
+    assert_eq!(counting.get_count_for(&missing_entry.target), 1);
+    assert_eq!(counting.get_count_for(&present_entry.target), 1);
+    assert_eq!(counting.get_count_for(&non_pointer_lfs.target), 1);
     // Non-LFS and unset-filter paths perform 0 ObjectStore::get calls.
-    assert_eq!(counting.count_for(&exempt_entry.target), 0);
+    assert_eq!(counting.get_count_for(&exempt_entry.target), 0);
     for target in non_lfs_entries.values() {
-        assert_eq!(counting.count_for(target), 0);
+        assert_eq!(counting.get_count_for(target), 0);
     }
     assert_eq!(
-        counting.total(),
+        counting.get_count(),
         3,
         "expected exactly 1 read per filter=lfs blob (3 total), got {}",
-        counting.total()
+        counting.get_count()
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -236,11 +199,11 @@ fn missing_objects_skips_file_manifest_and_non_blob_without_extra_reads() {
     let missing = missing_objects(&counting, &git_dir, &entries, &attrs).unwrap();
     assert!(missing.is_empty());
     // Large FileManifest must be skipped after 1 read without ever fetching its chunk.
-    assert_eq!(counting.count_for(&large_manifest_id), 1);
-    assert_eq!(counting.count_for(&missing_chunk), 0);
+    assert_eq!(counting.get_count_for(&large_manifest_id), 1);
+    assert_eq!(counting.get_count_for(&missing_chunk), 0);
     // Non-Blob, non-FileManifest object must be skipped after 1 read.
-    assert_eq!(counting.count_for(&non_file_id), 1);
-    assert_eq!(counting.total(), 2);
+    assert_eq!(counting.get_count_for(&non_file_id), 1);
+    assert_eq!(counting.get_count(), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -262,7 +225,7 @@ fn missing_objects_skips_all_reads_when_no_lfs_filter_exists() {
     let counting = CountingStore::new(repo.store());
     let missing = missing_objects(&counting, &git_dir, &entries, &attrs).unwrap();
     assert!(missing.is_empty());
-    assert_eq!(counting.total(), 0);
+    assert_eq!(counting.get_count(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

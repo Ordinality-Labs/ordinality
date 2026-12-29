@@ -68,8 +68,7 @@ pub(super) fn eval_working_copies(view: Option<&View>) -> HashSet<ObjectId> {
         return HashSet::new();
     };
     let mut out = HashSet::with_capacity(view.workspaces().len().saturating_add(1));
-    out.insert(view.working_copy.clone());
-    for (_, rev) in view.workspaces() {
+    for (_, rev) in view.all_working_copies() {
         out.insert(rev.clone());
     }
     out

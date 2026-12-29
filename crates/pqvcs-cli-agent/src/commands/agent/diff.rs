@@ -1,10 +1,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use clap::Args;
 
 use super::{
     changed_by_run_with_cache, corrupt, json, paths_for_repo, resolve_run, run_end,
-    view_root_tree_cached, AgentDiffArgs, CliError, IndexedOp, LockMode, ObjectStore, RunContext,
-    TreeCache, DEFAULT_CONTEXT_LINES,
+    view_root_tree_cached, CliError, IndexedOp, LockMode, ObjectStore, RunContext, TreeCache,
+    DEFAULT_CONTEXT_LINES,
 };
 use crate::commands::diff::{collect_matching_paths, diff_path_entries, resolve_changed_filter};
 pub(super) use crate::commands::diff::{
@@ -13,6 +16,20 @@ pub(super) use crate::commands::diff::{
 };
 use crate::commands::log;
 use crate::term::Style;
+
+/// Arguments of `ord agent diff`.
+#[derive(Debug, Args)]
+pub struct AgentDiffArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Limit diff output to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
 
 /// Shows unified diffs or file stats for one agent run under a shared read lock.
 pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), CliError> {

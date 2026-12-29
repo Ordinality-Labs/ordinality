@@ -517,6 +517,7 @@ fn materialize_selected_and_remaining_share_warm_tree_cache_with_ancestor_only_r
             accepted: vec![hunks[0].clone()],
             rejected: vec![hunks[1].clone()],
         }],
+        aborted: false,
     };
 
     let counter = TreeReadCounter {

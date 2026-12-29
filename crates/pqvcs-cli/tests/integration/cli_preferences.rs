@@ -30,13 +30,10 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
-    let set = ord
-        .command_in(
-            outside.path(),
-            ["config", "set", "--global", "merge.tool", "meld"],
-        )
-        .output()
-        .unwrap();
+    let set = ord.run_in_process_in(
+        outside.path(),
+        ["config", "set", "--global", "merge.tool", "meld"],
+    );
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "merge.tool = meld\n");
 
@@ -46,21 +43,15 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
     assert_no_pref_temps(&config_home);
 
     // `ord config path --global` returns the preferences file path.
-    let path_out = ord
-        .command_in(outside.path(), ["config", "path", "--global"])
-        .output()
-        .unwrap();
+    let path_out = ord.run_in_process_in(outside.path(), ["config", "path", "--global"]);
     assert_eq!(path_out.status.code(), Some(0), "{}", stderr(&path_out));
     assert_eq!(stdout(&path_out).trim(), prefs_file.display().to_string());
 
     // `ord config get --global merge.tool --json` reports key, value, mutable, scope.
-    let get_json = ord
-        .command_in(
-            outside.path(),
-            ["config", "get", "--global", "merge.tool", "--json"],
-        )
-        .output()
-        .unwrap();
+    let get_json = ord.run_in_process_in(
+        outside.path(),
+        ["config", "get", "--global", "merge.tool", "--json"],
+    );
     assert_eq!(get_json.status.code(), Some(0), "{}", stderr(&get_json));
     assert_eq!(
         stdout(&get_json),
@@ -68,10 +59,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
     );
 
     // `ord config list --global --json` lists entries with scope.
-    let list_json = ord
-        .command_in(outside.path(), ["config", "list", "--global", "--json"])
-        .output()
-        .unwrap();
+    let list_json = ord.run_in_process_in(outside.path(), ["config", "list", "--global", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     assert!(
         stdout(&list_json).contains(
@@ -82,20 +70,15 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
     );
 
     // `ord config unset --global merge.tool` removes it cleanly.
-    let unset = ord
-        .command_in(
-            outside.path(),
-            ["config", "unset", "--global", "merge.tool"],
-        )
-        .output()
-        .unwrap();
+    let unset = ord.run_in_process_in(
+        outside.path(),
+        ["config", "unset", "--global", "merge.tool"],
+    );
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_no_pref_temps(&config_home);
 
-    let get_after = ord
-        .command_in(outside.path(), ["config", "get", "--global", "merge.tool"])
-        .output()
-        .unwrap();
+    let get_after =
+        ord.run_in_process_in(outside.path(), ["config", "get", "--global", "merge.tool"]);
     assert_eq!(get_after.status.code(), Some(1));
 }
 
@@ -366,6 +349,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 #[cfg(unix)]
 #[test]
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = OrdHarness::shared("prefs-resolve-tool");
@@ -454,11 +438,11 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
             .code(),
         Some(0)
     );
-    let res = ord
-        .command(["resolve", "--all"])
-        .env_remove("ORD_MERGETOOL")
-        .output()
-        .unwrap();
+    let res = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "--all"],
+        &[("ORD_MERGETOOL", None)],
+    );
     assert_eq!(res.status.code(), Some(0), "{}", stderr(&res));
     assert_eq!(
         fs::read(ord.work().join("doc.txt")).unwrap(),
@@ -472,11 +456,11 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     assert_eq!(bad_override.status.code(), Some(1));
 
     let env_cmd = format!("{} $BASE $LOCAL $REMOTE $MERGED", env_script.display());
-    let res_env = ord
-        .command(["resolve", "--all"])
-        .env("ORD_MERGETOOL", &env_cmd)
-        .output()
-        .unwrap();
+    let res_env = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "--all"],
+        &[("ORD_MERGETOOL", Some(OsStr::new(&env_cmd)))],
+    );
     assert_eq!(res_env.status.code(), Some(0), "{}", stderr(&res_env));
     assert_eq!(
         fs::read(ord.work().join("doc.txt")).unwrap(),
@@ -839,8 +823,21 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
         Some(0)
     );
 
+    #[cfg(unix)]
+    let noop_cmd: &[&str] = &["/bin/sh", "-c", "true"];
+    #[cfg(not(unix))]
+    let noop_cmd: &[&str] = &[&bin_str, "version"];
+
+    let run_agent_noop = |extra: &[&str]| {
+        let mut args = vec!["agent"];
+        args.extend_from_slice(extra);
+        args.push("--");
+        args.extend_from_slice(noop_cmd);
+        ord.run(&args)
+    };
+
     // 1. Bare `ord agent -- <cmd>` applies configured defaults into DelegationRecord.
-    let run1 = ord.run(["agent", "--", &bin_str, "version"]);
+    let run1 = run_agent_noop(&[]);
     assert_eq!(run1.status.code(), Some(0), "{}", stderr(&run1));
 
     let list1 = ord.run_in_process(["agent", "list"]);
@@ -861,7 +858,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     );
 
     // 2. `ord agent --profile docs -- <cmd>` applies profile and merges deny_paths additively.
-    let run2 = ord.run(["agent", "--profile", "docs", "--", &bin_str, "version"]);
+    let run2 = run_agent_noop(&["--profile", "docs"]);
     assert_eq!(run2.status.code(), Some(0), "{}", stderr(&run2));
 
     let list2 = ord.run_in_process(["agent", "list"]);
@@ -882,16 +879,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     );
 
     // 3. Temporary `--scope` narrowing keeps inherited deny_paths active.
-    let run3 = ord.run([
-        "agent",
-        "--scope",
-        "crates/pqvcs-cli/**",
-        "--deny-path",
-        "tmp/**",
-        "--",
-        &bin_str,
-        "version",
-    ]);
+    let run3 = run_agent_noop(&["--scope", "crates/pqvcs-cli/**", "--deny-path", "tmp/**"]);
     assert_eq!(run3.status.code(), Some(0), "{}", stderr(&run3));
 
     let list3 = ord.run_in_process(["agent", "list"]);
@@ -910,16 +898,12 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
     );
 
     // 4. `--no-default-deny` clears inherited deny_paths for one run while keeping explicit `--deny-path`.
-    let run4 = ord.run([
-        "agent",
+    let run4 = run_agent_noop(&[
         "--profile",
         "docs",
         "--no-default-deny",
         "--deny-path",
         "only-this/**",
-        "--",
-        &bin_str,
-        "version",
     ]);
     assert_eq!(run4.status.code(), Some(0), "{}", stderr(&run4));
 
@@ -939,7 +923,7 @@ fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
 
     // 5. Unknown `--profile` fails closed before spawning child or writing to oplog.
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-    let bad_prof = ord.run([
+    let bad_prof = ord.run_in_process([
         "agent",
         "--profile",
         "does-not-exist",
@@ -1089,8 +1073,11 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
 #[cfg(unix)]
 #[test]
 fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_report() {
-    let ord = OrdHarness::new("prefs-agent-dedup-scope");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let ord = OrdHarness::shared("prefs-agent-dedup-scope");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     let bin = pqvcs_cli_test_support::binary();
     let script = format!(
         "printf 'secret' > secret.txt && '{}' save -m oops",
@@ -1102,7 +1089,7 @@ fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_repo
     assert_eq!(child_reported.status.code(), Some(1));
     let err = stderr(&child_reported);
     assert_eq!(err.matches("out of delegation scope").count(), 1, "{err}");
-    let list = ord.run(["agent", "list", "--json"]);
+    let list = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     assert!(
         stdout(&list).contains("\"status\":\"ended\""),
@@ -1129,8 +1116,8 @@ fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_repo
 
 #[test]
 fn subcommand_help_groups_global_flags_under_global_options_heading() {
-    let ord = OrdHarness::new("prefs-help-global-heading");
-    let out = ord.run(["status", "--help"]);
+    let ord = OrdHarness::shared("prefs-help-global-heading");
+    let out = ord.run_in_process(["status", "--help"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let help = stdout(&out);
     let heading_pos = help

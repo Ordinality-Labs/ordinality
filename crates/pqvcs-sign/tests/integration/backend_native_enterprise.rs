@@ -347,8 +347,11 @@ fn rekor_v1_submission_and_offline_verification() {
             );
             let checkpoint_escaped = checkpoint.replace('\n', "\\n");
             let integrated_time = now_secs();
+            let set_payload =
+                pqvcs_sign::rekor_set_payload(&body_b64, integrated_time, &rekor_log_id, 0);
+            let set_b64 = b64_std(&rekor_key.sign(&set_payload));
             let resp = format!(
-                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"{set_b64}","inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
             );
             (201, "application/json", resp.into_bytes())
         } else if method == "GET" && path == "/api/v1/log/publicKey" {
@@ -389,14 +392,9 @@ fn rekor_v1_submission_and_offline_verification() {
     let root_hex = root_holder.lock().unwrap().clone();
     assert!(!root_hex.is_empty());
 
-    // Compute the key-bound Rekor --tlog-key ID from the verified checkpoint public key + origin.
-    let mut key_id_input = Vec::new();
-    key_id_input.extend_from_slice(b"rekor-checkpoint-key/v2\0");
-    key_id_input.extend_from_slice(&(rekor_pk.len() as u32).to_be_bytes());
-    key_id_input.extend_from_slice(&rekor_pk);
-    key_id_input.push(0);
-    key_id_input.extend_from_slice(origin.as_bytes());
-    let tlog_key_hex = hex::encode(pqvcs_kernel::crypto::jws::sha384_digest(&key_id_input));
+    // Compute the key-bound Rekor --tlog-key ID from the verified algorithm + public key + origin.
+    let tlog_key_hex =
+        hex::encode(pqvcs_sign::derive_rekor_key_id("ed25519", &rekor_pk, origin).as_bytes());
 
     // Offline verification with pinned --tlog-root succeeds without network.
     let verify_out = tool.run([
@@ -452,6 +450,173 @@ fn rekor_v1_submission_and_offline_verification() {
         !forged_out.status.success(),
         "forged Rekor proof omitting checkpoint_public_key must be rejected"
     );
+
+    // Tampering with integrated_time must fail closed via signed_entry_timestamp verification.
+    let parsed_orig = pqvcs_kernel::json::parse_with_options(
+        &orig_proof,
+        pqvcs_kernel::json::ParseOptions {
+            max_depth: 32,
+            duplicate_keys: pqvcs_kernel::json::DuplicateKeyPolicy::Overwrite,
+            surrogates: pqvcs_kernel::json::SurrogatePolicy::Reject,
+            leading_zeros: pqvcs_kernel::json::LeadingZeroPolicy::Allow,
+            numbers: pqvcs_kernel::json::NumberMode::IntU64OrI64,
+        },
+    )
+    .unwrap();
+    let orig_time = parsed_orig
+        .as_object()
+        .unwrap()
+        .get("integrated_time")
+        .and_then(pqvcs_kernel::json::JsonValue::as_u64)
+        .unwrap();
+    let tampered_time = orig_proof.replace(
+        &format!(r#""integrated_time":{orig_time}"#),
+        &format!(r#""integrated_time":{}"#, orig_time + 60),
+    );
+    assert_ne!(orig_proof, tampered_time);
+    let tampered_path = tool.dir().join("tampered-time.tlog.json");
+    fs::write(&tampered_path, tampered_time).unwrap();
+    let tampered_out = tool.run([
+        "verify",
+        "--key",
+        &key_id_hex,
+        "--tlog-proof",
+        tampered_path.to_str().unwrap(),
+        "--tlog-key",
+        &tlog_key_hex,
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        !tampered_out.status.success(),
+        "forged Rekor proof with tampered integrated_time must be rejected"
+    );
+}
+
+#[cfg(feature = "https-transport")]
+#[test]
+fn rekor_v1_batch_signing_fetches_public_key_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
+
+    let rekor_key = Ed25519SigningKey::generate().unwrap();
+    let rekor_pk = rekor_key.public_key_bytes();
+    let mut rekor_spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    rekor_spki.extend_from_slice(&rekor_pk);
+    let rekor_log_id = hex::encode(sha256_digest(&rekor_spki));
+    let rekor_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64_std(&rekor_spki)
+    );
+    let origin = "rekor.sigstore.dev - batch-cache-test";
+    let entry_posts = Arc::new(AtomicUsize::new(0));
+    let pubkey_gets = Arc::new(AtomicUsize::new(0));
+    let entry_posts_bg = Arc::clone(&entry_posts);
+    let pubkey_gets_bg = Arc::clone(&pubkey_gets);
+
+    let server = LocalHttpsServer::start_raw(Box::new(move |method, path, _headers, body| {
+        if method == "POST" && path == "/api/v1/log/entries" {
+            let seq = entry_posts_bg.fetch_add(1, Ordering::SeqCst);
+            let body_b64 = b64_std(body);
+            let mut leaf_in = Vec::with_capacity(1 + body.len());
+            leaf_in.push(0x00);
+            leaf_in.extend_from_slice(body);
+            let root = sha256_digest(&leaf_in);
+            let root_hex = hex::encode(root);
+
+            let note_body = format!("{origin}\n1\n{}\n", b64_std(&root));
+            let sig = rekor_key.sign(note_body.as_bytes());
+            let mut sig_payload = vec![0x01, 0x02, 0x03, 0x04];
+            sig_payload.extend_from_slice(&sig);
+            let checkpoint = format!(
+                "{note_body}\n\u{2014} rekor.sigstore.dev {}\n",
+                b64_std(&sig_payload)
+            );
+            let checkpoint_escaped = checkpoint.replace('\n', "\\n");
+            let integrated_time = now_secs();
+            let set_payload =
+                pqvcs_sign::rekor_set_payload(&body_b64, integrated_time, &rekor_log_id, 0);
+            let set_b64 = b64_std(&rekor_key.sign(&set_payload));
+            let resp = format!(
+                r#"{{"uuid-batch-{seq}":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"{set_b64}","inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+            );
+            (201, "application/json", resp.into_bytes())
+        } else if method == "GET" && path == "/api/v1/log/publicKey" {
+            pubkey_gets_bg.fetch_add(1, Ordering::SeqCst);
+            (200, "application/x-pem-file", rekor_pem.as_bytes().to_vec())
+        } else {
+            (404, "application/json", b"{}".to_vec())
+        }
+    }));
+
+    let tool = Tool::new("rekor-v1-batch-cache");
+    let ca_path = tool.dir().join("ca.pem");
+    fs::write(&ca_path, &server.ca_pem).unwrap();
+    let (kp, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let key_id_hex = hex::encode(kp.public().key_id().as_bytes());
+    let key_file = tool.dir().join("signer.key");
+    write_private_key(&key_file, secret.to_text().unwrap().as_str());
+
+    let mut artifacts = Vec::new();
+    for idx in 0..4usize {
+        let path = tool.dir().join(format!("artifact-{idx}.bin"));
+        fs::write(&path, format!("rekor-batch-payload-{idx}")).unwrap();
+        artifacts.push(path);
+    }
+
+    let tlog_url = format!("{}/api/v1/log/entries", server.base_url());
+    let mut args = vec![
+        "sign".to_owned(),
+        "--key-file".to_owned(),
+        key_file.to_str().unwrap().to_owned(),
+        "--tlog-url".to_owned(),
+        tlog_url,
+        "--ca-bundle".to_owned(),
+        ca_path.to_str().unwrap().to_owned(),
+    ];
+    for path in &artifacts {
+        args.push(path.to_str().unwrap().to_owned());
+    }
+    let sign_out = tool.run(args.iter().map(String::as_str));
+    assert!(
+        sign_out.status.success(),
+        "Rekor batch sign failed: {}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+    server.shutdown();
+
+    assert_eq!(
+        entry_posts.load(Ordering::SeqCst),
+        artifacts.len(),
+        "expected one POST /api/v1/log/entries per artifact"
+    );
+    assert_eq!(
+        pubkey_gets.load(Ordering::SeqCst),
+        1,
+        "expected GET /api/v1/log/publicKey to be fetched exactly once across batch"
+    );
+
+    let tlog_key_hex =
+        hex::encode(pqvcs_sign::derive_rekor_key_id("ed25519", &rekor_pk, origin).as_bytes());
+    for artifact in &artifacts {
+        let verify_out = tool.run([
+            "verify",
+            "--key",
+            &key_id_hex,
+            "--tlog-key",
+            &tlog_key_hex,
+            artifact.to_str().unwrap(),
+        ]);
+        assert!(
+            verify_out.status.success(),
+            "Rekor offline verify failed for {}: {}",
+            artifact.display(),
+            String::from_utf8_lossy(&verify_out.stderr)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -479,7 +644,7 @@ fn rfc3161_https_tsa_client_and_generic_oidc_subject_verification() {
     // and non-GitHub `project_path` claim (as produced by GitLab CI).
     let header = r#"{"alg":"ES256","typ":"JWT","kid":"dev-k1"}"#;
     let payload = format!(
-        r#"{{"iss":"{issuer}","sub":"user-42","email":"dev@example.test","aud":"ordinality-cli","nonce":"pqvcs-sign:{ephem_key_id}","project_path":"acme/platform","iat":{now},"nbf":{now},"exp":{}}}"#,
+        r#"{{"iss":"{issuer}","sub":"user-42","email":"dev@example.test","email_verified":true,"aud":"ordinality-cli","nonce":"pqvcs-sign:{ephem_key_id}","project_path":"acme/platform","iat":{now},"nbf":{now},"exp":{}}}"#,
         now + 600
     );
     let signing_input = format!(

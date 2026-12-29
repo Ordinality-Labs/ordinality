@@ -15,11 +15,9 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::object::inspect_object;
 use pqvcs_kernel::record::LocalOperationRecord;
-use pqvcs_kernel::store::{
-    BatchWorkerPool, FsStore, PackConsolidationSummary, PackFileInfo, PackIndexSnapshot,
-    PreparedObject,
-};
+use pqvcs_kernel::store::{BatchWorkerPool, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
+use pqvcs_kernel_store::{FsStore, PackConsolidationSummary, PackFileInfo, PackIndexSnapshot};
 
 mod guard;
 mod order;
@@ -423,7 +421,7 @@ fn gc_repo_with_key_store(
 
     // Every loose object enumerated for the active algorithm has now been packed
     // or pruned; reconcile the advisory counter to zero.
-    store.write_loose_counter(pqvcs_kernel::store::LooseObjectStats::default());
+    store.write_loose_counter(pqvcs_kernel_store::LooseObjectStats::default());
 
     let temp_paths: Vec<PathBuf> = temp_files.into_iter().map(|(p, _)| p).collect();
     let temp_stats = if temp_paths.is_empty() {

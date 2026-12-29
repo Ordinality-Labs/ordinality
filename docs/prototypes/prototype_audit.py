@@ -68,10 +68,9 @@ try:
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
     from docs.prototypes.prototype_cli_coverage import (
-        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
-        audit_cli_family_prototype_coverage,
-        run_cli_only_audit,
+        CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
+    from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -86,10 +85,9 @@ except ModuleNotFoundError:
         audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
-        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
-        audit_cli_family_prototype_coverage,
-        run_cli_only_audit,
+        CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
+    from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -99,7 +97,7 @@ except ModuleNotFoundError:
     )
 
 # One app, split across files: structural checks read these as a single source.
-APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted.js", "cli-drawer.js")
+APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted-controls.js", "view-trust-hosted.js", "cli-drawer.js", "resolver-receipt.js")
 APP_STYLE_FILES = ("styles.css", "workbench-views.css")
 
 
@@ -118,8 +116,8 @@ ASSET_FILES = (
     "fixtures.js",
     "app.js",
     "view-agent-ops.js",
-    "view-trust-hosted.js",
-    "cli-drawer.js",
+    "view-trust-hosted-controls.js", "view-trust-hosted.js",
+    "cli-drawer.js", "resolver-receipt.js",
     "live-announcer.js",
     "README.md",
 )
@@ -852,6 +850,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
+    dag_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     passed = (
@@ -867,6 +866,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         and bool(cli_family_report["passed"])
         and bool(readme_anchor_report["passed"])
         and bool(walkthrough_report["passed"])
+        and bool(dag_viewer_report["passed"])
     )
 
     return {
@@ -885,6 +885,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "cli_family_prototype_coverage": cli_family_report,
         "readme_anchors": readme_anchor_report,
         "walkthrough": walkthrough_report,
+        "html_dag_viewer": dag_viewer_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),

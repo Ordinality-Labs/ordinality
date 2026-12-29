@@ -36,31 +36,9 @@ fn path_filter_matches_exact_file_and_directory_prefix() {
 fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::store::MemoryStore;
-    use std::cell::Cell;
+    use pqvcs_kernel_test_support::CountingStore;
 
-    struct CountingStore {
-        inner: MemoryStore,
-        gets: Cell<usize>,
-    }
-
-    impl ObjectStore for CountingStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.set(self.gets.get() + 1);
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
-
-    let store = CountingStore {
-        inner: MemoryStore::new(HashAlgorithm::Sha384),
-        gets: Cell::new(0),
-    };
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let params = ChunkerParams::default();
 
     // 2 MiB binary file with a NUL byte in the leading 8,192 bytes.
@@ -75,7 +53,7 @@ fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     .unwrap();
     assert!(matches.is_empty());
     assert_eq!(
-        store.gets.get(),
+        store.get_count(),
         2,
         "binary search should fetch only manifest + first chunk"
     );
@@ -99,7 +77,7 @@ fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     assert_eq!(text_matches[0].1, b"line-050000-payload");
 
     // Early exit (`ControlFlow::Break`) stops reading remaining chunks.
-    store.gets.set(0);
+    store.reset();
     let first_line_needle = PatternMatcher::compile("line-000000", true, false).unwrap();
     let mut found = false;
     stream_text_lines(&store, &text_id, |_line_no, line| {
@@ -113,7 +91,7 @@ fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     .unwrap();
     assert!(found);
     assert_eq!(
-        store.gets.get(),
+        store.get_count(),
         2,
         "early-exit search (-l) should fetch only manifest + first chunk"
     );
@@ -606,6 +584,7 @@ mod dag_tests {
             0..7,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -641,7 +620,10 @@ mod dag_tests {
                 folding,
             },
             0..7,
-            BlameOptions { find_renames: None },
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
         assert_eq!(static_runs.runs().len(), 1);
@@ -664,6 +646,7 @@ mod dag_tests {
             0..7,
             BlameOptions {
                 find_renames: Some(99),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -714,6 +697,7 @@ mod dag_tests {
             0..6,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -813,6 +797,7 @@ mod dag_tests {
             true,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -850,7 +835,10 @@ mod dag_tests {
             None,
             None,
             true,
-            BlameOptions { find_renames: None },
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
         let parsed_nf = parse_with_options(&no_follow_json, json_opts).unwrap();
@@ -864,4 +852,6 @@ mod dag_tests {
             assert!(obj.get("origin_path").is_none());
         }
     }
+
+    mod options;
 }

@@ -39,6 +39,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
         Command::CherryPick(_) => "cherry-pick",
+        Command::Revert(_) => "revert",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Clean(_) => "clean",
@@ -87,6 +88,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(AgentCommand::Diff(_)) => "agent diff",
             Some(AgentCommand::Policy(_)) => "agent policy",
             Some(AgentCommand::Close(_)) => "agent close",
+            Some(AgentCommand::Watch(_)) => "agent watch",
+            Some(AgentCommand::Review(_)) => "agent review",
             Some(AgentCommand::Checkpoint(cp)) => match &cp.subcommand {
                 Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::List(_)) => {
                     "agent checkpoint list"
@@ -123,6 +126,13 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Push(_) => "git push",
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
+            GitCommand::Sparse(args) => match &args.command {
+                SparseCommand::Init(_) => "git sparse init",
+                SparseCommand::Set(_) => "git sparse set",
+                SparseCommand::Add(_) => "git sparse add",
+                SparseCommand::List(_) => "git sparse list",
+                SparseCommand::Disable(_) => "git sparse disable",
+            },
             GitCommand::Mapping(_) => "git mapping",
             GitCommand::SetupSigning(_) => "git setup-signing",
         },
@@ -137,6 +147,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::Check(_) => "pr check",
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
+            PrCommand::Comments(_) => "pr comments",
             PrCommand::Create(_) => "pr create",
             PrCommand::Sync(_) => "pr sync",
             PrCommand::Checkout(_) => "pr checkout",

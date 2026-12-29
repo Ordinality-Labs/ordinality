@@ -276,6 +276,7 @@ pub(super) fn pull_stack(
         upstream_rev,
         trunk_ff,
         advance_wc_to_dest,
+        args.no_reuse_resolutions,
     )?;
 
     let (pruned_branches, skipped_prune_branches) = if args.prune {
@@ -349,6 +350,7 @@ pub(super) fn pull_stack(
             Some(&rev_str),
             &stack_names,
             outcome.rebased_count,
+            &outcome.auto_resolved_paths,
             &pruned_branches,
             &skipped_prune_branches,
         );
@@ -381,6 +383,9 @@ pub(super) fn pull_stack(
                 "revisions"
             },
         ));
+        for path in &outcome.auto_resolved_paths {
+            out.push_str(&format!("Auto-resolved {} from cache.\n", escape(path)));
+        }
         if !outcome.conflicted_revs.is_empty() {
             out.push_str(&format_conflict_summary(
                 &outcome.conflicted_revs,

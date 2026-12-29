@@ -431,6 +431,138 @@ fn settled_prepass_reuses_one_pack_index_snapshot_for_packed_files() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn settled_prepass_checks_loose_objects_without_per_file_pack_dir_stats() {
+    use std::ffi::OsStr;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let mut f = setup();
+    let file_count = 32usize;
+    let mut needs_coarse_sleep = false;
+    for i in 0..file_count {
+        let name = format!("loose_{i:02}.txt");
+        let data = format!("loose-settled-v1-{i:02}");
+        write(&f, &name, data.as_bytes());
+        let meta = fs::metadata(root(&f).join(&name)).unwrap();
+        if meta.mtime_nsec() == 0 && meta.ctime_nsec() == 0 {
+            needs_coarse_sleep = true;
+        }
+    }
+    if needs_coarse_sleep {
+        std::thread::sleep(Duration::from_millis(2200));
+    } else {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(snap(&mut f));
+
+    // Publish one unrelated pack so `.ord/objects/packs` exists and is warm,
+    // while all 32 working-copy files remain loose objects.
+    let dummy_id = blob(&f, b"unrelated-packed-blob");
+    f.repo
+        .store()
+        .pack_objects(std::slice::from_ref(&dummy_id))
+        .unwrap();
+    f.repo
+        .store()
+        .remove_loose_objects(std::slice::from_ref(&dummy_id))
+        .unwrap();
+
+    // Build target tree changing all 32 files (target blobs also loose).
+    let mut next_map = current_flat(&f);
+    for i in 0..file_count {
+        let name = format!("loose_{i:02}.txt");
+        let data = format!("loose-settled-v2-{i:02}");
+        next_map = with(next_map, &name, Some(file(&f, data.as_bytes())));
+    }
+    let to = tree_of(&f, &next_map);
+
+    let from = record_restore(&mut f, &to);
+    let _ = f.repo.store().pack_index_snapshot().unwrap();
+    let dir_stats_before = f.repo.store().pack_cache().dir_stat_count();
+    checkout_probe::reset();
+    let report = super::checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    let counts = checkout_probe::counts();
+    let dir_stats_delta = f
+        .repo
+        .store()
+        .pack_cache()
+        .dir_stat_count()
+        .saturating_sub(dir_stats_before);
+
+    assert_eq!(report.written.len(), file_count);
+    assert!(report.rescues.is_empty());
+    assert_eq!(
+        counts.settled_prepass_hits,
+        u64::try_from(file_count).unwrap(),
+        "all loose settled files must hit Step 3 fast path: {counts:?}"
+    );
+    assert_eq!(
+        counts.file_reads, 0,
+        "settled loose files must not be read from disk: {counts:?}"
+    );
+    assert!(
+        dir_stats_delta <= 6,
+        "expected O(1) packs-dir stats across {file_count} settled loose files, got {dir_stats_delta}"
+    );
+
+    // Verify fallback recovery when another process packs and unlinks a loose
+    // object after `pack_index_snapshot()` was captured.
+    let wc = WcState::load(&f.repo).unwrap();
+    let target_name = "loose_00.txt";
+    let target_id = wc
+        .records
+        .get(target_name.as_bytes())
+        .unwrap()
+        .state
+        .disk_content()
+        .unwrap()
+        .clone();
+    let stale_snapshot = f.repo.store().pack_index_snapshot().unwrap();
+    assert!(!stale_snapshot.contains(&target_id).unwrap());
+
+    let external = pqvcs_kernel_store::FsStore::new(f.repo.dir(), f.repo.store().alg());
+    external
+        .pack_objects(std::slice::from_ref(&target_id))
+        .unwrap();
+    external
+        .remove_loose_objects(std::slice::from_ref(&target_id))
+        .unwrap();
+
+    if needs_coarse_sleep {
+        std::thread::sleep(Duration::from_millis(2200));
+    } else {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let mut old = WcState::load(&f.repo).unwrap();
+    let now_ns = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    old.written_ms = now_ns / 1_000_000;
+    let root_dir = fs::File::open(root(&f)).unwrap();
+    let mut prepass_files = std::collections::HashMap::new();
+    let disk = Ctx::try_settled_prepass(
+        &f.repo,
+        Some(&stale_snapshot),
+        &old,
+        now_ns.saturating_add(5_000_000_000),
+        &mut prepass_files,
+        root_dir.as_fd(),
+        OsStr::new(target_name),
+        target_name.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        disk.is_some(),
+        "try_settled_prepass must recover externally repacked object via pack_contains fallback"
+    );
+}
+
 #[test]
 fn plan_and_diff_trees_reuses_warm_source_cached_trees_and_batches_cold_source_dirs() {
     use std::cell::RefCell;
@@ -627,3 +759,6 @@ fn stat_of_maps_fs_entry_kinds_including_reparse_point_to_other() {
     assert_eq!(super::Stat::of(&meta, FsEntryKind::ReparsePoint).kind, 4);
     assert_eq!(super::Stat::of(&meta, FsEntryKind::Other).kind, 4);
 }
+
+mod budget_tests;
+mod left_base_tree_tests;
