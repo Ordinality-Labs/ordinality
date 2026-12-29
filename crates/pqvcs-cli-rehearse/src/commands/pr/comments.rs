@@ -5,20 +5,19 @@ use std::fmt::Write as _;
 
 use clap::Args;
 
+use super::resolve::resolve_pr_number;
 use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::forge::{
-    adapter_for, validate_pr_number, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment,
-};
+use crate::forge::{adapter_for, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment};
 use crate::json::{self, Json};
 
 /// Arguments of `ord pr comments`.
 #[derive(Debug, Args)]
 pub struct PrCommentsArgs {
-    /// Pull request or merge request number.
+    /// Pull request or merge request number (inferred from current branch when omitted).
     #[arg(value_name = "NUMBER")]
-    pub number: u64,
+    pub number: Option<u64>,
     /// Show only unresolved inline review threads.
     #[arg(long)]
     pub unresolved: bool,
@@ -28,17 +27,17 @@ pub struct PrCommentsArgs {
 }
 
 pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
-    let feedback = adapter.reviews(&target, args.number)?;
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
+    let feedback = adapter.reviews(&target, number)?;
 
     if ctx.is_json() {
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
+            ("number", Json::Number(number)),
             ("unresolved_only", Json::Bool(args.unresolved)),
         ];
         fields.extend(reviews_json_fields(&feedback, args.unresolved));
@@ -49,7 +48,7 @@ pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), Cl
             out,
             "{} #{} review feedback ({}):",
             target.kind.short_label(),
-            args.number,
+            number,
             target.repo_arg()
         );
         append_reviews_human(&mut out, &feedback, args.unresolved);
@@ -160,7 +159,15 @@ pub(super) fn append_reviews_human(
             } else {
                 "unresolved"
             };
-            let _ = writeln!(out, "  {loc} [{status}]");
+            if thread.id.is_empty() {
+                let _ = writeln!(out, "  {loc} [{status}]");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {loc} [{status}] (id: {})",
+                    escape(thread.id.as_bytes())
+                );
+            }
             for comment in &thread.comments {
                 let author = if comment.author.is_empty() {
                     "unknown".to_owned()
@@ -207,6 +214,7 @@ fn thread_to_json(thread: &InlineThread) -> Json {
         })
         .collect();
     Json::Object(vec![
+        ("id", Json::text(&thread.id)),
         ("path", Json::text(&thread.path)),
         ("line", thread.line.map_or(Json::Null, Json::Number)),
         ("resolved", Json::Bool(thread.is_resolved)),

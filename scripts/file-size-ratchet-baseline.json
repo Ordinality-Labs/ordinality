@@ -242,8 +242,6 @@
     "crates/pqvcs-cli-proof/src/commands/proof_create.rs": 49,
     "crates/pqvcs-cli-proof/src/commands/proof_show.rs": 196,
     "crates/pqvcs-cli-rehearse/src/commands/pr/stack.rs": 106,
-    "crates/pqvcs-cli-rehearse/src/forge/github/mod.rs": 140,
-    "crates/pqvcs-cli-rehearse/src/forge/gitlab.rs": 94,
     "crates/pqvcs-cli-rehearse/src/forge/mod.rs": 56,
     "crates/pqvcs-cli-rehearse/src/forge/remote.rs": 91,
     "crates/pqvcs-cli-rehearse/src/rehearse/github.rs": 29,

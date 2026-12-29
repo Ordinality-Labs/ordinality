@@ -1,19 +1,23 @@
 //! Multi-forge adapter trait and shared types for pull/merge request workflows.
 //!
 //! Authentication and network transport are delegated exclusively to external
-//! forge CLIs (`gh` via `ORD_GH`, `glab` via `ORD_GLAB`) with interactive
-//! prompts disabled. No HTTP client crate or credential store is linked.
+//! forge CLIs (`gh` via `ORD_GH`, `glab` via `ORD_GLAB`, `tea` via `ORD_TEA`,
+//! `az` via `ORD_AZ`) with interactive prompts disabled. No HTTP client crate
+//! or credential store is linked.
 
+pub(crate) mod azure;
 #[cfg(test)]
 mod failure_tests;
 pub(crate) mod github;
 pub(crate) mod gitlab;
+pub(crate) mod gitlab_parse;
 pub(crate) mod gitlab_reviews;
 pub(crate) mod parallel;
 pub mod remote;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
+pub(crate) mod tea;
 
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
@@ -48,9 +52,6 @@ pub(crate) fn parse_forge_json(input: &str) -> Result<JsonValue, CliError> {
 }
 
 /// Supported Git hosting forges.
-///
-/// Additional forges (such as Bitbucket or Gitea/Forgejo) can be added here
-/// and wired in [`adapter_for`] without changing `ord pr` command syntax.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ForgeKind {
     /// GitHub or GitHub Enterprise (`gh`).
@@ -59,6 +60,15 @@ pub enum ForgeKind {
     /// GitLab or self-hosted GitLab (`glab`).
     #[value(name = "gitlab")]
     GitLab,
+    /// Gitea (`tea`).
+    #[value(name = "gitea")]
+    Gitea,
+    /// Forgejo / Codeberg (`tea`).
+    #[value(name = "forgejo")]
+    Forgejo,
+    /// Azure DevOps Repos (`az`).
+    #[value(name = "azure-devops", alias = "azdo")]
+    AzureDevOps,
 }
 
 impl ForgeKind {
@@ -67,15 +77,63 @@ impl ForgeKind {
         match self {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
+            Self::Gitea => "gitea",
+            Self::Forgejo => "forgejo",
+            Self::AzureDevOps => "azure-devops",
         }
     }
 
     /// Short uppercase label for human output (`PR` vs `MR`).
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::GitHub => "PR",
             Self::GitLab => "MR",
+            Self::GitHub | Self::Gitea | Self::Forgejo | Self::AzureDevOps => "PR",
         }
+    }
+}
+
+/// Capability descriptor advertising which optional workflows a forge adapter supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForgeCapabilities {
+    pub checks: bool,
+    pub reviews: bool,
+    pub inline_comments: bool,
+    pub thread_actions: bool,
+    pub merge_queue: bool,
+    pub draft_toggle: bool,
+    pub diff: bool,
+    pub edit: bool,
+}
+
+impl ForgeCapabilities {
+    /// Full capability set supported by GitHub and GitLab adapters.
+    pub(crate) const fn full() -> Self {
+        Self {
+            checks: true,
+            reviews: true,
+            inline_comments: true,
+            thread_actions: true,
+            merge_queue: true,
+            draft_toggle: true,
+            diff: true,
+            edit: true,
+        }
+    }
+}
+
+/// Fails fast with a clear message when an adapter does not support `operation`.
+pub(crate) fn require_capability(
+    kind: ForgeKind,
+    supported: bool,
+    operation: &str,
+) -> Result<(), CliError> {
+    if supported {
+        Ok(())
+    } else {
+        Err(CliError::Forge(format!(
+            "{operation} is not supported by the {} adapter",
+            kind.as_str()
+        )))
     }
 }
 
@@ -132,6 +190,50 @@ pub struct ChangeRequestSummary {
     pub body: Option<String>,
 }
 
+/// Optional filters for [`ForgeAdapter::list`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ListChangeRequestFilters {
+    /// Filter by author login/handle.
+    pub author: Option<String>,
+    /// Filter by assignee login/handle.
+    pub assignee: Option<String>,
+    /// Filter by one or more labels.
+    pub labels: Vec<String>,
+    /// Filter by target / base branch name.
+    pub base: Option<String>,
+    /// Filter by source / head branch name.
+    pub head: Option<String>,
+    /// Filter to draft requests only.
+    pub draft: bool,
+    /// Free-text search query.
+    pub search: Option<String>,
+}
+
+impl ListChangeRequestFilters {
+    /// Validates all filter fields before invoking an external forge CLI.
+    pub(crate) fn validate(&self) -> Result<(), CliError> {
+        if let Some(author) = self.author.as_deref() {
+            validate_handle(author, "author")?;
+        }
+        if let Some(assignee) = self.assignee.as_deref() {
+            validate_handle(assignee, "assignee")?;
+        }
+        for label in &self.labels {
+            validate_label_name(label)?;
+        }
+        if let Some(base) = self.base.as_deref() {
+            validate_branch_name(base)?;
+        }
+        if let Some(head) = self.head.as_deref() {
+            validate_branch_name(head)?;
+        }
+        if let Some(search) = self.search.as_deref() {
+            validate_search_query(search)?;
+        }
+        Ok(())
+    }
+}
+
 /// One CI check or pipeline status entry returned by [`ForgeAdapter::checks`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckStatus {
@@ -143,6 +245,8 @@ pub(crate) struct CheckStatus {
     pub bucket: String,
     /// Optional web URL for the check run or pipeline job.
     pub url: String,
+    /// Whether this check is required (when reported by the forge).
+    pub required: Option<bool>,
 }
 
 /// Aggregated pull/merge request status returned by [`ForgeAdapter::status`].
@@ -182,7 +286,7 @@ pub struct ChangeRequestView {
 }
 
 /// Parameters for opening a new pull/merge request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CreateChangeRequest {
     /// Request title.
     pub title: String,
@@ -194,6 +298,18 @@ pub(crate) struct CreateChangeRequest {
     pub head_ref: String,
     /// Create as draft.
     pub draft: bool,
+    /// Requested reviewer handles.
+    pub reviewers: Vec<String>,
+    /// Assignee handles.
+    pub assignees: Vec<String>,
+    /// Labels to attach.
+    pub labels: Vec<String>,
+    /// Optional milestone name or number.
+    pub milestone: Option<String>,
+    /// Open creation flow in the web browser.
+    pub web: bool,
+    /// Populate title/body from commit history.
+    pub fill: bool,
 }
 
 /// Review decision for [`ForgeAdapter::review`].
@@ -231,6 +347,12 @@ pub(crate) struct ReviewRequest {
     pub path: Option<String>,
     /// Optional 1-based line number for an inline review comment.
     pub line: Option<u64>,
+    /// Optional inline review thread ID to reply to.
+    pub reply_to: Option<String>,
+    /// Optional inline review thread ID to mark resolved.
+    pub resolve: Option<String>,
+    /// Optional inline review thread ID to mark unresolved.
+    pub unresolve: Option<String>,
 }
 
 /// Parameters for editing an existing pull/merge request.
@@ -248,6 +370,18 @@ pub(crate) struct EditChangeRequest {
     pub add_labels: Vec<String>,
     /// Labels to remove.
     pub remove_labels: Vec<String>,
+    /// Reviewers to add.
+    pub add_reviewers: Vec<String>,
+    /// Reviewers to remove.
+    pub remove_reviewers: Vec<String>,
+    /// Assignees to add.
+    pub add_assignees: Vec<String>,
+    /// Assignees to remove.
+    pub remove_assignees: Vec<String>,
+    /// Optional milestone name or number.
+    pub milestone: Option<String>,
+    /// Open in web browser.
+    pub web: bool,
 }
 
 /// Parameters for closing a pull/merge request.
@@ -313,6 +447,8 @@ pub(crate) struct MergeRequestOptions {
     pub delete_branch: bool,
     /// Enable auto-merge when checks pass.
     pub auto: bool,
+    /// Enqueue in the forge merge queue / merge train.
+    pub queue: bool,
 }
 
 /// Abstract forge operation for `--dry-run` command planning.
@@ -340,14 +476,18 @@ pub(crate) enum PlannedForgeOp<'a> {
 }
 
 /// Multi-forge adapter trait abstracting pull/merge request operations across
-/// GitHub (`gh`), GitLab (`glab`), and future forges.
+/// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
+    /// Advertises optional workflows supported by this adapter.
+    fn capabilities(&self) -> ForgeCapabilities;
+
     /// Lists up to `limit` change requests in `state` (`open`, `closed`, `merged`, `all`).
     fn list(
         &self,
         target: &ForgeTarget,
         state: &str,
         limit: usize,
+        filters: &ListChangeRequestFilters,
     ) -> Result<Vec<ChangeRequestSummary>, CliError>;
 
     /// Finds change requests matching `head_ref` in `state` (`open`, `closed`, `merged`, `all`).
@@ -368,7 +508,12 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
 
     /// Fetches CI check / pipeline statuses for a pull/merge request.
-    fn checks(&self, target: &ForgeTarget, number: u64) -> Result<Vec<CheckStatus>, CliError>;
+    fn checks(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        required_only: bool,
+    ) -> Result<Vec<CheckStatus>, CliError>;
 
     /// Creates a new change request and returns its metadata.
     fn create(
@@ -418,6 +563,8 @@ pub(crate) fn adapter_for(kind: ForgeKind) -> Box<dyn ForgeAdapter> {
     match kind {
         ForgeKind::GitHub => Box::new(github::GitHubAdapter),
         ForgeKind::GitLab => Box::new(gitlab::GitLabAdapter),
+        ForgeKind::Gitea | ForgeKind::Forgejo => Box::new(tea::TeaAdapter { kind }),
+        ForgeKind::AzureDevOps => Box::new(azure::AzureDevOpsAdapter),
     }
 }
 
@@ -427,7 +574,7 @@ pub fn list_change_requests(
     state: &str,
     limit: usize,
 ) -> Result<Vec<ChangeRequestSummary>, CliError> {
-    adapter_for(target.kind).list(target, state, limit)
+    adapter_for(target.kind).list(target, state, limit, &ListChangeRequestFilters::default())
 }
 
 /// Fetches metadata for a single change request.
@@ -474,13 +621,15 @@ pub(crate) fn validate_host(host: &str) -> Result<(), CliError> {
 
 /// Validates a repository path for `kind` so the value cannot inject CLI flags.
 ///
-/// - GitHub requires exactly two segments (`owner/repo`).
+/// - GitHub, Gitea, and Forgejo require two segments (`owner/repo`).
 /// - GitLab accepts two or more segments (`group/project` or `group/subgroup/project`).
+/// - Azure DevOps requires three segments (`org/project/repo`).
 pub(crate) fn validate_repo_path(kind: ForgeKind, spec: &str) -> Result<(), CliError> {
     let segments: Vec<&str> = spec.split('/').collect();
     let valid_count = match kind {
-        ForgeKind::GitHub => segments.len() == 2,
+        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo => segments.len() == 2,
         ForgeKind::GitLab => segments.len() >= 2,
+        ForgeKind::AzureDevOps => segments.len() == 3,
     };
     let valid_segments = segments.iter().all(|part| {
         !part.is_empty()
@@ -495,8 +644,9 @@ pub(crate) fn validate_repo_path(kind: ForgeKind, spec: &str) -> Result<(), CliE
         Ok(())
     } else {
         let expected = match kind {
-            ForgeKind::GitHub => "OWNER/REPO",
+            ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo => "OWNER/REPO",
             ForgeKind::GitLab => "GROUP/[SUBGROUP/]PROJECT",
+            ForgeKind::AzureDevOps => "ORG/PROJECT/REPO",
         };
         Err(CliError::Forge(format!(
             "invalid {} repository '{}': expected {expected}",
@@ -600,6 +750,66 @@ pub(crate) fn validate_label_name(label: &str) -> Result<(), CliError> {
         return Err(CliError::Forge(format!(
             "invalid label name '{}'",
             escape(label.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a forge user/team handle (e.g. `alice`, `@alice`, `org/team`).
+pub(crate) fn validate_handle(handle: &str, field: &str) -> Result<(), CliError> {
+    let bad = handle.is_empty()
+        || handle.starts_with('-')
+        || handle
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'?' | b'#' | b'"' | b'\''));
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid {field} '{}'",
+            escape(handle.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a milestone name or identifier.
+pub(crate) fn validate_milestone(milestone: &str) -> Result<(), CliError> {
+    let bad = milestone.is_empty()
+        || milestone.starts_with('-')
+        || milestone.bytes().any(|b| b < 0x20 || b == 0x7f);
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid milestone '{}'",
+            escape(milestone.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a list search query string.
+pub(crate) fn validate_search_query(query: &str) -> Result<(), CliError> {
+    let bad = query.trim().is_empty()
+        || query.starts_with('-')
+        || query.bytes().any(|b| b < 0x20 || b == 0x7f);
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid search query '{}'",
+            escape(query.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a review thread identifier for GraphQL / REST API calls.
+pub(crate) fn validate_thread_id(id: &str) -> Result<(), CliError> {
+    let bad = id.is_empty()
+        || id.starts_with('-')
+        || id.bytes().any(|b| {
+            b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'"' | b'\'')
+        });
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid review thread ID '{}'",
+            escape(id.as_bytes())
         )));
     }
     Ok(())
