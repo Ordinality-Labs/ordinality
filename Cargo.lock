@@ -1106,6 +1106,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli",
+ "pqvcs-cli-core",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",

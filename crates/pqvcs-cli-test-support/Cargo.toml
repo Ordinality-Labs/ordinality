@@ -15,6 +15,7 @@ doctest = false
 # Keep default-features = false so --no-default-features builds never
 # re-enable mldsa-context through this dev-only support crate.
 pqvcs-cli = { path = "../pqvcs-cli", default-features = false }
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 hex.workspace = true
