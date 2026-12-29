@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
 #[cfg(not(any(test, debug_assertions)))]
 use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
@@ -433,6 +432,12 @@ impl RunContext {
         self.stdout = OutputSink::Buffer(stdout);
         self.stderr = OutputSink::Buffer(stderr);
         self
+    }
+
+    /// Returns `true` when stdout or stderr is bound to an in-memory capture
+    /// buffer (for example during in-process CLI execution).
+    pub fn has_output_buffers(&self) -> bool {
+        matches!(self.stdout, OutputSink::Buffer(_)) || matches!(self.stderr, OutputSink::Buffer(_))
     }
 
     /// Returns whether the configured stdout sink is an interactive terminal.
@@ -899,24 +904,6 @@ impl RunContext {
             &mut stderr,
         )
     }
-
-    /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
-    /// and `PATH` lookup for the duration of commands executed with this context.
-    pub fn with_git_executable(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.git_executable = Some(exe.into());
-        self
-    }
-
-    /// Explicit Git executable override, if configured.
-    pub fn git_executable(&self) -> Option<&Path> {
-        self.git_executable.as_deref()
-    }
-
-    /// Installs a thread-local Git executable override guard for this context's
-    /// [`Self::git_executable`], returning `None` when no override is configured.
-    pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
-        self.git_executable.clone().map(override_git_executable)
-    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -936,6 +923,7 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+mod git;
 mod interactive;
 
 #[cfg(test)]

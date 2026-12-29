@@ -8,7 +8,7 @@ use pqvcs_server_error::StorageFailure;
 /// boundary's responsibility.
 pub trait HostedAuditReplay {
     /// Reads the audit payloads recorded for one audit subject in insertion order.
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
 
     /// Reads durable `(audit_id, payload)` pairs recorded for one audit subject
     /// strictly after `after_audit_id`, ordered by `audit_id ASC`.
@@ -17,7 +17,7 @@ pub trait HostedAuditReplay {
     /// and synthesizes 1-based monotonic `audit_id` cursors so existing test
     /// doubles remain compatible.
     fn read_audit_payloads_after(
-        &mut self,
+        &self,
         subject: &[u8],
         after_audit_id: i64,
     ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
@@ -38,7 +38,7 @@ pub trait HostedAuditReplay {
 
 #[cfg(feature = "postgres")]
 impl HostedAuditReplay for PgHostedStore {
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         check_record(subject)?;
         let mut fresh = self.checkout()?;
         let rows = fresh.query(
@@ -52,7 +52,7 @@ impl HostedAuditReplay for PgHostedStore {
     }
 
     fn read_audit_payloads_after(
-        &mut self,
+        &self,
         subject: &[u8],
         after_audit_id: i64,
     ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
