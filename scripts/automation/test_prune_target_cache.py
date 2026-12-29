@@ -82,7 +82,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         self.assertIn("does not exist", ok.stdout)
 
         bad = subprocess.run(
-            [sys.executable, str(SCRIPT), "--prepare", "--restore-mtimes"],
+            [sys.executable, str(SCRIPT), "--dry-run", "--prepare"],
             capture_output=True,
             text=True,
         )
