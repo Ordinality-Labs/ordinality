@@ -16,6 +16,7 @@ use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, FilterState};
+use super::super::drift::{ref_for_branch, ref_for_tag};
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
@@ -168,13 +169,35 @@ pub(crate) fn stage_export_with_batch(
         verified_stats_by_commit: HashMap::new(),
     };
     let working_copies: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
-    for revision in wc
-        .parents
-        .iter()
-        .chain(view.branches().iter().map(|(_, id)| id))
-        .chain(view.tags().iter().map(|(_, id)| id))
-    {
+    for revision in &wc.parents {
         exporter.resolve(revision, &working_copies)?;
+    }
+    let mut deferred_unchanged = Vec::new();
+    for (ref_name, revision) in view
+        .branches()
+        .iter()
+        .map(|(branch, revision)| (ref_for_branch(branch), revision))
+        .chain(
+            view.tags()
+                .iter()
+                .map(|(tag, revision)| (ref_for_tag(tag), revision)),
+        )
+    {
+        if !working_copies.contains(revision)
+            && let Some(git) = mapping.git_for_revision(revision)
+            && git.format() == cfg.object_format
+            && report.observed.refs.get(&ref_name) == Some(git)
+        {
+            deferred_unchanged.push((revision, git));
+        } else {
+            exporter.resolve(revision, &working_copies)?;
+        }
+    }
+    for (revision, git) in deferred_unchanged {
+        exporter
+            .resolved
+            .entry(revision.clone())
+            .or_insert_with(|| Ok(git.clone()));
     }
     let mut tag_git_oids: BTreeMap<Vec<u8>, GitId> = BTreeMap::new();
     for (tag_name, tag_obj_id) in view.tag_objects() {
@@ -203,13 +226,15 @@ pub(crate) fn stage_export_with_batch(
                 &tag_obj.message,
             ),
         };
-        let tag_git_id = exporter
-            .objects
-            .writer
-            .write(GitObjectType::Tag, &raw_body)?;
-        let mut ref_name = Vec::with_capacity(10usize.saturating_add(tag_name.len()));
-        ref_name.extend_from_slice(b"refs/tags/");
-        ref_name.extend_from_slice(tag_name);
+        let tag_git_id =
+            pqvcs_kernel::git::git_object_id(cfg.object_format, GitObjectType::Tag, &raw_body);
+        let ref_name = ref_for_tag(tag_name);
+        if report.observed.raw_tag_oids.get(&ref_name) != Some(&tag_git_id) {
+            exporter
+                .objects
+                .writer
+                .write(GitObjectType::Tag, &raw_body)?;
+        }
         tag_git_oids.insert(ref_name, tag_git_id);
     }
     plan_refs_with_tags(
