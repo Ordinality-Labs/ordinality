@@ -6,6 +6,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
+#[cfg(unix)]
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_keystore::KeyStore;
 

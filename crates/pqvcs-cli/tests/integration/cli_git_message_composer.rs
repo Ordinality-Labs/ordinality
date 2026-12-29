@@ -5,11 +5,15 @@
 //!   paragraph without duplicating authored trailers.
 
 use std::fs;
+#[cfg(unix)]
 use std::io::Cursor;
 
+#[cfg(unix)]
 use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
+#[cfg(unix)]
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok_ord_in_process};
+#[cfg(unix)]
 use pqvcs_keystore::KeyStore;
 
 #[cfg(unix)]
