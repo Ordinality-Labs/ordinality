@@ -141,6 +141,8 @@ pub(in crate::cli) enum NestedChild {
     TagList,
     TagSet,
     TagDelete,
+    TagShow,
+    TagVerify,
     KeyExport,
     KeyExportManifest,
     KeyImport,
@@ -284,6 +286,8 @@ impl NestedChild {
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
+            (TopCommand::Tag, "show") => Some(Self::TagShow),
+            (TopCommand::Tag, "verify") => Some(Self::TagVerify),
             (TopCommand::Key, "export") => Some(Self::KeyExport),
             (TopCommand::Key, "export-manifest") => Some(Self::KeyExportManifest),
             (TopCommand::Key, "import") => Some(Self::KeyImport),
@@ -438,6 +442,18 @@ impl NestedChild {
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
+            Self::TagShow => ClapCommand::new("show").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to show"),
+            ),
+            Self::TagVerify => ClapCommand::new("verify").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to verify"),
+            ),
             Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
             Self::KeyExportManifest => {
                 KeyExportManifestArgs::augment_args(ClapCommand::new("export-manifest"))
@@ -593,9 +609,11 @@ impl NestedChild {
             Self::FileCheckIgnore => {
                 "Check which ignore rule matches a path and whether it is tracked (read-only)"
             }
-            Self::TagList => "List lightweight tags in the current view",
-            Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
-            Self::TagDelete => "Delete a lightweight tag from the current view",
+            Self::TagList => "List tags in the current view",
+            Self::TagSet => "Create or move a tag pointing to a saved revision",
+            Self::TagShow => "Show metadata and message for a tag",
+            Self::TagVerify => "Verify the signature of a signed tag",
+            Self::TagDelete => "Delete a tag from the current view",
             Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
             Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
             Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",

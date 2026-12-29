@@ -294,6 +294,11 @@ def load_spannercg_ignore_file(
     return _import_support().load_spannercg_ignore_file(repo_root, env, sync_error_cls=SyncError)
 
 
+def load_spannercg_project_config(repo_root: str | os.PathLike[str]) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` for CLI-mode SpannerCG sync."""
+    return _import_support().load_spannercg_project_config(repo_root, sync_error_cls=SyncError)
+
+
 def fetch_spannercg_status(
     *,
     spannercg_json_path: str | os.PathLike[str] | None,
@@ -318,6 +323,7 @@ def fetch_spannercg_status(
     import json
 
     if spannercg_json_path is not None:
+        load_spannercg_project_config(repo_root)
         cg_path = os.fspath(spannercg_json_path)
         if not os.path.isfile(cg_path):
             raise SyncError(f"SpannerCG status file not found: {spannercg_json_path}")
@@ -465,6 +471,7 @@ def run_sync(
         "mode": mode,
         "status": "error",
         "commit_sha": explicit_sha,
+        "indexed_commit_sha": None,
         "repo": env.get("SPANNERCG_REPO_ID", "").strip() or None,
         "project": env.get("SPANNERCG_PROJECT", "").strip() or None,
         "instance": env.get("SPANNERCG_INSTANCE", "").strip() or None,
@@ -518,6 +525,13 @@ def run_sync(
         if resolved_sha:
             telemetry["commit_sha"] = resolved_sha
 
+        effective_wait_for_index_seconds = wait_for_index_seconds
+        if spannercg_json is not None and wait_for_index_seconds > 0.0:
+            sys.stderr.write(
+                "warning: --wait-for-index-seconds is ignored in --spannercg-json file mode (no live polling)\n"
+            )
+            effective_wait_for_index_seconds = 0.0
+
         poll_stats: dict[str, Any] = {"attempts": 0, "wait_s": 0.0}
 
         def _fetch_cg_branch() -> tuple[dict[str, Any], float]:
@@ -533,7 +547,7 @@ def run_sync(
                 secrets_lock=secrets_lock,
                 max_retries=max_retries,
                 on_retry=record_retry,
-                wait_for_index_seconds=wait_for_index_seconds,
+                wait_for_index_seconds=effective_wait_for_index_seconds,
                 poll_interval_seconds=poll_interval_seconds,
                 initial_poll_interval_seconds=initial_poll_interval_seconds,
                 poll_stats=poll_stats,
@@ -626,6 +640,9 @@ def run_sync(
         telemetry["repo"] = spannercg_data.get("repo") or telemetry["repo"]
         telemetry["project"] = spannercg_data.get("project") or telemetry["project"]
         telemetry["instance"] = spannercg_data.get("instance") or telemetry["instance"]
+        indexed_sha = spannercg_data.get("indexed_commit_sha") or spannercg_data.get("commit_sha")
+        if isinstance(indexed_sha, str) and indexed_sha.strip():
+            telemetry["indexed_commit_sha"] = indexed_sha.strip()
         telemetry["spannercg_status"] = spannercg_data.get("status")
         support_mod = _import_support()
         telemetry["references_resolved_pct"] = support_mod.extract_references_resolved_pct(
@@ -643,11 +660,11 @@ def run_sync(
             expected_commit_sha=resolved_sha,
         )
         if cg_errors:
-            if wait_for_index_seconds > 0 and _import_support().is_pollable_spannercg_errors(
+            if effective_wait_for_index_seconds > 0 and _import_support().is_pollable_spannercg_errors(
                 cg_errors, spannercg_data
             ):
                 raise SyncError(
-                    f"SpannerCG index did not become ready within {wait_for_index_seconds:.1f}s "
+                    f"SpannerCG index did not become ready within {effective_wait_for_index_seconds:.1f}s "
                     f"({telemetry['spannercg_poll_attempts']} attempts): " + "; ".join(cg_errors)
                 )
             raise SyncError(

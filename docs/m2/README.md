@@ -436,6 +436,29 @@ Flags:
 
 Every target path is validated before any mutation (rejecting absolute paths, `..` traversal, NUL bytes, `.ord`/`.git` aliases, Windows-unportable names, and out-of-scope agent delegation paths).
 
+### Formatting revisions with `ord fix`
+
+`ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n | --dry-run] [--force] [--json]` runs configured stdin-to-stdout formatters across matching regular files in mutable revisions, rebases non-targeted descendants, updates the working copy, and syncs colocated Git refs in one atomic signed rebase operation (reversible with `ord undo`; see also the [Revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)). Without `--dry-run`, `ord fix` opens the repository with an exclusive write lock and snapshots the working copy first; with `-n` / `--dry-run`, it opens the repository with a shared read lock and modifies nothing.
+
+Flags:
+
+- `-s <revset>` / `--source <revset>`: format the specified revision(s) and their mutable descendants (mutually exclusive with `-r`/`--revset`; repeatable).
+- `-r <revset>` / `--revset <revset>`: format the exact revision(s) matched by `<revset>` without expanding descendants (mutually exclusive with `-s`/`--source`; repeatable).
+- `--include-unchanged-files`: format all matching regular files in each target revision's tree instead of only files changed relative to each revision's parent(s).
+- `--tool <name>`: run only the named configured formatter tool(s) (repeatable).
+- `-n` / `--dry-run`: preview planned formatting changes under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
+- `--force`: allow fixing while a colocated Git operation is in progress.
+- `--json`: emit the `ordinality.cli.v1` JSON envelope (`"command":"fix"`) with `data.schema` set to `"pqvcs/fix/v1"`, containing `dry_run`, `noop`, `op_id`, `tools_used`, `cache_hits`, `tool_invocations`, `formatted_file_count`, `rewritten_count`, `error_count`, `rewritten_revisions`, `errors`, and `conflicts`.
+
+Formatter tools are configured via layered preferences (`ord config set`):
+
+- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder).
+- `fix.tool.<name>.patterns`: comma-separated repository-relative path globs (for example `**/*.rs`).
+- `fix.tool.<name>.enabled`: `true` or `false` (defaults to `true`).
+- `fix.default_revset`: default revset when neither `-s` nor `-r` is passed (defaults to `mutable() & ancestors(@)`).
+
+Revisions matching `immutable()` are refused before mutating any state. Symlinks, binary or non-UTF-8 files, and conflicted tree entries are skipped safely. Identical file blobs across a stack invoke each matching formatter once via in-memory content-addressed caching, and non-zero formatter exits leave that file unchanged while reporting stderr.
+
 ### `ord undo [--op <Op_ID prefix> [--selective] | --run <Run_ID prefix> [--stat] [--patch] | -r <rev> [--parent <N>]] [-y | --yes] [-n | --dry-run] [-f | --force] [--exclude <path>...] [--json] [<path>...]`
 
 Takes back one step, files included, or reverses a specific operation, agent run, or revision.
@@ -1057,15 +1080,17 @@ Subcommands:
 
 Deprecated hidden compatibility shim for `ord git sparse <init | set | add | list | disable>`. Invoking `ord sparse ...` emits a deprecation notice on stderr and delegates to the same sparse-checkout handler (without polluting `--json` stdout).
 
-### `ord tag <list | set | delete>`
+### `ord tag <list | set | show | verify | delete>`
 
-Creates, lists, or deletes lightweight tags stored in the repository view and synced with colocated Git `refs/tags/*`.
+Creates, lists, inspects, verifies, or deletes lightweight, annotated, and signed tags stored in the repository view (`pqvcs/tag/v1` + `pqvcs/view/v4` for annotated/signed tags) and synced with colocated Git `refs/tags/*`.
 
 Subcommands:
 
-- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all lightweight tags in the current view (`<name>  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags`.
-- `ord tag set <name> [-r <revision> | --revision <revision>] [-f | --force]`: opens with an exclusive write lock and creates a lightweight tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Pass `-f` / `--force` to move an existing tag. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
-- `ord tag delete <name>`: opens with an exclusive write lock, removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
+- `ord tag list [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all tags in the current view (`<name> [annotated|signed]  <Change_ID prefix> <Revision prefix>  <description>`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"tag list"`) with `data.tags` (including `tag_type` and `signed`).
+- `ord tag set <name> [-r <revision> | --revision <revision>] [-a | --annotate] [-m <msg> | --message <msg> | -F <path> | --file <path>] [-s | --sign | --no-sign] [-f | --force] [--dry-run]`: opens with an exclusive write lock and creates a lightweight, annotated, or signed tag pointing to a saved revision (defaults to `@-`; tagging the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/tags/` and cannot begin with `-`. Passing `-a`/`--annotate`, `-m`/`--message`, `-F`/`--file`, or `-s`/`--sign` creates a native `Tag` object (opening the configured editor when no message is supplied). In colocated repos with `tag.gpgsign = true`, annotated tags are automatically signed unless `--no-sign` is passed. Pass `-f` / `--force` to move an existing tag, or `--dry-run` to preview tag type and signing mode without writing. Records a signed `tag` operation and syncs with colocated Git `refs/tags/*`.
+- `ord tag show <name> [--json]`: opens with a shared read lock and displays the tag's target revision, tag type (`lightweight`, `annotated`, `signed`), tagger, timestamp, message, and signature summary.
+- `ord tag verify <name> [--json]`: opens with a shared read lock and verifies the tag's native post-quantum signature (and colocated Git signature when present); exits 0 on valid signatures and non-zero on invalid, unsigned, or lightweight tags.
+- `ord tag delete <name> [--dry-run]`: opens with an exclusive write lock, removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 

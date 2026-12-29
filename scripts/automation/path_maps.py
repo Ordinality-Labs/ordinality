@@ -43,6 +43,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
     "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
+    "spannercg.json": ("test_agent_navigation_hygiene",),
     ".gitignore": ("test_stitch_loop_sync_hardening",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
@@ -92,6 +93,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    "scripts/build-appliance-binaries.sh": (
+        "test_ci_scope",
+        "test_ci_scope_appliance_container",
+        "test_ci_scope_workflows",
+    ),
     "book.toml": ("test_check_book_links", "test_mdbook_link_rewriter"),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
@@ -118,6 +124,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/bencher.yml": (
         "test_aws_lc_prefix",
@@ -141,6 +148,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_preview_release",
         "test_release_distribution",
         "test_workflow_cache_keys",
+        "test_workflow_defender_shell",
     ),
     ".github/workflows/release.yml": (
         "test_check_pe_imports",
@@ -178,6 +186,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_workflow_defender_shell",
     ),
     ".githooks/pre-commit": (
         "test_githooks_guards",
@@ -306,6 +315,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/repro-record.ps1": ("test_preview_release",),
     "scripts/render-homebrew-formula.py": ("test_release_distribution",),
     "scripts/render_homebrew_formula.py": ("test_release_distribution",),
+    "scripts/update-third-party-notice.py": ("test_update_third_party_notice",),
+    "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
@@ -337,6 +348,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
+    ".cargo/linux-x86_64-linker.sh": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_bencher_paths",
         "test_ci_scope_visual_tools",
@@ -394,6 +406,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_site_try_smoke", "test_site_audit"),
@@ -468,7 +481,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
+    (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
+    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys", "test_workflow_defender_shell")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),

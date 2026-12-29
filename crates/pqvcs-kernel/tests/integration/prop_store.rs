@@ -8,7 +8,9 @@ use crate::spec_records::alg_name;
 use crate::strategies;
 
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use proptest::prelude::*;
+use proptest::prelude::{
+    prop, prop_assert, prop_assert_eq, prop_oneof, proptest, ProptestConfig, Strategy,
+};
 use strategies::{blob, chunk, file_manifest, hash_algorithm, Record};
 
 /// Canonical bytes of any object kind a store accepts.

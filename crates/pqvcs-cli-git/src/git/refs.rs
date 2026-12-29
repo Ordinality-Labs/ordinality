@@ -58,6 +58,9 @@ pub struct GitState {
     /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
     /// Used as the expected `old` value in compare-and-swap ref updates.
     pub raw_tag_oids: BTreeMap<Vec<u8>, GitId>,
+    /// Full ref names of Git tags skipped because they do not point to commits.
+    #[doc(hidden)]
+    pub skipped_non_commit_tags: Vec<Vec<u8>>,
 }
 
 impl GitState {
@@ -397,64 +400,8 @@ pub fn read_files_state_with_limits(
 
 #[doc(hidden)]
 pub fn parse_for_each_ref(data: &[u8], format: ObjectFormat) -> Result<RefMaps, CliError> {
-    let mut refs = BTreeMap::new();
-    let mut raw_tag_oids = BTreeMap::new();
-    for line in byte_lines(data) {
-        if line.is_empty() {
-            return Err(CliError::GitData("malformed Git ref output"));
-        }
-        let mut fields = line.split(|&b| b == b' ');
-        let name = fields
-            .next()
-            .ok_or(CliError::GitData("malformed Git ref output"))?;
-        let hex = fields
-            .next()
-            .ok_or(CliError::GitData("malformed Git ref output"))?;
-        let obj_type = fields.next();
-        let peeled_hex = fields.next();
-        let peeled_type = fields.next();
-        if fields.next().is_some() {
-            return Err(CliError::GitData("malformed Git ref output"));
-        }
-        if name.is_empty() || hex.is_empty() || !valid_ref_name(name) {
-            return Err(CliError::GitData("invalid Git ref name"));
-        }
-        let id = parse_git_id(format, hex).ok_or(CliError::GitData("invalid Git object id"))?;
-        if !is_managed_ref_name(name) {
-            continue;
-        }
-        let is_tag_ref = name.starts_with(b"refs/tags/");
-        if is_tag_ref {
-            match obj_type {
-                Some(b"tag") => {
-                    let Some(p_hex) = peeled_hex.filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if peeled_type != Some(b"commit") {
-                        // Annotated tag pointing to a non-commit (e.g. blob/tree): skip.
-                        continue;
-                    }
-                    let peeled_id = parse_git_id(format, p_hex)
-                        .ok_or(CliError::GitData("invalid Git object id"))?;
-                    if refs.insert(name.to_vec(), peeled_id).is_some() {
-                        return Err(CliError::GitData("repeated Git ref output"));
-                    }
-                    raw_tag_oids.insert(name.to_vec(), id);
-                }
-                Some(b"commit") | None => {
-                    if refs.insert(name.to_vec(), id).is_some() {
-                        return Err(CliError::GitData("repeated Git ref output"));
-                    }
-                }
-                Some(_) => {
-                    // Lightweight tag pointing to a non-commit (e.g. blob/tree): skip.
-                }
-            }
-        } else if refs.insert(name.to_vec(), id).is_some() {
-            return Err(CliError::GitData("repeated Git ref output"));
-        }
-    }
-    Ok((refs, raw_tag_oids))
+    let (maps, _) = head::parse_for_each_ref_detailed(data, format)?;
+    Ok(maps)
 }
 
 fn cli_git_status(error: &CliError) -> Option<i32> {
@@ -584,13 +531,15 @@ pub fn read_state_fallback(
         ],
         &[],
     )?;
-    let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
+    let ((refs, raw_tag_oids), skipped_non_commit_tags) =
+        head::parse_for_each_ref_detailed(&out, cfg.object_format)?;
     let (head, head_commit) = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
         head,
         head_commit,
         refs,
         raw_tag_oids,
+        skipped_non_commit_tags,
     })
 }
 

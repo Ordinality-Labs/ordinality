@@ -737,11 +737,12 @@ fn apply_local_sync(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_workspaces(
+    let next_view = View::new_with_tag_objects(
         next_default_wc,
         next_branches,
         view.tags().to_vec(),
         next_workspaces,
+        view.tag_objects().to_vec(),
     )?;
 
     let needs_checkout = old_wc_change.tree != next_wc_tree;

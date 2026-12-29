@@ -268,17 +268,32 @@ pub(crate) fn rebase_view_delta(
 
     let branches = merge_named_entries(latest.branches(), old_base.branches(), proposed.branches());
     let tags = merge_named_entries(latest.tags(), old_base.tags(), proposed.tags());
+    let mut tag_objects = merge_named_entries(
+        latest.tag_objects(),
+        old_base.tag_objects(),
+        proposed.tag_objects(),
+    );
+    tag_objects.retain(|(name, _)| {
+        let in_tags = tags.iter().any(|(tag_name, _)| tag_name == name);
+        if !in_tags {
+            return false;
+        }
+        let proposed_changed_target = proposed.tag(name) != old_base.tag(name);
+        let proposed_changed_object = proposed.tag_object(name) != old_base.tag_object(name);
+        !(proposed_changed_target && !proposed_changed_object)
+    });
     let workspaces = merge_named_entries(
         latest.workspaces(),
         old_base.workspaces(),
         proposed.workspaces(),
     );
 
-    Ok(View::new_with_workspaces(
+    Ok(View::new_with_tag_objects(
         working_copy,
         branches,
         tags,
         workspaces,
+        tag_objects,
     )?)
 }
 
