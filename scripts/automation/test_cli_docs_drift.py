@@ -435,6 +435,120 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
             self.assertEqual(len(errs), 1)
             self.assertIn("crates/pqvcs-cli/src/revset.rs", errs[0])
 
+    def test_reverse_primary_flag_parity_for_doctor_merge_and_agent(self) -> None:
+        doctor_spec = parity.CommandFlagsSpec(
+            name="doctor",
+            hidden=False,
+            flags={"--strict": False, "--fix": False, "--dry-run": False, "--yes": False},
+            subcommands={},
+            primary_longs=("--strict", "--fix", "--dry-run", "--yes"),
+        )
+        merge_spec = parity.CommandFlagsSpec(
+            name="merge",
+            hidden=False,
+            flags={
+                "--from-rehearsal": True,
+                "--wave": True,
+                "--strict-all-candidates": False,
+                "--dry-run": False,
+            },
+            subcommands={},
+            primary_longs=("--from-rehearsal", "--wave", "--strict-all-candidates", "--dry-run"),
+        )
+        agent_spec = parity.CommandFlagsSpec(
+            name="agent",
+            hidden=False,
+            flags={
+                "--ttl": True,
+                "--timeout": True,
+                "--on-scope-violation": True,
+                "--allow-expired-exit": False,
+            },
+            subcommands={},
+            primary_longs=("--ttl", "--timeout", "--on-scope-violation", "--allow-expired-exit"),
+        )
+        commands = {"doctor": doctor_spec, "merge": merge_spec, "agent": agent_spec}
+        good_guide = (
+            "### `ord doctor [--strict] [--fix [--dry-run] [--yes]]`\n\n"
+            "Flags: `--strict`, `--fix`, `--dry-run`, `--yes`.\n\n"
+            "### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [--dry-run]`\n\n"
+            "Flags: `--from-rehearsal`, `--wave`, `--strict-all-candidates`, `--dry-run`.\n\n"
+            "### `ord agent [--ttl <d>] [--timeout <d>] [--on-scope-violation <m>] [--allow-expired-exit] -- <cmd>...`\n\n"
+            "Flags: `--ttl`, `--timeout`, `--on-scope-violation`, `--allow-expired-exit`.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guide = root / "guide.md"
+            guide.write_text(good_guide, encoding="utf-8")
+
+            errs = parity.check_guide_subcommands_and_flags(
+                (guide,), root, {}, commands, {"doctor": [], "merge": [], "agent": []}
+            )
+            self.assertEqual(errs, [], errs)
+
+            for omitted in ("--fix", "--from-rehearsal", "--strict-all-candidates", "--allow-expired-exit"):
+                guide.write_text(good_guide.replace(omitted, ""), encoding="utf-8")
+                missing_errs = parity.check_guide_subcommands_and_flags(
+                    (guide,), root, {}, commands, {"doctor": [], "merge": [], "agent": []}
+                )
+                self.assertTrue(
+                    any(f"Primary flag `{omitted}`" in e for e in missing_errs),
+                    f"expected missing flag error for {omitted}, got: {missing_errs}",
+                )
+
+    def test_agent_exit_status_subcommands_catches_omitted_subcommand(self) -> None:
+        all_subs = {
+            "list", "show", "diff", "policy", "close",
+            "watch", "review", "checkpoint", "rollback",
+        }
+        good_m2 = (
+            "### Exit statuses\n\n"
+            "Before the child launches, and for "
+            "`ord agent <list|show|diff|policy|close|watch|review|checkpoint|rollback>`, "
+            "`ord agent` uses the standard `0`/`1`/`2` rules.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            m2 = Path(tmp) / "README.md"
+            m2.write_text(good_m2, encoding="utf-8")
+            self.assertEqual(drift.check_agent_exit_status_subcommands(m2, all_subs), [])
+
+            m2.write_text(good_m2.replace("|rollback", ""), encoding="utf-8")
+            errs = drift.check_agent_exit_status_subcommands(m2, all_subs)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("`rollback`", errs[0])
+
+    def test_agent_scope_violation_modes_catches_omitted_mode(self) -> None:
+        args_rs_body = (
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]\n"
+            "pub enum OnScopeViolation {\n"
+            "    Revert,\n"
+            "    Keep,\n"
+            "    Prompt,\n"
+            "}\n"
+        )
+        good_guide = (
+            "### Shipped `ord agent` flags\n\n"
+            "- `--on-scope-violation <mode>`: action when the run ends with out-of-scope\n"
+            "  edits (`revert`, `keep`, or `prompt`; defaults to `revert`).\n"
+            "- `--scope <glob>`: allowed glob.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args_rs = root / "args.rs"
+            guide = root / "agent-workflows.md"
+            args_rs.write_text(args_rs_body, encoding="utf-8")
+            guide.write_text(good_guide, encoding="utf-8")
+
+            self.assertEqual(drift.check_agent_scope_violation_modes(args_rs, guide), [])
+
+            guide.write_text(
+                good_guide.replace("`revert`, `keep`, or `prompt`", "`revert` or `keep`"),
+                encoding="utf-8",
+            )
+            errs = drift.check_agent_scope_violation_modes(args_rs, guide)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("`prompt`", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
