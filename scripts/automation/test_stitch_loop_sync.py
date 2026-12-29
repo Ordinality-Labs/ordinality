@@ -630,14 +630,12 @@ class StitchLoopSyncTest(unittest.TestCase):
                 key, raw_val = stripped.split(":", 1)
                 env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
 
-        self.assertTrue(
-            env_vars.get("SPANNERCG_API_URL"),
-            "infra/pulumi/esc/ordinality-dev.yaml must define SPANNERCG_API_URL",
-        )
-        config = SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
-        self.assertEqual(config["SPANNERCG_PROJECT"], "ordinality-spannercg")
-        self.assertEqual(config["SPANNERCG_INSTANCE"], "spannercg-free")
-        self.assertEqual(config["SPANNERCG_REPO_ID"], "Ordinality-Labs/ordinality")
+        self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
+        with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
+            SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
+        live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
+        config = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
+        self.assertEqual((config["SPANNERCG_PROJECT"], config["SPANNERCG_INSTANCE"], config["SPANNERCG_REPO_ID"]), ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality"))
 
     def test_run_sync_overlaps_spannercg_fetch_and_local_build_then_merges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -678,7 +676,8 @@ class StitchLoopSyncTest(unittest.TestCase):
                         "SPANNERCG_PROJECT": "ordinality-spannercg",
                         "SPANNERCG_INSTANCE": "spannercg-free",
                         "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                        "SPANNERCG_API_URL": "https://spannercg.example/v1/status",
+                        "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                        "SPANNERCG_ACCESS_TOKEN": "test-token",
                     },
                     snapshot_out=snapshot_out,
                     telemetry_out=telemetry_out,
@@ -932,7 +931,8 @@ class StitchLoopSyncTest(unittest.TestCase):
                 "SPANNERCG_PROJECT": "ordinality-spannercg",
                 "SPANNERCG_INSTANCE": "spannercg-free",
                 "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                "SPANNERCG_API_URL": "https://spannercg.example/v1/status",
+                "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                "SPANNERCG_ACCESS_TOKEN": "test-token",
                 "SPANNERCG_IGNORE_FILE": ".spannercgignore",
             }
             with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -980,7 +980,7 @@ class StitchLoopSyncTest(unittest.TestCase):
                 proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 samples_ms.append((time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(proc.returncode, 0)
-        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
+        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_PARALLEL_RUNNER") else 80.0
         self.assertLess(statistics.median(samples_ms), budget_ms, f"compact CLI sync median exceeded {budget_ms:.0f} ms (samples={samples_ms})")
 
     def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:

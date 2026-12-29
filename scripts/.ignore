@@ -2,3 +2,4 @@
 # These files remain tracked in Git; pass --no-ignore or read them directly when needed.
 file-size-ratchet-baseline.json
 wildcard-ratchet-baseline.json
+*-baseline.json
