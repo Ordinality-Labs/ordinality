@@ -2506,7 +2506,7 @@ try {
         throw "cargo-nextest is required for Windows CI build, PR core, lane, and shard execution."
     }
     $prCorePackages = @(
-        "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
+        "-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
         "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
     )
     $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
