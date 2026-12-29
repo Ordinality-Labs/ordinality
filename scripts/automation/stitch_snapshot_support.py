@@ -174,6 +174,24 @@ def validate_spannercg_block(
         errors.append(
             "spannercg.references_resolved_pct must be a number greater than 0 and at most 100"
         )
+    for pct_field in ("compiler_verified_pct", "scip_coverage_pct"):
+        if pct_field in spannercg and spannercg[pct_field] is not None:
+            pct_val = spannercg[pct_field]
+            if not (
+                isinstance(pct_val, (int, float))
+                and not isinstance(pct_val, bool)
+                and math.isfinite(pct_val)
+                and 0 <= pct_val <= 100
+            ):
+                errors.append(f"spannercg.{pct_field} must be a number between 0 and 100 when present")
+    if "unresolved_refs" in spannercg and spannercg["unresolved_refs"] is not None:
+        unres = spannercg["unresolved_refs"]
+        if not (isinstance(unres, int) and not isinstance(unres, bool) and unres >= 0):
+            errors.append("spannercg.unresolved_refs must be a non-negative integer when present")
+    if "top_unresolved_refs" in spannercg and spannercg["top_unresolved_refs"] is not None:
+        top_unres = spannercg["top_unresolved_refs"]
+        if not isinstance(top_unres, list):
+            errors.append("spannercg.top_unresolved_refs must be a list when present")
     return errors
 
 
