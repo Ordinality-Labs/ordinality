@@ -187,7 +187,7 @@ pub(crate) fn load_verify_witness_trust_anchors(
     }
     load_witness_trust_anchors(path).map_err(|err| match err {
         CliError::Io { .. } => err,
-        CliError::Proof(detail) if detail.contains("exceeds maximum byte limit") => {
+        CliError::WitnessTrustAnchors(detail) if detail.contains("exceeds maximum byte limit") => {
             map_resource_limit_refusal(
                 "witnessTrustAnchors.bytes",
                 "witness trust anchors bytes",
@@ -196,6 +196,13 @@ pub(crate) fn load_verify_witness_trust_anchors(
                 refusal_ctx,
             )
         }
+        CliError::WitnessTrustAnchors(detail) => map_noncanonical_input_refusal(
+            "witnessTrustAnchors.format",
+            "witness",
+            "ERR_WITNESS_TRUST_ANCHORS_MALFORMED",
+            detail,
+            refusal_ctx,
+        ),
         other => map_noncanonical_input_refusal(
             "witnessTrustAnchors.format",
             "witness",
