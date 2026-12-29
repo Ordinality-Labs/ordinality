@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
 #[cfg(not(any(test, debug_assertions)))]
 use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
@@ -16,7 +15,7 @@ use pqvcs_cli_core::keys::{
     AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use pqvcs_cli_core::prefs::LayeredPreferences;
-use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo};
+use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo, VerifiedRepoDiscovery};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 #[cfg(any(test, debug_assertions))]
@@ -134,6 +133,9 @@ struct CachedContextState {
     /// - `Some(None)`: discovery ran and found no repository.
     /// - `Some(Some(repo))`: discovery ran and found `repo`.
     discovered_repo: Option<Option<DiscoveredRepo>>,
+    /// One-shot verified discovery handoff consumed by the first `open_repo*`
+    /// call after discovery and cleared on cache invalidation or drop.
+    verified_handoff: Option<VerifiedRepoDiscovery>,
     /// Cached layered preferences paired with the `repo_dir` they were loaded for.
     layered_preferences: Option<(Option<PathBuf>, LayeredPreferences)>,
 }
@@ -579,8 +581,39 @@ impl RunContext {
     /// Attaches a pre-discovered repository result so subsequent repository
     /// discovery and [`Self::open_repo`] calls skip repeated ancestor walks.
     pub fn with_discovered_repo(self, discovered: Option<DiscoveredRepo>) -> Self {
-        self.cache.lock().discovered_repo = Some(discovered);
+        let mut guard = self.cache.lock();
+        guard.discovered_repo = Some(discovered);
+        guard.verified_handoff = None;
+        drop(guard);
         self
+    }
+
+    /// Attaches a pre-discovered repository result together with its one-shot
+    /// [`VerifiedRepoDiscovery`] handoff so the first [`Self::open_repo`] call
+    /// reuses verified discovery state without repeating directory probes or
+    /// ownership checks.
+    pub fn with_verified_discovered_repo(
+        self,
+        discovered: Option<(DiscoveredRepo, VerifiedRepoDiscovery)>,
+    ) -> Self {
+        let mut guard = self.cache.lock();
+        match discovered {
+            Some((repo, handoff)) => {
+                guard.discovered_repo = Some(Some(repo));
+                guard.verified_handoff = Some(handoff);
+            }
+            None => {
+                guard.discovered_repo = Some(None);
+                guard.verified_handoff = None;
+            }
+        }
+        drop(guard);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_verified_handoff(&self) -> bool {
+        self.cache.lock().verified_handoff.is_some()
     }
 
     /// Attaches preloaded [`LayeredPreferences`] for `repo_dir` so downstream
@@ -602,9 +635,20 @@ impl RunContext {
         if let Some(found) = cached {
             return Ok(found.map(|d| d.repo_dir));
         }
-        let found = Repo::discover_repo(self.repo_dir())?;
-        self.cache.lock().discovered_repo = Some(found.clone());
-        Ok(found.map(|d| d.repo_dir))
+        let found = Repo::discover_repo_with_handoff(self.repo_dir())?;
+        let repo_dir = found.as_ref().map(|(d, _)| d.repo_dir.clone());
+        let mut guard = self.cache.lock();
+        match found {
+            Some((discovered, handoff)) => {
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = Some(handoff);
+            }
+            None => {
+                guard.discovered_repo = Some(None);
+                guard.verified_handoff = None;
+            }
+        }
+        Ok(repo_dir)
     }
 
     /// Returns [`LayeredPreferences`] for `repo_dir`, reusing the cached
@@ -636,6 +680,7 @@ impl RunContext {
     pub fn invalidate_repo_cache(&self) {
         let mut guard = self.cache.lock();
         guard.discovered_repo = None;
+        guard.verified_handoff = None;
         guard.layered_preferences = None;
     }
 
@@ -654,10 +699,14 @@ impl RunContext {
         &self,
         select_mode: impl FnOnce(&Path) -> LockMode,
     ) -> Result<Repo, CliError> {
-        let cached = self.cache.lock().discovered_repo.clone();
+        let (cached, verified) = {
+            let mut guard = self.cache.lock();
+            (guard.discovered_repo.clone(), guard.verified_handoff.take())
+        };
         match cached {
             Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_mode_selector(
                 &discovered,
+                verified,
                 select_mode,
                 self.lock_timeout,
                 self.command_label,
@@ -675,7 +724,9 @@ impl RunContext {
                     repo.workspace_dir().to_path_buf(),
                     repo.dir().to_path_buf(),
                 );
-                self.cache.lock().discovered_repo = Some(Some(discovered));
+                let mut guard = self.cache.lock();
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = None;
                 Ok(repo)
             }
         }
@@ -685,10 +736,14 @@ impl RunContext {
     /// timeout override and command label while deferring `.ord/oplog`
     /// ownership verification until [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo_without_oplog_check(&self, mode: LockMode) -> Result<Repo, CliError> {
-        let cached = self.cache.lock().discovered_repo.clone();
+        let (cached, verified) = {
+            let mut guard = self.cache.lock();
+            (guard.discovered_repo.clone(), guard.verified_handoff.take())
+        };
         match cached {
             Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_options(
                 &discovered,
+                verified,
                 mode,
                 self.lock_timeout,
                 self.command_label,
@@ -706,7 +761,9 @@ impl RunContext {
                     repo.workspace_dir().to_path_buf(),
                     repo.dir().to_path_buf(),
                 );
-                self.cache.lock().discovered_repo = Some(Some(discovered));
+                let mut guard = self.cache.lock();
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = None;
                 Ok(repo)
             }
         }
@@ -847,24 +904,6 @@ impl RunContext {
             &mut stderr,
         )
     }
-
-    /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
-    /// and `PATH` lookup for the duration of commands executed with this context.
-    pub fn with_git_executable(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.git_executable = Some(exe.into());
-        self
-    }
-
-    /// Explicit Git executable override, if configured.
-    pub fn git_executable(&self) -> Option<&Path> {
-        self.git_executable.as_deref()
-    }
-
-    /// Installs a thread-local Git executable override guard for this context's
-    /// [`Self::git_executable`], returning `None` when no override is configured.
-    pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
-        self.git_executable.clone().map(override_git_executable)
-    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -884,6 +923,7 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+mod git;
 mod interactive;
 
 #[cfg(test)]

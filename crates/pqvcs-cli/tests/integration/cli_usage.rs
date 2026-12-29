@@ -538,8 +538,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert_eq!(short_help.status.code(), Some(0));
     let short_text = String::from_utf8_lossy(&short_help.stdout);
     assert!(
-        short_text.lines().count() <= 40,
-        "expected `ord -h` to fit within 40 lines, got {}:\n{short_text}",
+        short_text.lines().count() <= 42,
+        "expected `ord -h` to fit within 42 lines, got {}:\n{short_text}",
         short_text.lines().count()
     );
     assert!(short_text.contains("Core commands:\n"), "{short_text}");
@@ -596,9 +596,9 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         .collect();
 
     #[cfg(not(feature = "hosted-client"))]
-    let expected_visible_count = 52;
+    let expected_visible_count = 55;
     #[cfg(feature = "hosted-client")]
-    let expected_visible_count = 53;
+    let expected_visible_count = 56;
     assert_eq!(
         listed_commands.len(),
         expected_visible_count,
@@ -650,6 +650,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "workspace",
         "completions",
         "bugreport",
+        "bundle",
     ] {
         assert!(
             listed_commands.contains(&expected),
@@ -688,15 +689,15 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     let short_help = ord.run_in_process(["-h"]);
     assert_eq!(short_help.status.code(), Some(0));
     let short_help_text = String::from_utf8_lossy(&short_help.stdout);
-    for core in ["verify", "doctor", "resolve", "proof"] {
+    for core in ["fetch", "push", "verify", "doctor", "resolve", "proof"] {
         assert!(
             short_help_text.contains(&format!("  {core} ")),
             "expected `{core}` in `ord -h`:\n{short_help_text}"
         );
     }
     assert!(
-        short_help_text.lines().count() <= 40,
-        "expected `ord -h` <= 40 lines, got {}:\n{short_help_text}",
+        short_help_text.lines().count() <= 42,
+        "expected `ord -h` <= 42 lines, got {}:\n{short_help_text}",
         short_help_text.lines().count()
     );
 

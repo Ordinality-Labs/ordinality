@@ -24,11 +24,10 @@ use proptest::prelude::*;
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
-    init_default_in_process, save_message_in_process, try_git_sync_in_process,
-    try_save_with_git_shim_in_process, write_loose_commit,
+    git_executable, git_id_from_hex as git_id, git_ok, git_refs as refs, init_default_in_process,
+    init_git, isolate_git, rebase_config_cache, save_message_in_process, test_git_shim,
+    try_git_sync_with_git_shim_in_process, try_save_with_git_shim_in_process, write_loose_commit,
 };
-use pqvcs_cli_test_support::git::{init_git, isolate_git, rebase_config_cache, test_git_shim};
 use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -198,7 +197,12 @@ fn build_template() -> Template {
     writer.flush().unwrap();
     git_ok(&ord, &["update-ref", PARKED_REF, &parked]);
     git_ok(&ord, &["update-ref", UNMANAGED_REF, &unmanaged]);
-    git_sync_in_process(&ord);
+    let race_git = test_git_shim("race_git");
+    try_git_sync_with_git_shim_in_process(&ord, &race_git, |env| {
+        env.set("TEST_REAL_GIT", git_executable());
+        env.remove("TEST_DONE");
+    })
+    .unwrap_or_else(|error| panic!("template ord git sync with race_git failed: {error}"));
     assert_eq!(
         text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF])),
         base
@@ -207,7 +211,6 @@ fn build_template() -> Template {
         text(&git_ok(&ord, &["rev-parse", "--verify", PARKED_REF])),
         parked
     );
-    let race_git = race_git();
     Template {
         ord,
         race_git,
@@ -224,14 +227,6 @@ fn copy_template(template: &Template, seed: u64) -> OrdHarness {
     copy_dir_linking_objects(&template.ord.work(), &ord.work());
     rebase_config_cache(&template.ord, &ord);
     ord
-}
-
-fn race_git() -> PathBuf {
-    test_git_shim("race_git")
-}
-
-fn real_git() -> PathBuf {
-    pqvcs_cli_test_support::git::git_executable().to_path_buf()
 }
 
 struct RaceGit {
@@ -254,7 +249,7 @@ impl RaceGit {
         fs::write(&trace, "").unwrap();
         Self {
             exe: shim.to_path_buf(),
-            real: real_git(),
+            real: git_executable().to_path_buf(),
             trace,
             done: ord.dir().join("race-git-injected"),
         }
@@ -508,8 +503,11 @@ fn prepare_case(template: &Template, case: &CaseInput) -> PreparedCase {
     }
 }
 
-fn converge(ord: &OrdHarness, case: &CaseInput) -> Result<(), TestCaseError> {
-    let sync = try_git_sync_in_process(ord);
+fn converge(ord: &OrdHarness, race: &RaceGit, case: &CaseInput) -> Result<(), TestCaseError> {
+    let sync = try_git_sync_with_git_shim_in_process(ord, &race.exe, |env| {
+        env.set("TEST_REAL_GIT", &race.real);
+        env.set("TEST_DONE", &race.done);
+    });
     prop_assert!(
         sync.is_ok(),
         "converging ord git sync failed for {case:?}: {:?}",
@@ -557,7 +555,7 @@ fn run_race(
     // imported after that export; the following export is the one that writes
     // its parked refs and winning HEAD. Finish that bounded convergence before
     // comparing with the model.
-    converge(&prepared.ord, case)
+    converge(&prepared.ord, &race, case)
 }
 
 fn observe_after(prepared: &PreparedCase, case: &CaseInput) -> Result<ObservedCase, TestCaseError> {
@@ -931,7 +929,7 @@ fn race_git_injects_once_across_update_ref_retries() {
     git_ok(&ord, &["add", "story.txt"]);
     git_ok(&ord, &["commit", "-m", "base"]);
     let base = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
-    let shim = race_git();
+    let shim = test_git_shim("race_git");
     let injected = [
         INJECT_MAIN,
         INJECT_TOPIC,

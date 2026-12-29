@@ -665,7 +665,7 @@ fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
     assert_unmanaged_symbolic_head_flow("git-unmanaged-head-reftable", "reftable");
 }
 
-fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+pub(crate) fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, ord);
