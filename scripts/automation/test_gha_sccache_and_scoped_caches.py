@@ -478,7 +478,8 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
                 "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
                 "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
-                "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-qualification", "pqvcs-m8-production-service",
+                "pqvcs-hosted-service", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(
