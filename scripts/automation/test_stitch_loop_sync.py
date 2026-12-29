@@ -54,6 +54,7 @@ def _init_mini_git_repo(base: Path) -> Path:
     )
     (base / "crates" / "pqvcs-kernel").mkdir(parents=True, exist_ok=True)
     (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (base / "spannercg.json").write_text('{"exclude": ["Cargo.lock"]}\n', encoding="utf-8")
     ctx_dir = base / "docs" / "agent-context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
     (ctx_dir / "architecture.md").write_text(
@@ -152,6 +153,10 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertEqual(telemetry["mode"], "dry-run")
             self.assertFalse(telemetry["published"])
             self.assertEqual(telemetry["references_resolved_pct"], 99.2)
+            self.assertIsNone(telemetry["compiler_verified_pct"])
+            self.assertIsNone(telemetry["scip_coverage_pct"])
+            self.assertIsNone(telemetry["unresolved_refs"])
+            self.assertEqual(telemetry["top_unresolved_refs"], [])
             self.assertGreater(telemetry["payload_bytes"], 0)
             self.assertEqual(telemetry["stitch_upload_s"], 0.0)
             self.assertGreaterEqual(telemetry["total_turnaround_s"], 0.0)
@@ -174,6 +179,8 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertIn("Stitch Loop Sync (PASS)", summary_md)
             self.assertIn(telemetry["commit_sha"], summary_md)
             self.assertIn("99.2%", summary_md)
+            self.assertIn("| Compiler Verified | `n/a` |", summary_md)
+            self.assertIn("| SCIP Coverage | `n/a` |", summary_md)
             self.assertIn(str(telemetry["payload_bytes"]), summary_md)
 
     def test_update_mode_queries_spannercg_publishes_to_stitch_and_redacts_secrets(self) -> None:

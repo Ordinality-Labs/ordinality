@@ -12,8 +12,9 @@ use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
-    DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, RehearsePlanData,
-    RehearseTotals, ResolveConflict, ResolveListData, StatusChange, UndoPlanData, VerifyData,
+    DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, OpEntry, OpLogData,
+    RehearsePlanData, RehearseTotals, ResolveConflict, ResolveListData, ResolveShowData,
+    ResolveShowEntry, ResolveSideSummary, StatusChange, UndoPlanData, VerifyData,
 };
 use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
@@ -367,21 +368,40 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
         conflicts: vec![
             ResolveConflict {
                 path: "conflict_one.rs".to_owned(),
-                kind: "content".to_owned(),
-                origin: None,
-                modified: false,
-                current: None,
-                base: None,
-                other: None,
+                kind: "text".to_owned(),
+                origin: Some("merge".to_owned()),
+                multi_sided: false,
+                modified_on_disk: false,
+                hunk_count: Some(1),
+                sides: vec![
+                    ResolveSideSummary {
+                        role: "add".to_owned(),
+                        label: "ours".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("10 bytes".to_owned()),
+                    },
+                    ResolveSideSummary {
+                        role: "base".to_owned(),
+                        label: "base".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("8 bytes".to_owned()),
+                    },
+                    ResolveSideSummary {
+                        role: "add".to_owned(),
+                        label: "theirs".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("12 bytes".to_owned()),
+                    },
+                ],
             },
             ResolveConflict {
                 path: "conflict_two.rs".to_owned(),
-                kind: "delete".to_owned(),
-                origin: None,
-                modified: false,
-                current: None,
-                base: None,
-                other: None,
+                kind: "binary".to_owned(),
+                origin: Some("rebase".to_owned()),
+                multi_sided: false,
+                modified_on_disk: false,
+                hunk_count: None,
+                sides: vec![],
             },
         ],
     };
@@ -415,8 +435,25 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             },
         ],
     };
+    app.oplog = OpLogData {
+        operations: vec![
+            OpEntry {
+                op_id: "op-1111".to_owned(),
+                op_type: "init".to_owned(),
+                signer: "alice".to_owned(),
+                ..OpEntry::default()
+            },
+            OpEntry {
+                op_id: "op-2222".to_owned(),
+                op_type: "save".to_owned(),
+                signer: "bob".to_owned(),
+                workload: Some("builder".to_owned()),
+                ..OpEntry::default()
+            },
+        ],
+    };
 
-    let cases: [(Tab, &str); 7] = [
+    let cases: [(Tab, &str); 8] = [
         (Tab::Status, "BETA"),
         (Tab::Log, "parser"),
         (Tab::Diff, "readme"),
@@ -424,6 +461,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
         (Tab::Evolog, "rebase"),
         (Tab::Conflicts, "two"),
         (Tab::Agents, "CODER"),
+        (Tab::Oplog, "save"),
     ];
 
     for (tab, query) in cases {
@@ -448,6 +486,8 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             Tab::Agents => app.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
             Tab::PullRequests => app.filtered_pr_indices().len(),
+            Tab::Workspaces => app.filtered_workspace_indices().len(),
+            Tab::Oplog => app.filtered_oplog_indices().len(),
         };
         assert_eq!(filtered_len, 1, "expected 1 filtered match on {tab:?}");
 
@@ -562,4 +602,147 @@ fn jump_half_page_tab_focus_and_independent_detail_scroll_offsets() {
     assert!(help_screen.contains("Ctrl+d / Ctrl+u"));
     assert!(help_screen.contains("Ctrl+c"));
     assert!(help_screen.contains("Tab / Shift+Tab"));
+}
+
+#[test]
+fn conflicts_tab_supports_split_focus_scrolling_stale_rejection_and_side_picker() {
+    let mut app = App::new_offline(dummy_client(), None);
+    app.viewport_height.set(10);
+    app.active_tab = Tab::Conflicts;
+    assert!(Tab::Conflicts.is_split());
+
+    app.conflicts = ResolveListData {
+        schema: "pqvcs/resolve/v1".to_owned(),
+        mode: "list".to_owned(),
+        revision: "rev1".to_owned(),
+        is_working_copy: true,
+        conflicts: vec![
+            ResolveConflict {
+                path: "alpha.rs".to_owned(),
+                kind: "text".to_owned(),
+                origin: Some("merge".to_owned()),
+                multi_sided: false,
+                modified_on_disk: true,
+                hunk_count: Some(2),
+                sides: vec![
+                    ResolveSideSummary {
+                        role: "add".to_owned(),
+                        label: "ours".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("100 bytes".to_owned()),
+                    },
+                    ResolveSideSummary {
+                        role: "base".to_owned(),
+                        label: "base".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("80 bytes".to_owned()),
+                    },
+                    ResolveSideSummary {
+                        role: "add".to_owned(),
+                        label: "theirs".to_owned(),
+                        kind: "file".to_owned(),
+                        detail: Some("120 bytes".to_owned()),
+                    },
+                ],
+            },
+            ResolveConflict {
+                path: "beta.bin".to_owned(),
+                kind: "binary".to_owned(),
+                origin: Some("rebase".to_owned()),
+                multi_sided: false,
+                modified_on_disk: false,
+                hunk_count: None,
+                sides: vec![],
+            },
+        ],
+    };
+
+    // Request preview for alpha.rs (id 1), then supersede with beta.bin (id 2).
+    app.conflict_selected = 0;
+    app.request_selected_conflict_preview(); // id 1
+    app.conflict_selected = 1;
+    app.request_selected_conflict_preview(); // id 2
+
+    let preview_body = (0..30)
+        .map(|i| format!("line {i}: conflict preview"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.apply_worker_response(WorkerResponse {
+        id: 2,
+        payload: WorkerPayload::ConflictShow(Ok(ResolveShowData {
+            schema: "pqvcs/resolve/v1".to_owned(),
+            mode: "show".to_owned(),
+            revision: "rev1".to_owned(),
+            is_working_copy: true,
+            conflicts: vec![ResolveShowEntry {
+                path: "beta.bin".to_owned(),
+                kind: "binary".to_owned(),
+                origin: Some("rebase".to_owned()),
+                multi_sided: false,
+                modified_on_disk: false,
+                hunk_count: None,
+                sides: vec![],
+                preview: preview_body,
+            }],
+        })),
+    });
+    // Stale id 1 arrives late and must be ignored.
+    app.apply_worker_response(WorkerResponse {
+        id: 1,
+        payload: WorkerPayload::ConflictShow(Ok(ResolveShowData {
+            schema: "pqvcs/resolve/v1".to_owned(),
+            mode: "show".to_owned(),
+            revision: "rev1".to_owned(),
+            is_working_copy: true,
+            conflicts: vec![ResolveShowEntry {
+                path: "alpha.rs".to_owned(),
+                kind: "text".to_owned(),
+                origin: Some("merge".to_owned()),
+                multi_sided: false,
+                modified_on_disk: true,
+                hunk_count: Some(2),
+                sides: vec![],
+                preview: "stale".to_owned(),
+            }],
+        })),
+    });
+    assert_eq!(
+        app.conflict_preview.as_ref().map(|p| p.path.as_str()),
+        Some("beta.bin")
+    );
+
+    // Tab switches focus to the right preview pane and enables scrolling.
+    assert_eq!(app.focused_pane, PaneFocus::Left);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focused_pane, PaneFocus::Right);
+
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.conflict_scroll, 1);
+    app.handle_key(ctrl('d'));
+    assert_eq!(app.conflict_scroll, 6);
+    app.handle_key(key(KeyCode::Char('G')));
+    assert!(app.conflict_scroll > 6);
+    app.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(app.conflict_scroll, 0);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.conflict_scroll, 10);
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(app.conflict_scroll, 0);
+
+    // Render split pane and confirm both left list and right preview are drawn.
+    let screen = render_to_string(&app);
+    assert!(screen.contains("Conflict Preview"));
+    assert!(screen.contains("beta.bin"));
+
+    // Select alpha.rs and open the take-side picker; verify side details come from `sides`.
+    app.focused_pane = PaneFocus::Left;
+    app.conflict_selected = 0;
+    app.handle_key(key(KeyCode::Char('t')));
+    let Some(ord_tui::modal::ActiveModal::Picker(picker)) = &app.modal else {
+        panic!("expected take-side picker modal");
+    };
+    assert_eq!(picker.items.len(), 3);
+    assert_eq!(picker.items[0].detail, "file (100 bytes)");
+    assert_eq!(picker.items[1].detail, "file (80 bytes)");
+    assert_eq!(picker.items[2].detail, "file (120 bytes)");
 }

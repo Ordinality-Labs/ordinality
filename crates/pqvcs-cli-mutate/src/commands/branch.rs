@@ -233,7 +233,7 @@ pub(crate) fn effective_active_branch(
         });
     }
     if crate::git::colocate::is_colocated(repo)
-        && let Some(sync_id) = idx.git_syncs().last()
+        && let Some(sync_id) = idx.last_git_sync()
     {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
         if let Some(HeadState::Attached(ref_name)) =

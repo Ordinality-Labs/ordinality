@@ -3,11 +3,12 @@
 //! Checks small signed histories against the real Git object store, refs and
 //! porcelain, using the signed View, immutable Trees and working bytes as inputs.
 
+mod state_codec;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::sync::OnceLock;
 
 use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
@@ -29,9 +30,13 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch, read_refs_in_process_or_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process, sync_records};
+use pqvcs_cli_test_support::git::{
+    cat_file_batch, git_ok, ok_ord_in_process, read_loose_objects_in_process,
+    read_refs_in_process_or_git, sync_records,
+};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
+
+use self::state_codec::ExportTemplates;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -644,11 +649,7 @@ struct OracleState {
 
 struct Oracle<'a> {
     ord: &'a OrdHarness,
-    protected: Refs,
-    observed: Option<Observed>,
-    head: HeadState,
-    verified: HashMap<ObjectId, Verified>,
-    trees: HashMap<GitId, Vec<u8>>,
+    state: OracleState,
 }
 
 impl<'a> Oracle<'a> {
@@ -658,35 +659,22 @@ impl<'a> Oracle<'a> {
         } else {
             HeadState::Unborn(MAIN.as_bytes().to_vec())
         };
-        Self {
-            ord,
+        let state = OracleState {
             protected,
             observed,
             head,
             verified: HashMap::new(),
             trees: HashMap::new(),
-        }
+        };
+        Self { ord, state }
     }
 
     fn from_state(ord: &'a OrdHarness, state: OracleState) -> Self {
-        Self {
-            ord,
-            protected: state.protected,
-            observed: state.observed,
-            head: state.head,
-            verified: state.verified,
-            trees: state.trees,
-        }
+        Self { ord, state }
     }
 
     fn into_state(self) -> OracleState {
-        OracleState {
-            protected: self.protected,
-            observed: self.observed,
-            head: self.head,
-            verified: self.verified,
-            trees: self.trees,
-        }
+        self.state
     }
 
     fn check_fsck(&self) {
@@ -721,17 +709,17 @@ impl<'a> Oracle<'a> {
                 let commit: GitCommitRecord = load(&repo, id);
                 assert!(
                     recorded.insert(commit.revision.clone()),
-                    "revision exported twice",
+                    "revision exported twice"
                 );
                 assert!(
                     ids.insert(commit.id.clone()),
-                    "commit used by multiple revisions",
+                    "commit used by multiple revisions"
                 );
                 assert_ne!(
                     commit.revision, view.working_copy,
-                    "working-copy revision exported",
+                    "working-copy revision exported"
                 );
-                if let Some(previous) = self.verified.get(&commit.revision) {
+                if let Some(previous) = self.state.verified.get(&commit.revision) {
                     assert_eq!(previous.id, commit.id);
                 } else {
                     assert!(
@@ -747,42 +735,57 @@ impl<'a> Oracle<'a> {
             exportable.is_subset(&recorded),
             "{step}: exportable revision missing"
         );
-        let (commits, tree_ids) = object_catalog(self.ord);
+        let mut commits = HashSet::new();
+        let mut loaded_trees = HashMap::new();
+        if let Some(objects) = read_loose_objects_in_process(&self.ord.work().join(".git")) {
+            for (hex, (kind, body)) in objects {
+                if kind == "commit" {
+                    commits.insert(oid(&hex));
+                } else if !unverified.is_empty() && kind == "tree" {
+                    loaded_trees.insert(hex, (kind, body));
+                }
+            }
+        } else {
+            let (catalog_commits, tree_ids) = object_catalog(self.ord);
+            commits = catalog_commits;
+            if !unverified.is_empty() {
+                let missing: Vec<_> = tree_ids
+                    .into_iter()
+                    .filter(|hex| !self.state.trees.contains_key(&oid(hex)))
+                    .collect();
+                loaded_trees = cat_file_batch(self.ord, &missing).unwrap();
+            }
+        }
         assert_eq!(
             commits, ids,
             "{step}: Git contains missing or unrecorded commits, including dangling ones",
         );
-
-        if !unverified.is_empty() {
-            let missing_trees: Vec<String> = tree_ids
-                .into_iter()
-                .filter(|hex| !self.trees.contains_key(&oid(hex)))
-                .collect();
-            for (hex, (kind, body)) in cat_file_batch(self.ord, &missing_trees).unwrap() {
+        for (hex, (kind, body)) in loaded_trees {
+            self.state.trees.entry(oid(&hex)).or_insert_with(|| {
                 assert_eq!(
                     kind, "tree",
                     "{step}: unexpected object type for tree {hex}"
                 );
-                self.trees.insert(oid(&hex), body);
-            }
-            for commit in unverified {
-                let verified = verify_commit(
-                    &repo,
-                    &self.verified,
-                    &self.trees,
-                    self.observed.as_ref(),
-                    &commit,
-                );
-                self.verified.insert(commit.revision, verified);
-            }
+                body
+            });
+        }
+        for commit in unverified {
+            let verified = verify_commit(
+                &repo,
+                &self.state.verified,
+                &self.state.trees,
+                self.state.observed.as_ref(),
+                &commit,
+            );
+            self.state.verified.insert(commit.revision, verified);
         }
 
         let managed: Refs = view
             .branches()
             .iter()
-            .map(|(name, id)| (ref_name(name), self.verified[id].id.clone()))
+            .map(|(name, id)| (ref_name(name), self.state.verified[id].id.clone()))
             .collect();
-        let mut expected = self.protected.clone();
+        let mut expected = self.state.protected.clone();
         expected.extend(managed.clone());
         assert_eq!(
             actual_refs(self.ord),
@@ -790,10 +793,10 @@ impl<'a> Oracle<'a> {
             "{step}: refs disagree with the View",
         );
         let first = working.parents.first();
-        let parent = first.map(|id| &self.verified[id]);
-        self.head = check_head(self.ord, &self.head, parent, &managed);
+        let parent = first.map(|id| &self.state.verified[id]);
+        self.state.head = check_head(self.ord, &self.state.head, parent, &managed);
         let sync = last_sync.expect("colocated command must have recorded a sync point");
-        assert_eq!(sync.head, self.head);
+        assert_eq!(sync.head, self.state.head);
         assert_eq!(
             sync.refs(),
             managed
@@ -898,41 +901,6 @@ fn build_synced_template_state(ord: &OrdHarness, seeded: bool) -> OracleState {
     oracle.check("initial sync");
     write_static_fixtures(ord);
     oracle.into_state()
-}
-
-struct ExportTemplates {
-    unseeded: (RepoTemplate, OracleState),
-    seeded: OnceLock<(RepoTemplate, OracleState)>,
-}
-
-impl ExportTemplates {
-    fn new() -> Self {
-        let mut state = None;
-        let repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
-            state = Some(build_synced_template_state(ord, false));
-        });
-        Self {
-            unseeded: (repo, state.expect("unseeded template state")),
-            seeded: OnceLock::new(),
-        }
-    }
-
-    fn instantiate(&self, seeded: bool) -> (OrdHarness, OracleState) {
-        let (template, state) = if seeded {
-            self.seeded.get_or_init(|| {
-                let mut seeded_state = None;
-                let seeded_repo = RepoTemplate::sharing_keys(
-                    "git-export-template-seeded",
-                    self.unseeded.0.ord(),
-                    |ord| seeded_state = Some(build_synced_template_state(ord, true)),
-                );
-                (seeded_repo, seeded_state.expect("seeded template state"))
-            })
-        } else {
-            &self.unseeded
-        };
-        (template.instantiate("git-export"), state.clone())
-    }
 }
 
 /// Runs one case in `ord` starting from a pre-synced template with static

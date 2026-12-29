@@ -26,7 +26,7 @@
       <div class="micro kicker">02 / Evidence</div>
       <h2>Portable <em>proofs.</em></h2>
       <p>Reviewing someone else&rsquo;s change? They can send you a proof file so you can check the signed record and permissions on your computer.</p>
-      <figure class="reference-example"><code>ord proof verify change.ocp</code><figcaption>Checks the evidence inside the file you received.</figcaption></figure>
+      <figure class="reference-example"><code>ord proof verify change.ocp --trust-anchors signers</code><figcaption>Checks the evidence inside the file against copied public signer keys.</figcaption></figure>
     </div>
     <ul>
       <li><a href="{{docs}}/guides/five-minute-demo.html">Five-minute proof demo guide <span aria-hidden="true">&#8599;</span></a></li>
@@ -88,6 +88,29 @@
       <li><a href="{{docs}}/prototypes/index.html">Interactive browser walkthrough (<code>docs/prototypes/</code>) <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/sidecars/ord-tui/README.md">Interactive TUI (<code>ord-tui</code>) <span aria-hidden="true">&#8599;</span></a></li>
       <li><a href="{{repo}}/blob/main/editors/vscode/README.md">VS Code extension (<code>editors/vscode</code> / <code>ordinality-vscode</code>) <span aria-hidden="true">&#8599;</span></a></li>
+      <li><a href="/workbench/">Interactive 12-view browser workbench <span aria-hidden="true">&#8594;</span></a></li>
+    </ul>
+  </section>
+  <section class="wrap split ruled" id="workbench-views">
+    <div>
+      <div class="micro kicker">07 / Interactive workbench</div>
+      <h2>Explore all <em>12 views.</em></h2>
+      <p>Launch the zero-dependency offline desktop workbench directly in your browser. Every view runs against local static fixtures modeled on <code>ord</code> CLI output, with no daemon or server required.</p>
+      <figure class="reference-example"><code>/workbench/#working-copy</code><figcaption>Open any workflow view directly by hash or use the persistent CLI command drawer across all views.</figcaption></figure>
+    </div>
+    <ul>
+      <li><a href="/workbench/#working-copy">Working Copy &amp; inline hunk diff <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#action-log">Action Log &amp; selective undo preview <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#conflict-resolver">3-Way Conflict Resolver <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#offline-proofs">Offline Proofs inspector (.ocp) <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#git-bridge">Git Bridge &amp; drift inspector <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#pr-workbench">Pull Requests stacked PR/MR workbench <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#rehearsal-matrix">Rehearsal Matrix pairwise merge check <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#agent-guardrails">Agent Guardrails &amp; scope audit <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#op-diff-evolog">Op Diff &amp; Evolog timeline <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#key-trust-blame">Key Trust, Blame &amp; provenance <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/#hosted-policy-gates">Hosted Policy Gates (local preview) <span aria-hidden="true">&#8594;</span></a></li>
+      <li><a href="/workbench/">Interactive CLI Command Drawer (all views) <span aria-hidden="true">&#8594;</span></a></li>
     </ul>
   </section>
 </div>

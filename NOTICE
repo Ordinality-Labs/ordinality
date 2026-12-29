@@ -27,6 +27,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-m8-production-service::pqvcs-m8-production-service
     pqvcs-primitive-boundary::aws_lc_primitive_boundary
     pqvcs-server-sim-helper::real_os_sim_helper
+    pqvcs-sign-assets::pqvcs-sign-assets
     pqvcs-sign::pqvcs-sign
     pqvcs-test-git-shim::fake_git
     pqvcs-test-git-shim::filter_process
@@ -40,7 +41,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 87 packages.
+The resulting list has 85 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -116,14 +117,6 @@ crc32c 0.6.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/zowens/crc32c
 
-cryptoki 0.12.1
-  License: Apache-2.0
-  Repository: https://github.com/parallaxsecond/rust-cryptoki
-
-cryptoki-sys 0.5.0
-  License: Apache-2.0
-  Repository: https://github.com/parallaxsecond/rust-cryptoki
-
 deranged 0.5.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/jhpratt/deranged
@@ -172,17 +165,9 @@ libc 0.2.191
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-lang/libc
 
-libloading 0.8.9
-  License: ISC
-  Repository: https://github.com/nagisa/rust_libloading/
-
 linux-raw-sys 0.12.1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/sunfishcode/linux-raw-sys
-
-log 0.4.35
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/rust-lang/log
 
 lz4_flex 0.14.2
   License: MIT
@@ -251,10 +236,6 @@ rustls-pki-types 1.16.0
 rustls-webpki 0.103.17
   License: ISC
   Repository: https://github.com/rustls/webpki
-
-secrecy 0.10.3
-  License: Apache-2.0 OR MIT
-  Repository: https://github.com/iqlusioninc/crates/tree/main/secrecy
 
 serde 1.0.230
   License: MIT OR Apache-2.0
@@ -391,6 +372,18 @@ zeroize 1.9.2
 zmij 1.0.23
   License: MIT
   Repository: https://github.com/dtolnay/zmij
+
+zstd 0.14.6
+  License: BSD-3-Clause
+  Repository: https://github.com/gyscos/zstd-rs
+
+zstd-safe 8.5.0
+  License: BSD-3-Clause
+  Repository: https://github.com/gyscos/zstd-rs
+
+zstd-sys 2.2.1+zstd.1.6.0
+  License: BSD-3-Clause AND BSD-2-Clause
+  Repository: https://github.com/gyscos/zstd-rs
 
 AWS-LC LICENSE AND BUNDLED COMPONENT NOTICES
 

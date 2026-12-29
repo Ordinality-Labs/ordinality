@@ -91,7 +91,11 @@ pub(crate) fn plan<'a>(
             .file_name()
             .ok_or_else(|| ToolError::NotRegularFile(input.clone()))?;
         let mut out_name = OsString::from(file_name);
-        out_name.push(SIGNATURE_SUFFIX);
+        out_name.push(if args.bundle {
+            crate::bundle::BUNDLE_SUFFIX
+        } else {
+            SIGNATURE_SUFFIX
+        });
         let (dir, out) = match (&args.out_dir, input.parent()) {
             (Some(d), _) => (d.clone(), d.join(&out_name)),
             (None, Some(p)) if !p.as_os_str().is_empty() => (p.to_path_buf(), p.join(&out_name)),
@@ -206,7 +210,7 @@ pub(crate) fn shell_quote(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::shell_quote;
 
     #[test]
     fn shell_quoting() {

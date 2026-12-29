@@ -25,7 +25,8 @@ use super::super::rev_order::{
 };
 use super::super::tree_path::TreeEntry;
 use super::follow::{
-    follow_revision_file_details, follow_revision_patch_lines, FollowRevInfo, FollowState,
+    follow_rename_detail_line, follow_revision_file_details, follow_revision_patch_lines,
+    FollowRevInfo, FollowState,
 };
 use super::format::{classify_node, revision_patch_lines};
 use super::template::TemplateState;
@@ -201,7 +202,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             }
         }
         if !query.no_graph {
-            for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+            for (name, rev) in self.git_remote_branches()? {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
         }
@@ -262,6 +263,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             match step {
                 StreamStep::Skipped { id, parents } => {
+                    self.observed_identities.remove(&id);
                     if let Some(follow) = follow_state.as_mut() {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
@@ -285,6 +287,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         follow_state.as_mut(),
                     )?;
                     if !keep {
+                        self.observed_identities.remove(&id);
                         if pending.is_some() {
                             let parents: Vec<ObjectId> =
                                 changes.get(&id).map_or_else(Vec::new, |c| {
@@ -325,6 +328,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             graph.as_mut(),
                             &mut chunk,
                         )?;
+                        self.observed_identities.remove(&prev_id);
                         if !emit(&chunk)? {
                             return Ok(());
                         }
@@ -352,6 +356,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             graph.as_mut(),
                             &mut chunk,
                         )?;
+                        self.observed_identities.remove(&id);
                         let _ = emit(&chunk)?;
                         return Ok(());
                     }
@@ -381,6 +386,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                 graph.as_mut(),
                 &mut chunk,
             )?;
+            self.observed_identities.remove(&last_id);
             let _ = emit(&chunk)?;
         }
 
@@ -420,6 +426,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             match step {
                 StreamStep::Skipped { id, parents } => {
+                    self.observed_identities.remove(&id);
                     if let Some(follow) = follow_state.as_mut() {
                         let _ =
                             follow.evaluate_revision(self.store, &id, changes, &mut tree_cache)?;
@@ -441,15 +448,19 @@ impl<S: ObjectStore> Listing<'_, S> {
                     )?;
                     if keep {
                         ordered.push(id);
-                    } else if !ordered.is_empty() {
-                        let parents: Vec<ObjectId> = changes.get(&id).map_or_else(Vec::new, |c| {
-                            c.parents
-                                .iter()
-                                .filter(|p| !stream.is_excluded(p))
-                                .cloned()
-                                .collect()
-                        });
-                        skipped_parents.insert(id, parents);
+                    } else {
+                        self.observed_identities.remove(&id);
+                        if !ordered.is_empty() {
+                            let parents: Vec<ObjectId> =
+                                changes.get(&id).map_or_else(Vec::new, |c| {
+                                    c.parents
+                                        .iter()
+                                        .filter(|p| !stream.is_excluded(p))
+                                        .cloned()
+                                        .collect()
+                                });
+                            skipped_parents.insert(id, parents);
+                        }
                     }
                 }
             }
@@ -635,6 +646,10 @@ impl<S: ObjectStore> Listing<'_, S> {
                 lines.extend(patch_lines);
             }
             lines
+        } else if query.template.is_none()
+            && let Some(line) = follow_info.and_then(|info| follow_rename_detail_line(info, style))
+        {
+            vec![line]
         } else {
             Vec::new()
         };
@@ -675,6 +690,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         remotes,
                         tags,
                         has_conflict,
+                        show_signature: query.show_signature,
                     },
                     change_u,
                     rev_u,
@@ -708,6 +724,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     &change,
                     RowDecorations {
                         has_conflict,
+                        show_signature: query.show_signature,
                         ..RowDecorations::default()
                     },
                     change_u,

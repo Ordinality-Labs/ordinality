@@ -34,11 +34,11 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::frames_scan::{scan_from, scan_from_parallel};
+use super::frames_scan::{scan_from_parallel, scan_from_raw};
 use crate::clock::{Clock, SystemClock};
 use crate::error::KernelError;
 use crate::regular_file;
@@ -96,6 +96,14 @@ pub struct Frame {
 pub enum TailRule {
     /// M1's rule: any unacknowledged tail goes to a sidecar.
     M1,
+    /// M1's rule for pre-zeroed chunked extent files:
+    /// - Trailing all-zero bytes are clean pre-allocated space (no sidecar,
+    ///   no truncation).
+    /// - A torn or bad-CRC final frame followed only by zero bytes to EOF is
+    ///   recoverable: only the non-zero torn prefix is copied to a sidecar,
+    ///   then that torn span is overwritten with zeros and synced without
+    ///   shrinking the file.
+    M1Preallocated,
     /// The Operation_Log's rule: as M1's, but a tail longer than `max_tail`
     /// bytes, or one that holds a frame with a valid CRC32C, is corruption.
     Strict {
@@ -104,6 +112,12 @@ pub enum TailRule {
         /// Required prefix of a valid frame body (empty matches any non-empty body).
         body_prefix: &'static [u8],
     },
+}
+
+impl TailRule {
+    pub(super) fn is_preallocated(self) -> bool {
+        matches!(self, Self::M1Preallocated)
+    }
 }
 
 /// Whether this log object can safely accept another append.
@@ -136,6 +150,8 @@ pub(crate) struct OpenedFrames {
     pub(crate) frames: Vec<Frame>,
     /// The end of the last good frame: where the next frame goes.
     pub(crate) end: u64,
+    /// The current allocated file length on disk after recovery.
+    pub(crate) allocated_len: u64,
     /// What happened to the tail.
     pub(crate) report: OpenReport,
 }
@@ -153,6 +169,8 @@ pub struct Opened<T> {
     /// The end of the last good frame: where the next frame goes.
     #[doc(hidden)]
     pub end: u64,
+    /// The current allocated file length on disk after recovery.
+    pub(crate) allocated_len: u64,
     /// What the decoder returned for each good frame, in order.
     #[doc(hidden)]
     pub bodies: Vec<T>,
@@ -201,25 +219,113 @@ pub fn frame_size(len: u32) -> u64 {
         .saturating_add(CRC_LEN)
 }
 
-/// Whether every byte from `pos` to the end of the file is zero.
-fn all_zero_from(reader: &mut BufReader<&File>, pos: u64) -> io::Result<bool> {
-    reader.seek(SeekFrom::Start(pos))?;
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        if buf.iter().take(n).any(|b| *b != 0) {
-            return Ok(false);
-        }
+pub(super) use super::frames_zero::all_zero_from_buffered;
+
+/// Zero-fills `len` bytes of `file` starting at `offset` in bounded chunks.
+pub(super) fn zero_range_file(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    if len == 0 {
+        return Ok(());
     }
+    static ZERO_BUF: [u8; SCAN_READ_BUF_CAPACITY] = [0u8; SCAN_READ_BUF_CAPACITY];
+    let mut writer = file;
+    writer.seek(SeekFrom::Start(offset))?;
+    let mut remaining = len;
+    while remaining > 0 {
+        let chunk_len = usize::try_from(remaining)
+            .unwrap_or(ZERO_BUF.len())
+            .min(ZERO_BUF.len());
+        let chunk = ZERO_BUF.get(..chunk_len).unwrap_or(&ZERO_BUF);
+        writer.write_all(chunk)?;
+        remaining = remaining.saturating_sub(u64::try_from(chunk_len).unwrap_or(u64::MAX));
+    }
+    Ok(())
 }
 
-/// Whether every byte of `file` from `pos` to EOF is zero.
-pub(super) fn all_zero_from_file(file: &File, pos: u64) -> io::Result<bool> {
+/// Returns the byte length from `start` through the last non-zero byte in
+/// `start..limit`, or `0` if every byte in `start..limit` is zero.
+pub(super) fn torn_tail_len(file: &File, start: u64, limit: u64) -> io::Result<u64> {
+    if limit <= start {
+        return Ok(0);
+    }
     let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-    all_zero_from(&mut reader, pos)
+    reader.seek(SeekFrom::Start(start))?;
+    let mut buf = [0u8; 8192];
+    let mut pos = start;
+    let mut last_non_zero_end = start;
+    while pos < limit {
+        let to_read = usize::try_from(limit.saturating_sub(pos))
+            .unwrap_or(buf.len())
+            .min(buf.len());
+        let Some(slice) = buf.get_mut(..to_read) else {
+            break;
+        };
+        let n = reader.read(slice)?;
+        if n == 0 {
+            break;
+        }
+        if let Some(read_slice) = buf.get(..n)
+            && let Some(last_nz) = read_slice.iter().rposition(|&b| b != 0)
+        {
+            let offset_end = u64::try_from(last_nz).unwrap_or(u64::MAX).saturating_add(1);
+            last_non_zero_end = pos.saturating_add(offset_end);
+        }
+        pos = pos.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+    Ok(last_non_zero_end.saturating_sub(start))
+}
+
+/// Applies `rule`'s tail recovery for bytes after `end` in a file of length
+/// `file_len` and returns `(OpenReport, new_allocated_len)`.
+pub(super) fn recover_tail(
+    file: &File,
+    path: &Path,
+    rule: TailRule,
+    end: u64,
+    file_len: u64,
+    tail_limit: u64,
+    tail_known_all_zero: bool,
+) -> Result<(OpenReport, u64), KernelError> {
+    if rule.is_preallocated() {
+        let torn_len = if file_len <= end || tail_known_all_zero {
+            0
+        } else {
+            torn_tail_len(file, end, tail_limit.min(file_len))?
+        };
+        let sidecar = if torn_len > 0 {
+            let sidecar = save_tail(file, path, end, torn_len)?;
+            zero_range_file(file, end, torn_len)?;
+            file.sync_data()?;
+            Some(sidecar)
+        } else {
+            None
+        };
+        return Ok((
+            OpenReport {
+                discarded_tail_bytes: torn_len,
+                discarded_tail_offset: end,
+                sidecar,
+            },
+            file_len,
+        ));
+    }
+
+    let discarded_tail_bytes = file_len.saturating_sub(end);
+    let sidecar = if discarded_tail_bytes > 0 {
+        let sidecar = save_tail(file, path, end, discarded_tail_bytes)?;
+        file.set_len(end)?;
+        file.sync_data()?;
+        Some(sidecar)
+    } else {
+        None
+    };
+    Ok((
+        OpenReport {
+            discarded_tail_bytes,
+            discarded_tail_offset: end,
+            sidecar,
+        },
+        end,
+    ))
 }
 
 /// The result of reading every frame of a file.
@@ -230,6 +336,10 @@ pub(super) struct Scan<T> {
     pub(super) bodies: Vec<T>,
     /// The first damaged frame, if one stopped the scan.
     pub(super) corruption: Option<u64>,
+    /// Whether `end..file_len` was already confirmed to be all zero bytes.
+    pub(super) tail_known_all_zero: bool,
+    /// Upper bound on non-zero tail bytes (`tail_limit..file_len` is all zero).
+    pub(super) tail_limit: u64,
 }
 
 const GF2_DIM: usize = 32;
@@ -449,10 +559,41 @@ pub(super) fn scan_checked_from<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from(file, file_len, start_offset, prefix_frames, decode)?;
+    scan_checked_from_raw(
+        file,
+        file_len,
+        rule,
+        start_offset,
+        base_index,
+        prefix_frames,
+        &mut |_raw, body| decode(body),
+    )
+}
+
+/// Like [`scan_checked_from`], exposing each frame's raw on-disk bytes
+/// (`u32 BE len || body || u32 BE CRC32C`) alongside its body slice.
+pub(super) fn scan_checked_from_raw<T>(
+    file: &File,
+    file_len: u64,
+    rule: TailRule,
+    start_offset: u64,
+    base_index: u64,
+    prefix_frames: Vec<Frame>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
+) -> Result<Scan<T>, KernelError> {
+    let mut scanned = scan_from_raw(
+        file,
+        file_len,
+        rule,
+        start_offset,
+        base_index,
+        prefix_frames,
+        decode,
+    )?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -461,7 +602,7 @@ pub(super) fn scan_checked_from<T>(
         && file_len > scanned.end
         && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
     {
-        scanned.corruption = Some(frame_index(&scanned.frames));
+        scanned.corruption = Some(base_index.saturating_add(frame_index(&scanned.frames)));
     }
     Ok(scanned)
 }
@@ -476,7 +617,8 @@ pub(super) fn scan_checked_from_parallel<T: Send>(
     prefix_frames: Vec<Frame>,
     decode: &(impl Fn(&[u8]) -> Option<T> + Sync),
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from_parallel(file, file_len, start_offset, prefix_frames, decode)?;
+    let mut scanned =
+        scan_from_parallel(file, file_len, rule, start_offset, prefix_frames, decode)?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -498,7 +640,7 @@ fn scan_file<T>(
 ) -> Result<(File, Scan<T>, u64), KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     let file_len = metadata.len();
-    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     Ok((file, scan, file_len))
 }
 
@@ -609,8 +751,8 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_parallel, open_verified, open_verified_chunked, read_from, read_verified,
-    refresh_from,
+    open_from, open_parallel, open_verified, open_verified_chunked, open_verified_raw, read_from,
+    read_from_boundary, read_from_open_file, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every
@@ -748,6 +890,6 @@ pub fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
     Ok((frame, len))
 }
 
-pub(crate) use super::frames_append::write_batch_with;
+pub(crate) use super::frames_append::write_batch_preallocated_with;
 #[doc(hidden)]
 pub use super::frames_append::{append, append_batch, append_batch_with, AppendIo};
