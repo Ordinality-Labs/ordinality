@@ -7,7 +7,9 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel_store::pack::{get_from_packs, write_pack_stream_with_workers, DeltaWindowProbe};
+use pqvcs_kernel_store::pack::{
+    get_from_packs, write_pack_stream, write_pack_stream_with_workers, DeltaWindowProbe,
+};
 
 const MAX_WINDOW_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const DELTA_WINDOW_SIZE: usize = 16;
@@ -352,5 +354,62 @@ fn parallel_write_pack_stream_mid_stream_error_aborts_cleanly_without_temp_files
     assert!(
         leftover.is_empty(),
         "expected no leftover temporary or pack files after parallel error: {leftover:?}"
+    );
+}
+
+#[test]
+fn auto_write_pack_stream_matches_single_threaded_across_parallel_threshold() {
+    let dir_single = TestDir::new("pack-auto-parity-single");
+    let dir_auto = TestDir::new("pack-auto-parity-auto");
+    let packs_single = dir_single.path().join("packs");
+    let packs_auto = dir_auto.path().join("packs");
+
+    let mut ids = Vec::new();
+    let mut payloads: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+
+    // 120 x 32 KiB (~3.75 MiB total) so automatic `write_pack_stream` starts
+    // inline and transitions mid-stream to parallel workers after 2 MiB.
+    let base = pseudo_random_bytes(0xCAFE, 32_768);
+    for i in 0..120usize {
+        let mut content = base.clone();
+        let pos = (i % 64) * 256;
+        content[pos..pos + 32].fill(u8::try_from(i % 251).unwrap_or(0));
+        let encoded = Blob { content }.encode().unwrap();
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
+        ids.push(id.clone());
+        payloads.insert(id, encoded);
+    }
+
+    let mut load_order_single = Vec::new();
+    let sum_single = write_pack_stream_with_workers(
+        &packs_single,
+        HashAlgorithm::Sha384,
+        ids.clone(),
+        |id| {
+            load_order_single.push(id.clone());
+            Ok(payloads.get(id).unwrap().clone())
+        },
+        1,
+    )
+    .unwrap();
+
+    let mut load_order_auto = Vec::new();
+    let sum_auto = write_pack_stream(&packs_auto, HashAlgorithm::Sha384, ids.clone(), |id| {
+        load_order_auto.push(id.clone());
+        Ok(payloads.get(id).unwrap().clone())
+    })
+    .unwrap();
+
+    assert_eq!(load_order_single, ids);
+    assert_eq!(load_order_auto, ids);
+    assert_eq!(
+        fs::read(&sum_single.pack_path).unwrap(),
+        fs::read(&sum_auto.pack_path).unwrap(),
+        "auto .pack bytes diverged from single-threaded output"
+    );
+    assert_eq!(
+        fs::read(&sum_single.idx_path).unwrap(),
+        fs::read(&sum_auto.idx_path).unwrap(),
+        "auto .idx bytes diverged from single-threaded output"
     );
 }
