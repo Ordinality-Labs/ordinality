@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::command_tokens::tokenize_command;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::bad;
@@ -9,76 +10,7 @@ use crate::repo::bad;
 use super::{is_builtin_command, MAX_COMMAND_ALIAS_DEPTH};
 
 pub(super) fn tokenize_alias_value_impl(input: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(bad("alias", "unterminated quote"));
-    }
-    if in_token {
-        tokens.push(current);
-    }
+    let tokens = tokenize_command(input).map_err(|_| bad("alias", "unterminated quote"))?;
     if tokens.is_empty() {
         return Err(bad("alias", "alias expansion is empty"));
     }

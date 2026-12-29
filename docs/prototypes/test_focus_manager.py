@@ -44,6 +44,14 @@ def get_active_info(page) -> dict[str, object]:
                 dataAgentRun: el.getAttribute('data-agent-run'),
                 dataOplogId: el.getAttribute('data-oplog-id'),
                 dataToggleKeyTrust: el.getAttribute('data-toggle-key-trust'),
+                dataKeyRotate: el.getAttribute('data-key-rotate'),
+                dataKeyExport: el.getAttribute('data-key-export'),
+                dataKeyLabel: el.getAttribute('data-key-label'),
+                dataSelectKeyBtn: el.getAttribute('data-select-key-btn'),
+                tabindex: el.getAttribute('tabindex'),
+                role: el.getAttribute('role'),
+                ariaLabel: el.getAttribute('aria-label'),
+                matchesFocusVisible: typeof el.matches === 'function' ? el.matches(':focus-visible') : false,
                 dataCliEntryId: el.getAttribute('data-cli-entry-id'),
                 dataCliAction: el.getAttribute('data-cli-action'),
                 dataPrNumber: el.getAttribute('data-pr-number'),
@@ -438,7 +446,7 @@ def verify_extended_views(browser, port: int, screenshots_dir: Path | None) -> N
     assert info["dataOplogId"] == op_id, f"Expected focus on operation row {op_id}, got {info}"
     assert info["hasIndicator"], f"Missing visible focus indicator on operation row: {info}"
 
-    # Flow 15: #key-trust-blame trust toggle buttons
+    # Flow 15: #key-trust-blame trust toggles, focus fallbacks, and focusable manifest preview
     page.goto(f"http://127.0.0.1:{port}/index.html#key-trust-blame", wait_until="load")
     key_btn = page.locator("#key-trust-list [data-toggle-key-trust]").nth(0)
     key_id = key_btn.get_attribute("data-toggle-key-trust")
@@ -448,7 +456,108 @@ def verify_extended_views(browser, port: int, screenshots_dir: Path | None) -> N
     assert info["dataToggleKeyTrust"] == key_id, f"Expected focus on key trust button {key_id}, got {info}"
     assert info["hasIndicator"], f"Missing visible focus indicator on key trust button: {info}"
 
-    # Flow 16: #hosted-policy-gates #hosted-activate-policy-btn focus handoff
+    # Row Rotate button hands off focus to the newly created active [data-key-rotate] button
+    rotate_btn = page.locator("#key-trust-list button[data-key-rotate]").first
+    old_rotate_id = rotate_btn.get_attribute("data-key-rotate")
+    assert old_rotate_id, "Expected active key row to have data-key-rotate"
+    info = activate_with_keyboard(page, rotate_btn, "Enter")
+    assert not info["isBody"], f"Row Rotate button dropped focus to BODY: {info}"
+    assert info["dataKeyRotate"] and info["dataKeyRotate"] != old_rotate_id, (
+        f"Expected focus handoff to new active [data-key-rotate], got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after row Rotate: {info}"
+
+    # Row Revoke button hands off focus to same row's Export or Label button
+    revoke_row_btn = page.locator("#key-trust-list button[data-key-revoke]").first
+    revoked_row_id = revoke_row_btn.get_attribute("data-key-revoke")
+    assert revoked_row_id, "Expected revocable key row to have data-key-revoke"
+    info = activate_with_keyboard(page, revoke_row_btn, "Enter")
+    assert not info["isBody"], f"Row Revoke button dropped focus to BODY: {info}"
+    assert info["dataKeyExport"] == revoked_row_id or info["dataKeyLabel"] == revoked_row_id, (
+        f"Expected focus handoff to Export/Label for revoked key {revoked_row_id}, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator after row Revoke: {info}"
+
+    # Lifecycle bar #key-revoke-btn disables on activation and hands off focus to #key-export-btn
+    second_revocable_id = page.locator("#key-trust-list button[data-key-revoke]").first.get_attribute("data-key-revoke")
+    assert second_revocable_id, "Expected another revocable key row for #key-revoke-btn test"
+    activate_with_keyboard(
+        page,
+        page.locator(f'#key-trust-list button[data-select-key-btn="{second_revocable_id}"]'),
+        "Enter",
+    )
+    lifecycle_revoke_btn = page.locator("#key-revoke-btn")
+    assert not lifecycle_revoke_btn.is_disabled(), "Expected #key-revoke-btn to be enabled for selected non-active key"
+    info = activate_with_keyboard(page, lifecycle_revoke_btn, "Enter")
+    assert lifecycle_revoke_btn.is_disabled(), "Expected #key-revoke-btn to disable after revoking selected key"
+    assert not info["isBody"], f"#key-revoke-btn dropped focus to BODY: {info}"
+    assert info["id"] == "key-export-btn", f"Expected focus handoff to #key-export-btn, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator after #key-revoke-btn: {info}"
+
+    # #key-manifest-preview is a focusable region, scrolls via keyboard, and passes scrollable-region-focusable
+    dryrun_btn = page.locator("#key-import-dryrun-btn")
+    activate_with_keyboard(page, dryrun_btn, "Enter")
+    export_btn = page.locator("#key-export-btn")
+    export_btn.focus()
+    page.keyboard.press("Tab")
+    info = get_active_info(page)
+    assert not info["isBody"], f"Tab from #key-export-btn dropped focus to BODY: {info}"
+    assert info["id"] == "key-manifest-preview", f"Expected Tab focus on #key-manifest-preview, got {info}"
+    assert info["tabindex"] == "0" and info["role"] == "region" and info["ariaLabel"] == "Trust manifest preview", (
+        f"Expected focusable region attributes on #key-manifest-preview, got {info}"
+    )
+    assert info["matchesFocusVisible"], f"Expected :focus-visible on #key-manifest-preview, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator on #key-manifest-preview: {info}"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.locator("#key-lifecycle-bar").scroll_into_view_if_needed()
+        page.screenshot(path=str(screenshots_dir / "focus-key-manifest-preview.png"), full_page=False)
+
+    scroll_before = page.evaluate("() => document.getElementById('key-manifest-preview').scrollTop")
+    page.keyboard.press("ArrowDown")
+    page.wait_for_function(
+        "(prev) => document.getElementById('key-manifest-preview').scrollTop > prev",
+        arg=scroll_before,
+        timeout=3000,
+    )
+    scroll_after = page.evaluate("() => document.getElementById('key-manifest-preview').scrollTop")
+    assert scroll_after > scroll_before, (
+        f"Expected ArrowDown to scroll #key-manifest-preview (before={scroll_before}, after={scroll_after})"
+    )
+
+    for vp_w, vp_h in [(1280, 800), (375, 812), (320, 640)]:
+        page.set_viewport_size({"width": vp_w, "height": vp_h})
+        manifest_audit = page.evaluate(
+            """() => {
+                const el = document.getElementById('key-manifest-preview');
+                if (!el) return { found: false };
+                const style = window.getComputedStyle(el);
+                const overflowX = style.overflowX === 'auto' || style.overflowX === 'scroll';
+                const overflowY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+                const scrollsX = overflowX && el.scrollWidth > el.clientWidth + 1;
+                const scrollsY = overflowY && el.scrollHeight > el.clientHeight + 1;
+                const focusableSel = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+                const isFocusable = el.matches(focusableSel);
+                return { found: true, scrollsX, scrollsY, isFocusable };
+            }"""
+        )
+        assert manifest_audit["found"], f"Missing #key-manifest-preview at {vp_w}x{vp_h}"
+        assert manifest_audit["isFocusable"], (
+            f"#key-manifest-preview fails scrollable-region-focusable at {vp_w}x{vp_h}: {manifest_audit}"
+        )
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # Lifecycle bar #key-import-apply-btn disables after import and hands off focus to #key-import-dryrun-btn
+    apply_import_btn = page.locator("#key-import-apply-btn")
+    assert not apply_import_btn.is_disabled(), "Expected #key-import-apply-btn to be enabled with pending import"
+    info = activate_with_keyboard(page, apply_import_btn, "Enter")
+    assert apply_import_btn.is_disabled(), "Expected #key-import-apply-btn to disable after applying import"
+    assert not info["isBody"], f"#key-import-apply-btn dropped focus to BODY: {info}"
+    assert info["id"] == "key-import-dryrun-btn", f"Expected focus handoff to #key-import-dryrun-btn, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator after #key-import-apply-btn: {info}"
+
+    # Flow 16: #hosted-policy-gates #hosted-activate-policy-btn and #hosted-unenroll-btn focus handoff
     page.goto(f"http://127.0.0.1:{port}/index.html#hosted-policy-gates", wait_until="load")
     activate_policy_btn = page.locator("#hosted-activate-policy-btn")
     assert not activate_policy_btn.is_disabled(), (
@@ -463,6 +572,19 @@ def verify_extended_views(browser, port: int, screenshots_dir: Path | None) -> N
         f"Expected focus handoff to #hosted-dry-run-btn or #hosted-release-select, got {info}"
     )
     assert info["hasIndicator"], f"Missing visible focus indicator after activating policy: {info}"
+
+    unenroll_btn = page.locator("#hosted-unenroll-btn")
+    assert not unenroll_btn.is_disabled(), "Expected #hosted-unenroll-btn to be enabled while enrolled"
+    info = activate_with_keyboard(page, unenroll_btn, "Enter")
+    assert unenroll_btn.is_disabled(), "Expected #hosted-unenroll-btn to disable after unenrolling"
+    assert not info["isBody"], f"#hosted-unenroll-btn dropped focus to BODY: {info}"
+    assert info["id"] == "hosted-enroll-btn", f"Expected focus handoff to #hosted-enroll-btn, got {info}"
+    assert info["hasIndicator"], f"Missing visible focus indicator after #hosted-unenroll-btn: {info}"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.locator("#hosted-sync-bar").scroll_into_view_if_needed()
+        page.screenshot(path=str(screenshots_dir / "focus-hosted-unenroll-handoff.png"), full_page=False)
 
     # Flow 17: CLI drawer .cli-replay-btn preserves focus on exact replayed entry
     activate_with_keyboard(page, page.locator("#toggle-cli-btn"), "Enter")

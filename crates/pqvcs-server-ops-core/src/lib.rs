@@ -28,6 +28,7 @@ pub mod legal_hold_order;
 pub mod locator;
 pub mod merge;
 pub mod merge_conflict;
+mod merge_text;
 #[doc(hidden)]
 pub mod path;
 pub mod policy_receipt;
