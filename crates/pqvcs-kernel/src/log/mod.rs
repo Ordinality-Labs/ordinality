@@ -30,6 +30,7 @@ pub mod frames;
 mod frames_append;
 mod frames_resume;
 mod frames_scan;
+mod frames_zero;
 #[doc(hidden)]
 pub mod memory;
 #[doc(hidden)]
