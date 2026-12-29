@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::{
     render_patches_styled_with_options, split_lf_lines, tokenize_intraline, PatchRenderMode,
-    MAX_INTRALINE_LINE_BYTES, MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
+    PatchRenderOptions, MAX_INTRALINE_LINE_BYTES, MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
 };
 use crate::commands::diff_core::FileDiff;
 use crate::display::{display_width, escape, escape_preserving_tabs};
@@ -76,14 +76,18 @@ pub(super) fn render_patches_side_by_side(
     diffs: &[FileDiff],
     style: Style,
     width: usize,
+    syntax: bool,
 ) {
     if width < MIN_SIDE_BY_SIDE_WIDTH {
         render_patches_styled_with_options(
             out,
             diffs,
             style,
-            false,
-            PatchRenderMode::TerminalSanitized,
+            PatchRenderOptions {
+                word_diff: false,
+                syntax,
+                mode: PatchRenderMode::TerminalSanitized,
+            },
         );
         return;
     }
@@ -98,8 +102,11 @@ pub(super) fn render_patches_side_by_side(
                 out,
                 std::slice::from_ref(entry),
                 style,
-                false,
-                PatchRenderMode::TerminalSanitized,
+                PatchRenderOptions {
+                    word_diff: false,
+                    syntax,
+                    mode: PatchRenderMode::TerminalSanitized,
+                },
             );
             continue;
         };
