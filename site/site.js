@@ -32,7 +32,10 @@ function selector(container, select) {
 
 for (const tablist of document.querySelectorAll('[role="tablist"]')) {
   const tabs = [...tablist.querySelectorAll('[role="tab"]')];
-  const panels = tabs.map(tab => byId(tab.getAttribute('aria-controls')));
+  const panels = tabs.map(tab => {
+    const id = tab.getAttribute('aria-controls');
+    return id ? byId(id) : null;
+  });
   function activate(index, moveFocus = false) {
     tabs.forEach((tab, i) => {
       const selected = i === index;
@@ -41,6 +44,7 @@ for (const tablist of document.querySelectorAll('[role="tablist"]')) {
       if (panels[i]) panels[i].hidden = !selected;
     });
     if (moveFocus) tabs[index].focus();
+    tablist.dispatchEvent(new CustomEvent('tabchange', { detail: { index, tab: tabs[index] } }));
   }
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => activate(i));
@@ -56,8 +60,222 @@ for (const tablist of document.querySelectorAll('[role="tablist"]')) {
       }
     });
   });
-  activate(0);
+  const initial = Math.max(0, tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true'));
+  activate(initial);
   tablist.hidden = false;
+}
+
+if (byId('workflow-sandbox')) {
+  const steps = [
+    {
+      chart: 'bar',
+      exportCsv: false,
+      cmd: '$ ord save -m "Save dashboard"',
+      reverts: 'none (baseline bar chart)',
+      preserves: 'charts/Sales.tsx (rev_4091)',
+      diff: [
+        'diff --ord a/charts/Sales.tsx b/charts/Sales.tsx',
+        '+ export const SalesChart = () => <BarChart data={monthlySales} />;'
+      ]
+    },
+    {
+      chart: 'line',
+      exportCsv: false,
+      cmd: '$ ord agent --name agent -- ./update-chart',
+      reverts: 'none (agent run 8f2a recorded)',
+      preserves: 'signed under run 8f2a (charts/Sales.tsx)',
+      diff: [
+        'diff --ord a/charts/Sales.tsx b/charts/Sales.tsx',
+        '- export const SalesChart = () => <BarChart data={monthlySales} />;',
+        '+ export const SalesChart = () => <LineChart data={monthlySales} />;'
+      ]
+    },
+    {
+      chart: 'line',
+      exportCsv: true,
+      cmd: '$ ord save -m "Add CSV export"',
+      reverts: 'none (human save rev_4093)',
+      preserves: 'toolbar/Export.tsx (+24 -0)',
+      diff: [
+        'diff --ord /dev/null b/toolbar/Export.tsx',
+        '+ export function ExportCsvButton() { return <button>Export CSV</button>; }'
+      ]
+    },
+    {
+      chart: 'bar',
+      exportCsv: true,
+      cmd: '$ ord undo --run 8f2a --dry-run',
+      reverts: 'charts/Sales.tsx',
+      preserves: 'toolbar/Export.tsx',
+      diff: [
+        'diff --ord a/charts/Sales.tsx b/charts/Sales.tsx (dry-run undo of 8f2a)',
+        '- export const SalesChart = () => <LineChart data={monthlySales} />;',
+        '+ export const SalesChart = () => <BarChart data={monthlySales} />;',
+        '  preserved: toolbar/Export.tsx (human rev_4093)'
+      ]
+    }
+  ];
+
+  const historyButtons = [...document.querySelectorAll('#wf-history-list .history-item')];
+  const barsGroup = byId('wf-chart-bars');
+  const lineGroup = byId('wf-chart-line');
+  const salesSvg = byId('wf-sales-svg');
+  const exportBtn = byId('wf-export-btn');
+  const salesNote = byId('wf-sales-note');
+  const lensPanel = byId('wf-lens-panel');
+  const cliOutput = byId('wf-cli-output');
+  const openFullLink = byId('wf-open-full');
+  const applyUndoBtn = byId('wf-apply-undo');
+  const verifyProofBtn = byId('wf-verify-proof');
+  const step4Badge = byId('wf-step4-badge');
+  const proofIntact = byId('wf-proof-intact');
+  const proofVerdict = byId('wf-proof-verdict');
+  const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
+
+  let currentStep = 3;
+  let currentView = 'action-log';
+  let undoApplied = false;
+  let proofVerified = true;
+  let proofCount = 0;
+
+  function renderWorkflow() {
+    const step = steps[currentStep];
+    const isBars = step.chart === 'bar';
+    barsGroup.toggleAttribute('hidden', !isBars);
+    lineGroup.toggleAttribute('hidden', isBars);
+    salesSvg.setAttribute(
+      'aria-label',
+      `Monthly sales, January to June, ${isBars ? 'bar' : 'line'} chart`
+    );
+    exportBtn.hidden = !step.exportCsv;
+    if (!step.exportCsv) salesNote.hidden = true;
+
+    historyButtons.forEach((btn, i) => {
+      const selected = i === currentStep;
+      btn.classList.toggle('is-selected', selected);
+      btn.setAttribute('aria-pressed', String(selected));
+    });
+
+    if (step4Badge) {
+      step4Badge.textContent = undoApplied ? 'Applied' : (currentStep === 3 ? 'Selected' : 'Preview');
+      step4Badge.classList.toggle('is-selected', currentStep === 3 || undoApplied);
+    }
+
+    const cmdText = currentStep === 3 && undoApplied
+      ? '$ ord undo --run 8f2a  # applied as op_94c1a8'
+      : step.cmd;
+    const proofText = proofVerified
+      ? (proofCount > 0 ? `Verified (OK, check #${proofCount})` : 'Verified')
+      : 'Pending offline check';
+
+    cliOutput.innerHTML = '';
+    const lines = [
+      ['cli-cmd', cmdText, ''],
+      ['cli-val', step.reverts, 'Reverts: '],
+      ['cli-val', step.preserves, 'Preserves: '],
+      ['cli-ok', proofText, 'Proof change.ocp: ']
+    ];
+    for (const [cls, value, prefix] of lines) {
+      const row = document.createElement('div');
+      if (prefix) row.append(prefix);
+      const span = document.createElement('span');
+      span.className = cls;
+      span.textContent = value;
+      row.append(span);
+      cliOutput.append(row);
+    }
+
+    if (currentView === 'working-copy') {
+      lensPanel.hidden = false;
+      lensPanel.innerHTML = '';
+      const head = document.createElement('div');
+      head.className = 'lens-head';
+      head.textContent = 'Working Copy Diff Summary';
+      lensPanel.append(head);
+      for (const line of step.diff) {
+        const div = document.createElement('div');
+        if (line.startsWith('+')) div.className = 'diff-add';
+        else if (line.startsWith('-')) div.className = 'diff-del';
+        div.textContent = line;
+        lensPanel.append(div);
+      }
+    } else if (currentView === 'offline-proofs') {
+      lensPanel.hidden = false;
+      lensPanel.innerHTML = '';
+      const head = document.createElement('div');
+      head.className = 'lens-head';
+      head.textContent = 'Offline Proof Inspector · change.ocp';
+      lensPanel.append(head);
+      const rows = [
+        'Allowed scope: charts/Sales.tsx (warrant allowed.acw)',
+        'Changed paths: charts/Sales.tsx (run 8f2a)',
+        'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS',
+        `Verdict:       accepted: true · code: "OK" (${proofText})`
+      ];
+      for (const text of rows) {
+        const div = document.createElement('div');
+        if (text.startsWith('Verdict:')) div.className = 'lens-ok';
+        div.textContent = text;
+        lensPanel.append(div);
+      }
+    } else {
+      lensPanel.hidden = true;
+    }
+
+    if (proofIntact) {
+      proofIntact.textContent = proofCount > 0
+        ? `✓ Intact (SHA-384 PASS · verified offline #${proofCount})`
+        : '✓ Intact (SHA-384 PASS)';
+    }
+    if (proofVerdict) {
+      proofVerdict.innerHTML = '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.';
+    }
+  }
+
+  historyButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentStep = Number(btn.dataset.step);
+      renderWorkflow();
+      reveal(cliOutput);
+    });
+  });
+
+  if (tablist) {
+    tablist.addEventListener('tabchange', event => {
+      const tab = event.detail.tab;
+      currentView = tab.dataset.wfView || 'action-log';
+      if (openFullLink && tab.dataset.wfHref) {
+        openFullLink.href = tab.dataset.wfHref;
+      }
+      renderWorkflow();
+    });
+  }
+
+  applyUndoBtn.addEventListener('click', () => {
+    undoApplied = !undoApplied;
+    currentStep = 3;
+    applyUndoBtn.textContent = undoApplied ? 'Reset Undo Preview' : 'Apply Selective Undo';
+    renderWorkflow();
+    reveal(cliOutput);
+  });
+
+  verifyProofBtn.addEventListener('click', () => {
+    proofVerified = true;
+    proofCount += 1;
+    currentView = 'offline-proofs';
+    const proofTab = byId('wf-tab-op');
+    if (proofTab) proofTab.click();
+    verifyProofBtn.textContent = 'change.ocp Verified ✓';
+    renderWorkflow();
+    reveal(cliOutput);
+  });
+
+  exportBtn.addEventListener('click', () => {
+    salesNote.textContent = 'Export CSV ready: human-authored toolbar/Export.tsx stayed intact.';
+    salesNote.hidden = false;
+  });
+
+  renderWorkflow();
 }
 
 if (byId('commands')) {
@@ -77,17 +295,159 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
+  const cliFixtures = {
+    init: {
+      status: 'clean · standalone',
+      diff: 'Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'init', ok: true, result: { repo_root: '.ord', colocated_git: false, signature_profile: 'composite-mldsa87-p384' } }
+    },
+    status: {
+      status: '2 modified · rev_4092',
+      diff: 'On branch main (HEAD rev_4092)\n M charts/Sales.tsx   (+1 -1, run 8f2a)\n A toolbar/Export.tsx (+24 -0, human)\n\n@@ -14,3 +14,3 @@ export function SalesChart()\n-  return <BarChart data={monthlySales} />;\n+  return <LineChart data={monthlySales} />;',
+      json: { schema_version: 'ordinality.cli.v1', command: 'status', ok: true, result: { head: 'rev_4092', modified: ['charts/Sales.tsx'], added: ['toolbar/Export.tsx'], conflicted: [] } }
+    },
+    save: {
+      status: 'saved · rev_4093',
+      diff: 'Recorded signed revision rev_4093 ("Add CSV export")\n  A toolbar/Export.tsx (+24 -0)\nSigner: device-key-01 (ML-DSA-87 + ECDSA P-384)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'save', ok: true, result: { revision: 'rev_4093', message: 'Add CSV export', paths: ['toolbar/Export.tsx'], signed: true } }
+    },
+    restore: {
+      status: 'read-only · help',
+      diff: 'Usage: ord restore [--from <rev>] [--dry-run] <path>...\nPreview or restore working-copy files from a signed revision without losing history.',
+      json: { schema_version: 'ordinality.cli.v1', command: 'restore', ok: true, result: { dry_run_supported: true, default_source: 'HEAD' } }
+    },
+    log: {
+      status: '3 revisions · signed',
+      diff: 'rev_4093  You          Add CSV export         (toolbar/Export.tsx)\nrev_4092  Agent [8f2a] Try line chart         (charts/Sales.tsx)\nrev_4091  You          Save dashboard         (charts/Sales.tsx)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'log', ok: true, result: { revisions: ['rev_4093', 'rev_4092', 'rev_4091'], total: 3 } }
+    },
+    who: {
+      status: '2 signers · Sales.tsx',
+      diff: 'charts/Sales.tsx\n  rev_4092  agent-runner-04  run 8f2a  ✓ composite sig\n  rev_4091  device-key-01    human     ✓ composite sig',
+      json: { schema_version: 'ordinality.cli.v1', command: 'who', ok: true, result: { path: 'charts/Sales.tsx', signers: [{ rev: 'rev_4092', run: '8f2a', verified: true }, { rev: 'rev_4091', actor: 'human', verified: true }] } }
+    },
+    verify: {
+      status: '3/3 intact · offline',
+      diff: 'Checked 3 signed revisions and 3 SHA-384 tree digests offline.\nAll signatures valid under local trust store.',
+      json: { schema_version: 'ordinality.cli.v1', command: 'verify', ok: true, result: { checked_revisions: 3, invalid: 0, mode: 'offline' } }
+    },
+    agent: {
+      status: 'run 8f2a · active',
+      diff: 'Started delegated run 8f2a (agent-runner-04)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'agent', ok: true, result: { run_id: '8f2a', actor: 'agent-runner-04', touched_paths: ['charts/Sales.tsx'] } }
+    },
+    'agent-list': {
+      status: '1 recorded run',
+      diff: 'RUN ID  STATUS  ACTOR            PATHS\n8f2a    ended   agent-runner-04  charts/Sales.tsx',
+      json: { schema_version: 'ordinality.cli.v1', command: 'agent list', ok: true, result: { runs: [{ id: '8f2a', status: 'ended', paths: ['charts/Sales.tsx'] }] } }
+    },
+    'agent-show': {
+      status: 'run 8f2a · 1 file',
+      diff: 'Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/Sales.tsx)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'agent show', ok: true, result: { run_id: '8f2a', scope: ['charts/Sales.tsx'], files_changed: 1 } }
+    },
+    undo: {
+      status: 'dry-run · 1 revert',
+      diff: 'Selective undo plan for run 8f2a (dry-run):\n  Reverts:   charts/Sales.tsx (LineChart -> BarChart)\n  Preserves: toolbar/Export.tsx (human rev_4093)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'undo', ok: true, result: { dry_run: true, run_id: '8f2a', reverts: ['charts/Sales.tsx'], preserves: ['toolbar/Export.tsx'] } }
+    },
+    resolve: {
+      status: '1 conflict · token.rs',
+      diff: 'Conflicted paths:\n  src/auth/token.rs  (2 hunks: Ours #4092 vs Theirs run 8f2a)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.',
+      json: { schema_version: 'ordinality.cli.v1', command: 'resolve', ok: true, result: { conflicted_paths: [{ path: 'src/auth/token.rs', hunks: 2 }] } }
+    },
+    'proof-verify': {
+      status: 'accepted · OK',
+      diff: 'Offline verification of change.ocp:\n  Allowed: charts/Sales.tsx\n  Changed: charts/Sales.tsx\n  Result:  ✓ Verified (ML-DSA-87 + ECDSA P-384, SHA-384 PASS)',
+      json: { schema_version: 'ordinality.cli.v1', command: 'proof verify', ok: true, result: { accepted: true, code: 'OK', bundle: 'change.ocp', scope_match: true } }
+    },
+    'proof-warrant': {
+      status: 'warrant · allowed.acw',
+      diff: 'Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw\nIssues a device-signed capability warrant scoping an agent run.',
+      json: { schema_version: 'ordinality.cli.v1', command: 'proof warrant', ok: true, result: { output: 'allowed.acw', scope_globs: ['charts/Sales.tsx'] } }
+    },
+    'proof-create': {
+      status: 'created · change.ocp',
+      diff: 'Composed portable proof bundle change.ocp from run 8f2a + allowed.acw\n  SHA-384 tree digest attached · offline-verifiable',
+      json: { schema_version: 'ordinality.cli.v1', command: 'proof create', ok: true, result: { bundle: 'change.ocp', run_id: '8f2a', warrant: 'allowed.acw' } }
+    },
+    'proof-show': {
+      status: 'bundle · pcc_8f2a9c41',
+      diff: 'Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/Sales.tsx\n  Parent: 4a91e0c..8f2a',
+      json: { schema_version: 'ordinality.cli.v1', command: 'proof show', ok: true, result: { bundle_id: 'pcc_8f2a9c41', signer: 'agent-runner-04', allowed: ['charts/Sales.tsx'] } }
+    },
+    'proof-protect': {
+      status: 'read-only · help',
+      diff: 'Usage: ord proof protect --bundle change.ocp --out protected.ocp\nWraps local proof evidence for policy-checked sharing.',
+      json: { schema_version: 'ordinality.cli.v1', command: 'proof protect', ok: true, result: { local_only: true, requires_bundle: true } }
+    },
+    config: {
+      status: 'local · .ord/config',
+      diff: 'signature.profile = composite-mldsa87-p384\ngit.colocated     = true\nnetwork.enabled   = false',
+      json: { schema_version: 'ordinality.cli.v1', command: 'config list', ok: true, result: { 'signature.profile': 'composite-mldsa87-p384', 'git.colocated': true, 'network.enabled': false } }
+    },
+    version: {
+      status: '0.1.0 preview',
+      diff: 'Ordinality 0.1.0 (early developer preview)\nLocal-first CLI · draft unfrozen formats · no daemon',
+      json: { schema_version: 'ordinality.cli.v1', command: 'version', ok: true, result: { product: 'Ordinality', version: '0.1.0-preview', formats_frozen: false } }
+    },
+    'git-colocate': {
+      status: '.ord <-> .git linked',
+      diff: 'Colocated .ord/ with existing .git/ repository.\nTracked refs/ord/heads/main <-> refs/heads/main',
+      json: { schema_version: 'ordinality.cli.v1', command: 'git colocate', ok: true, result: { colocated: true, ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main' } }
+    },
+    'git-sync': {
+      status: 'synced · 0 drift',
+      diff: 'Synced .ord/ <-> .git/ on local machine.\n  refs/ord/heads/main -> refs/heads/main (fast-forward)\n  Uncommitted drift: 0 files',
+      json: { schema_version: 'ordinality.cli.v1', command: 'git sync', ok: true, result: { synced_refs: 1, uncommitted_drift: 0 } }
+    },
+    'git-mapping': {
+      status: '2 mapped refs',
+      diff: 'ORD REF               GIT REF          STATE\nrefs/ord/heads/main   refs/heads/main  synced\nrefs/ord/runs/8f2a    HEAD~1           ephemeral',
+      json: { schema_version: 'ordinality.cli.v1', command: 'git mapping', ok: true, result: { mappings: [{ ord_ref: 'refs/ord/heads/main', git_ref: 'refs/heads/main', state: 'synced' }] } }
+    }
+  };
+
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
-  const choose = selector('.commands', (_, button, initial) => {
+  const diffOutput = byId('cmd-diff-output');
+  const jsonOutput = byId('cmd-json-output');
+  const statusPill = byId('cmd-status-pill');
+  const jsonPill = byId('cmd-json-pill');
+  const familyLink = byId('family-workbench-link');
+  const runCmdBtn = byId('run-cmd-btn');
+  let activeButton = commands[0];
+  let runCounter = 0;
+
+  function renderCommand(button, animate) {
+    activeButton = button;
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
-    if (!initial) reveal(byId('note'));
+    const fx = cliFixtures[button.dataset.cmd] || cliFixtures.status;
+    if (statusPill) statusPill.textContent = fx.status;
+    if (diffOutput) diffOutput.textContent = fx.diff;
+    if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
+    if (jsonPill) jsonPill.textContent = runCounter > 0 ? `ok: true · run #${runCounter}` : 'ok: true';
+    if (animate) reveal(byId('try-sandbox-output') || byId('note'));
+  }
+
+  const choose = selector('.commands', (_, button, initial) => {
+    renderCommand(button, !initial);
   });
-  selector('.families', (index, _, initial) => {
+  selector('.families', (index, button, initial) => {
     groups.forEach((group, i) => group.hidden = i !== index);
+    if (familyLink && button.dataset.wbHref) {
+      familyLink.href = button.dataset.wbHref;
+      familyLink.innerHTML = `${button.dataset.wbLabel} <span aria-hidden="true">&#8599;</span>`;
+    }
     if (!initial) choose(commands.indexOf(groups[index].querySelector('button')));
   });
+  if (runCmdBtn) {
+    runCmdBtn.addEventListener('click', () => {
+      runCounter += 1;
+      renderCommand(activeButton, true);
+    });
+  }
 }
 
 for (const button of document.querySelectorAll('.copy')) {

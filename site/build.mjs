@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const file = name => new URL(name, import.meta.url);
@@ -9,7 +9,8 @@ const docs = 'https://ordinality-labs.github.io/ordinality';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
-  ['/docs/', 'Docs']
+  ['/docs/', 'Docs'],
+  ['/workbench/', 'Workbench']
 ];
 const pages = [
   ['/', 'home', "Ordinality | Verifiable version control for humans and coding agents",
@@ -50,13 +51,38 @@ add('/404.html', 'text/html', renderPage(
 add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${pages.map(([path]) => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
+${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
 add('/assets/site.css', 'text/css', read('site.css'));
 add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/limit.js', 'text/javascript', read('limit.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
+
+// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+const protoDir = new URL('../docs/prototypes/', import.meta.url);
+const mimeByExt = {
+  '.html': 'text/html',
+  '.css': 'text/css',
+  '.js': 'text/javascript'
+};
+const protoFiles = readdirSync(protoDir)
+  .filter(name => /\.(html|css|js)$/.test(name))
+  .sort();
+for (const name of protoFiles) {
+  const ext = name.slice(name.lastIndexOf('.'));
+  const mime = mimeByExt[ext];
+  let content = readFileSync(new URL(name, protoDir), 'utf8');
+  if (name === 'index.html') {
+    content = content
+      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+      .replaceAll('href="TryIt.html"', 'href="/try/"');
+    add('/workbench/', mime, content);
+  } else {
+    add(`/workbench/${name}`, mime, content);
+  }
+}
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
