@@ -409,6 +409,23 @@ fn read_state_json(state_file: &Path) -> Value {
     serde_json::from_slice(&bytes).expect("parse state json")
 }
 
+fn wait_for_state_offset(state_file: &Path, expected: u64, timeout: Duration) -> Option<u64> {
+    let deadline = Instant::now() + timeout;
+    let mut last = None;
+    while Instant::now() < deadline {
+        if let Ok(bytes) = fs::read(state_file)
+            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        {
+            last = val["byte_offset"].as_u64();
+            if last == Some(expected) {
+                return last;
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    last
+}
+
 fn wait_for_count<T>(items: &Arc<Mutex<Vec<T>>>, expected: usize, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -624,8 +641,6 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
 
     let handle = SiemPushForwarder::spawn(cfg).expect("spawn");
     wait_for_count(&collector.received, 1, Duration::from_secs(5));
-    // Wait briefly for EOF checkpoint flush.
-    thread::sleep(Duration::from_millis(40));
 
     {
         let received = collector.received.lock().expect("lock");
@@ -636,7 +651,7 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
     }
     let offset_after_1 = fs::metadata(&audit_path).expect("meta 1").len();
     assert_eq!(
-        read_state_json(&state_file)["byte_offset"].as_u64(),
+        wait_for_state_offset(&state_file, offset_after_1, Duration::from_secs(5)),
         Some(offset_after_1)
     );
 
@@ -673,7 +688,6 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
         f.flush().expect("flush");
     }
     wait_for_count(&collector.received, 2, Duration::from_secs(5));
-    thread::sleep(Duration::from_millis(40));
     {
         let received = collector.received.lock().expect("lock");
         let r2: Value = serde_json::from_str(&received[1].1).expect("json 2");
@@ -682,7 +696,7 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
     }
     let offset_after_2 = fs::metadata(&audit_path).expect("meta 2").len();
     assert_eq!(
-        read_state_json(&state_file)["byte_offset"].as_u64(),
+        wait_for_state_offset(&state_file, offset_after_2, Duration::from_secs(5)),
         Some(offset_after_2)
     );
 
@@ -690,7 +704,6 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
     let line3 = r#"{"revision":3,"action":"after-truncate"}"#;
     fs::write(&audit_path, format!("{line3}\n")).expect("truncate write");
     wait_for_count(&collector.received, 3, Duration::from_secs(5));
-    thread::sleep(Duration::from_millis(40));
     {
         let received = collector.received.lock().expect("lock");
         let r3: Value = serde_json::from_str(&received[2].1).expect("json 3");
@@ -699,7 +712,7 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
     }
     let offset_after_3 = fs::metadata(&audit_path).expect("meta 3").len();
     assert_eq!(
-        read_state_json(&state_file)["byte_offset"].as_u64(),
+        wait_for_state_offset(&state_file, offset_after_3, Duration::from_secs(5)),
         Some(offset_after_3)
     );
 
@@ -713,7 +726,6 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
         let line4 = format!(r#"{{"revision":4,"action":"after-rotate","pad":"{rot_pad}"}}"#);
         fs::write(&audit_path, format!("{line4}\n")).expect("write rotated file");
         wait_for_count(&collector.received, 4, Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(40));
         {
             let received = collector.received.lock().expect("lock");
             let r4: Value = serde_json::from_str(&received[3].1).expect("json 4");
@@ -722,7 +734,7 @@ fn siem_buffered_reader_handles_large_lines_partial_lines_truncation_and_rotatio
         }
         let offset_after_4 = fs::metadata(&audit_path).expect("meta 4").len();
         assert_eq!(
-            read_state_json(&state_file)["byte_offset"].as_u64(),
+            wait_for_state_offset(&state_file, offset_after_4, Duration::from_secs(5)),
             Some(offset_after_4)
         );
     }
