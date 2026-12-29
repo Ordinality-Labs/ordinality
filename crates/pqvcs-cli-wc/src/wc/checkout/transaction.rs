@@ -117,10 +117,10 @@ pub(super) struct CoalescedRun<'h> {
     pub(super) staged_head: Option<StagedHead>,
     /// Whether `staged_head` still requires `sync_file()` before rename.
     pub(super) head_needs_file_sync: bool,
-    /// Whether `.ord` and the working copy share a Linux filesystem and
-    /// `syncfs(2)` remained enabled through Barrier 2.
+    /// Device ID (`st_dev`) shared by `.ord`, the workspace metadata dir, and
+    /// the working-copy root when `syncfs(2)` remained enabled through Barrier 2.
     #[cfg(target_os = "linux")]
-    pub(super) coalesce_final_syncfs: bool,
+    pub(super) coalesce_final_syncfs_dev: Option<u64>,
     /// Optional precomputed checkout plan from [`compute_upfront_plan`] so
     /// [`run_with_coalesced`] skips repeating `plan_and_diff_trees`.
     pub(super) precomputed_plan: Option<PrecomputedPlan>,
@@ -266,24 +266,34 @@ fn format_op_prefix(id: &ObjectId) -> String {
 }
 
 /// Checks whether `.ord`, the workspace metadata dir, and the working-copy root
-/// reside on the same Linux filesystem device (`st_dev`).
+/// share a Linux `st_dev` and `repo.root()` is a real directory.
 #[cfg(target_os = "linux")]
 fn repo_and_wc_same_dev(repo: &Repo) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     let dir_dev = fs::symlink_metadata(repo.dir()).ok()?.dev();
     let ws_dev = fs::symlink_metadata(repo.workspace_dir()).ok()?.dev();
-    let root_dev = fs::symlink_metadata(repo.root()).ok()?.dev();
+    let root_dev = fs::symlink_metadata(repo.root())
+        .ok()
+        .filter(is_real_dir)?
+        .dev();
     (dir_dev == ws_dev && dir_dev == root_dev).then_some(dir_dev)
 }
 
 #[cfg(target_os = "linux")]
-fn all_dirs_on_dev(dirs: &[PathBuf], expected_dev: u64) -> bool {
+fn probe_real_dir(root: &Path, rel: &[u8]) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    dirs.iter().all(|dir| {
-        fs::symlink_metadata(dir)
-            .map(|m| m.dev() == expected_dev)
-            .unwrap_or(false)
-    })
+    fs::symlink_metadata(abs_path(root, rel)?)
+        .ok()
+        .filter(is_real_dir)
+        .map(|m| m.dev())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_real_dir(root: &std::path::Path, rel: &[u8]) -> Option<()> {
+    fs::symlink_metadata(abs_path(root, rel)?)
+        .ok()
+        .filter(is_real_dir)
+        .map(|_| ())
 }
 
 /// Precomputed checkout diff used to populate `dirty = planned` in the initial
@@ -292,6 +302,9 @@ fn all_dirs_on_dev(dirs: &[PathBuf], expected_dev: u64) -> bool {
 struct UpfrontPlan {
     planned_dirs: BTreeSet<Vec<u8>>,
     precomputed: PrecomputedPlan,
+    /// Verified real-directory write ancestors mapped to their `st_dev`.
+    #[cfg(target_os = "linux")]
+    verified_dir_devs: HashMap<Vec<u8>, u64>,
 }
 
 /// Computes [`PrecomputedPlan`] (prior unmaterialized paths, `plan_and_diff_trees`,
@@ -391,14 +404,16 @@ fn compute_upfront_plan(
     for path in &precomputed.removals {
         planned_dirs.insert(split_last(path).0.to_vec());
     }
+    let mut checked = HashMap::new();
     for dir in dirs_of(precomputed.removals.iter()) {
-        if let Some(abs) = abs_path(repo.root(), &dir)
-            && fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m))
-        {
+        let info = probe_real_dir(repo.root(), &dir);
+        if info.is_some() {
             planned_dirs.insert(split_last(&dir).0.to_vec());
         }
+        checked.insert(dir, info);
     }
-    let mut checked: HashMap<&[u8], bool> = HashMap::new();
+    #[cfg(target_os = "linux")]
+    let mut verified_dir_devs: HashMap<Vec<u8>, u64> = HashMap::new();
     for (path, _) in &precomputed.writes {
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
             continue;
@@ -410,16 +425,24 @@ fn compute_upfront_plan(
                 planned_dirs.insert(split_last(anc).0.to_vec());
                 continue;
             }
-            let is_dir = if let Some(&cached) = checked.get(anc) {
+            let info = if let Some(&cached) = checked.get(anc) {
                 cached
             } else {
-                let exists = abs_path(repo.root(), anc)
-                    .and_then(|abs| fs::symlink_metadata(&abs).ok())
-                    .is_some_and(|m| is_real_dir(&m));
-                checked.insert(anc, exists);
-                exists
+                let probed = probe_real_dir(repo.root(), anc);
+                checked.insert(anc.to_vec(), probed);
+                probed
             };
-            if !is_dir {
+            #[cfg(target_os = "linux")]
+            if let Some(dev) = info {
+                if !verified_dir_devs.contains_key(anc) {
+                    verified_dir_devs.insert(anc.to_vec(), dev);
+                }
+            } else {
+                ancestor_missing = true;
+                planned_dirs.insert(split_last(anc).0.to_vec());
+            }
+            #[cfg(not(target_os = "linux"))]
+            if info.is_none() {
                 ancestor_missing = true;
                 planned_dirs.insert(split_last(anc).0.to_vec());
             }
@@ -431,6 +454,8 @@ fn compute_upfront_plan(
         UpfrontPlan {
             planned_dirs,
             precomputed,
+            #[cfg(target_os = "linux")]
+            verified_dir_devs,
         },
         exported_trees,
         exported_blobs,
@@ -449,8 +474,6 @@ fn pre_stage_writes_linux(
     repo_dev: u64,
     out: &mut PreStagedWrites,
 ) -> Result<(), CliError> {
-    use std::os::unix::fs::MetadataExt;
-
     let writes = &upfront.precomputed.writes;
     if writes.is_empty() || writes.len() > SYNCFS_WAVE_MAX_FILES {
         return Ok(());
@@ -464,7 +487,6 @@ fn pre_stage_writes_linux(
         .collect();
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
-    let mut verified_parents: HashSet<PathBuf> = HashSet::new();
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
     let store = repo.store();
@@ -485,16 +507,15 @@ fn pre_stage_writes_linux(
         if ancestor_conflict {
             break;
         }
+        let (parent_rel, _) = split_last(path);
+        if !parent_rel.is_empty()
+            && upfront.verified_dir_devs.get(parent_rel).copied() != Some(repo_dev)
+        {
+            break;
+        }
         let Some(abs) = abs_path(repo.root(), path) else {
             break;
         };
-        let parent = abs.parent().unwrap_or_else(|| repo.root());
-        if !verified_parents.contains(parent) {
-            if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
-                break;
-            }
-            verified_parents.insert(parent.to_path_buf());
-        }
 
         // Check cached planning blobs before reading from the object store.
         let cached = cached_blobs.and_then(|blobs| blobs.get(&entry.target));
@@ -789,16 +810,18 @@ pub fn execute_transaction_with_hooks(
     }
 
     #[cfg(target_os = "linux")]
-    let coalesce_final_syncfs = syncfs_enabled && syncfs_used;
-    #[cfg(not(target_os = "linux"))]
-    let coalesce_final_syncfs = false;
-
+    let coalesce_final_syncfs_dev = (syncfs_enabled && syncfs_used)
+        .then_some(repo_dev)
+        .flatten();
     let coalesced = CoalescedRun {
         pre_staged,
         staged_head,
-        head_needs_file_sync: !coalesce_final_syncfs,
         #[cfg(target_os = "linux")]
-        coalesce_final_syncfs,
+        head_needs_file_sync: coalesce_final_syncfs_dev.is_none(),
+        #[cfg(not(target_os = "linux"))]
+        head_needs_file_sync: true,
+        #[cfg(target_os = "linux")]
+        coalesce_final_syncfs_dev,
         precomputed_plan: upfront.map(|plan| plan.precomputed),
         cached_blobs,
         #[cfg(target_os = "linux")]
