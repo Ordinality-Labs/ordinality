@@ -26,7 +26,6 @@ use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
 };
 
-#[path = "pqvcs_appliance/saml_cli.rs"]
 mod saml_cli;
 
 fn main() {

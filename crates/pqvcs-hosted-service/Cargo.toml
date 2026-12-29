@@ -56,7 +56,7 @@ pqvcs-wire-proofs.workspace = true
 
 [[bin]]
 name = "pqvcs-appliance"
-path = "src/bin/pqvcs_appliance.rs"
+path = "src/bin/pqvcs_appliance/main.rs"
 test = false
 bench = false
 
