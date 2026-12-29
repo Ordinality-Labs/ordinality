@@ -177,6 +177,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".gitignore",
     ".gitattributes",
     ".ignore",
+    "scripts/.ignore",
     ".spannercgignore",
     ".mergify.yml",
     ".githooks/*",
