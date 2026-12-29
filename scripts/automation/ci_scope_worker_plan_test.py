@@ -246,6 +246,9 @@ class CiScopeWorkerPlanMixin:
             "actions/configure-windows-lld-link/action.yml",
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py",
+            "scripts/check_feature_parity.py",
+            "scripts/test_check_feature_parity.py",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
@@ -332,7 +335,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 25)
+        self.assertEqual(len(expected_ci_only_paths), 20)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path in tracked_non_crate:
@@ -348,7 +351,7 @@ class CiScopeWorkerPlanMixin:
             "must match NON_SECONDARY_CI_CONFIG_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
         )
 
-        # Verify standalone and mixed classification for all 25 CI-only files and .gitattributes.
+        # Verify standalone and mixed classification for all 20 CI-only files and .gitattributes.
         gitattr_out = self.run_classify_stdin(".gitattributes\n", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual(
             (gitattr_out["rust"], gitattr_out["local_rust"], gitattr_out["local_rust_workspace"]),

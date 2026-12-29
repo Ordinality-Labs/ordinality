@@ -5,7 +5,8 @@ use super::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 fn object(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])

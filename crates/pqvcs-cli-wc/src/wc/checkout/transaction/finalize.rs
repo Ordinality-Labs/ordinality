@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
 
@@ -16,10 +17,37 @@ use super::CoalescedRun;
 #[cfg(target_os = "linux")]
 use crate::wc::checkout::sync::syncfs_dir;
 use crate::wc::checkout::{
-    is_real_dir, marker_path, remove_marker, CheckoutReport, Ctx, MarkerDirty,
+    is_real_dir, marker_path, plan, remove_marker, CheckoutReport, Ctx, MarkerDirty,
 };
-use crate::wc::state::{Entry, WcState};
+use crate::wc::state::{Entry, WcState, WcStateDelta};
 use crate::wc::tree::CachedTrees;
+
+impl<'a> Ctx<'a> {
+    /// Applies `next_delta` onto `old` and returns the checkout report, state,
+    /// delta, cached trees, and mutable [`OpIndex`] borrow.
+    #[allow(clippy::type_complexity)]
+    pub(in crate::wc::checkout) fn into_report_and_state(
+        mut self,
+        target_tree: Option<&ObjectId>,
+        saw_empty_dir: bool,
+    ) -> (
+        CheckoutReport,
+        WcState,
+        Option<WcStateDelta>,
+        CachedTrees,
+        &'a mut OpIndex,
+    ) {
+        let delta =
+            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
+        (
+            self.report,
+            self.old,
+            delta,
+            self.cache.into_cached_trees(),
+            self.idx,
+        )
+    }
+}
 
 /// Removes `.ord/checkout-pending` without calling `flush_dir` (caller flushes
 /// via coalesced `syncfs(2)` or a deduplicated `flush_dir`).
@@ -44,7 +72,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     to: &ObjectId,
     from_empty: bool,
     (to_saw_submodule, to_saw_empty_dir): (bool, bool),
-    coalesced: CoalescedRun,
+    coalesced: CoalescedRun<'_>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let synced =
         crate::wc::checkout::plan::can_bind_base_tree(&ctx, from, from_empty, to_saw_submodule);
@@ -53,9 +81,9 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     let surviving = collect_surviving_dirty_dirs(&ctx)?;
     #[cfg(target_os = "linux")]
     let syncfs_enabled = ctx.syncfs_enabled;
-    let current_view = ctx.idx.current_view().cloned();
     let sync_pool = crate::wc::checkout::sync::SyncPool::shared();
-    let (report, mut next, delta, cached_trees) =
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    let (report, mut next, delta, cached_trees, idx) =
         ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);
 
     #[cfg(target_os = "linux")]
@@ -73,6 +101,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
             head.commit_nosync()?;
         }
         remove_marker_nosync(repo)?;
+        coalesced.hooks.before_final_syncfs(repo, idx, &next)?;
 
         #[cfg(test)]
         for dir in &surviving {
@@ -83,7 +112,9 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
             File::open(repo.workspace_dir()).map_err(|e| CliError::io(repo.workspace_dir(), e))?;
         match syncfs_dir(&ws_dir) {
             Ok(()) => {
-                repo.sync_wc_rev_from_view_id(current_view.as_ref());
+                // Barrier 2 (`record_batch_coalesced_with_op_ids`) already persisted
+                // `.ord/wc-rev` before its `syncfs(2)`, so skip the redundant
+                // post-Barrier 3 View decode and `.ord/wc-rev` read.
                 return Ok((report, next, cached_trees));
             }
             Err(err)
@@ -99,12 +130,13 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                 push_unique_dir(&mut dirs, repo.workspace_dir());
                 push_unique_dir(&mut dirs, repo.dir());
                 sync_pool.flush_dirs(dirs)?;
-                repo.sync_wc_rev_from_view_id(current_view.as_ref());
                 return Ok((report, next, cached_trees));
             }
             Err(err) => return Err(CliError::io(repo.workspace_dir(), err)),
         }
     }
+
+    let current_view = idx.current_view().cloned();
 
     // Cross-mount, Linux `syncfs` fallback, or non-Linux path:
     // 1. Flush surviving dirty working-copy directories BEFORE removing the

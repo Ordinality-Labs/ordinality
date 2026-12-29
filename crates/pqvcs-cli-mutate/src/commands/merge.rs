@@ -48,7 +48,7 @@ pub struct MergeArgs {
     #[arg(
         value_name = "REV",
         required_unless_present = "from_rehearsal",
-        conflicts_with_all = ["from_rehearsal", "wave"],
+        conflicts_with_all = ["from_rehearsal", "wave", "strict_all_candidates"],
         num_args = 1..
     )]
     pub revisions: Vec<String>,
@@ -68,6 +68,14 @@ pub struct MergeArgs {
         conflicts_with = "revisions"
     )]
     pub wave: Option<usize>,
+    /// Verify every candidate in the rehearsal plan for drift, not only the
+    /// pinned base and target wave members.
+    #[arg(
+        long = "strict-all-candidates",
+        requires = "from_rehearsal",
+        conflicts_with = "revisions"
+    )]
+    pub strict_all_candidates: bool,
     /// Description for the merge revision.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
@@ -82,6 +90,8 @@ pub struct MergeArgs {
     pub dry_run: bool,
 }
 
+#[cfg(any(test, debug_assertions))]
+pub use super::merge_wave::merge_rehearsal_wave_with_terminal_for_test;
 pub use super::merge_wave::{merge_rehearsal_wave, RehearsalWaveMerge};
 
 pub(super) enum MergeOutcomePlan {
