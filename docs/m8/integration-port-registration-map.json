@@ -127,8 +127,8 @@
         "path": "crates/pqvcs-cli-git/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1389,
-        "sha384": "sha384:4af1afa30a58d743004db783b0e2e173f7ab3a81689f1ca827a56e3192528cf8315661f0189ce10e921fcca389cfaff9",
+        "bytes": 1376,
+        "sha384": "sha384:7c8192ea83c121a244415d57a3a299664c70daf5f5b38fca6b9013807c7072d1a1c60cbe14706cccdcc5c07c4cd2f3c9",
         "notes": "integrator-owned manifest for pqvcs-cli-git"
       },
       {
@@ -269,8 +269,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 2003,
-        "sha384": "sha384:ce33d933dab8d9a8add829a35fb415abbb0260a3009832c3a3d8e1393f2d9a7aaf9a1205ed688bc41ea5a09d62254d3d",
+        "bytes": 1990,
+        "sha384": "sha384:997b8d0841c8cd5e5ed1d11904ee11a7472823716e2f68cedaf515f33e19dc550cfbf0a7503f04bb64d12e1e5de1a274",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -296,8 +296,8 @@
         "path": "crates/pqvcs-kernel/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1450,
-        "sha384": "sha384:6545288787d84948e3240191ecb0d549e26c84168cf7e961a86392b1d2565a05e4549f19774858c63207b011d65e385b",
+        "bytes": 1437,
+        "sha384": "sha384:a35b041fb1f1f05d70f9b59ca66ced580ad5f6cb444c856d59448960e3a60f1f2d789c69cbce278d3fc9e376c58dd74c",
         "notes": "integrator-owned manifest for pqvcs-kernel"
       },
       {
@@ -305,8 +305,8 @@
         "path": "crates/pqvcs-kernel-store/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1257,
-        "sha384": "sha384:98f43622b6aebf4e895836bd6e54039f5d70da12437d713b008b76a27da77d00d45c31c0f6f6f68ab96a0583dd91cc56",
+        "bytes": 1244,
+        "sha384": "sha384:828cf8cedcb8e4287efdcd01c4059165dda84817e4677f264c78699b87b76af807577a0b37d47c52e79f74e56d89aa88",
         "notes": "integrator-owned manifest for pqvcs-kernel-store"
       },
       {

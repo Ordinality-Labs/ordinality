@@ -112,6 +112,7 @@ class CheckPs1ActiveUnitsTest(
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
+            '$archiveTargetArgs = @("--tests")',
             "cargo-tee-active-units.cmd",
             "cargo-tee-active-units.sh",
             "cargo-nextest nextest archive @archiveArgs",

@@ -2,14 +2,19 @@
 """Fail-closed static guard for the primary nextest archive binary allowlist.
 
 Primary Linux (`scripts/check.sh --ci-build`) and Windows
-(`scripts/check.ps1 -CiBuild`) nextest archives build `--lib --tests` plus only
-the `--bin` targets listed in `.config/nextest-archive-bins.txt`.
+(`scripts/check.ps1 -CiBuild`) nextest archives build `--tests`, which compiles
+each binary target in `.config/nextest-archive-bins.txt` via its package's
+integration test target(s) without forcing empty `test = false` harnesses.
 
-This guard enforces two invariants:
+This guard enforces three invariants:
 1. `.config/nextest-archive-bins.txt` exists, is non-empty, has no duplicates,
    and every allowlisted name corresponds to a workspace binary target under
    `crates/*/Cargo.toml`.
-2. Every static `CARGO_BIN_EXE_<name>` or `NEXTEST_BIN_EXE_<name>` reference
+2. Every allowlisted binary belongs to a workspace package with at least one
+   default integration test target (`[[test]]` without `required-features`, or
+   an auto-discovered `tests/*.rs` / `tests/*/main.rs` target when `autotests`
+   is not disabled), guaranteeing Cargo builds it under `--tests`.
+3. Every static `CARGO_BIN_EXE_<name>` or `NEXTEST_BIN_EXE_<name>` reference
    in `crates/**/*.rs` names a binary present in
    `.config/nextest-archive-bins.txt`.
 
@@ -62,26 +67,63 @@ def load_allowlist(repo_root: Path) -> tuple[list[str], list[str]]:
     return bins, errors
 
 
-def discover_workspace_bins(repo_root: Path) -> set[str]:
-    """Return all workspace binary target names declared under `crates/*/Cargo.toml`."""
+def package_has_default_integration_test(manifest: Path, data: dict[str, object]) -> bool:
+    """Return True if the package defines at least one integration test active under `--tests`."""
+    raw_tests = data.get("test", [])
+    if isinstance(raw_tests, list):
+        for test_entry in raw_tests:
+            if not isinstance(test_entry, dict):
+                continue
+            if test_entry.get("test") is False:
+                continue
+            required_features = test_entry.get("required-features")
+            if isinstance(required_features, list) and required_features:
+                continue
+            return True
+
+    package = data.get("package", {})
+    autotests = package.get("autotests", True) if isinstance(package, dict) else True
+    if autotests is False:
+        return False
+
+    tests_dir = manifest.parent / "tests"
+    if not tests_dir.is_dir():
+        return False
+    for entry in sorted(tests_dir.iterdir()):
+        if entry.is_file() and entry.suffix == ".rs":
+            return True
+        if entry.is_dir() and (entry / "main.rs").is_file():
+            return True
+    return False
+
+
+def discover_workspace_bin_packages(repo_root: Path) -> dict[str, tuple[str, bool]]:
+    """Map each workspace binary name to `(manifest_rel_path, has_default_integration_test)`."""
     crates_dir = repo_root / "crates"
-    bins: set[str] = set()
+    bins: dict[str, tuple[str, bool]] = {}
     if not crates_dir.is_dir():
         return bins
     for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         pkg_name = data.get("package", {}).get("name")
+        has_it = package_has_default_integration_test(manifest, data)
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
         explicit_main = False
         for bin_entry in data.get("bin", []):
             name = bin_entry.get("name")
             if isinstance(name, str) and name:
-                bins.add(name)
+                bins[name] = (rel_manifest, has_it)
             if bin_entry.get("path", "src/main.rs") == "src/main.rs":
                 explicit_main = True
         if isinstance(pkg_name, str) and pkg_name and not explicit_main:
             if (manifest.parent / "src" / "main.rs").is_file():
-                bins.add(pkg_name)
+                bins[pkg_name] = (rel_manifest, has_it)
     return bins
+
+
+def discover_workspace_bins(repo_root: Path) -> set[str]:
+    """Return all workspace binary target names declared under `crates/*/Cargo.toml`."""
+    return set(discover_workspace_bin_packages(repo_root))
 
 
 def iter_string_literals(source: str) -> list[tuple[str, int]]:
@@ -290,14 +332,23 @@ def main(argv: list[str] | None = None) -> int:
     allowlist_bins, violations = load_allowlist(repo_root)
     allowlist_set = set(allowlist_bins)
 
-    workspace_bins = discover_workspace_bins(repo_root)
-    if workspace_bins:
+    workspace_bin_pkgs = discover_workspace_bin_packages(repo_root)
+    if workspace_bin_pkgs:
         for bin_name in allowlist_bins:
-            if bin_name not in workspace_bins:
+            pkg_info = workspace_bin_pkgs.get(bin_name)
+            if pkg_info is None:
                 violations.append(
                     f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
                     f"is not declared in any crates/*/Cargo.toml"
                 )
+            else:
+                rel_manifest, has_it = pkg_info
+                if not has_it:
+                    violations.append(
+                        f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
+                        f"(declared in `{rel_manifest}`) belongs to a package with no "
+                        f"default integration test target, so `cargo --tests` will not build it"
+                    )
 
     files = iter_target_files(repo_root, args.paths)
     for path in files:
