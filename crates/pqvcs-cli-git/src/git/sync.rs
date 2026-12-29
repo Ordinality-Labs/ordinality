@@ -26,7 +26,7 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefUpdate};
-use super::GitUnavailablePolicy;
+use super::{import::ref_state_cache, GitUnavailablePolicy};
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt, DesiredHead};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -1262,11 +1262,11 @@ fn reimport_and_export(
             if reconciled
                 && published
                     .as_ref()
-                    .and_then(|sync_before| state_from_sync(ws_name, sync_before))
-                    .is_none_or(|state_before| !same_git_state(&state_before, &state))
+                    .and_then(|s| state_from_sync(ws_name, s))
+                    .is_none_or(|before| !same_git_state(&before, &state))
             {
-                record_export_operation(repo, idx, signer, format, state, &[], None)?;
-                super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
+                record_export_operation(repo, idx, signer, format, copy_state(&state), &[], None)?;
+                ref_state_cache::refresh_after_repo_write(repo, idx, &state.raw_tag_oids);
             }
             summary.reimported = reimported;
             Ok(summary)

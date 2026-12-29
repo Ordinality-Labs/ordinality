@@ -236,15 +236,18 @@ pub(super) fn try_fast_import(
     if !has_publish
         && let Some(sync) = effective_sync
         && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
-        && super::ref_state_cache::validate(
+        && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,
             format,
             &git_dirs.git_dir,
             &git_dirs.common_dir,
         )
-        && let Some(state) =
-            super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+        && let Some(state) = super::super::sync::state::state_from_sync_with_raw_tags(
+            repo.workspace_name().as_bytes(),
+            sync,
+            raw_tag_oids,
+        )
     {
         return FastImportAttempt::Synced(state);
     }
@@ -265,6 +268,7 @@ pub(super) fn try_fast_import(
                         &git_dirs.git_dir,
                         &git_dirs.common_dir,
                         format,
+                        Some(&state.raw_tag_oids),
                     );
                 }
                 return FastImportAttempt::Synced(state);
@@ -316,7 +320,7 @@ pub fn observe_git_state(
     if matches!(config.ref_storage, RefStorage::Files)
         && let Ok(Some(bridge_cfg)) = bridge.bridge_config(repo)
         && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
-        && super::ref_state_cache::validate(
+        && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,
             bridge_cfg.object_format,
@@ -334,8 +338,11 @@ pub fn observe_git_state(
             )?
         };
         if let Some(sync) = bridge.sync_point(idx).or(loaded_sync.as_ref())
-            && let Some(state) =
-                super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+            && let Some(state) = super::super::sync::state::state_from_sync_with_raw_tags(
+                repo.workspace_name().as_bytes(),
+                sync,
+                raw_tag_oids,
+            )
         {
             if let Some(sync) = loaded_sync {
                 bridge.set_sync_point(idx, sync);
