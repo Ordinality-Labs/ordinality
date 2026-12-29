@@ -43,7 +43,7 @@ impl ShardTemplates {
                 probe.save_in_process(
                     ord,
                     &SaveArgs {
-                        message: Some("setup export".to_owned()),
+                        message: (Some("setup export".to_owned())).into(),
                         include: Vec::new(),
                         allow_empty: true,
                         amend: false,
