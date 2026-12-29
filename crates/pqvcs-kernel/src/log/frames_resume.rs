@@ -10,7 +10,7 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 use super::frames::{
-    all_zero_from_file, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
+    all_zero_from_buffered, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
     scan_checked_from_parallel, scan_checked_from_raw, strict_tail_ok, Frame, Opened, OpenedFrames,
     ReadOnly, Scan, TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
 };
@@ -18,7 +18,7 @@ use super::frames::{
 /// Minimum read size in bytes before fanning out Unix `pread` calls across
 /// scoped worker threads.
 #[cfg(unix)]
-const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
+pub(super) const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
 
 /// Minimum frames in one batch before running CRC32C and `process_body` across
 /// scoped worker threads.
@@ -258,17 +258,31 @@ fn fold_outcome<T>(
             Ok(FoldControl::Continue)
         }
         BatchOutcome::BadCrc => {
+            let raw_start = span.body_start.saturating_sub(4);
+            let crc_end = span.body_end.saturating_add(4);
             if span.frame_end == file_len {
                 Ok(FoldControl::StopTail {
                     known_all_zero: false,
                     tail_limit: file_len,
                 })
-            } else if rule.is_preallocated() && all_zero_from_file(file, span.frame_end)? {
+            } else if rule.is_preallocated()
+                && all_zero_from_buffered(
+                    file,
+                    file_len,
+                    span.frame_end,
+                    buf.get(crc_end..).unwrap_or(&[]),
+                )?
+            {
                 Ok(FoldControl::StopTail {
                     known_all_zero: false,
                     tail_limit: span.frame_end,
                 })
-            } else if all_zero_from_file(file, span.offset)? {
+            } else if all_zero_from_buffered(
+                file,
+                file_len,
+                span.offset,
+                buf.get(raw_start..).unwrap_or(&[]),
+            )? {
                 Ok(FoldControl::StopTail {
                     known_all_zero: true,
                     tail_limit: file_len,
@@ -278,7 +292,13 @@ fn fold_outcome<T>(
             }
         }
         BatchOutcome::BadDecode => {
-            if all_zero_from_file(file, span.offset)? {
+            let raw_start = span.body_start.saturating_sub(4);
+            if all_zero_from_buffered(
+                file,
+                file_len,
+                span.offset,
+                buf.get(raw_start..).unwrap_or(&[]),
+            )? {
                 Ok(FoldControl::StopTail {
                     known_all_zero: true,
                     tail_limit: file_len,
@@ -450,10 +470,11 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
             crate::store::worker_budget(raw_batch.len())
         };
 
+        let active_buf = buf.get(..buf_len).unwrap_or(&[]);
         if batch_workers <= 1 {
             for (i, &span) in raw_batch.iter().enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
-                let outcome = eval_frame(&buf, span, index, &process_body);
+                let outcome = eval_frame(active_buf, span, index, &process_body);
                 if let FoldControl::StopTail {
                     known_all_zero,
                     tail_limit: limit,
@@ -461,7 +482,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                     &file,
                     file_len,
                     rule,
-                    &buf,
+                    active_buf,
                     span,
                     index,
                     outcome,
@@ -475,8 +496,13 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                 }
             }
         } else {
-            let slots =
-                eval_batch_parallel(&buf, &raw_batch, base_index, batch_workers, &process_body);
+            let slots = eval_batch_parallel(
+                active_buf,
+                &raw_batch,
+                base_index,
+                batch_workers,
+                &process_body,
+            );
             for (i, (&span, slot)) in raw_batch.iter().zip(slots).enumerate() {
                 let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
                 let outcome = slot.into_inner().ok_or(KernelError::Corrupt { index })?;
@@ -487,7 +513,7 @@ pub(crate) fn open_verified_chunked<T: Send + Sync>(
                     &file,
                     file_len,
                     rule,
-                    &buf,
+                    active_buf,
                     span,
                     index,
                     outcome,

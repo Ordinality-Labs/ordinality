@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +208,7 @@ def parse_ignore_patterns(text: str) -> list[str]:
     return patterns
 
 
+@functools.lru_cache(maxsize=None)
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Translate a gitignore/ripgrep glob pattern to an anchored regex."""
     parts: list[str] = ["^"]
@@ -232,43 +234,92 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-def _match_single_pattern(rel_path: str, pattern: str) -> bool:
-    normalized_path = rel_path.replace("\\", "/").lstrip("/")
+def _never_match(_normalized_path: str) -> bool:
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_single_pattern(pattern: str) -> Callable[[str], bool]:
     pat = pattern.strip().lstrip("/")
     if not pat:
-        return False
+        return _never_match
 
     if pat.endswith("/**"):
         prefix = pat[:-3].rstrip("/")
         if "*" not in prefix and "?" not in prefix:
-            return normalized_path == prefix or normalized_path.startswith(prefix + "/")
-        return _glob_to_regex(pat).match(normalized_path) is not None
+            prefix_slash = prefix + "/"
+
+            def _match_literal_subtree(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_subtree
+        regex = _glob_to_regex(pat)
+
+        def _match_glob_subtree(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_subtree
 
     if pat.endswith("/"):
         prefix = pat.rstrip("/")
         if "/" not in prefix:
-            parts = normalized_path.split("/")
-            return any(fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]) or fnmatch.fnmatchcase(
-                normalized_path, prefix
-            )
+
+            def _match_dir_name(normalized_path: str) -> bool:
+                parts = normalized_path.split("/")
+                return any(
+                    fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]
+                ) or fnmatch.fnmatchcase(normalized_path, prefix)
+
+            return _match_dir_name
         if "*" not in prefix and "?" not in prefix:
-            return normalized_path == prefix or normalized_path.startswith(prefix + "/")
-        return _glob_to_regex(prefix + "/**").match(normalized_path) is not None
+            prefix_slash = prefix + "/"
+
+            def _match_literal_dir(normalized_path: str) -> bool:
+                return normalized_path == prefix or normalized_path.startswith(prefix_slash)
+
+            return _match_literal_dir
+        regex = _glob_to_regex(prefix + "/**")
+
+        def _match_glob_dir(normalized_path: str) -> bool:
+            return regex.match(normalized_path) is not None
+
+        return _match_glob_dir
 
     if "/" not in pat:
-        basename = normalized_path.rsplit("/", 1)[-1]
-        return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
 
-    return _glob_to_regex(pat).match(normalized_path) is not None
+        def _match_basename(normalized_path: str) -> bool:
+            basename = normalized_path.rsplit("/", 1)[-1]
+            return fnmatch.fnmatchcase(normalized_path, pat) or fnmatch.fnmatchcase(basename, pat)
+
+        return _match_basename
+
+    regex = _glob_to_regex(pat)
+
+    def _match_path_glob(normalized_path: str) -> bool:
+        return regex.match(normalized_path) is not None
+
+    return _match_path_glob
+
+
+@functools.lru_cache(maxsize=None)
+def _parse_ignore_rule(raw_pattern: str) -> tuple[bool, Callable[[str], bool]]:
+    negated = raw_pattern.startswith("!")
+    pattern = raw_pattern[1:] if negated else raw_pattern
+    return negated, _compile_single_pattern(pattern)
+
+
+def _match_single_pattern(rel_path: str, pattern: str) -> bool:
+    normalized_path = rel_path.replace("\\", "/").lstrip("/")
+    return _compile_single_pattern(pattern)(normalized_path)
 
 
 def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
     """Evaluate .ignore patterns in order (gitignore/ripgrep last-match-wins semantics)."""
+    normalized_path = rel_path.replace("\\", "/").lstrip("/")
     ignored = False
     for raw_pattern in patterns:
-        negated = raw_pattern.startswith("!")
-        pattern = raw_pattern[1:] if negated else raw_pattern
-        if _match_single_pattern(rel_path, pattern):
+        negated, matcher = _parse_ignore_rule(raw_pattern)
+        if matcher(normalized_path):
             ignored = not negated
     return ignored
 
