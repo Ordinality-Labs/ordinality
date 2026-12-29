@@ -1,6 +1,7 @@
 //! Inspection, listing, diff, verify, config, git, and maintenance command handlers.
 
 pub mod bisect;
+pub(crate) mod bridge_config;
 pub mod bugreport;
 pub mod config;
 pub mod diff;
