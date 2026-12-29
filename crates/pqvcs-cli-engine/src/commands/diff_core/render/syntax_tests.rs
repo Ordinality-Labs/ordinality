@@ -1,6 +1,12 @@
 use pqvcs_cli_runtime::term::strip_ansi;
+use pqvcs_kernel::history::EntryKind;
 
-use super::*;
+use super::{
+    render_patches_styled, render_patches_styled_with_options, PatchRenderMode, PatchRenderOptions,
+    MAX_INTRALINE_LINE_BYTES,
+};
+use crate::commands::diff_core::{DiffChangeKind, FileDiff};
+use crate::term::Style;
 
 fn text_file_diff(path: &[u8], patch: &str) -> FileDiff {
     FileDiff {
