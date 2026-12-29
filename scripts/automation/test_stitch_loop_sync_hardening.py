@@ -834,8 +834,8 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                     "graphDatabase": "cg-ordinality-labs-ordinality",
                 },
                 "freshness": {
-                    "headShaShort": "fcd78a2f",
-                    "headShaFull": "fcd78a2f58eaee07e418b93142dafd5efbb3913e",
+                    "headShaShort": "00000000",
+                    "headShaFull": "0" * 40,
                 },
                 "scale": {"files": 2533, "nodes": 98210, "edges": 512040},
                 "quality": {
