@@ -215,7 +215,7 @@ classify_paths() {
                 docs/m7/wire-vectors/README.md) ;;
                 docs/m4/operations-guide.md)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                scripts/check.sh|scripts/cargo-tee-active-units.sh)
+                .cargo/linux-x86_64-linker.sh|scripts/check.sh|scripts/cargo-tee-active-units.sh)
                     linux_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
                     linux_rust=true; path_rust=true; path_local_rust=true ;;
@@ -242,7 +242,7 @@ classify_paths() {
             esac
         fi
         case "$path" in
-            sidecars/sentry-telemetry/Cargo.toml|sidecars/sentry-telemetry/Cargo.lock|sidecars/ord-tui/Cargo.toml|sidecars/ord-tui/Cargo.lock) ;;
+            .cargo/linux-x86_64-linker.sh|sidecars/sentry-telemetry/Cargo.toml|sidecars/sentry-telemetry/Cargo.lock|sidecars/ord-tui/Cargo.toml|sidecars/ord-tui/Cargo.lock) ;;
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
                 deps=true
                 path_deps=true
