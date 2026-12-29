@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -5,6 +6,7 @@ use std::time::Duration;
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
+use pqvcs_cli_test_support::git::git_stdin;
 
 fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -34,9 +36,15 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     assert!(save.status.success(), "{save:?}");
 
     // Create 100 loose refs and sync so `.ord/git/ref-state-cache` is populated.
+    let mut ref_commands = String::with_capacity(100 * 32);
     for i in 0..100 {
-        git_ok(&ord, &["branch", &format!("b-{i:03}")]);
+        writeln!(ref_commands, "create refs/heads/b-{i:03} HEAD").unwrap();
     }
+    let update = git_stdin(&ord, ["update-ref", "--stdin"], ref_commands.as_bytes());
+    assert!(
+        update.status.success(),
+        "git update-ref --stdin failed: {update:?}"
+    );
     let sync = run_ord(&ord, &["git", "sync"]);
     assert!(sync.status.success(), "{sync:?}");
     assert!(
@@ -279,4 +287,84 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
         !refs_out.lines().any(|line| line.trim() == "v2.0"),
         "v2.0 should be deleted from Git, got: {refs_out}"
     );
+}
+
+#[test]
+fn save_and_branch_create_write_settled_ref_state_cache_for_readonly_status_and_log() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("settled-export-cache");
+
+    fs::write(ord.work().join("note.txt"), b"initial\n").unwrap();
+    let save1 = run_ord(&ord, &["save", "-m", "initial"]);
+    assert!(save1.status.success(), "{save1:?}");
+
+    for i in 0..20 {
+        git_ok(&ord, &["branch", &format!("b-{i:02}")]);
+    }
+    let sync = run_ord(&ord, &["git", "sync"]);
+    assert!(sync.status.success(), "{sync:?}");
+
+    let cache_path = ord.work().join(".ord").join("git").join("ref-state-cache");
+
+    // 1. `ord save` (staged atomic export) must immediately leave a settled cache.
+    fs::write(ord.work().join("note.txt"), b"after save\n").unwrap();
+    let save2 = run_ord(&ord, &["save", "-m", "after save"]);
+    assert!(save2.status.success(), "{save2:?}");
+
+    let cache_after_save = fs::read(&cache_path).unwrap();
+    let written_ns_after_save = u64::from_le_bytes(cache_after_save[8..16].try_into().unwrap());
+    assert_ne!(
+        written_ns_after_save, 0,
+        "ord save must write a settled ref-state-cache (non-zero written_ns)"
+    );
+
+    let ord_before_ro = snapshot_tree(&ord.work().join(".ord"));
+    let git_before_ro = snapshot_tree(&ord.work().join(".git"));
+    for args in [&["status", "--no-snapshot"][..], &["log", "-n", "3"][..]] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.is_empty(), "{args:?} unexpected stderr: {stderr}");
+    }
+    assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_ro);
+    assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_ro);
+
+    // 2. `ord branch create` (standalone atomic export) must also leave a settled cache.
+    let branch_create = run_ord(&ord, &["branch", "create", "feature-settled"]);
+    assert!(branch_create.status.success(), "{branch_create:?}");
+
+    let cache_after_branch = fs::read(&cache_path).unwrap();
+    assert_ne!(
+        cache_after_branch, cache_after_save,
+        "ord branch create must refresh ref-state-cache"
+    );
+    let written_ns_after_branch = u64::from_le_bytes(cache_after_branch[8..16].try_into().unwrap());
+    assert_ne!(
+        written_ns_after_branch, 0,
+        "ord branch create must write a settled ref-state-cache (non-zero written_ns)"
+    );
+
+    let ord_before_ro2 = snapshot_tree(&ord.work().join(".ord"));
+    let git_before_ro2 = snapshot_tree(&ord.work().join(".git"));
+    for args in [&["status", "--no-snapshot"][..], &["log", "-n", "3"][..]] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.is_empty(), "{args:?} unexpected stderr: {stderr}");
+    }
+    assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_ro2);
+    assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_ro2);
+
+    // 3. Direct external Git mutation still invalidates the settled cache and warns.
+    git_ok(&ord, &["branch", "external-drift"]);
+    let ord_before_drift = snapshot_tree(&ord.work().join(".ord"));
+    let git_before_drift = snapshot_tree(&ord.work().join(".git"));
+    let log_drifted = run_ord(&ord, &["log", "-n", "3"]);
+    assert!(log_drifted.status.success(), "{log_drifted:?}");
+    let stderr = String::from_utf8_lossy(&log_drifted.stderr);
+    assert!(
+        stderr.contains("colocated Git state has moved since the last sync"),
+        "expected stale warning after external Git mutation, got: {stderr}"
+    );
+    assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_drift);
+    assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_drift);
 }

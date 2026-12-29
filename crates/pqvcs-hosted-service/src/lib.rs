@@ -52,6 +52,7 @@ mod control_plane_audit;
 mod lifecycle;
 #[doc(hidden)]
 pub mod lifecycle_journal;
+mod operator_fanout;
 
 pub use control_plane::{kernel_proof_verifier, ControlPlaneService, ServerClock};
 #[doc(hidden)]

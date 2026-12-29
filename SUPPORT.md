@@ -16,7 +16,7 @@ Choose the right channel based on what you need:
 | Reproducible CLI, Git colocation, or verification bugs | [GitHub Issues (Bug report)](https://github.com/Ordinality-Labs/ordinality/issues/new?template=bug_report.yml) |
 | Feature proposals and design feedback | [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose) |
 | Security vulnerabilities | [GitHub Security Advisories](https://github.com/Ordinality-Labs/ordinality/security/advisories/new) (see [SECURITY.md](SECURITY.md)) |
-| Enterprise pilot, offline appliance licenses, and contractual SLA inquiries | Private enterprise contact: `enterprise@ordinality-labs.org` (see [Enterprise pilot and commercial licensing](#enterprise-pilot-and-commercial-licensing)) |
+| Enterprise pilot, offline appliance licenses, and contractual SLA inquiries | Private enterprise contact: `enterprise@ordinality.dev` (see [Enterprise pilot and commercial licensing](#enterprise-pilot-and-commercial-licensing)) |
 
 **Security vulnerabilities:** Never open a public issue or discussion for a
 security bug. Always report vulnerabilities privately through GitHub Security
@@ -54,14 +54,20 @@ after commercial license expiration.
      up to 50 seats / 50 repos) and instant seat-expansion renewals.
    - The self-hosted appliance remains **100% offline** with zero outbound
      network calls or phone-home telemetry to the billing portal.
-2. **Try locally without a vendor license (non-production only):**
-   Run `pqvcs-appliance bootstrap --local-evaluation-pilot` to self-mint a local
-   30-day evaluation license for local testing. Production
-   `self-hosted-single-tenant` admission in `pqvcs-m8-production-service`
-   verifies licenses strictly against the compiled-in Ordinality Labs ML-DSA-87
-   vendor root key set and rejects self-signed local keys.
-3. **Request a custom Enterprise (`enterprise`) license or contractual SLA:**
-   Email **`enterprise@ordinality-labs.org`** with:
+2. **Try locally without contacting sales (non-production only):**
+   Run `pqvcs-appliance bootstrap --local-evaluation-pilot` (or set
+   `APPLIANCE_LOCAL_EVALUATION_PILOT=true` with Docker Compose /
+   `--set license.localEvaluationPilot=true` with Helm) to self-mint a local
+   30-day evaluation license in explicit `self-hosted-local-evaluation` mode
+   with enterprise writes unlocked and non-production banners in startup logs,
+   `license-status`, and SIEM audit metadata. Production
+   `self-hosted-single-tenant` mode across `pqvcs-m8-production-service`,
+   enterprise daemons, IAM, and `license-status` verifies licenses strictly
+   against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
+   rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
+3. **Request a custom Enterprise (`enterprise`) license, contractual SLA, or a
+   Pilot/Team license by purchase order:**
+   Email **`enterprise@ordinality.dev`** with the following checklist:
    - [ ] **Organization name** and primary technical contact
    - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope while M8 external rollout gates remain closed)
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`

@@ -22,8 +22,8 @@ use pqvcs_wire::sha384;
 
 use crate::license::{
     current_time_ms, daemon_required_entitlement, load_and_verify_license,
-    load_and_verify_pinned_license, pinned_vendor_issuer_keys, LicenseError, LicenseStatus,
-    VerifiedApplianceLicense,
+    load_and_verify_pinned_license, pinned_vendor_issuer_keys, DeploymentMode, LicenseError,
+    LicenseStatus, VerifiedApplianceLicense,
 };
 
 /// Default polling interval for daemon `license.txt` hot-reload detection.
@@ -36,14 +36,16 @@ pub struct DaemonLicenseSpec {
     pub daemon: String,
     /// Resolved path to the mounted `license.txt` file.
     pub license_path: PathBuf,
-    /// Resolved path to the issuer public key file.
-    pub issuer_key_path: PathBuf,
+    /// Resolved path to the configured issuer public key file, if any. Modes
+    /// that pin the compiled-in vendor roots allow it to be absent.
+    pub issuer_key_path: Option<PathBuf>,
     /// Optional fixed check timestamp override (used by deterministic tests).
     pub check_time_ms: Option<u64>,
-    /// Whether the daemon is running in `self-hosted-single-tenant` mode.
-    pub self_hosted_appliance: bool,
+    /// Deployment mode the daemon was configured with; decides whether the
+    /// compiled-in vendor roots or the configured issuer key verifies.
+    pub deployment_mode: DeploymentMode,
     /// Optional explicit pinned root keys override (defaults to compiled-in
-    /// vendor roots when `self_hosted_appliance` is true and this is `None`).
+    /// vendor roots when `deployment_mode` pins them and this is `None`).
     pub pinned_roots: Option<Vec<PublicKey>>,
     /// Optional expected tenant ID that reloaded licenses must match.
     pub expected_tenant_id: Option<[u8; 16]>,
@@ -116,33 +118,23 @@ impl SharedDaemonLicense {
         &self,
         spec: &DaemonLicenseSpec,
     ) -> Result<VerifiedApplianceLicense, LicenseError> {
-        let verified = if let Some(roots) = &spec.pinned_roots {
-            load_and_verify_pinned_license(&spec.license_path, Some(&spec.issuer_key_path), roots)?
-        } else if spec.self_hosted_appliance {
-            let roots = pinned_vendor_issuer_keys();
-            // When the local issuer key matches a compiled-in vendor root, enforce
-            // pinned root verification; otherwise fall back to the configured key
-            // only if it was already used at startup (e.g. local evaluation pilot).
-            match load_and_verify_pinned_license(
-                &spec.license_path,
-                Some(&spec.issuer_key_path),
-                &roots,
-            ) {
-                Ok(v) => v,
-                Err(LicenseError::IssuerKeyMismatch) => {
-                    let current_issuer = *self.snapshot().issuer_key_id();
-                    let candidate =
-                        load_and_verify_license(&spec.license_path, &spec.issuer_key_path)?;
-                    if *candidate.issuer_key_id() != current_issuer {
-                        return Err(LicenseError::IssuerKeyMismatch);
-                    }
-                    candidate
-                }
-                Err(err) => return Err(err),
-            }
-        } else {
-            load_and_verify_license(&spec.license_path, &spec.issuer_key_path)?
-        };
+        let verified =
+            if spec.pinned_roots.is_some() || spec.deployment_mode.requires_pinned_vendor_root() {
+                let roots = spec
+                    .pinned_roots
+                    .clone()
+                    .unwrap_or_else(pinned_vendor_issuer_keys);
+                load_and_verify_pinned_license(
+                    &spec.license_path,
+                    spec.issuer_key_path.as_deref(),
+                    &roots,
+                )?
+            } else {
+                let Some(issuer_key_path) = spec.issuer_key_path.as_deref() else {
+                    return Err(LicenseError::Missing);
+                };
+                load_and_verify_license(&spec.license_path, issuer_key_path)?
+            };
 
         let expected_tenant = spec
             .expected_tenant_id

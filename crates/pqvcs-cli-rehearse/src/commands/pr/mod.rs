@@ -429,6 +429,14 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
+    view_with_command_name(args, ctx, "pr view")
+}
+
+pub(super) fn view_with_command_name(
+    args: &PrViewArgs,
+    ctx: &RunContext,
+    command_name: &str,
+) -> Result<(), CliError> {
     validate_pr_number(args.number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
@@ -464,7 +472,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(ref feedback) = reviews {
             fields.extend(comments::reviews_json_fields(feedback, args.unresolved));
         }
-        ctx.print_stdout(&json::success("pr view", Json::Object(fields)))
+        ctx.print_stdout(&json::success(command_name, Json::Object(fields)))
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();

@@ -108,6 +108,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    app.shutdown();
     Ok(())
 }
 

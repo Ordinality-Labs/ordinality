@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use crate::appliance::{count_active_oidc_seats, load_iam_state};
 
 use super::{
-    LicenseError, LicenseStatus, SignedApplianceLicense, VerifiedApplianceLicense,
-    RENEWAL_INSTRUCTIONS,
+    pinned_vendor_issuer_keys, DeploymentMode, LicenseError, LicenseStatus, SignedApplianceLicense,
+    VerifiedApplianceLicense, RENEWAL_INSTRUCTIONS,
 };
 
 /// Maximum accepted license file size in bytes.
@@ -113,6 +113,10 @@ fn read_signed_license(license_path: &Path) -> Result<SignedApplianceLicense, Li
 /// `pqvcs-appliance license-status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseInspectionReport {
+    /// Recognized deployment mode read from `service-config.json`, if present.
+    pub deployment_mode: Option<String>,
+    /// Whether this report reflects non-production `self-hosted-local-evaluation` mode.
+    pub non_production_evaluation: bool,
     /// Whether the ML-DSA-87 signature verified against the pinned issuer key.
     pub signature_valid: bool,
     /// Status string (`active`, `grace-period`, `not-yet-valid`, `expired`, or error code).
@@ -151,6 +155,15 @@ impl LicenseInspectionReport {
     /// Renders the report as human-readable operator CLI output.
     pub fn render_text(&self) -> String {
         let mut lines = Vec::new();
+        if self.non_production_evaluation {
+            lines.push(
+                "WARNING: NON-PRODUCTION LOCAL EVALUATION MODE (self-hosted-local-evaluation) — NOT FOR PRODUCTION USE"
+                    .to_owned(),
+            );
+        }
+        if let Some(mode) = &self.deployment_mode {
+            lines.push(format!("Deployment mode:            {mode}"));
+        }
         lines.push(format!("License status:             {}", self.status));
         lines.push(format!(
             "Signature (ML-DSA-87):      {}",
@@ -241,6 +254,8 @@ impl LicenseInspectionReport {
     pub fn to_json(&self) -> Value {
         json!({
             "schema": "pqvcs/appliance-license-status/v1",
+            "deploymentMode": self.deployment_mode,
+            "nonProductionEvaluation": self.non_production_evaluation,
             "signatureValid": self.signature_valid,
             "status": self.status,
             "enterpriseWritesUnlocked": self.enterprise_writes_unlocked,
@@ -265,6 +280,34 @@ impl LicenseInspectionReport {
     }
 }
 
+fn read_deployment_mode_from_appliance_dir(
+    appliance_dir: Option<&Path>,
+) -> Result<Option<DeploymentMode>, LicenseError> {
+    let Some(dir) = appliance_dir else {
+        return Ok(None);
+    };
+    let svc_cfg_path = dir.join("service-config.json");
+    if !svc_cfg_path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&svc_cfg_path).map_err(|err| {
+        LicenseError::Io(format!(
+            "cannot read service config {}: {err}",
+            svc_cfg_path.display()
+        ))
+    })?;
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| LicenseError::Malformed("service-config.json"))?;
+    match val.get("deploymentMode") {
+        None => Ok(Some(DeploymentMode::SelfHostedSingleTenant)),
+        Some(mode_val) => mode_val
+            .as_str()
+            .and_then(DeploymentMode::parse)
+            .map(Some)
+            .ok_or(LicenseError::Malformed("deploymentMode")),
+    }
+}
+
 /// Inspects an offline license file against a pinned ML-DSA-87 issuer public
 /// key at `now_ms`, returning a full operator report without outbound network I/O.
 ///
@@ -280,7 +323,8 @@ pub fn inspect_license_file(
 
 /// Inspects an offline license file against a pinned ML-DSA-87 issuer public
 /// key at `now_ms`, optionally loading active seat and repository usage from
-/// `appliance_dir/iam-state.json`.
+/// `appliance_dir/iam-state.json` and enforcing vendor-root pinning when
+/// `appliance_dir/service-config.json` is in `self-hosted-single-tenant` mode.
 pub fn inspect_license_file_with_usage(
     license_path: &Path,
     issuer_key_path: &Path,
@@ -296,7 +340,25 @@ pub fn inspect_license_file_with_usage(
             )
         })
         .unwrap_or((None, None));
-    match load_and_verify_license(license_path, issuer_key_path) {
+    let mode_result = read_deployment_mode_from_appliance_dir(appliance_dir);
+    let deployment_mode = match &mode_result {
+        Ok(mode) => *mode,
+        Err(_) => None,
+    };
+    let non_production_evaluation =
+        deployment_mode.is_some_and(DeploymentMode::is_local_evaluation);
+    let deployment_mode_str = deployment_mode.map(|m| m.as_str().to_owned());
+
+    let verify_result = match mode_result {
+        Err(err) => Err(err),
+        Ok(Some(mode)) if mode.requires_pinned_vendor_root() => {
+            let issuer_opt = issuer_key_path.is_file().then_some(issuer_key_path);
+            load_and_verify_pinned_license(license_path, issuer_opt, &pinned_vendor_issuer_keys())
+        }
+        Ok(Some(_)) | Ok(None) => load_and_verify_license(license_path, issuer_key_path),
+    };
+
+    match verify_result {
         Ok(verified) => {
             let p = verified.payload();
             let status = verified.status_at(now_ms);
@@ -332,6 +394,8 @@ pub fn inspect_license_file_with_usage(
                 ),
             };
             LicenseInspectionReport {
+                deployment_mode: deployment_mode_str,
+                non_production_evaluation,
                 signature_valid: true,
                 status: status.as_str().to_owned(),
                 enterprise_writes_unlocked: unlocked,
@@ -351,6 +415,8 @@ pub fn inspect_license_file_with_usage(
             }
         }
         Err(err) => LicenseInspectionReport {
+            deployment_mode: deployment_mode_str,
+            non_production_evaluation,
             signature_valid: false,
             status: err.code().to_owned(),
             enterprise_writes_unlocked: false,

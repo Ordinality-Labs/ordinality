@@ -502,6 +502,7 @@ fn revert_rejected_scope_paths(
 
     let mut changed_paths = BTreeSet::new();
     let mut tree_cache = TreeCache::new(repo.store());
+    tree_cache.load_local_stats(repo);
     tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
     let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
@@ -532,6 +533,7 @@ fn revert_rejected_scope_paths(
     )?;
     bridge.set_wc_state(wc_state);
     bridge.set_cached_trees(cached_trees);
+    tree_cache.persist_local_stats(repo);
     Ok(report.pending.is_empty() && report.unmaterialized.is_empty() && report.left.is_empty())
 }
 

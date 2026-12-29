@@ -12,7 +12,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use crate::prng::BenchRng;
 use crate::runner::BenchError;
@@ -47,6 +48,16 @@ impl PackfileSuiteConfig {
             trials: DEFAULT_TRIALS,
             pack_groups: DEFAULT_PACK_GROUPS,
             objects_per_group: DEFAULT_OBJECTS_PER_GROUP,
+        }
+    }
+
+    pub(crate) fn small(seed: u64) -> Self {
+        Self {
+            seed,
+            warmup_trials: 0,
+            trials: 1,
+            pack_groups: 3,
+            objects_per_group: 8,
         }
     }
 }
@@ -244,14 +255,6 @@ fn measure_consolidate_packs(
         latency_ns,
         throughput_mib_s: throughput_mib_s(uncompressed_bytes, latency_ns.median),
     })
-}
-
-/// Runs the packfile suite with standard parameters.
-pub(crate) fn run_packfile_suite(
-    seed: u64,
-    scratch: &Path,
-) -> Result<Vec<PackfileBenchReport>, BenchError> {
-    run_packfile_suite_with_config(&PackfileSuiteConfig::standard(seed), scratch)
 }
 
 /// Runs the packfile suite with an explicit configuration.

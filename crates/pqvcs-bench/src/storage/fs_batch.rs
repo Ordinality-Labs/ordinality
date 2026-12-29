@@ -11,7 +11,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use crate::prng::BenchRng;
 use crate::runner::BenchError;
@@ -26,6 +27,9 @@ const DEFAULT_TRIALS: usize = 3;
 
 /// Default batch sizes exercising both sides of `LINUX_SYNCFS_THRESHOLD` (= 2 on Linux).
 pub(crate) const DEFAULT_BATCH_COUNTS: [usize; 3] = [1, 500, 2000];
+
+/// Small-scale batch sizes exercising both sides of `LINUX_SYNCFS_THRESHOLD` (= 2 on Linux).
+pub(crate) const SMALL_BATCH_COUNTS: [usize; 3] = [1, 16, 64];
 
 const MIN_BLOB_LEN: usize = 512;
 const MAX_BLOB_LEN: usize = 4096;
@@ -46,6 +50,15 @@ impl FsBatchSuiteConfig {
             warmup_trials: DEFAULT_WARMUP_TRIALS,
             trials: DEFAULT_TRIALS,
             batch_counts: DEFAULT_BATCH_COUNTS.to_vec(),
+        }
+    }
+
+    pub(crate) fn small(seed: u64) -> Self {
+        Self {
+            seed,
+            warmup_trials: 0,
+            trials: 1,
+            batch_counts: SMALL_BATCH_COUNTS.to_vec(),
         }
     }
 }
@@ -146,14 +159,6 @@ fn measure_batch_count(
         total_ns,
         throughput_mib_s: throughput_mib_s(total_bytes, total_ns.median),
     })
-}
-
-/// Runs the small-object `FsStoreBatch` suite with standard parameters.
-pub(crate) fn run_fs_batch_suite(
-    seed: u64,
-    scratch: &Path,
-) -> Result<Vec<FsBatchBenchReport>, BenchError> {
-    run_fs_batch_suite_with_config(&FsBatchSuiteConfig::standard(seed), scratch)
 }
 
 /// Runs the small-object `FsStoreBatch` suite with an explicit configuration.

@@ -845,6 +845,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "oplog.lock",
         "runs",
         "signers",
+        "tree-stats.cache",
         "wc-rev",
         "wc-state",
     ];

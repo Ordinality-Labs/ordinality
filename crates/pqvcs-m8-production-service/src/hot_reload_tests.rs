@@ -52,6 +52,14 @@ impl ServiceHandler for EchoAdmittedHandler {
     }
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct RunningHotReloadStack {
     dir: PathBuf,
     service_config_path: PathBuf,
@@ -66,201 +74,38 @@ struct RunningHotReloadStack {
     cancel: CancellationToken,
     _watcher: ConfigWatcherHandle,
     server_join: Option<thread::JoinHandle<()>>,
+    _dir_guard: TempDirGuard,
 }
 
 impl RunningHotReloadStack {
     fn start(tag: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pqvcs-m8-hot-reload-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        let opts = BootstrapOptions {
-            output_dir: dir.clone(),
-            skip_db: true,
-            service_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-            local_evaluation_pilot: true,
-            ..BootstrapOptions::default()
-        };
-        let out = bootstrap_appliance(&opts).expect("bootstrap_appliance");
-        let service_config_path = out.service_config.clone();
-
-        let (config, base) = load_config(&service_config_path).expect("load_config");
-        let service_identity = string(&config, "serviceIdentity").expect("serviceIdentity");
-
-        let scope_values = array(&config, "scopes").expect("scopes");
-        let mut configured_scopes: BTreeMap<WireScope, CoreScope> = BTreeMap::new();
-        for value in scope_values {
-            let (wire, core) = parse_scope_pair(value).expect("parse_scope_pair");
-            configured_scopes.insert(wire, core);
-        }
-        let primary_wire = configured_scopes
-            .keys()
-            .next()
-            .cloned()
-            .expect("primary wire");
-
-        let store = ConcurrencyStore::default();
-        let control_plane = Arc::new(ControlPlaneService::open(store).expect("open control plane"));
-
-        let admission_config = object(&config, "admission").expect("admission");
-        let terms = read_file(
-            &base,
-            &string(admission_config, "termsFile").unwrap(),
-            "terms",
-        )
-        .expect("read terms");
-        let approval = read_file(
-            &base,
-            &string(admission_config, "approvalFile").unwrap(),
-            "approval",
-        )
-        .expect("read approval");
-        let pinned_approval_keys =
-            load_pinned_approval_keys(&base, admission_config).expect("pinned approval keys");
-        let inputs =
-            SignedRevisionInputs::decode_and_verify(&terms, &approval, &pinned_approval_keys)
-                .expect("verify inputs");
-        let domain = FixtureControlDomain::new(
-            fixed_hex::<16>(admission_config, "fixtureDomainHex").unwrap(),
-        )
-        .expect("domain");
-        let admission = m8_service_ext::admit(&inputs, domain, &base, &config).expect("admit");
-        let time = object(admission_config, "trustedTime").expect("trustedTime");
-        let trusted_time = TimeIntervalMs::new(
-            integer(time, "loMs").unwrap(),
-            integer(time, "hiMs").unwrap(),
-        )
-        .expect("trusted_time");
-        let revoked_signer_keys = fixed_hex_array::<48>(
-            array(admission_config, "revokedSignerKeyIdsHex").unwrap(),
-            "revokedSignerKeyIdsHex[]",
-        )
-        .expect("revoked_signer_keys");
-        let build_digest = admission_config
-            .get("buildDigestHex")
-            .map(|_| fixed_hex::<48>(admission_config, "buildDigestHex").unwrap());
-
-        // Enroll initial bootstrap scope(s) into the in-memory control plane.
-        let bootstrap_specs =
-            parse_bootstrap_enrollments(&config, &base, &configured_scopes).expect("bootstrap");
-        let mut initial_enrolled = BTreeSet::new();
-        for spec in &bootstrap_specs {
-            let refs: Vec<&str> = spec.identities.iter().map(String::as_str).collect();
-            let resp = control_plane
-                .enroll_bootstrap(&spec.actor, spec.request_id.clone(), &spec.preview, &refs)
-                .expect("enroll_bootstrap");
-            assert!(
-                matches!(resp.outcome.as_str(), "host-accepted" | "host-inert-retry"),
-                "unexpected initial enroll outcome: {}",
-                resp.outcome
-            );
-            initial_enrolled.insert(spec.wire_scope.clone());
-        }
-
-        let shared_scopes = SharedConfiguredScopes::new(configured_scopes.clone());
-        let shared_digests =
-            SharedScopeDigests::from_configured_scopes(&configured_scopes).expect("scope digests");
-
-        let provider = ControlPlaneAdmissionProvider {
-            service: Arc::clone(&control_plane),
-            credential: ControlCredential::IsolatedFixture(domain),
-            tenant_id: fixed_hex::<16>(admission_config, "tenantIdHex").unwrap(),
-            terms_revision: inputs.revision(),
-            terms_digest: inputs.terms_digest(),
-            build_digest,
-            trusted_time,
-            revoked_signer_keys,
-            configured_scopes: shared_scopes.clone(),
-        };
-
-        let tls = object(&config, "tls").expect("tls");
-        let chain_der: Vec<Vec<u8>> = array(tls, "serviceCertificateChainDer")
-            .unwrap()
-            .iter()
-            .map(|v| read_file(&base, v.as_str().unwrap(), "chain").unwrap())
-            .collect();
-        let key_der = read_file(
-            &base,
-            &string(tls, "servicePrivateKeyPkcs8Der").unwrap(),
-            "key",
-        )
-        .unwrap();
-        let configured_leaf = chain_der[0].clone();
-        let service_leaf_digest = cert_digest(&configured_leaf);
-        let root_certs_der: Vec<Vec<u8>> = array(tls, "rootCertificatesDer")
-            .unwrap()
-            .iter()
-            .map(|v| read_file(&base, v.as_str().unwrap(), "root").unwrap())
-            .collect();
-        let ca_cert_der = root_certs_der[0].clone();
-        let (pins, revoked_leaf_digests, framed_peers) =
-            parse_tls_peers_and_revocations(tls, &base).expect("parse tls peers");
-
-        let tls_config = TlsServiceConfig {
-            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-            service_material: TlsIdentityMaterial::from_der(chain_der, key_der),
-            trust: TlsTrust {
-                root_certs_der: root_certs_der.clone(),
-                pins,
-                revoked_leaf_digests,
-            },
-            framed: ServiceConfig {
-                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-                challenge_lifetime: Duration::from_millis(
-                    integer(tls, "challengeLifetimeMs").unwrap(),
-                ),
-                service_identity: service_identity.clone(),
-                peers: framed_peers,
-            },
-        };
-
-        let dispatcher = ProductionDispatcher::with_extractor(
-            admission,
-            provider,
-            ControlPlaneScopeExtractor,
-            EchoAdmittedHandler,
-        );
-        let listener = EncryptedIntakeListener::bind(tls_config, dispatcher).expect("bind tls");
-        let addr = listener.local_addr().expect("local_addr");
-        let reload_handle = listener.reload_handle();
-
-        let reloader = ConfigReloader::new(
-            service_config_path.clone(),
-            &configured_leaf,
-            &root_certs_der,
-            reload_handle,
-            shared_scopes.clone(),
-            shared_digests.clone(),
-            Arc::clone(&control_plane),
-            initial_enrolled,
-        );
-        let watcher = spawn_config_watcher(reloader, Duration::from_millis(30), false)
+        let fixture = DirectReloaderFixture::new(tag);
+        let addr = fixture.listener.local_addr().expect("local_addr");
+        let watcher = spawn_config_watcher(fixture.reloader, Duration::from_millis(30), false)
             .expect("spawn watcher");
 
         let cancel = CancellationToken::new();
         let cancel_srv = cancel.clone();
+        let listener = fixture.listener;
         let server_join = thread::spawn(move || {
             let _ = listener.serve_until(&cancel_srv);
         });
 
         Self {
-            dir,
-            service_config_path,
+            dir: fixture.dir,
+            service_config_path: fixture.service_config_path,
             addr,
-            service_identity,
-            ca_cert_der,
-            service_leaf_digest,
-            primary_wire,
-            shared_scopes,
-            shared_digests,
-            control_plane,
+            service_identity: fixture.service_identity,
+            ca_cert_der: fixture.ca_cert_der,
+            service_leaf_digest: fixture.service_leaf_digest,
+            primary_wire: fixture.primary_wire,
+            shared_scopes: fixture.shared_scopes,
+            shared_digests: fixture.shared_digests,
+            control_plane: fixture.control_plane,
             cancel,
             _watcher: watcher,
             server_join: Some(server_join),
+            _dir_guard: fixture._dir_guard,
         }
     }
 
@@ -325,7 +170,6 @@ impl Drop for RunningHotReloadStack {
         if let Some(join) = self.server_join.take() {
             let _ = join.join();
         }
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -907,3 +751,216 @@ fn license_hot_reload_swaps_valid_team_license_and_preserves_last_valid_on_error
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+struct DirectReloaderFixture {
+    dir: PathBuf,
+    service_config_path: PathBuf,
+    service_identity: String,
+    ca_cert_der: Vec<u8>,
+    service_leaf_digest: [u8; 48],
+    primary_wire: WireScope,
+    shared_scopes: SharedConfiguredScopes,
+    shared_digests: SharedScopeDigests,
+    control_plane: Arc<ControlPlaneService<ConcurrencyStore>>,
+    reloader: ConfigReloader<ConcurrencyStore>,
+    listener: EncryptedIntakeListener<
+        EchoAdmittedHandler,
+        crate::ControlPlaneAdmissionProvider<ConcurrencyStore>,
+        ControlPlaneScopeExtractor,
+    >,
+    _dir_guard: TempDirGuard,
+}
+
+impl DirectReloaderFixture {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-m8-hot-reload-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let opts = BootstrapOptions {
+            output_dir: dir.clone(),
+            skip_db: true,
+            service_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            local_evaluation_pilot: true,
+            ..BootstrapOptions::default()
+        };
+        let out = bootstrap_appliance(&opts).expect("bootstrap_appliance");
+        let service_config_path = out.service_config.clone();
+
+        let (config, base) = load_config(&service_config_path).expect("load_config");
+        let service_identity = string(&config, "serviceIdentity").expect("serviceIdentity");
+        let mut configured_scopes: BTreeMap<WireScope, CoreScope> = BTreeMap::new();
+        for value in array(&config, "scopes").expect("scopes") {
+            let (wire, core) = parse_scope_pair(value).expect("parse_scope_pair");
+            configured_scopes.insert(wire, core);
+        }
+        let primary_wire = configured_scopes
+            .keys()
+            .next()
+            .cloned()
+            .expect("primary wire");
+
+        let store = ConcurrencyStore::default();
+        let control_plane = Arc::new(ControlPlaneService::open(store).expect("open control plane"));
+        let admission_config = object(&config, "admission").expect("admission");
+        let terms = read_file(
+            &base,
+            &string(admission_config, "termsFile").unwrap(),
+            "terms",
+        )
+        .expect("terms");
+        let approval = read_file(
+            &base,
+            &string(admission_config, "approvalFile").unwrap(),
+            "approval",
+        )
+        .expect("approval");
+        let pinned_approval_keys =
+            load_pinned_approval_keys(&base, admission_config).expect("pinned approval keys");
+        let inputs =
+            SignedRevisionInputs::decode_and_verify(&terms, &approval, &pinned_approval_keys)
+                .expect("verify inputs");
+        let domain = FixtureControlDomain::new(
+            fixed_hex::<16>(admission_config, "fixtureDomainHex").unwrap(),
+        )
+        .expect("domain");
+        let admission = m8_service_ext::admit(&inputs, domain, &base, &config).expect("admit");
+        let time = object(admission_config, "trustedTime").expect("trustedTime");
+        let trusted_time = TimeIntervalMs::new(
+            integer(time, "loMs").unwrap(),
+            integer(time, "hiMs").unwrap(),
+        )
+        .expect("trusted_time");
+        let revoked_signer_keys = fixed_hex_array::<48>(
+            array(admission_config, "revokedSignerKeyIdsHex").unwrap(),
+            "revokedSignerKeyIdsHex[]",
+        )
+        .expect("revoked_signer_keys");
+        let build_digest = admission_config
+            .get("buildDigestHex")
+            .map(|_| fixed_hex::<48>(admission_config, "buildDigestHex").unwrap());
+
+        let bootstrap_specs =
+            parse_bootstrap_enrollments(&config, &base, &configured_scopes).expect("bootstrap");
+        let mut initial_enrolled = BTreeSet::new();
+        for spec in &bootstrap_specs {
+            let refs: Vec<&str> = spec.identities.iter().map(String::as_str).collect();
+            let resp = control_plane
+                .enroll_bootstrap(&spec.actor, spec.request_id.clone(), &spec.preview, &refs)
+                .expect("enroll_bootstrap");
+            assert!(matches!(
+                resp.outcome.as_str(),
+                "host-accepted" | "host-inert-retry"
+            ));
+            initial_enrolled.insert(spec.wire_scope.clone());
+        }
+
+        let shared_scopes = SharedConfiguredScopes::new(configured_scopes.clone());
+        let shared_digests =
+            SharedScopeDigests::from_configured_scopes(&configured_scopes).expect("scope digests");
+        let provider = ControlPlaneAdmissionProvider {
+            service: Arc::clone(&control_plane),
+            credential: ControlCredential::IsolatedFixture(domain),
+            tenant_id: fixed_hex::<16>(admission_config, "tenantIdHex").unwrap(),
+            terms_revision: inputs.revision(),
+            terms_digest: inputs.terms_digest(),
+            build_digest,
+            trusted_time,
+            revoked_signer_keys,
+            configured_scopes: shared_scopes.clone(),
+        };
+
+        let tls = object(&config, "tls").expect("tls");
+        let chain_der: Vec<Vec<u8>> = array(tls, "serviceCertificateChainDer")
+            .unwrap()
+            .iter()
+            .map(|v| read_file(&base, v.as_str().unwrap(), "chain").unwrap())
+            .collect();
+        let key_der = read_file(
+            &base,
+            &string(tls, "servicePrivateKeyPkcs8Der").unwrap(),
+            "key",
+        )
+        .unwrap();
+        let configured_leaf = chain_der[0].clone();
+        let service_leaf_digest = cert_digest(&configured_leaf);
+        let root_certs_der: Vec<Vec<u8>> = array(tls, "rootCertificatesDer")
+            .unwrap()
+            .iter()
+            .map(|v| read_file(&base, v.as_str().unwrap(), "root").unwrap())
+            .collect();
+        let ca_cert_der = root_certs_der[0].clone();
+        let (pins, revoked_leaf_digests, framed_peers) =
+            parse_tls_peers_and_revocations(tls, &base).expect("parse tls peers");
+        let tls_config = TlsServiceConfig {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            service_material: TlsIdentityMaterial::from_der(chain_der, key_der),
+            trust: TlsTrust {
+                root_certs_der: root_certs_der.clone(),
+                pins,
+                revoked_leaf_digests,
+            },
+            framed: ServiceConfig {
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                challenge_lifetime: Duration::from_millis(
+                    integer(tls, "challengeLifetimeMs").unwrap(),
+                ),
+                service_identity: service_identity.clone(),
+                peers: framed_peers,
+            },
+        };
+
+        let dispatcher = ProductionDispatcher::with_extractor(
+            admission,
+            provider,
+            ControlPlaneScopeExtractor,
+            EchoAdmittedHandler,
+        );
+        let listener = EncryptedIntakeListener::bind(tls_config, dispatcher).expect("bind tls");
+        let reloader = ConfigReloader::new(
+            service_config_path.clone(),
+            &configured_leaf,
+            &root_certs_der,
+            listener.reload_handle(),
+            shared_scopes.clone(),
+            shared_digests.clone(),
+            Arc::clone(&control_plane),
+            initial_enrolled,
+        );
+
+        Self {
+            dir: dir.clone(),
+            service_config_path,
+            service_identity,
+            ca_cert_der,
+            service_leaf_digest,
+            primary_wire,
+            shared_scopes,
+            shared_digests,
+            control_plane,
+            reloader,
+            listener,
+            _dir_guard: TempDirGuard(dir),
+        }
+    }
+
+    fn write_config_atomic(&self, value: &Value) {
+        let bytes = serde_json::to_vec_pretty(value).expect("ser");
+        atomic_write(&self.service_config_path, &bytes);
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) {
+    pqvcs_kernel::atomic_rename::atomic_publish_file(
+        path,
+        bytes,
+        pqvcs_kernel::atomic_rename::AtomicPublishOptions::default(),
+    )
+    .expect("atomic publish file");
+}
+
+mod reload_gate;

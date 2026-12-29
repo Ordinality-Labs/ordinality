@@ -19,8 +19,8 @@ use pqvcs_hosted_service::daemon_license::{
     SharedDaemonLicense,
 };
 use pqvcs_hosted_service::license::{
-    inspect_license_file_with_usage, ApplianceLicensePayload, EnterpriseEntitlement, LicenseError,
-    LicenseTier, SignedApplianceLicense,
+    inspect_license_file_with_usage, ApplianceLicensePayload, DeploymentMode,
+    EnterpriseEntitlement, LicenseError, LicenseTier, SignedApplianceLicense,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -240,9 +240,9 @@ fn daemon_runtime_license_hot_reload_and_invalid_candidate_preservation() {
         let spec = DaemonLicenseSpec {
             daemon: daemon_kind.to_owned(),
             license_path: lic_path.clone(),
-            issuer_key_path: pub_path.clone(),
+            issuer_key_path: Some(pub_path.clone()),
             check_time_ms: Some(now_ms),
-            self_hosted_appliance: true,
+            deployment_mode: DeploymentMode::SelfHostedSingleTenant,
             pinned_roots: Some(vec![issuer.public().clone()]),
             expected_tenant_id: Some(TENANT_A),
         };

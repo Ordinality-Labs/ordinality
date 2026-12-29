@@ -49,14 +49,22 @@ export class OrdinalityContentProvider
     this.onDidChangeEmitter.fire(uri);
   }
 
-  public refresh(): void {
+  public refresh(repoRoot?: string): void {
     const docs = vscode.workspace.textDocuments ?? [];
+    const normalizedTarget = repoRoot ? path.resolve(repoRoot) : undefined;
     for (const doc of docs) {
       if (
         doc.uri.scheme === REV_SCHEME ||
         doc.uri.scheme === BLAME_SCHEME ||
         doc.uri.scheme === CONFLICT_SCHEME
       ) {
+        if (normalizedTarget) {
+          const params = new URLSearchParams(doc.uri.query ?? "");
+          const docRepo = params.get("repo");
+          if (!docRepo || path.resolve(docRepo) !== normalizedTarget) {
+            continue;
+          }
+        }
         this.onDidChangeEmitter.fire(doc.uri);
       }
     }
@@ -610,12 +618,36 @@ export class ProofTreeProvider
 {
   private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
-  private lastVerify?: VerifyData;
+  private readonly verifyCache = new Map<string, VerifyData>();
 
-  constructor(private readonly getClient: () => OrdClient | undefined) {}
+  constructor(
+    private readonly getClient: () => OrdClient | undefined,
+    private readonly getWorkspaceRoot?: () => string | undefined
+  ) {}
+
+  private resolveRepoKey(
+    client?: OrdClient,
+    repoRoot?: string
+  ): string | undefined {
+    const raw =
+      repoRoot ??
+      this.getWorkspaceRoot?.() ??
+      (client && typeof client.getRepoDir === "function"
+        ? client.getRepoDir()
+        : undefined);
+    return raw ? path.resolve(raw) : undefined;
+  }
+
+  public setVerifyData(repoRoot: string, verify: VerifyData): void {
+    this.verifyCache.set(path.resolve(repoRoot), verify);
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getCachedVerifyData(repoRoot: string): VerifyData | undefined {
+    return this.verifyCache.get(path.resolve(repoRoot));
+  }
 
   public refresh(): void {
-    this.lastVerify = undefined;
     this.onDidChangeEmitter.fire();
   }
 
@@ -628,9 +660,15 @@ export class ProofTreeProvider
     if (!client) {
       return [];
     }
+    const repoKey = this.resolveRepoKey(client);
     try {
-      const verify = this.lastVerify ?? (await client.verify());
-      this.lastVerify = verify;
+      let verify = repoKey ? this.verifyCache.get(repoKey) : undefined;
+      if (!verify) {
+        verify = await client.verify();
+        if (repoKey) {
+          this.verifyCache.set(repoKey, verify);
+        }
+      }
       const items: vscode.TreeItem[] = [];
 
       const pass = new vscode.TreeItem("Offline Verification: PASS");

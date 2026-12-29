@@ -6,12 +6,15 @@
 //! or I/O error the last valid snapshot remains active and existing listeners
 //! are never dropped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use pqvcs_hosted_net::tls::{cert_digest, PeerPin, TlsPeerReloadHandle};
 use pqvcs_hosted_net::{
@@ -26,8 +29,8 @@ use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope}
 use serde_json::Value;
 
 use crate::{
-    array, fail, fixed_hex_array, hex_bytes, parse_scope_pair, parse_tls_scope, read_file, string,
-    CONFIG_SCHEMA,
+    array, fail, fixed_hex_array, hex_bytes, parse_scope_pair, parse_tls_scope, read_file,
+    resolve_path, string, CONFIG_SCHEMA,
 };
 
 /// Default polling interval for `service-config.json` change detection.
@@ -173,6 +176,90 @@ mod sighup {
     }
 }
 
+/// File metadata fingerprint used to detect changes before reading file bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileStamp {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified,
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        })
+    }
+}
+
+/// Reads a file once while capturing the metadata stamp from the same open file handle.
+fn read_file_with_stamp(path: &Path) -> Result<(Vec<u8>, Option<FileStamp>), std::io::Error> {
+    let mut file = fs::File::open(path)?;
+    let stamp = file
+        .metadata()
+        .ok()
+        .and_then(|meta| FileStamp::from_metadata(&meta));
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, stamp))
+}
+
+#[derive(Clone, Debug)]
+struct CachedSecret {
+    stamp: FileStamp,
+    bytes: Vec<u8>,
+}
+
+/// Cache of peer `secretFile` bytes keyed by resolved file path and metadata stamp.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PeerSecretCache {
+    entries: HashMap<PathBuf, CachedSecret>,
+    last_disk_reads: u64,
+    last_cache_hits: u64,
+}
+
+impl PeerSecretCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn get_if_unchanged(&self, path: &Path, stamp: FileStamp) -> Option<&[u8]> {
+        self.entries
+            .get(path)
+            .filter(|entry| entry.stamp == stamp)
+            .map(|entry| entry.bytes.as_slice())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_path(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_disk_reads(&self) -> u64 {
+        self.last_disk_reads
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_cache_hits(&self) -> u64 {
+        self.last_cache_hits
+    }
+}
+
 pub(crate) struct BootstrapEnrollmentSpec {
     pub(crate) wire_scope: WireScope,
     pub(crate) actor: String,
@@ -188,6 +275,7 @@ pub(crate) struct ReloadCandidate {
     pub(crate) revoked_leaf_digests: BTreeSet<[u8; 48]>,
     pub(crate) framed_peers: Vec<PeerCredential>,
     pub(crate) bootstrap_enrollments: Vec<BootstrapEnrollmentSpec>,
+    pub(crate) next_secret_cache: PeerSecretCache,
 }
 
 /// Parses and validates `tls.peers` and `tls.revokedLeafDigestsHex` from a `tls` JSON object.
@@ -195,8 +283,20 @@ pub(crate) fn parse_tls_peers_and_revocations(
     tls: &Value,
     base: &Path,
 ) -> Result<ParsedTlsPeers, String> {
+    parse_tls_peers_and_revocations_with_cache(tls, base, None, false).map(|(parsed, _)| parsed)
+}
+
+/// Parses and validates `tls.peers` and `tls.revokedLeafDigestsHex` from a `tls` JSON object,
+/// reusing cached peer secret bytes when the resolved `secretFile` metadata is unchanged.
+pub(crate) fn parse_tls_peers_and_revocations_with_cache(
+    tls: &Value,
+    base: &Path,
+    existing_cache: Option<&PeerSecretCache>,
+    bypass_cache: bool,
+) -> Result<(ParsedTlsPeers, PeerSecretCache), String> {
     let mut pins = BTreeMap::new();
     let mut framed_peers = Vec::new();
+    let mut next_cache = PeerSecretCache::new();
     for peer in array(tls, "peers")? {
         let identity = string(peer, "identity")?;
         let role = match string(peer, "role")?.as_str() {
@@ -204,7 +304,8 @@ pub(crate) fn parse_tls_peers_and_revocations(
             "operator" => PeerRole::Operator,
             _ => return fail("ERR_M8_SERVICE_CONFIG", "peer role"),
         };
-        let secret = read_file(base, &string(peer, "secretFile")?, "tls peer secretFile")?;
+        let secret_path = resolve_path(base, &string(peer, "secretFile")?)?;
+        let secret = load_peer_secret(&secret_path, existing_cache, &mut next_cache, bypass_cache)?;
         if secret.len() < 32 {
             return fail(
                 "ERR_M8_SERVICE_CONFIG",
@@ -241,7 +342,56 @@ pub(crate) fn parse_tls_peers_and_revocations(
         array(tls, "revokedLeafDigestsHex")?,
         "revokedLeafDigestsHex[]",
     )?;
-    Ok((pins, revoked_leaf_digests, framed_peers))
+    Ok(((pins, revoked_leaf_digests, framed_peers), next_cache))
+}
+
+fn load_peer_secret(
+    secret_path: &Path,
+    existing_cache: Option<&PeerSecretCache>,
+    next_cache: &mut PeerSecretCache,
+    bypass_cache: bool,
+) -> Result<Vec<u8>, String> {
+    if !bypass_cache {
+        let meta = fs::metadata(secret_path).map_err(|_| {
+            "ERR_M8_SERVICE_PREREQUISITE: cannot read tls peer secretFile".to_owned()
+        })?;
+        if let Some(stamp) = FileStamp::from_metadata(&meta) {
+            if let Some(owned) = next_cache
+                .get_if_unchanged(secret_path, stamp)
+                .map(ToOwned::to_owned)
+            {
+                next_cache.last_cache_hits += 1;
+                return Ok(owned);
+            }
+            if let Some(bytes) = existing_cache.and_then(|c| c.get_if_unchanged(secret_path, stamp))
+            {
+                let owned = bytes.to_vec();
+                next_cache.entries.insert(
+                    secret_path.to_path_buf(),
+                    CachedSecret {
+                        stamp,
+                        bytes: owned.clone(),
+                    },
+                );
+                next_cache.last_cache_hits += 1;
+                return Ok(owned);
+            }
+        }
+    }
+
+    let (bytes, stamp) = read_file_with_stamp(secret_path)
+        .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: cannot read tls peer secretFile".to_owned())?;
+    next_cache.last_disk_reads += 1;
+    if let Some(stamp) = stamp {
+        next_cache.entries.insert(
+            secret_path.to_path_buf(),
+            CachedSecret {
+                stamp,
+                bytes: bytes.clone(),
+            },
+        );
+    }
+    Ok(bytes)
 }
 
 /// Parses and validates optional `bootstrapEnrollment` entries against `configured_scopes`.
@@ -319,6 +469,8 @@ pub(crate) fn validate_reload_candidate(
     base: &Path,
     required_service_leaf_digest: [u8; 48],
     required_root_certs_der: &BTreeSet<Vec<u8>>,
+    secret_cache: Option<&PeerSecretCache>,
+    bypass_secret_cache: bool,
 ) -> Result<ReloadCandidate, String> {
     if bytes.len() > 1024 * 1024 {
         return fail("ERR_M8_SERVICE_CONFIG", "config exceeds 1 MiB");
@@ -379,7 +531,8 @@ pub(crate) fn validate_reload_candidate(
         );
     }
 
-    let (pins, revoked_leaf_digests, framed_peers) = parse_tls_peers_and_revocations(tls, base)?;
+    let ((pins, revoked_leaf_digests, framed_peers), next_secret_cache) =
+        parse_tls_peers_and_revocations_with_cache(tls, base, secret_cache, bypass_secret_cache)?;
     let bootstrap_enrollments = parse_bootstrap_enrollments(&config, base, &configured_scopes)?;
 
     Ok(ReloadCandidate {
@@ -389,6 +542,7 @@ pub(crate) fn validate_reload_candidate(
         revoked_leaf_digests,
         framed_peers,
         bootstrap_enrollments,
+        next_secret_cache,
     })
 }
 
@@ -473,8 +627,11 @@ pub(crate) struct ConfigReloader<S> {
     shared_scope_digests: SharedScopeDigests,
     control_plane: Arc<ControlPlaneService<S>>,
     enrolled_scopes: BTreeSet<WireScope>,
+    last_loaded_stamp: Option<FileStamp>,
     last_loaded_digest: Option<[u8; 48]>,
     license_reload: Option<LicenseReloadConfig>,
+    secret_cache: PeerSecretCache,
+    config_read_count: u64,
 }
 
 impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
@@ -489,7 +646,27 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
         control_plane: Arc<ControlPlaneService<S>>,
         initial_enrolled_scopes: BTreeSet<WireScope>,
     ) -> Self {
-        let initial_digest = fs::read(&config_path).ok().map(|bytes| sha384(&bytes));
+        let (initial_digest, initial_stamp, initial_secret_cache) =
+            match read_file_with_stamp(&config_path) {
+                Ok((bytes, stamp)) => {
+                    let digest = sha384(&bytes);
+                    let base = config_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let cache = serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .and_then(|cfg| cfg.get("tls").cloned())
+                        .and_then(|tls| {
+                            parse_tls_peers_and_revocations_with_cache(&tls, &base, None, false)
+                                .ok()
+                                .map(|(_, cache)| cache)
+                        })
+                        .unwrap_or_default();
+                    (Some(digest), stamp, cache)
+                }
+                Err(_) => (None, None, PeerSecretCache::new()),
+            };
         Self {
             config_path,
             required_service_leaf_digest: cert_digest(service_leaf_cert_der),
@@ -499,8 +676,11 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
             shared_scope_digests,
             control_plane,
             enrolled_scopes: initial_enrolled_scopes,
+            last_loaded_stamp: initial_stamp,
             last_loaded_digest: initial_digest,
             license_reload: None,
+            secret_cache: initial_secret_cache,
+            config_read_count: 0,
         }
     }
 
@@ -523,22 +703,45 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn config_read_count(&self) -> u64 {
+        self.config_read_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn secret_cache(&self) -> &PeerSecretCache {
+        &self.secret_cache
+    }
+
     /// Reads, validates, and atomically applies `service-config.json`.
     /// On any error, all in-memory snapshots remain at the last valid state.
     pub(crate) fn reload_now(&mut self) -> Result<bool, String> {
-        let bytes = fs::read(&self.config_path)
+        let (bytes, stamp) = read_file_with_stamp(&self.config_path)
             .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
+        self.config_read_count += 1;
         let digest = sha384(&bytes);
+        self.apply_config_bytes(&bytes, stamp, digest, true)
+    }
+
+    fn apply_config_bytes(
+        &mut self,
+        bytes: &[u8],
+        stamp: Option<FileStamp>,
+        digest: [u8; 48],
+        bypass_secret_cache: bool,
+    ) -> Result<bool, String> {
         let base = self
             .config_path
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         let candidate = validate_reload_candidate(
-            &bytes,
+            bytes,
             &base,
             self.required_service_leaf_digest,
             &self.required_root_certs_der,
+            Some(&self.secret_cache),
+            bypass_secret_cache,
         )?;
 
         // Enroll any newly added bootstrap scopes before exposing them.
@@ -583,6 +786,9 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
         for scope in newly_enrolled {
             self.enrolled_scopes.insert(scope);
         }
+        // Commit updated secrets and prune removed peer paths only after the atomic swap succeeds.
+        self.secret_cache = candidate.next_secret_cache;
+        self.last_loaded_stamp = stamp;
         self.last_loaded_digest = Some(digest);
         Ok(true)
     }
@@ -590,18 +796,29 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
     /// Checks whether `service-config.json` or `license.txt` has changed (or
     /// `force` is true) and applies validated reloads.
     pub(crate) fn poll_once(&mut self, force: bool) -> Result<bool, String> {
-        let mut reloaded = false;
         let config_changed = if force {
-            true
+            self.reload_now()?
         } else {
-            let bytes = fs::read(&self.config_path)
+            let meta = fs::metadata(&self.config_path)
                 .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
-            let digest = sha384(&bytes);
-            self.last_loaded_digest != Some(digest)
+            let current_stamp = FileStamp::from_metadata(&meta);
+            if current_stamp.is_some() && self.last_loaded_stamp == current_stamp {
+                // Unchanged config: skip the read but still poll the license.
+                false
+            } else {
+                let (bytes, stamp) = read_file_with_stamp(&self.config_path)
+                    .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
+                self.config_read_count += 1;
+                let digest = sha384(&bytes);
+                if self.last_loaded_digest == Some(digest) {
+                    self.last_loaded_stamp = stamp;
+                    false
+                } else {
+                    self.apply_config_bytes(&bytes, stamp, digest, false)?
+                }
+            }
         };
-        if config_changed {
-            reloaded |= self.reload_now()?;
-        }
+        let mut reloaded = config_changed;
         if let Some(lic) = &mut self.license_reload {
             reloaded |= lic.reload_if_changed(force)?;
         }

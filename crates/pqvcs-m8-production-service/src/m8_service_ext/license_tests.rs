@@ -273,3 +273,120 @@ fn self_hosted_production_admission_rejects_self_signed_non_pinned_issuer_key() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn self_hosted_local_evaluation_mode_unlocks_enterprise_writes_with_local_issuer_key() {
+    use pqvcs_hosted_service::license::DeploymentMode;
+
+    let dir = std::env::temp_dir().join(format!("pqvcs-m8-local-eval-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("keys")).expect("mkdir keys");
+
+    let (local_issuer, _) =
+        KeyPair::generate_exportable(Profile::Strict).expect("generate local ML-DSA-87 key");
+    assert!(!is_pinned_vendor_issuer_key(local_issuer.public()));
+
+    let payload = ApplianceLicensePayload {
+        tenant_id: TENANT,
+        tier: LicenseTier::EnterprisePilot,
+        max_seats: 25,
+        max_repos: 25,
+        issued_at_ms: 1_750_000_000_000,
+        expires_at_ms: 1_780_000_000_000,
+        grace_window_ms: 7 * 24 * 60 * 60 * 1000,
+        entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: std::collections::BTreeMap::new(),
+    };
+    let signed = SignedApplianceLicense::sign(payload, &local_issuer).expect("sign local pilot");
+    fs::write(
+        dir.join("license.txt"),
+        signed.encode_text().expect("encode"),
+    )
+    .expect("write license.txt");
+    fs::write(
+        dir.join("keys").join("license-issuer.pub"),
+        PublicKeyFile {
+            key: local_issuer.public().clone(),
+        }
+        .encode()
+        .expect("encode issuer pub"),
+    )
+    .expect("write license-issuer.pub");
+
+    let (inputs, domain, scope, service) = self_hosted_fixture();
+    let config = json!({
+        "deploymentMode": "self-hosted-local-evaluation",
+        "syntheticOnly": false,
+        "license": {
+            "file": "license.txt",
+            "issuerPublicKeyFile": "keys/license-issuer.pub"
+        }
+    });
+
+    assert_eq!(
+        super::parse_deployment_mode(&config).expect("parse local-evaluation mode"),
+        DeploymentMode::SelfHostedLocalEvaluation
+    );
+
+    let admission = super::admit(&inputs, domain, &dir, &config).expect("admit builds gate");
+    assert!(
+        matches!(
+            admission.license_gate().as_deref(),
+            Some(LicenseGate::Verified(_))
+        ),
+        "self-hosted-local-evaluation must accept local issuer key"
+    );
+
+    let revoked = BTreeSet::new();
+    for enterprise_op in [
+        HostedOperation::PublishPolicy,
+        HostedOperation::SubmitWitness,
+        HostedOperation::ExportEvidence,
+        HostedOperation::ReadAudit,
+    ] {
+        let req = ScopedAdmissionRequest {
+            credential: ControlCredential::IsolatedFixture(domain),
+            caller: HostedCaller::enrolled(scope.team_id, OPERATOR),
+            scope: &scope,
+            operation: enterprise_op,
+            tenant_id: TENANT,
+            terms_revision: inputs.revision(),
+            terms_digest: Some(inputs.terms_digest()),
+            build_digest: Some(BUILD),
+            trusted_time: Some(TimeIntervalMs::new(1_750_000_001_000, 1_750_000_001_000).unwrap()),
+            revoked_signer_keys: &revoked,
+        };
+        assert!(
+            admission
+                .admit_scoped_operation(&service, req, || 1u8)
+                .is_ok(),
+            "{enterprise_op:?} must be unlocked under self-hosted-local-evaluation"
+        );
+    }
+
+    // Missing license in self-hosted-local-evaluation still fails closed on writes.
+    let missing_cfg = json!({
+        "deploymentMode": "self-hosted-local-evaluation",
+        "syntheticOnly": false
+    });
+    let missing_admission =
+        super::admit(&inputs, domain, &dir, &missing_cfg).expect("admit missing gate");
+    let write_req = ScopedAdmissionRequest {
+        credential: ControlCredential::IsolatedFixture(domain),
+        caller: HostedCaller::enrolled(scope.team_id, OPERATOR),
+        scope: &scope,
+        operation: HostedOperation::PublishPolicy,
+        tenant_id: TENANT,
+        terms_revision: inputs.revision(),
+        terms_digest: Some(inputs.terms_digest()),
+        build_digest: Some(BUILD),
+        trusted_time: Some(TimeIntervalMs::new(1_750_000_001_000, 1_750_000_001_000).unwrap()),
+        revoked_signer_keys: &revoked,
+    };
+    let err = missing_admission
+        .admit_scoped_operation(&service, write_req, || 1u8)
+        .expect_err("missing license must fail closed");
+    assert_eq!(err.code(), "ERR_LICENSE_MISSING");
+
+    let _ = fs::remove_dir_all(&dir);
+}

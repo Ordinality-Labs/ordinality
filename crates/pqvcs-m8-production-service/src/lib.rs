@@ -1816,19 +1816,20 @@ fn load_config(path: &Path) -> Result<(Value, PathBuf), String> {
 
 fn run(config_path: &Path) -> Result<(), String> {
     let (config, base) = load_config(config_path)?;
-    let self_hosted_appliance = m8_service_ext::parse_deployment_mode(&config)?;
+    let deployment_mode = m8_service_ext::parse_deployment_mode(&config)?;
     if string(&config, "externalRoute")? != "none" {
         return fail("ERR_M8_SERVICE_BOUNDARY", "externalRoute must be none");
     }
     let bind: SocketAddr = string(&config, "bind")?
         .parse()
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: bind must be a numeric socket address".to_owned())?;
-    if !self_hosted_appliance && !bind.ip().is_loopback() {
+    if !deployment_mode.is_self_hosted() && !bind.ip().is_loopback() {
         return fail(
             "ERR_M8_SERVICE_BOUNDARY",
             "bind must be loopback in the M8 local boundary",
         );
     }
+    m8_service_ext::log_startup_mode(deployment_mode, bind);
     let service_identity = string(&config, "serviceIdentity")?;
 
     let postgres = object(&config, "postgres")?;
@@ -2018,8 +2019,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     );
     let (audit_committer, replayed_audit_events) = DurableAuditCommitter::open(audit_store)?;
     let spool_path = resolve_path(&base, &string(operations_config, "telemetrySpoolFile")?)?;
-    let audit_jsonl_exporter =
-        SiemAuditHook::from_operations_config(&base, operations_config, resolve_path)?;
+    let siem_hook = SiemAuditHook::open(&base, operations_config, deployment_mode, resolve_path)?;
     let telemetry_sink = FileOperationsSink::open(
         &spool_path,
         integer(operations_config, "telemetryMaxBytes")?,
@@ -2287,7 +2287,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit chain sync".to_owned())?
     .with_lifecycle_audit_source(Arc::new(move || audit_source_lifecycle.audit_chains()))
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations lifecycle audit chain sync".to_owned())?;
-    mutation_gate.audit_jsonl_exporter = audit_jsonl_exporter;
+    mutation_gate.audit_jsonl_exporter = siem_hook;
 
     let dispatcher = ProductionDispatcher::with_extractor(
         admission,

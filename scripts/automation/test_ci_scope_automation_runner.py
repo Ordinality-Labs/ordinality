@@ -526,6 +526,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
+                    "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
@@ -572,6 +573,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/preview-release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
                     "test_release_distribution",
@@ -581,6 +583,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
@@ -616,6 +619,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_treeless_fallback",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
+                    "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_docs_static_scope",
                     "test_file_size_ratchet",
@@ -699,7 +703,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (["scripts/privacy-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_privacy_guard"]),
             (["scripts/naming-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_cargo_tee_active_units", "test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
@@ -741,37 +745,24 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                 ],
             ),
-            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
-            (
-                ["README.md", ".github/workflows/privacy-guard.yml"],
-                ["test_required_checks", "test_workflow_concurrency"],
-            ),
-            (
-                ["scripts/automation/README.md", "scripts/check-action-pins.py"],
-                ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"],
-            ),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_cli_docs_coverage", "test_cli_docs_drift", "test_stitch_snapshot"]),
+            (["README.md", ".github/workflows/privacy-guard.yml"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_required_checks", "test_workflow_concurrency"]),
+            (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
         )
         for paths, expected in targeted_cases:
             with self.subTest(paths=paths):
-                self.assertEqual(
-                    run_tests.select_modules_for_paths(paths, discovered),
-                    expected,
-                )
+                self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), expected)
+        for cli_doc_path in ("README.md", "docs/README.md", "docs/reference/cli-commands.md"):
+            with self.subTest(cli_doc_path=cli_doc_path):
+                self.assertEqual(run_tests.select_modules_for_paths([cli_doc_path], discovered), ["test_cli_docs_coverage", "test_cli_docs_drift"])
+        for cli_src_path in ("crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli/src/cli/help.rs", "crates/pqvcs-cli/src/cli/dispatch.rs", "crates/pqvcs-cli/src/commands/status.rs", "crates/pqvcs-cli-inspect/src/commands/file.rs"):
+            with self.subTest(cli_src_path=cli_src_path):
+                self.assertEqual(run_tests.select_modules_for_paths([cli_src_path], discovered), ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"])
 
-        fail_open_cases = (
-            [],
-            [""],
-            ["scripts/automation/run_tests.py"],
-            ["scripts/automation/unmapped_helper.py"],
-            ["scripts/automation/test_deleted_module.py"],
-            ["README.md"],
-        )
+        fail_open_cases = ([], [""], ["scripts/automation/run_tests.py"], ["scripts/automation/unmapped_helper.py"], ["scripts/automation/test_deleted_module.py"], ["docs/architecture.md"])
         for paths in fail_open_cases:
             with self.subTest(fail_open_paths=paths):
-                self.assertEqual(
-                    run_tests.select_modules_for_paths(paths, discovered),
-                    discovered,
-                )
+                self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), discovered)
 
     def test_automation_runner_maps_all_ci_scope_automation_patterns_and_scripts(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
@@ -783,6 +774,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         discovered = run_tests.discover_test_modules(automation_dir)
         discovered_set = set(discovered)
         prefix_map = dict(run_tests.PREFIX_PATH_MODULES)
+        glob_map = dict(run_tests.GLOB_PATH_MODULES)
 
         ci_scope_text = SCRIPT.read_text(encoding="utf-8")
         case_blocks = re.findall(
@@ -852,6 +844,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                         run_tests.select_modules_for_paths([pattern], discovered),
                         expected,
                     )
+                elif pattern in glob_map:
+                    mapped = sorted(glob_map[pattern])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    sample = pattern.replace("*", "sample")
+                    self.assertEqual(run_tests.select_modules_for_paths([sample], discovered), mapped)
                 else:
                     self.fail(
                         f"Unsupported wildcard automation pattern {pattern!r} in scripts/ci-scope.sh; "

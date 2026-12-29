@@ -13,7 +13,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use crate::prng::BenchRng;
 use crate::runner::BenchError;
@@ -34,6 +35,7 @@ const PACKED_DELTA_VARIANTS: usize = 16;
 const PACKED_DELTA_LEN: usize = 16 << 10;
 const DELTA_PATCH_LEN: usize = 32;
 const CHUNKED_FILE_LEN: usize = 4 << 20;
+const SMALL_CHUNKED_FILE_LEN: usize = 2 << 20;
 
 /// Configuration for the object-store read suite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +59,18 @@ impl ReadSuiteConfig {
             packed_base_count: PACKED_BASE_COUNT,
             packed_delta_variants: PACKED_DELTA_VARIANTS,
             chunked_file_len: CHUNKED_FILE_LEN,
+        }
+    }
+
+    pub(crate) fn small(seed: u64) -> Self {
+        Self {
+            seed,
+            warmup_trials: 0,
+            trials: 1,
+            loose_count: 8,
+            packed_base_count: 4,
+            packed_delta_variants: 4,
+            chunked_file_len: SMALL_CHUNKED_FILE_LEN,
         }
     }
 }
@@ -255,14 +269,6 @@ fn measure_chunked_read_file(
         latency_ns,
         throughput_mib_s: throughput_mib_s(file_bytes, latency_ns.median),
     })
-}
-
-/// Runs the object-store read suite with standard parameters.
-pub(crate) fn run_read_suite(
-    seed: u64,
-    scratch: &Path,
-) -> Result<Vec<ReadBenchReport>, BenchError> {
-    run_read_suite_with_config(&ReadSuiteConfig::standard(seed), scratch)
 }
 
 /// Runs the object-store read suite with an explicit configuration.

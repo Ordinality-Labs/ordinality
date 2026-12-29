@@ -20,7 +20,7 @@ use super::admin_api::{
     HttpRequestContext, HttpResponse,
 };
 use super::iam::{exchange_oidc_token, load_service_config_json};
-use super::iam_license::resolve_appliance_license_paths;
+use super::iam_license::resolve_appliance_license_config;
 use super::scim_api::handle_scim_request;
 use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 use crate::license::inspect_license_file_with_usage;
@@ -521,7 +521,18 @@ fn handle_http_connection(
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            let (license_path, issuer_path) = resolve_appliance_license_paths(appliance_dir);
+            let (_, license_path, issuer_path) =
+                match resolve_appliance_license_config(appliance_dir) {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        return write_http_json(
+                            stream,
+                            500,
+                            "Internal Server Error",
+                            &json!({"error": err.to_string(), "code": err.code()}),
+                        );
+                    }
+                };
             let report = inspect_license_file_with_usage(
                 &license_path,
                 &issuer_path,

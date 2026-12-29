@@ -4,6 +4,7 @@
 
 - `crates/pqvcs-path-guard/` - zero-I/O, zero-crypto portable path-segment guards shared across kernel, CLI, and server crates.
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
+- `crates/pqvcs-kernel-store/` - filesystem loose-object and packfile v3 storage (`FsStore`, `FsStoreBatch`, packfiles, Zstandard codec) for `pqvcs-kernel`.
 - `crates/pqvcs-kernel-test-support/` - dev-only shared `ObjectStore` test doubles (`CountingStore`) for `pqvcs-kernel` and CLI tests.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-sign-assets/` - release packaging generator for `pqvcs-sign` static shell completions and recursive `man1` pages (keeps `clap_complete` and `clap_mangen` out of `pqvcs-sign`).
