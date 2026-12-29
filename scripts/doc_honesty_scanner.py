@@ -19,18 +19,24 @@ from pathlib import Path
 try:
     from scripts import doc_honesty_appliance as _appliance
     from scripts.doc_honesty_spec_paths import (
+        ALLOWED_CONTACT_EMAIL_DOMAINS,
+        CONTACT_EMAIL_RE,
         SPEC_PATH_CHECK_DIRS,
         SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files,
+        scan_contact_email_domains,
         scan_spec_paths,
         scan_spec_paths_in_text,
     )
 except ModuleNotFoundError:
     import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
     from doc_honesty_spec_paths import (  # type: ignore[import-not-found,no-redef]
+        ALLOWED_CONTACT_EMAIL_DOMAINS,
+        CONTACT_EMAIL_RE,
         SPEC_PATH_CHECK_DIRS,
         SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files,
+        scan_contact_email_domains,
         scan_spec_paths,
         scan_spec_paths_in_text,
     )
@@ -38,7 +44,8 @@ except ModuleNotFoundError:
 REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = tuple(
-    Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md")
+    Path(p)
+    for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL")
 )
 PUBLIC_HTML_FILES = (
     Path("docs/prototypes/TryIt.html"),
@@ -800,8 +807,9 @@ def scan_markdown_text(
             lineno = _first_matching_line(block, BLANKET_MACOS_UNSUPPORTED_RE)
             violations.append(f"{rel_path}:{lineno}: blanket unsupported macOS disclaimer while .github/workflows/check.yml runs macos CI continuously")
 
-    # 6. Check internal engineering leaks, merge markers, and public entry-point links.
+    # 6. Check internal engineering leaks, merge markers, contact email domains, and public entry-point links.
     violations.extend(scan_hygiene_lines(rel_path, text))
+    violations.extend(scan_contact_email_domains(rel_path, text))
 
     return violations
 

@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_cli::commands;
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::commands::{self, RunContext};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -157,7 +157,7 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
     init_git(&ord, "true");
     {
         let _env = isolate_in_process_env(&ord);
-        let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+        let ctx = ord.run_context();
         let key_store = common::key_store(&ord);
         common::init_repo(&ord);
         common::with_write_repo(&ord, |repo, idx, signer| {

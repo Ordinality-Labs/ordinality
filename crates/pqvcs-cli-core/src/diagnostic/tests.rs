@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -596,6 +596,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("AgentGcForce", CliError::AgentGcForce, true),
+        ("AgentCleanForce", CliError::AgentCleanForce, true),
         (
             "GcBlocked",
             CliError::GcBlocked("gc refused: found 1 blocking orphan item(s)".to_owned()),
@@ -954,7 +955,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 86);
+    assert_eq!(cases.len(), 87);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

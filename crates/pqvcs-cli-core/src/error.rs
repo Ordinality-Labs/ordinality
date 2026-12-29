@@ -133,6 +133,11 @@ pub enum CliError {
         "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
     )]
     AgentGcForce,
+    /// `ord clean --force` was passed during an `ord agent` session.
+    #[error(
+        "refusing 'ord clean --force' inside an agent run; kept all working-copy files untouched; use 'ord clean --dry-run' to preview or re-run 'ord clean --force' outside the agent run"
+    )]
+    AgentCleanForce,
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
@@ -616,6 +621,7 @@ impl CliError {
             Self::AgentNoVerify => "agent_no_verify",
             Self::AgentRemoteActionBlocked { .. } => "agent_remote_action_blocked",
             Self::AgentGcForce => "agent_gc_force",
+            Self::AgentCleanForce => "agent_clean_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
