@@ -234,7 +234,6 @@
     "crates/pqvcs-cli-inspect/src/commands/op.rs": 80,
     "crates/pqvcs-cli-inspect/src/commands/orphan/locks.rs": 33,
     "crates/pqvcs-cli-inspect/src/commands/provenance.rs": 122,
-    "crates/pqvcs-cli-mutate/src/commands/git/setup_signing.rs": 65,
     "crates/pqvcs-cli-mutate/src/commands/init.rs": 59,
     "crates/pqvcs-cli-mutate/src/commands/rebase/todo.rs": 100,
     "crates/pqvcs-cli-mutate/src/commands/reshape.rs": 111,
