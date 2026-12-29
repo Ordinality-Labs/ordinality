@@ -5,7 +5,6 @@
 
 #![forbid(unsafe_code)]
 #![allow(
-    dead_code,
     missing_docs,
     missing_debug_implementations,
     clippy::unwrap_used,
