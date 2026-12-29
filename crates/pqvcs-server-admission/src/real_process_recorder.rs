@@ -19,8 +19,7 @@ use pqvcs_server_foundation::rec_codec::{
     TypedId, MAX_RECORD_BYTES,
 };
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, FenceToken, OutOfRangePolicy,
-    PublishMode, StorageFs, StorageObjectMetadata, StoragePath,
+    BoundedReadError, FenceToken, PublishMode, StorageFs, StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted_types::prepare::{HeadPosition, IfMatch};
@@ -1713,10 +1712,8 @@ fn read_object<S: StorageFs + ?Sized>(
     path: &StoragePath,
     max_bytes: usize,
 ) -> Result<Vec<u8>, RealProcessRecorderError> {
-    let mut options = BoundedReadOptions::new(65_536, Some(max_bytes));
-    options.out_of_range = OutOfRangePolicy::EofAfterStart;
-    read_bounded_object(storage, path, options)
-        .map(|output| output.bytes)
+    storage
+        .read_object_bounded(path, 0, max_bytes, false)
         .map_err(|error| match error {
             BoundedReadError::NotFoundAtStart => {
                 RealProcessRecorderError::new(RealProcessRecorderErrorKind::NotFound, "history", 0)

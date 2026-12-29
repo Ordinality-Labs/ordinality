@@ -103,7 +103,7 @@ fn pg_store_with_ttl(ttl: Duration) -> PgHostedStore {
 struct FixedCoverage(bool);
 
 impl TransactionCoverage for FixedCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         Ok(self.0)
     }
 }
@@ -443,7 +443,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     let mut request003 = operation_request(&run_id, "store-003");
     let baseline003 = baseline_request(&run_id, &request003.intent.subject);
     let baseline = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(baseline003)
             .expect("baseline save must commit before fault injection")
@@ -466,7 +466,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
 
     install_audit_failure_trigger(&mut connect());
     let rollback_error = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(request003.clone())
             .expect_err("injected pre-commit audit failure must not succeed")
@@ -485,7 +485,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     drop_audit_failure_trigger(&mut direct);
 
     let retry003 = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(request003.clone())
             .expect("normal retry after rollback must save")
@@ -520,7 +520,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
 
     install_audit_failure_trigger(&mut connect());
     let abandoned_err = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(abandoned.clone())
             .expect_err("injected audit failure for abandoned request must not succeed")
@@ -539,7 +539,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     assert_no_target_intent(&after_abandoned);
 
     let next_succeeded = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(next_same_subject.clone())
             .expect("new request on same (operation, subject) must succeed without retrying abandoned request")
@@ -557,7 +557,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
         .reserve_operation(&orphaned.intent, &orphaned.commit)
         .expect("seed orphaned pending reservation");
     let blocked = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator.execute(foreign.clone())
     };
     assert_eq!(
@@ -566,7 +566,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     );
     thread::sleep(Duration::from_millis(80));
     let reaped = {
-        let mut coordinator = TransactionCoordinator::new(
+        let coordinator = TransactionCoordinator::new(
             pg_store_with_ttl(Duration::from_millis(50)),
             FixedCoverage(true),
         );
@@ -579,7 +579,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
 
     let request006 = operation_request(&run_id, "store-006");
     let withheld = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(false));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(false));
         coordinator
             .execute(request006.clone())
             .expect_err("missing coverage must withhold acknowledgement")
@@ -595,7 +595,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     assert_one_committed_effect(&committed_unacknowledged);
 
     let still_withheld = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(false));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(false));
         coordinator
             .execute(request006.clone())
             .expect_err("retry without coverage must remain unacknowledged")
@@ -614,7 +614,7 @@ fn store003_rollback_and_store006_unacknowledged_commit_are_distinguished() {
     ));
 
     let reconciled = {
-        let mut coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
+        let coordinator = TransactionCoordinator::new(pg_store(), FixedCoverage(true));
         coordinator
             .execute(request006.clone())
             .expect("covered exact retry must reconcile")
