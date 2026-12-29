@@ -26,6 +26,7 @@ mod top_level_help;
 use fast_path::{match_fast_path, FastPath};
 use scan::{is_top_level_help_request, scan_stage_one, scan_version_subcommand_stage_one};
 
+use crate::dsse::{self, AttestArgs, VerifyAttestationArgs};
 use crate::error::ToolError;
 use crate::git_signer::{self, GitSignerArgs};
 use crate::json;
@@ -109,6 +110,10 @@ pub(crate) enum Command {
     Keygen(KeygenArgs),
     /// Git gpg.program adapter for signing and verifying commits and tags.
     GitSigner(GitSignerArgs),
+    /// Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle.
+    Attest(AttestArgs),
+    /// Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact.
+    VerifyAttestation(Box<VerifyAttestationArgs>),
 }
 
 impl Command {
@@ -122,6 +127,8 @@ impl Command {
             Self::SetupCi(_) => "setup-ci",
             Self::Keygen(_) => "keygen",
             Self::GitSigner(_) => "git-signer",
+            Self::Attest(_) => "attest",
+            Self::VerifyAttestation(_) => "verify-attestation",
         }
     }
 }
@@ -135,10 +142,12 @@ enum TopCommand {
     SetupCi,
     Keygen,
     GitSigner,
+    Attest,
+    VerifyAttestation,
 }
 
 impl TopCommand {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Sign,
         Self::Verify,
         Self::Inspect,
@@ -146,6 +155,8 @@ impl TopCommand {
         Self::SetupCi,
         Self::Keygen,
         Self::GitSigner,
+        Self::Attest,
+        Self::VerifyAttestation,
     ];
 
     fn from_name(name: &str) -> Option<Self> {
@@ -157,6 +168,8 @@ impl TopCommand {
             "setup-ci" => Some(Self::SetupCi),
             "keygen" => Some(Self::Keygen),
             "git-signer" => Some(Self::GitSigner),
+            "attest" => Some(Self::Attest),
+            "verify-attestation" => Some(Self::VerifyAttestation),
             _ => None,
         }
     }
@@ -170,6 +183,8 @@ impl TopCommand {
             Self::SetupCi => "setup-ci",
             Self::Keygen => "keygen",
             Self::GitSigner => "git-signer",
+            Self::Attest => "attest",
+            Self::VerifyAttestation => "verify-attestation",
         }
     }
 
@@ -195,6 +210,12 @@ impl TopCommand {
                 .long_about(None),
             Self::GitSigner => cmd
                 .about("Git gpg.program adapter for signing and verifying commits and tags")
+                .long_about(None),
+            Self::Attest => cmd
+                .about("Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle")
+                .long_about(None),
+            Self::VerifyAttestation => cmd
+                .about("Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact")
                 .long_about(None),
         }
     }
@@ -320,6 +341,8 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
         TopCommand::SetupCi => SetupCiArgs::augment_args(base),
         TopCommand::Keygen => KeygenArgs::augment_args(base),
         TopCommand::GitSigner => GitSignerArgs::augment_args(base),
+        TopCommand::Attest => AttestArgs::augment_args(base),
+        TopCommand::VerifyAttestation => VerifyAttestationArgs::augment_args(base),
     };
     stage_one.top.apply_about(cmd)
 }
@@ -420,6 +443,10 @@ fn extract_top_command(
         TopCommand::SetupCi => Command::SetupCi(SetupCiArgs::from_arg_matches(sub_matches)?),
         TopCommand::Keygen => Command::Keygen(KeygenArgs::from_arg_matches(sub_matches)?),
         TopCommand::GitSigner => Command::GitSigner(GitSignerArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Attest => Command::Attest(AttestArgs::from_arg_matches(sub_matches)?),
+        TopCommand::VerifyAttestation => Command::VerifyAttestation(Box::new(
+            VerifyAttestationArgs::from_arg_matches(sub_matches)?,
+        )),
     };
     Ok(Some(command))
 }
@@ -545,6 +572,8 @@ fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
         Command::SetupCi(a) => setup_ci::setup_ci_with_mode(a, mode),
         Command::Keygen(a) => setup_ci::keygen_with_mode(a, mode),
         Command::GitSigner(a) => git_signer::git_signer_with_mode(a, mode),
+        Command::Attest(a) => dsse::attest_with_mode(a, mode),
+        Command::VerifyAttestation(a) => dsse::verify_attestation_with_mode(a, mode),
     }
 }
 

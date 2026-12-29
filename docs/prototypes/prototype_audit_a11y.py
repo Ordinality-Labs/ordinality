@@ -802,6 +802,47 @@ def _resolve_target_px(raw_value: str | None, token_px: float | None) -> float |
     return None
 
 
+_CSS_RULE_BLOCK_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_CHECKBOX_INPUT_SELECTOR_RE = re.compile(
+    r"""input\s*\[\s*type\s*=\s*["']?checkbox["']?\s*\]""",
+    re.IGNORECASE,
+)
+_CHECKBOX_LABEL_SELECTOR_RE = re.compile(r"(?:checkbox[-_]label|\.checkbox-label\b)", re.IGNORECASE)
+_INTERACTIVE_PANEL_TAGS = frozenset({"button", "input", "select", "textarea"})
+_INTERACTIVE_PANEL_ROLES = frozenset(
+    {
+        "button",
+        "link",
+        "checkbox",
+        "radio",
+        "switch",
+        "tab",
+        "menuitem",
+        "textbox",
+        "combobox",
+        "slider",
+        "spinbutton",
+        "option",
+    }
+)
+_JS_INTERACTIVE_CONTROL_RE = re.compile(
+    r"""(?:<button\b|<input\b|<select\b|<textarea\b|role\s*=\s*["']button["']|\baddEventListener\s*\()""",
+    re.IGNORECASE,
+)
+
+
+def _is_interactive_checkbox_selector(selector: str) -> bool:
+    sel = " ".join(selector.strip().split())
+    if not sel or sel == ".diff-line-checkbox":
+        # .diff-line-checkbox is explicitly wrapped in 24px <label class="code-line-picker">.
+        return False
+    if _CHECKBOX_INPUT_SELECTOR_RE.search(sel):
+        return True
+    if "checkbox" in sel.lower() and not _CHECKBOX_LABEL_SELECTOR_RE.search(sel):
+        return True
+    return False
+
+
 def audit_target_size_rules(
     tokens_css_text: str,
     styles_css_text: str,
@@ -852,6 +893,28 @@ def audit_target_size_rules(
                     f"found {resolved:g}px ({raw_val})"
                 )
 
+    cleaned_styles = _CSS_COMMENT_RE.sub("", styles_css_text)
+    for selector_group, body in _CSS_RULE_BLOCK_RE.findall(cleaned_styles):
+        selectors = [" ".join(s.strip().split()) for s in selector_group.split(",") if s.strip()]
+        checkbox_selectors = [s for s in selectors if _is_interactive_checkbox_selector(s)]
+        if not checkbox_selectors:
+            continue
+        decls: dict[str, str] = {}
+        for decl in body.split(";"):
+            if ":" not in decl:
+                continue
+            prop, val = decl.split(":", 1)
+            decls[prop.strip().lower()] = val.strip()
+        for sel in checkbox_selectors:
+            for prop in ("width", "height", "min-width", "min-height"):
+                raw_val = decls.get(prop)
+                resolved = _resolve_target_px(raw_val, token_px)
+                if resolved is not None and resolved < min_target_px:
+                    errors.append(
+                        f"styles.css: '{sel}' {prop} must be at least {int(min_target_px)}px, "
+                        f"found {resolved:g}px ({raw_val})"
+                    )
+
     if app_js_text is not None:
         if "<label class=\"code-line-picker\">" not in app_js_text and "<label class='code-line-picker'>" not in app_js_text:
             errors.append(
@@ -866,3 +929,72 @@ def audit_target_size_rules(
             )
 
     return errors
+
+
+class _PanelInteractiveControlParser(HTMLParser):
+    """Inspect a specific `data-view-panel` subtree for interactive controls and mount IDs."""
+
+    def __init__(self, target_panel: str) -> None:
+        super().__init__()
+        self.target_panel = target_panel
+        self.found_panel = False
+        self.has_interactive_control = False
+        self.mount_ids: list[str] = []
+        self._stack: list[str] = []
+        self._panel_depth: int | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if self._panel_depth is None and attr_map.get("data-view-panel") == self.target_panel:
+            self.found_panel = True
+            self._panel_depth = len(self._stack)
+        if self._panel_depth is not None:
+            el_id = attr_map.get("id", "").strip()
+            if el_id:
+                self.mount_ids.append(el_id)
+            role = attr_map.get("role", "").strip().lower()
+            if (
+                tag_l in _INTERACTIVE_PANEL_TAGS
+                or (tag_l == "a" and "href" in attr_map)
+                or role in _INTERACTIVE_PANEL_ROLES
+            ):
+                self.has_interactive_control = True
+        if tag_l not in _VOID_HTML_TAGS:
+            self._stack.append(tag_l)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        while self._stack:
+            popped = self._stack.pop()
+            if self._panel_depth is not None and len(self._stack) == self._panel_depth:
+                self._panel_depth = None
+            if popped == tag_l:
+                break
+
+
+def panel_has_interactive_controls(
+    panel_name: str,
+    html_text: str,
+    app_js_text: str = "",
+) -> bool:
+    """Return True when `data-view-panel="<panel_name>"` has an interactive control or verified JS binding."""
+    parser = _PanelInteractiveControlParser(panel_name)
+    parser.feed(html_text)
+    parser.close()
+    if not parser.found_panel:
+        return False
+    if parser.has_interactive_control:
+        return True
+    if not app_js_text or not parser.mount_ids:
+        return False
+    for mount_id in parser.mount_ids:
+        ref_pat = re.compile(
+            rf"""(?:getElementById\s*\(\s*["']{re.escape(mount_id)}["']\s*\)|querySelector\s*\(\s*["']#{re.escape(mount_id)}["']\s*\))"""
+        )
+        match = ref_pat.search(app_js_text)
+        if match is not None:
+            window = app_js_text[match.start() : match.start() + 4000]
+            if _JS_INTERACTIVE_CONTROL_RE.search(window):
+                return True
+    return False

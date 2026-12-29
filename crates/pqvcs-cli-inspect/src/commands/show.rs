@@ -25,6 +25,9 @@ use super::diff::{
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
 use super::save::{paths_for_repo, print_snapshot_warnings};
+use super::sig_verify::{
+    render_sig_badge, render_trust_badge, write_trust_and_sig_json, OpSigVerifier, SigStatus,
+};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -104,6 +107,9 @@ pub struct ShowArgs {
         value_parser = clap::value_parser!(u8).range(0..=100)
     )]
     pub find_copies: Option<u8>,
+    /// Cryptographically verify the creator operation signature and agent delegation chain.
+    #[arg(long = "show-signature")]
+    pub show_signature: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -193,6 +199,9 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let creator = idx.creator(&to_id);
     let signer_key_id = creator.map(|op| hex::encode(op.signer.as_bytes()));
     let agent_run = creator.and_then(|op| op.run.as_deref()).map(hex::encode);
+    let mut sig_verifier = OpSigVerifier::default();
+    let trust_and_sig =
+        sig_verifier.evaluate(&repo, &idx, listing.trust(), creator, args.show_signature);
 
     let branches: Vec<String> = effective_view
         .branches()
@@ -250,6 +259,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_str("signer", &signer);
                     obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
                     obj.field_opt_str("agent_run", agent_run.as_deref());
+                    write_trust_and_sig_json(obj, &trust_and_sig);
                     obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
                     obj.field_array("branches", |arr| {
                         for branch in &branches {
@@ -315,6 +325,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("signer", &signer);
                 obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
                 obj.field_opt_str("agent_run", agent_run.as_deref());
+                write_trust_and_sig_json(obj, &trust_and_sig);
                 obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
                 obj.field_array("branches", |arr| {
                     for branch in &branches {
@@ -392,7 +403,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         style.header("Date:"),
         style.timestamp(&format_timestamp(time, time_mode, now_ms))
     );
-    let signer_line = if tag_clean.is_empty() {
+    let mut signer_line = if tag_clean.is_empty() {
         style.signer(&signer)
     } else {
         format!(
@@ -401,7 +412,64 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             style.warning(&format!("[{tag_clean}]"))
         )
     };
+    let trust_badge = render_trust_badge(&trust_and_sig.trust, style, !args.show_signature);
+    if !trust_badge.is_empty() {
+        signer_line.push(' ');
+        signer_line.push_str(&trust_badge);
+    }
+    if let Some(ref sig_status) = trust_and_sig.signature {
+        let sig_badge = render_sig_badge(sig_status, style);
+        if !sig_badge.is_empty() {
+            signer_line.push(' ');
+            signer_line.push_str(&sig_badge);
+        }
+    }
     let _ = writeln!(header, "{} {signer_line}", style.header("Signer:"));
+    if let Some(ref sig_status) = trust_and_sig.signature {
+        match sig_status {
+            SigStatus::Verified {
+                algorithm,
+                delegated_by,
+                ..
+            } => {
+                if let Some(del) = delegated_by {
+                    let _ = writeln!(
+                        header,
+                        "{} {} {} (delegated by {})",
+                        style.header("Signature:"),
+                        style.ok("[verified]"),
+                        algorithm,
+                        hex_prefix(del.as_bytes(), HEX_PREFIX),
+                    );
+                } else {
+                    let _ = writeln!(
+                        header,
+                        "{} {} {}",
+                        style.header("Signature:"),
+                        style.ok("[verified]"),
+                        algorithm,
+                    );
+                }
+            }
+            SigStatus::Invalid { reason } => {
+                let _ = writeln!(
+                    header,
+                    "{} {} {}",
+                    style.header("Signature:"),
+                    style.warning("[invalid]"),
+                    escape(reason.as_bytes()),
+                );
+            }
+            SigStatus::Unsigned => {
+                let _ = writeln!(
+                    header,
+                    "{} {}",
+                    style.header("Signature:"),
+                    style.dim("[unsigned]"),
+                );
+            }
+        }
+    }
     if let Some(op) = creator
         && let Some(run) = &op.run
     {
