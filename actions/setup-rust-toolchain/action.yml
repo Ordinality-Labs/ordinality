@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Resolve pinned Rust toolchain cache path
       id: rust_toolchain
-      if: runner.environment == 'github-hosted'
+      if: runner.environment == 'github-hosted' && runner.os != 'Windows'
       shell: bash
       run: |
         if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
@@ -49,17 +49,73 @@ runs:
           echo "toolchain_dir=${toolchain_dir}" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Resolve pinned Rust toolchain cache path (Windows)
+      id: rust_toolchain_win
+      if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        $channel = ""
+        $components = ""
+        if (Test-Path -LiteralPath "rust-toolchain.toml" -PathType Leaf) {
+          $toml = Get-Content -LiteralPath "rust-toolchain.toml" -Raw
+          if ($toml -match '(?m)^\s*channel\s*=\s*["'']([^"'']+)["'']') {
+            $channel = $Matches[1].Trim()
+          }
+          if ($toml -match '(?ms)^\s*components\s*=\s*\[([^\]]*)\]') {
+            $parsed = @()
+            foreach ($m in [regex]::Matches($Matches[1], '["'']([^"'']+)["'']')) {
+              $parsed += $m.Groups[1].Value.Trim()
+            }
+            $components = ($parsed -join ",")
+          }
+        }
+        $hostTriple = ""
+        $settingsPath = Join-Path $rustupHome "settings.toml"
+        if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
+          $settings = Get-Content -LiteralPath $settingsPath -Raw
+          if ($settings -match '(?m)^\s*default_host_triple\s*=\s*["'']([^"'']+)["'']') {
+            $hostTriple = $Matches[1].Trim()
+          }
+        }
+        if (-not $hostTriple) {
+          switch ($env:RUNNER_ARCH) {
+            "ARM64" { $hostTriple = "aarch64-pc-windows-msvc" }
+            "X64"   { $hostTriple = "x86_64-pc-windows-msvc" }
+          }
+        }
+        if (-not $hostTriple) {
+          $tempDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+          Push-Location -LiteralPath $tempDir
+          try {
+            $vv = & rustc -vV 2>$null
+            if ($vv) {
+              $hostLine = $vv | Where-Object { $_ -like "host: *" } | Select-Object -First 1
+              if ($hostLine) { $hostTriple = $hostLine.Substring(6).Trim() }
+            }
+          } finally {
+            Pop-Location
+          }
+        }
+        if ($channel -and $hostTriple) {
+          $toolchainDir = Join-Path $rustupHome "toolchains\$channel-$hostTriple"
+          "toolchain_dir=$toolchainDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "components=$components" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        }
+
     - name: Restore pinned Rust toolchain cache
       id: rust_toolchain_cache
       if: >-
         runner.environment == 'github-hosted' &&
-        steps.rust_toolchain.outputs.toolchain_dir != ''
+        (steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != '')
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
+        path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}
         key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
     - name: Install pinned Rust toolchain
+      if: runner.os != 'Windows'
       shell: bash
       env:
         CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
@@ -72,14 +128,62 @@ runs:
         fi
         cargo --version
 
+    - name: Install pinned Rust toolchain (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
+        TOOLCHAIN_DIR: ${{ steps.rust_toolchain_win.outputs.toolchain_dir }}
+        TOOLCHAIN_CHANNEL: ${{ steps.rust_toolchain_win.outputs.channel }}
+        TOOLCHAIN_COMPONENTS: ${{ steps.rust_toolchain_win.outputs.components }}
+      run: |
+        $verified = $false
+        if ($env:CACHE_HIT -eq "true" -and $env:TOOLCHAIN_DIR) {
+          $binDir = Join-Path $env:TOOLCHAIN_DIR "bin"
+          $requiredBins = @("rustc.exe", "cargo.exe")
+          $componentList = @()
+          if ($env:TOOLCHAIN_COMPONENTS) {
+            $componentList = $env:TOOLCHAIN_COMPONENTS.Split(",", [System.StringSplitOptions]::RemoveEmptyEntries)
+          }
+          $unknownComponent = $false
+          foreach ($comp in $componentList) {
+            switch ($comp.Trim()) {
+              "clippy"  { $requiredBins += "clippy-driver.exe" }
+              "rustfmt" { $requiredBins += "rustfmt.exe" }
+              default   { $unknownComponent = $true }
+            }
+          }
+          if (-not $unknownComponent) {
+            $allPresent = $true
+            foreach ($bin in $requiredBins) {
+              $binPath = Join-Path $binDir $bin
+              if (-not (Test-Path -LiteralPath $binPath -PathType Leaf) -or (Get-Item -LiteralPath $binPath).Length -le 0) {
+                $allPresent = $false
+                break
+              }
+            }
+            $verified = $allPresent
+          }
+        }
+        if ($verified) {
+          Write-Host "Verified cached pinned Rust toolchain $($env:TOOLCHAIN_CHANNEL) at $($env:TOOLCHAIN_DIR)"
+        } else {
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
     - name: Save pinned Rust toolchain cache
       if: >-
         runner.environment == 'github-hosted' &&
         inputs.save == 'true' &&
-        steps.rust_toolchain.outputs.toolchain_dir != '' &&
+        (steps.rust_toolchain_win.outputs.toolchain_dir != '' || steps.rust_toolchain.outputs.toolchain_dir != '') &&
         steps.rust_toolchain_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
+        path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}
         key: ${{ steps.rust_toolchain_cache.outputs.cache-primary-key }}
