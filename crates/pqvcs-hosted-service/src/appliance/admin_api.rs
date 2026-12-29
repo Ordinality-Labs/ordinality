@@ -658,6 +658,8 @@ fn handle_revoke_user(
         Err(err) => {
             let (status, reason) = if err.contains("no active credential found") {
                 (404, "Not Found")
+            } else if err.contains("ambiguous email") {
+                (409, "Conflict")
             } else {
                 (400, "Bad Request")
             };
