@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::sync::{Mutex, PoisonError};
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -285,6 +284,79 @@ pub(super) fn store_reader_chunks_serial<R: io::Read>(
     batcher.finish()
 }
 
+/// Streams chunks from `cdc` in bounded borrowed-slice windows, hashing each
+/// window in parallel on [`StoreBatchPool::global`] via [`hash_chunk`] and
+/// encoding into recycled [`ChunkBufferPool`] buffers only on deduplication
+/// misses while preserving direct `put` for single-chunk manifests.
+pub(super) fn store_reader_chunks_parallel<R: io::Read>(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    cdc: &mut ReaderCdc<R>,
+    worker_count: usize,
+) -> Result<Vec<(ObjectId, u64)>, KernelError> {
+    let mut batcher = PreparedWindowBatcher::new(store, alg);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let mut is_first_window = true;
+
+    while let Some(window) =
+        cdc.next_chunk_window(MAX_BATCH_CHUNKS, PREPARED_WINDOW_MAX_BYTES, &mut ranges)?
+    {
+        if is_first_window {
+            is_first_window = false;
+            if let &[(offset, length)] = ranges.as_slice() {
+                let (content, len) = slice_chunk(window.buffer, offset, length)?;
+                if window.is_at_eof() {
+                    let encoded = encode_chunk(content)?;
+                    let id = store.put(&encoded)?;
+                    if id.alg() != alg {
+                        return Err(KernelError::InvalidParams(
+                            "the store's hash algorithm differs from the one requested",
+                        ));
+                    }
+                    return Ok(vec![(id, len)]);
+                }
+                if window.remaining_buffered == 0 {
+                    let first_encoded = encode_chunk(content)?;
+                    cdc.fill_at_least(1)?;
+                    if cdc.buffered_len() == 0 {
+                        let id = store.put(&first_encoded)?;
+                        if id.alg() != alg {
+                            return Err(KernelError::InvalidParams(
+                                "the store's hash algorithm differs from the one requested",
+                            ));
+                        }
+                        return Ok(vec![(id, len)]);
+                    }
+                    let first_prepared = prepare_encoded_chunk(alg, first_encoded);
+                    batcher.push_prepared(first_prepared, len)?;
+                    continue;
+                }
+            }
+        }
+
+        let buf = window.buffer;
+        let window_bytes = ranges
+            .iter()
+            .fold(0usize, |acc, &(_, len)| acc.saturating_add(len));
+        let dispatch_bytes = if worker_count <= 1 { 0 } else { window_bytes };
+        let hashed = StoreBatchPool::global().try_map_slice_with_bytes(
+            &ranges,
+            dispatch_bytes,
+            |&(offset, length)| {
+                let (content, len) = slice_chunk(buf, offset, length)?;
+                let id = hash_chunk(alg, content)?;
+                Ok((id, content, len))
+            },
+        )?;
+        for (id, content, len) in hashed {
+            batcher.push(id, content, len)?;
+        }
+        batcher.flush()?;
+    }
+
+    batcher.finish()
+}
+
 /// Hashes, deduplicates, encodes, and stores chunks serially without spawning any threads.
 #[doc(hidden)]
 pub fn store_chunks_serial<'a>(
@@ -507,7 +579,7 @@ where
     F: Fn(usize, Vec<u8>) -> Result<PreparedObject, KernelError> + Sync,
 {
     let mut batcher = PreparedWindowBatcher::new(store, alg);
-    let mut window: Vec<(usize, Mutex<Vec<u8>>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let mut window: Vec<(usize, Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut next_idx: usize = 0;
 
     loop {
@@ -533,7 +605,7 @@ where
             match chunk_res {
                 Ok((encoded, len)) => {
                     window_bytes = window_bytes.saturating_add(len);
-                    window.push((idx, Mutex::new(encoded), len));
+                    window.push((idx, encoded, len));
                 }
                 Err(err) => {
                     iter_err = Some(err);
@@ -548,14 +620,11 @@ where
             } else {
                 usize::try_from(window_bytes).unwrap_or(usize::MAX)
             };
-            let prepared_window = StoreBatchPool::global().try_map_slice_with_bytes(
-                &window,
+            let prepared_window = StoreBatchPool::global().try_map_slice_mut_with_bytes(
+                &mut window,
                 dispatch_bytes,
                 |(idx, encoded_slot, len)| {
-                    let encoded = {
-                        let mut guard = encoded_slot.lock().unwrap_or_else(PoisonError::into_inner);
-                        std::mem::take(&mut *guard)
-                    };
+                    let encoded = std::mem::take(encoded_slot);
                     let prepared = prepare_fn(*idx, encoded)?;
                     Ok((prepared, *len))
                 },

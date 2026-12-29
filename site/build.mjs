@@ -6,6 +6,7 @@ const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
 const docs = 'https://ordinality-labs.github.io/ordinality';
+const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
@@ -17,11 +18,11 @@ const pages = [
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on Linux, macOS, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build."],
-  ['/docs/', 'docs', "Ordinality documentation | Guides, proofs and file formats",
-    "Find the local CLI and Git guides, explore agent attribution and proof verification, or read the draft signing and file format specifications."],
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
+  ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
+    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status, local features on Linux, macOS and Windows, and draft format and compliance limitations."]
+    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
 const assets = {};
@@ -33,8 +34,12 @@ function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
-  const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs,
-    main: read(`${id}.html`).replaceAll('{{repo}}', repo).replaceAll('{{docs}}', docs) };
+  const mainHtml = read(`${id}.html`)
+    .replaceAll('{{repo}}', repo)
+    .replaceAll('{{docs}}', docs)
+    .replaceAll('{{walkthrough}}', walkthrough);
+  const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
+    main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {

@@ -97,7 +97,11 @@ fn parked_numbering_avoids_foo_and_foo_slash_1_collisions_in_both_orders() {
     assert_eq!(a.git_ref, b"refs/ord/parked/foo/1");
     assert_eq!(b.branch, b"parked:foo/1:1");
     assert_eq!(b.git_ref, b"refs/ord/parked/foo%2F1/1");
-    assert!(!ref_paths_collide(&a.git_ref, &b.git_ref, false));
+    assert!(!ref_paths_collide(
+        &a.git_ref,
+        &b.git_ref,
+        pqvcs_cli_core::wc::portable::NameFolding::default()
+    ));
 
     let mut nested_first = ParkedNumbering::default();
     let c = nested_first.allocate(b"foo/1");
@@ -106,7 +110,11 @@ fn parked_numbering_avoids_foo_and_foo_slash_1_collisions_in_both_orders() {
     assert_eq!(c.git_ref, b"refs/ord/parked/foo%2F1/1");
     assert_eq!(d.branch, b"parked:foo:1");
     assert_eq!(d.git_ref, b"refs/ord/parked/foo/1");
-    assert!(!ref_paths_collide(&c.git_ref, &d.git_ref, false));
+    assert!(!ref_paths_collide(
+        &c.git_ref,
+        &d.git_ref,
+        pqvcs_cli_core::wc::portable::NameFolding::default()
+    ));
 }
 
 #[test]
@@ -198,7 +206,11 @@ fn base_for_ref_maps_tags_to_distinct_namespace_without_branch_collision() {
 
 #[test]
 fn parked_numbering_folds_keys_when_ignorecase_is_true() {
-    let mut numbering = ParkedNumbering::new(true);
+    let case_only = pqvcs_cli_core::wc::portable::NameFolding {
+        case: true,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+    };
+    let mut numbering = ParkedNumbering::new(case_only);
     numbering.observe_ref(b"refs/ord/parked/Main/1");
     let allocated = numbering.allocate(b"main");
     assert_eq!(allocated.branch, b"parked:main:2");
@@ -222,7 +234,7 @@ fn parked_numbering_folds_keys_when_ignorecase_is_true() {
 
 #[test]
 fn parked_numbering_keeps_exact_bytes_when_ignorecase_is_false() {
-    let mut numbering = ParkedNumbering::new(false);
+    let mut numbering = ParkedNumbering::new(pqvcs_cli_core::wc::portable::NameFolding::default());
     numbering.observe_ref(b"refs/ord/parked/Main/1");
     numbering.observe_ref(b"refs/ord/parked/Foo/1/2");
 
@@ -241,28 +253,33 @@ fn parked_numbering_keeps_exact_bytes_when_ignorecase_is_false() {
 
 #[test]
 fn parked_numbering_skips_case_colliding_prefix_refs_when_ignorecase_is_true() {
+    let case_only = pqvcs_cli_core::wc::portable::NameFolding {
+        case: true,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+    };
+    let exact = pqvcs_cli_core::wc::portable::NameFolding::default();
     assert!(ref_paths_collide(
         b"refs/ord/parked/Foo/1",
         b"refs/ord/parked/foo/1",
-        true
+        case_only
     ));
     assert!(ref_paths_collide(
         b"refs/ord/parked/Foo/1",
         b"refs/ord/parked/foo/1/2",
-        true
+        case_only
     ));
     assert!(ref_paths_collide(
         b"refs/ord/parked/foo/1/2",
         b"refs/ord/parked/Foo/1",
-        true
+        case_only
     ));
     assert!(!ref_paths_collide(
         b"refs/ord/parked/Foo/1",
         b"refs/ord/parked/foo/1/2",
-        false
+        exact
     ));
 
-    let mut numbering = ParkedNumbering::new(true);
+    let mut numbering = ParkedNumbering::new(case_only);
     numbering.observe_ref(b"refs/ord/parked/Foo/1/2");
     let allocated = numbering.allocate(b"foo");
     assert_eq!(allocated.branch, b"parked:foo:2");
@@ -299,4 +316,71 @@ fn parked_ref_for_branch_encodes_slashes_and_percents_and_rejects_malformed() {
     ] {
         assert_eq!(parked_ref_for_branch(malformed), None, "{malformed:?}");
     }
+}
+
+#[test]
+fn parked_numbering_and_ref_paths_collide_fold_nfc_nfd_on_normalizing_volumes() {
+    use pqvcs_cli_core::wc::portable::{NameFolding, Normalization};
+
+    let nfc_ref = "refs/ord/parked/caf\u{00e9}/1".as_bytes();
+    let nfd_ref = "refs/ord/parked/cafe\u{0301}/1".as_bytes();
+    let nfd_child = "refs/ord/parked/cafe\u{0301}/1/2".as_bytes();
+
+    // Without normalization, NFC and NFD are distinct.
+    assert!(!ref_paths_collide(nfc_ref, nfd_ref, NameFolding::default()));
+    assert!(!ref_paths_collide(
+        nfc_ref,
+        nfd_child,
+        NameFolding::default()
+    ));
+
+    for norm in [Normalization::Canonical, Normalization::Hfs] {
+        for case in [false, true] {
+            let folding = NameFolding {
+                case,
+                normalization: norm,
+            };
+            assert!(
+                ref_paths_collide(nfc_ref, nfd_ref, folding),
+                "NFC and NFD must collide under {folding:?}"
+            );
+            assert!(
+                ref_paths_collide(nfc_ref, nfd_child, folding),
+                "NFC parent and NFD child must collide under {folding:?}"
+            );
+
+            let mut numbering = ParkedNumbering::new(folding);
+            numbering.observe_ref(nfc_ref);
+            let allocated = numbering.allocate("cafe\u{0301}".as_bytes());
+            assert_eq!(
+                allocated.branch,
+                "parked:cafe\u{0301}:2".as_bytes(),
+                "NFD allocation must advance past NFC slot under {folding:?}"
+            );
+            assert_eq!(
+                allocated.git_ref,
+                "refs/ord/parked/cafe\u{0301}/2".as_bytes()
+            );
+        }
+    }
+
+    // HFS+ CJK exclusion: U+F900 and U+8C48 collide under Canonical, not under Hfs.
+    let cjk_compat = "refs/ord/parked/\u{f900}/1".as_bytes();
+    let cjk_canon = "refs/ord/parked/\u{8c48}/1".as_bytes();
+    assert!(ref_paths_collide(
+        cjk_compat,
+        cjk_canon,
+        NameFolding {
+            case: false,
+            normalization: Normalization::Canonical,
+        }
+    ));
+    assert!(!ref_paths_collide(
+        cjk_compat,
+        cjk_canon,
+        NameFolding {
+            case: false,
+            normalization: Normalization::Hfs,
+        }
+    ));
 }

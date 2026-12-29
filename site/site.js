@@ -44,17 +44,20 @@ for (const tablist of document.querySelectorAll('[role="tablist"]')) {
 }
 
 if (byId('commands')) {
-  const systems = document.querySelectorAll('.system-picker button');
+  const systems = [...document.querySelectorAll('.system-picker button')];
   function selectSystem(system) {
-    for (const button of systems) button.setAttribute('aria-pressed', button.value === system);
+    for (const button of systems) button.setAttribute('aria-pressed', String(button.value === system));
     for (const snippet of document.querySelectorAll('[data-system]')) {
       snippet.hidden = snippet.dataset.system !== system;
     }
   }
-  const defaultSystem = /Windows/i.test(navigator.userAgent) && [...systems].some(b => b.value === 'windows')
-    ? 'windows'
-    : systems[0].value;
-  selectSystem(defaultSystem);
+  const availableSystems = new Set(systems.map(button => button.value));
+  const ua = (navigator.userAgent || '').toLowerCase();
+  let initialSystem = systems[0]?.value;
+  if (ua.includes('mac') && availableSystems.has('macos')) initialSystem = 'macos';
+  else if (ua.includes('win') && availableSystems.has('windows')) initialSystem = 'windows';
+  else if (ua.includes('linux') && availableSystems.has('linux')) initialSystem = 'linux';
+  if (initialSystem) selectSystem(initialSystem);
   for (const button of systems) {
     button.closest('.system-picker').hidden = false;
     button.addEventListener('click', () => selectSystem(button.value));
