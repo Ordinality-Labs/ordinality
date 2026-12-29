@@ -1,0 +1,417 @@
+//! Lazy full-body loading state and fast-path accessors for read-only
+//! [`crate::ops::OpIndex`].
+
+use std::fs::File;
+use std::io;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::log::frames::Frame;
+use pqvcs_kernel::log::OpLogFile;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::KernelError;
+
+use crate::error::CliError;
+use crate::ops::{GitSyncApply, IndexData, IndexedOp, OpIndex};
+use crate::ops_checkpoint_codec::{decode_checkpoint_body, CheckpointHeader};
+use crate::ops_checkpoint_tail::decode_checkpoint_tail_ops;
+
+/// Fully hydrated operation log and in-memory index tables.
+#[derive(Debug)]
+pub(crate) struct FullIndex {
+    pub(crate) log: OpLogFile,
+    pub(crate) index: IndexData,
+}
+
+/// One trailing operation streamed from `.ord/oplog` after `header.oplog_offset`
+/// during lazy read-only open.
+#[derive(Debug)]
+pub(crate) struct StreamedTailOp {
+    pub(crate) id: ObjectId,
+    pub(crate) op: LocalOperationRecord,
+    pub(crate) git_sync: Option<ObjectId>,
+    pub(crate) indexed: IndexedOp,
+}
+
+/// Cloneable error captured if both checkpoint body verification and deferred
+/// byte-0 `.ord/oplog` replay fail.
+#[derive(Debug, Clone)]
+pub(crate) enum LazyLoadError {
+    Corrupt {
+        index: u64,
+    },
+    Io {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        message: String,
+    },
+    Message(&'static str),
+}
+
+impl LazyLoadError {
+    fn from_cli_error(err: CliError) -> Self {
+        match err {
+            CliError::Kernel(KernelError::Corrupt { index }) => Self::Corrupt { index },
+            CliError::Io { path, source } => Self::Io {
+                path,
+                kind: source.kind(),
+                message: source.to_string(),
+            },
+            CliError::Kernel(KernelError::Io(source)) => Self::Io {
+                path: PathBuf::new(),
+                kind: source.kind(),
+                message: source.to_string(),
+            },
+            CliError::Kernel(KernelError::InvalidParams(msg)) => Self::Message(msg),
+            _ => Self::Message("failed to load operation log"),
+        }
+    }
+
+    fn to_cli_error(&self) -> CliError {
+        match self {
+            Self::Corrupt { index } => KernelError::Corrupt { index: *index }.into(),
+            Self::Io {
+                path,
+                kind,
+                message,
+            } => CliError::Io {
+                path: path.clone(),
+                source: io::Error::new(*kind, message.clone()),
+            },
+            Self::Message(msg) => KernelError::InvalidParams(msg).into(),
+        }
+    }
+
+    fn to_kernel_error(&self) -> KernelError {
+        match self {
+            Self::Corrupt { index } => KernelError::Corrupt { index: *index },
+            Self::Io { kind, message, .. } => {
+                KernelError::Io(io::Error::new(*kind, message.clone()))
+            }
+            Self::Message(msg) => KernelError::InvalidParams(msg),
+        }
+    }
+}
+
+/// Deferred read-only state backed by a verified v3 checkpoint header and an
+/// already-opened, owner-verified `.ord/oplog` file handle.
+#[derive(Debug)]
+pub(crate) struct LazyReadOnlyIndex {
+    pub(crate) header: CheckpointHeader,
+    pub(crate) ckpt_file: File,
+    pub(crate) oplog_path: PathBuf,
+    pub(crate) oplog_file: File,
+    pub(crate) oplog_end: u64,
+    pub(crate) alg: HashAlgorithm,
+    pub(crate) tail_frames: Vec<Frame>,
+    pub(crate) tail_ops: Vec<StreamedTailOp>,
+    pub(crate) has_tail_undo: bool,
+    pub(crate) has_rescue_ops: bool,
+    pub(crate) current_view: Option<ObjectId>,
+    pub(crate) last_git_sync: Option<ObjectId>,
+    pub(crate) total_op_count: usize,
+    pub(crate) last_op: OnceLock<Option<IndexedOp>>,
+    pub(crate) full: OnceLock<Result<FullIndex, LazyLoadError>>,
+}
+
+/// Backing storage of [`OpIndex`]: either eagerly loaded (write path, uncached
+/// read-only, or immediate byte-0 fallback) or lazily backed by a verified
+/// checkpoint header.
+#[derive(Debug)]
+pub(crate) enum OpIndexState {
+    Eager(Box<FullIndex>),
+    Lazy(Box<LazyReadOnlyIndex>),
+}
+
+/// Builds a [`StreamedTailOp`] from a validated trailing frame without
+/// constructing full [`IndexData`] lookup tables.
+pub(crate) fn build_streamed_tail_op(
+    alg: HashAlgorithm,
+    position: usize,
+    payload: &[u8],
+    op: LocalOperationRecord,
+) -> Result<StreamedTailOp, CliError> {
+    let corrupt = || KernelError::Corrupt {
+        index: u64::try_from(position).unwrap_or(u64::MAX),
+    };
+    let Some(output_view) = op.outputs.first().cloned() else {
+        return Err(corrupt().into());
+    };
+    let id = ObjectId::of_encoded(alg, payload);
+    let git_sync = crate::ops::validate_git_sync_shape(&op).map_err(|e| match e {
+        KernelError::Decode(_)
+        | KernelError::NotFound(_)
+        | KernelError::Integrity(_)
+        | KernelError::InvalidParams(_) => corrupt(),
+        other => other,
+    })?;
+    let created = if git_sync.is_some() {
+        Vec::new()
+    } else {
+        op.outputs.get(1..).unwrap_or(&[]).to_vec()
+    };
+    let (input_view, second_input) = if op.operation_type == op_type::INIT {
+        (None, None)
+    } else {
+        (op.inputs.first().cloned(), op.inputs.get(1).cloned())
+    };
+    let indexed = IndexedOp {
+        position,
+        op_id: id.clone(),
+        signer: op.signer,
+        op_type: op.operation_type,
+        run: op.agent_run.clone(),
+        input_view,
+        second_input,
+        output_view,
+        created,
+        client_time: op.client_time,
+        undone: false,
+    };
+    Ok(StreamedTailOp {
+        id,
+        op,
+        git_sync,
+        indexed,
+    })
+}
+
+impl LazyReadOnlyIndex {
+    fn get_or_load_full(&self) -> Result<&FullIndex, &LazyLoadError> {
+        self.full.get_or_init(|| self.load_full()).as_ref()
+    }
+
+    fn load_full(&self) -> Result<FullIndex, LazyLoadError> {
+        // 1. Try verifying and decoding the checkpoint body from the held file handle.
+        if let Some((mut frames, mut index)) =
+            decode_checkpoint_body(self.alg, &self.header, &self.ckpt_file)
+            && let Ok(log_file) = self.oplog_file.try_clone()
+        {
+            frames.extend_from_slice(&self.tail_frames);
+            for tail in &self.tail_ops {
+                let sync_apply = match &tail.git_sync {
+                    Some(sync_id) => GitSyncApply::Deferred(sync_id.clone()),
+                    None => GitSyncApply::None,
+                };
+                index.apply(tail.id.clone(), tail.op.clone(), sync_apply);
+            }
+            let log = OpLogFile::from_read_only_parts(
+                self.oplog_path.clone(),
+                log_file,
+                frames,
+                self.oplog_end,
+            );
+            return Ok(FullIndex { log, index });
+        }
+
+        // 2. Fallback: replay `.ord/oplog` from byte 0 using the already-opened
+        //    owner-verified file handle without reopening the path.
+        let log_file = self.oplog_file.try_clone().map_err(|source| {
+            LazyLoadError::from_cli_error(CliError::Io {
+                path: self.oplog_path.clone(),
+                source,
+            })
+        })?;
+        let alg = self.alg;
+        let mut index = IndexData::default();
+        let (log, _report, replay_err) = OpLogFile::read_only_from_file_and_stream(
+            self.oplog_path.clone(),
+            log_file,
+            |position, payload, op| {
+                crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
+            },
+        )
+        .map_err(|err| {
+            LazyLoadError::from_cli_error(crate::ops_checkpoint::map_oplog_io(
+                &self.oplog_path,
+                err,
+            ))
+        })?;
+        if let Some(err) = replay_err {
+            return Err(LazyLoadError::from_cli_error(err));
+        }
+        Ok(FullIndex { log, index })
+    }
+
+    /// Checks whether `revision` was uniquely created by the last checkpointed
+    /// operation without hydrating the full checkpoint body.
+    pub(crate) fn fast_last_op_creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
+        if self.full.get().is_some()
+            || !self.tail_ops.is_empty()
+            || !self.header.last_op_unique_creator
+        {
+            return None;
+        }
+        let last = self
+            .last_op
+            .get_or_init(|| {
+                decode_checkpoint_tail_ops(&self.header, &self.ckpt_file, 1)
+                    .and_then(|mut ops| ops.pop())
+            })
+            .as_ref()?;
+        if !matches!(last.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT)
+            && last.created.contains(revision)
+        {
+            Some(last)
+        } else {
+            None
+        }
+    }
+
+    fn recent_ops(&self, limit: usize) -> Vec<IndexedOp> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if self.full.get().is_some() || self.has_tail_undo {
+            return self
+                .get_or_load_full()
+                .map(|full| full.index.ops.iter().rev().take(limit).cloned().collect())
+                .unwrap_or_default();
+        }
+        let mut out = Vec::with_capacity(limit.min(self.total_op_count));
+        for tail in self.tail_ops.iter().rev().take(limit) {
+            out.push(tail.indexed.clone());
+        }
+        let remaining = limit.saturating_sub(out.len());
+        if remaining > 0 {
+            if let Some(ckpt_tail) =
+                decode_checkpoint_tail_ops(&self.header, &self.ckpt_file, remaining)
+            {
+                out.extend(ckpt_tail.into_iter().rev());
+            } else {
+                // Checkpoint tail read/decode failed: fall back to full body load
+                // (which verifies body digest and replays `.ord/oplog` from byte 0).
+                return self
+                    .get_or_load_full()
+                    .map(|full| full.index.ops.iter().rev().take(limit).cloned().collect())
+                    .unwrap_or_default();
+            }
+        }
+        out
+    }
+}
+
+static EMPTY_INDEX: OnceLock<IndexData> = OnceLock::new();
+
+impl OpIndex {
+    pub(crate) fn index_data(&self) -> &IndexData {
+        match &self.state {
+            OpIndexState::Eager(full) => &full.index,
+            OpIndexState::Lazy(lazy) => match lazy.get_or_load_full() {
+                Ok(full) => &full.index,
+                Err(_) => EMPTY_INDEX.get_or_init(IndexData::default),
+            },
+        }
+    }
+
+    pub(crate) fn log_file(&self) -> Result<&OpLogFile, KernelError> {
+        match &self.state {
+            OpIndexState::Eager(full) => Ok(&full.log),
+            OpIndexState::Lazy(lazy) => lazy
+                .get_or_load_full()
+                .map(|full| &full.log)
+                .map_err(LazyLoadError::to_kernel_error),
+        }
+    }
+
+    pub(crate) fn eager_mut(&mut self) -> Result<&mut FullIndex, KernelError> {
+        match &mut self.state {
+            OpIndexState::Eager(full) => Ok(full),
+            OpIndexState::Lazy(_) => Err(KernelError::InvalidParams(
+                "operation log is open read-only",
+            )),
+        }
+    }
+
+    /// The Operation that created `revision`.
+    pub fn creator(&self, revision: &ObjectId) -> Option<&IndexedOp> {
+        if let OpIndexState::Lazy(lazy) = &self.state
+            && let Some(op) = lazy.fast_last_op_creator(revision)
+        {
+            return Some(op);
+        }
+        let index = self.index_data();
+        if index.unhydrated_git_syncs.is_empty() {
+            index
+                .revision_creator
+                .get(revision)
+                .and_then(|&p| index.ops.get(p))
+        } else {
+            let hydrated = self.get_or_hydrate();
+            hydrated
+                .revision_creator
+                .get(revision)
+                .and_then(|&p| hydrated.ops.get(p))
+        }
+    }
+
+    /// The current View: the last Operation's output View, without hydrating
+    /// the full checkpoint body on read-only opens.
+    pub fn current_view(&self) -> Option<&ObjectId> {
+        match &self.state {
+            OpIndexState::Eager(full) => full.index.ops.last().map(|op| &op.output_view),
+            OpIndexState::Lazy(lazy) => lazy.current_view.as_ref(),
+        }
+    }
+
+    /// The latest `Git_Sync_Record` ID recorded in the operation log, without
+    /// hydrating the full checkpoint body on read-only opens.
+    pub fn last_git_sync(&self) -> Option<&ObjectId> {
+        match &self.state {
+            OpIndexState::Eager(full) => full.index.git_syncs.last(),
+            OpIndexState::Lazy(lazy) => lazy.last_git_sync.as_ref(),
+        }
+    }
+
+    /// Whether the operation log contains any `op_type::RESCUE` operation,
+    /// answered in O(1) from the checkpoint header + tail overlay without
+    /// hydrating the full checkpoint body on read-only opens.
+    pub fn has_rescue_ops(&self) -> bool {
+        match &self.state {
+            OpIndexState::Eager(full) => full
+                .index
+                .ops
+                .iter()
+                .any(|op| op.op_type == op_type::RESCUE),
+            OpIndexState::Lazy(lazy) => lazy.has_rescue_ops,
+        }
+    }
+
+    /// Returns up to `limit` most recent operations in newest-first order.
+    ///
+    /// On a lazy read-only index with no trailing `UNDO` operations, this
+    /// decodes at most `limit` trailing operations using the v3 operation
+    /// offset table plus any streamed tail frames without hydrating the full
+    /// checkpoint body.
+    pub fn recent_ops(&self, limit: usize) -> Vec<IndexedOp> {
+        match &self.state {
+            OpIndexState::Eager(full) => full.index.ops.iter().rev().take(limit).cloned().collect(),
+            OpIndexState::Lazy(lazy) => lazy.recent_ops(limit),
+        }
+    }
+
+    /// Eagerly verifies and loads the full checkpoint body (falling back to
+    /// byte-0 replay on the already-opened `.ord/oplog` handle if body
+    /// verification fails), returning any replay or I/O error to the caller.
+    pub fn ensure_full_index_loaded(&self) -> Result<(), CliError> {
+        match &self.state {
+            OpIndexState::Eager(_) => Ok(()),
+            OpIndexState::Lazy(lazy) => lazy
+                .get_or_load_full()
+                .map(|_| ())
+                .map_err(LazyLoadError::to_cli_error),
+        }
+    }
+
+    /// Returns whether the full [`IndexData`] and frame table are currently
+    /// loaded in memory.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn is_full_index_loaded(&self) -> bool {
+        match &self.state {
+            OpIndexState::Eager(_) => true,
+            OpIndexState::Lazy(lazy) => lazy.full.get().is_some(),
+        }
+    }
+}
