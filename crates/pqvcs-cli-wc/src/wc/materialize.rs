@@ -211,7 +211,7 @@ impl<'a> Materializer<'a> {
     fn new(root: &'a Path, folding: NameFolding) -> Result<Self, CliError> {
         #[cfg(unix)]
         {
-            let dir_cache = DirFdCache::new(root, configured_dir_fd_cache_cap())?;
+            let dir_cache = DirFdCache::new(root, configured_dir_fd_cache_cap(), folding)?;
             Ok(Self {
                 root,
                 dir_cache,
