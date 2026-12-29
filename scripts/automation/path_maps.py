@@ -113,6 +113,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/bencher.yml": (
         "test_aws_lc_prefix",
+        "test_bencher_paths",
         "test_ci_scope",
         "test_ci_scope_workflow_contracts",
         "test_required_checks",
@@ -187,9 +188,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_naming_guard",
         "test_windows_secondary_sharding",
     ),
-    "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
-    "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
-    "scripts/ci_scope_graph_cache.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_bencher_paths", "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_bencher_paths", "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_graph_cache.py": (*CI_SCOPE_MODULES, "test_bencher_paths", "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_fixture_patterns.py": CI_SCOPE_MODULES,
     "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
@@ -322,6 +323,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
     "Cargo.toml": (
+        "test_bencher_paths",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_enterprise_license_manifests",
@@ -417,6 +419,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/workflow_cache_keys_support.py": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "scripts/automation/workflow_linker_hash_support.py": ("test_workflow_cache_keys",),
     "scripts/automation/harness_helpers.py": (
+        "test_bencher_paths",
         "test_check_action_pins",
         "test_check_debuginfo",
         "test_check_ps1",
