@@ -2,8 +2,9 @@
 # Pre-push hook (T1 by default): runs privacy and hygiene checks on every
 # non-delete push over its pushed commit range, classifies pushed ref ranges
 # with scripts/ci-scope.sh, runs workflow action-pin checks, path-targeted
-# automation unit tests, Pulumi TypeScript checks, and Sentry telemetry
-# sidecar checks when relevant paths change, and runs targeted worker checks
+# automation unit tests, Pulumi TypeScript checks, Sentry telemetry sidecar
+# checks, ord-tui sidecar checks, and VS Code extension checks when relevant
+# paths change, and runs targeted worker checks
 # (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
 # the full automation, standalone package, and workspace validation suite
@@ -221,6 +222,81 @@ run_sentry_sidecar_checks() {
     fi
 }
 
+ensure_ord_cli_built() {
+    if [ "$ord_cli_built" = "true" ]; then
+        return 0
+    fi
+    if [ "$cargo_env_sourced" = "false" ]; then
+        # shellcheck source=scripts/cargo-env.sh
+        . "$repo_root/scripts/cargo-env.sh"
+        cargo_env_sourced=true
+    fi
+    step "build ord CLI binary" without_hook_git_environment_command "$python_bin" cargo build --locked -p pqvcs-cli --bin ord
+    ord_cli_built=true
+}
+
+run_ord_tui_checks() {
+    if [ ! -f "sidecars/ord-tui/Cargo.toml" ]; then
+        return 0
+    fi
+    ensure_ord_cli_built
+    step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+    step "ord-tui cargo check" without_hook_git_environment_command "$python_bin" cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    else
+        step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml
+    fi
+}
+
+verify_vscode_vsix() {
+    _vsix_count=0
+    _vsix_file=""
+    for _candidate in editors/vscode/ordinality-vscode-*.vsix; do
+        if [ -e "$_candidate" ]; then
+            _vsix_count=$((_vsix_count + 1))
+            _vsix_file="$_candidate"
+        fi
+    done
+    if [ "$_vsix_count" -ne 1 ]; then
+        printf 'Expected exactly one editors/vscode/ordinality-vscode-*.vsix artifact, found %s\n' "$_vsix_count" >&2
+        return 1
+    fi
+    if [ ! -s "$_vsix_file" ]; then
+        printf 'Expected non-empty VSIX artifact: %s\n' "$_vsix_file" >&2
+        return 1
+    fi
+    without_hook_git_environment "$python_bin" -m zipfile -t "$_vsix_file"
+}
+
+run_vscode_extension_checks() {
+    if [ ! -f "editors/vscode/package.json" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'FAILED [pre-push]: npm is required for VS Code extension checks in editors/vscode but was not found on PATH.\n' >&2
+        printf 'Install Node.js/npm and install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    if [ ! -d "editors/vscode/node_modules" ]; then
+        printf 'FAILED [pre-push]: editors/vscode/node_modules is missing for VS Code extension checks.\n' >&2
+        printf 'Install dependencies with:\n' >&2
+        printf '  (cd editors/vscode && npm ci)\n' >&2
+        exit 1
+    fi
+    ensure_ord_cli_built
+    step "VS Code extension test (editors/vscode)" run_npm_in_dir "editors/vscode" test
+    for _stale_vsix in editors/vscode/ordinality-vscode-*.vsix; do
+        if [ -e "$_stale_vsix" ]; then
+            rm -f "$_stale_vsix"
+        fi
+    done
+    step "VS Code extension package (editors/vscode)" run_npm_in_dir "editors/vscode" run package
+    step "VS Code extension VSIX verification (editors/vscode)" verify_vscode_vsix
+}
+
 is_zero_oid() {
     case "$1" in
         ""|*[!0]*) return 1 ;;
@@ -237,6 +313,8 @@ fail_open_all() {
     needs_docs_static=true
     needs_binary_replay=true
     needs_sentry_sidecar=true
+    needs_ord_tui=true
+    needs_vscode_extension=true
     needs_pulumi=true
     affected_crates=""
     rust_workspace=true
@@ -256,18 +334,11 @@ classify_diff() {
         return 1
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
-    parsed_rust=""
-    parsed_linux_rust=""
-    parsed_windows_rust=""
-    parsed_rust_workspace=""
-    parsed_deps=""
-    parsed_action_pins=""
-    parsed_automation=""
-    parsed_m8_lab=""
-    parsed_docs_static=""
-    parsed_binary_replay=""
-    parsed_sentry_sidecar=""
-    parsed_pulumi=""
+    parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
+    parsed_local_rust=""; parsed_local_rust_workspace=""
+    parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
+    parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
+    parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""
     parsed_affected_crates=""
     for line in $scope_out; do
         case "$line" in
@@ -275,6 +346,8 @@ classify_diff() {
             linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
             windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
             rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${line#rust_workspace=}" ;;
+            local_rust=true|local_rust=false) parsed_local_rust="${line#local_rust=}" ;;
+            local_rust_workspace=true|local_rust_workspace=false) parsed_local_rust_workspace="${line#local_rust_workspace=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
@@ -282,6 +355,8 @@ classify_diff() {
             docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
             binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
             sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
+            ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
+            vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
             pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
         esac
@@ -289,10 +364,12 @@ classify_diff() {
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
-    if is_windows_host; then
-        host_rust="${parsed_windows_rust:-$parsed_rust}"
+    if [ "${parsed_local_rust:-true}" = "false" ]; then
+        host_rust=false
+    elif is_windows_host; then
+        host_rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
     else
-        host_rust="${parsed_linux_rust:-$parsed_rust}"
+        host_rust="${parsed_linux_rust:-${parsed_local_rust:-$parsed_rust}}"
     fi
     if [ "$host_rust" = "true" ]; then
         needs_rust=true
@@ -318,10 +395,16 @@ classify_diff() {
     if [ "${parsed_sentry_sidecar:-true}" = "true" ]; then
         needs_sentry_sidecar=true
     fi
+    if [ "${parsed_ord_tui:-true}" = "true" ]; then
+        needs_ord_tui=true
+    fi
+    if [ "${parsed_vscode_extension:-true}" = "true" ]; then
+        needs_vscode_extension=true
+    fi
     if [ "${parsed_pulumi:-true}" = "true" ]; then
         needs_pulumi=true
     fi
-    if [ "${parsed_rust_workspace:-true}" = "true" ]; then
+    if [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
         rust_workspace=true
     fi
     if [ -n "$parsed_affected_crates" ]; then
@@ -390,8 +473,11 @@ needs_m8_lab=false
 needs_docs_static=false
 needs_binary_replay=false
 needs_sentry_sidecar=false
+needs_ord_tui=false
+needs_vscode_extension=false
 needs_pulumi=false
 cargo_env_sourced=false
+ord_cli_built=false
 
 while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
     if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
@@ -996,8 +1082,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_pulumi" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
+if [ "${ORD_FULL_PREPUSH:-0}" != "1" ] && [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ] && [ "$needs_sentry_sidecar" = "false" ] && [ "$needs_ord_tui" = "false" ] && [ "$needs_vscode_extension" = "false" ] && [ "$needs_pulumi" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, binary replay, Sentry sidecar, ord-tui, VS Code extension, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -1054,6 +1140,14 @@ fi
 
 if [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
     run_sentry_sidecar_checks
+fi
+
+if [ "$needs_ord_tui" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_ord_tui_checks
+fi
+
+if [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    run_vscode_extension_checks
 fi
 
 if [ "$needs_rust" = "false" ]; then

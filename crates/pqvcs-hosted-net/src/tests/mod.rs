@@ -2,6 +2,7 @@ use super::*;
 
 mod keep_alive;
 mod protocol;
+mod reactor;
 
 fn scope() -> HostedScope {
     HostedScope::new([1; 16], [2; 16], [3; 16], [4; 16], "target").unwrap()
@@ -59,4 +60,31 @@ fn raw_auth(
         session,
         descriptor(request)?,
     )
+}
+
+#[test]
+fn operator_clients_satisfy_sync_transport_bound() {
+    fn assert_operator_transport<T: OperatorTransport + Sync>() {}
+    assert_operator_transport::<OperatorClient>();
+    assert_operator_transport::<tls::TlsOperatorClient>();
+}
+
+#[test]
+fn cancellation_token_child_propagates_parent_without_mutating_parent() {
+    let parent = CancellationToken::new();
+    let child_a = parent.child();
+    let child_b = parent.child();
+    assert!(!parent.is_cancelled());
+    assert!(!child_a.is_cancelled());
+    assert!(!child_b.is_cancelled());
+
+    child_a.cancel();
+    assert!(child_a.is_cancelled());
+    assert!(!parent.is_cancelled());
+    assert!(!child_b.is_cancelled());
+
+    parent.cancel();
+    assert!(parent.is_cancelled());
+    assert!(child_b.is_cancelled());
+    assert!(parent.child().is_cancelled());
 }

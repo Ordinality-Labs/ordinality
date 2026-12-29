@@ -19,8 +19,18 @@ use crate::error::ToolError;
 use crate::https::{https_get_utf8, https_post_json_utf8};
 use crate::json::Json;
 use crate::json::{parse_json, JsonValue};
-use crate::tlog::VerifiedTlogProof;
+use crate::tlog::{TlogSubmissionContext, VerifiedTlogProof};
 use crate::verify::{BatchVerifyCache, RekorCheckpointCacheKey};
+
+pub(crate) mod key_cache;
+
+#[cfg(test)]
+use self::key_cache::parse_rekor_public_key_pem;
+pub(crate) use self::key_cache::rekor_log_id_for_public_key;
+use self::key_cache::{
+    normalize_rekor_base_url, validate_rekor_public_key, CachedRekorPublicKey, RekorKeyCacheKey,
+    ED25519_SPKI_PREFIX, P256_SPKI_PREFIX,
+};
 
 /// Schema identifier for Rekor transparency log proof sidecar files.
 pub(crate) const REKOR_PROOF_SCHEMA: &str = "ordinality.rekor-proof.v1";
@@ -36,16 +46,6 @@ const REKOR_KEY_ID_DOMAIN: &[u8] = b"pqvcs/rekor-key-id/v1\0";
 const MAX_REKOR_RESPONSE_BYTES: usize = 256 * 1024;
 /// Maximum Rekor public key PEM response size (16 KiB).
 const MAX_REKOR_PUBKEY_BYTES: usize = 16 * 1024;
-
-/// DER SubjectPublicKeyInfo prefix for raw 32-byte Ed25519 keys (RFC 8410).
-const ED25519_SPKI_PREFIX: [u8; 12] = [
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-];
-/// DER SubjectPublicKeyInfo prefix for 65-byte uncompressed ECDSA P-256 keys (RFC 5480).
-const P256_SPKI_PREFIX: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-];
 
 /// Returns whether `tlog_url` should use the Rekor v1 API (`/api/v1/log/entries`).
 pub(crate) fn should_use_rekor(tlog_url: &str) -> bool {
@@ -68,6 +68,7 @@ pub(crate) fn submit_statement_to_rekor(
     tlog_url: &str,
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
+    ctx: &TlogSubmissionContext,
 ) -> Result<(String, VerifiedTlogProof), ToolError> {
     let sig_file = SignatureFile::decode(sig_bytes)
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
@@ -75,6 +76,7 @@ pub(crate) fn submit_statement_to_rekor(
         .statement()
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig statement: {e}")))?;
     let statement_id = ObjectId::of_encoded(stmt.record.digest.alg(), &sig_file.signed.payload);
+    let statement_id_str = statement_id.to_string();
     let stmt_sha256_hex = hex::encode(sha256_digest(&sig_file.signed.payload));
     let sig_b64 = encode_standard(sig_file.signed.signature.bytes());
     let pk_b64 = encode_standard(&stmt.record.signer.encode());
@@ -110,12 +112,10 @@ pub(crate) fn submit_statement_to_rekor(
     ])
     .render();
 
-    let trimmed = tlog_url.trim_end_matches('/');
-    let base = trimmed
-        .strip_suffix("/api/v1/log/entries")
-        .unwrap_or(trimmed);
+    let base = normalize_rekor_base_url(tlog_url);
     let endpoint = format!("{base}/api/v1/log/entries");
     let pubkey_endpoint = format!("{base}/api/v1/log/publicKey");
+    let cache_key = RekorKeyCacheKey::new(tlog_url, ca_bundle);
 
     let resp_json = https_post_json_utf8(
         &endpoint,
@@ -126,23 +126,51 @@ pub(crate) fn submit_statement_to_rekor(
     )
     .map_err(|e| ToolError::TlogVerification(format!("Rekor submission failed: {e}")))?;
 
-    let pubkey_pem = https_get_utf8(&pubkey_endpoint, MAX_REKOR_PUBKEY_BYTES, ca_bundle, None)
-        .map_err(|e| ToolError::TlogVerification(format!("Rekor public key fetch failed: {e}")))?;
-    let pubkey_bytes =
-        parse_rekor_public_key_pem(&pubkey_pem).map_err(ToolError::TlogVerification)?;
+    let resp_root = parse_json(&resp_json)
+        .map_err(|e| ToolError::TlogVerification(format!("invalid Rekor response JSON: {e}")))?;
+    let entry_log_id = extract_rekor_entry_log_id(&resp_root)?;
 
-    let (proof_json, parsed_proof) =
-        convert_rekor_response_to_proof(&resp_json, &statement_id.to_string(), &pubkey_bytes)?;
-    let verified = verify_rekor_proof_parsed(
-        &parsed_proof,
-        &sig_file.signed.payload,
-        &statement_id,
-        None,
-        None,
-        false,
-        None,
-    )?;
-    Ok((proof_json, verified))
+    ctx.rekor_keys().resolve_and_verify(
+        cache_key,
+        entry_log_id,
+        || {
+            let pem = https_get_utf8(&pubkey_endpoint, MAX_REKOR_PUBKEY_BYTES, ca_bundle, None)
+                .map_err(|e| {
+                    ToolError::TlogVerification(format!("Rekor public key fetch failed: {e}"))
+                })?;
+            CachedRekorPublicKey::from_pem(&pem).map_err(ToolError::TlogVerification)
+        },
+        |cached_key| {
+            let (proof_json, parsed_proof) =
+                convert_rekor_root_to_proof(&resp_root, &statement_id_str, cached_key)?;
+            let verified = verify_rekor_proof_parsed(
+                &parsed_proof,
+                &sig_file.signed.payload,
+                &statement_id,
+                None,
+                None,
+                false,
+                Some(ctx.verify_cache()),
+            )?;
+            Ok((proof_json, verified))
+        },
+    )
+}
+
+fn extract_rekor_entry_log_id(root: &JsonValue) -> Result<&str, ToolError> {
+    let outer = root.as_object().ok_or_else(|| {
+        ToolError::TlogVerification("Rekor response must be a JSON object".to_owned())
+    })?;
+    let (_, entry_val) = outer.iter().next().ok_or_else(|| {
+        ToolError::TlogVerification("Rekor response contained no log entry".to_owned())
+    })?;
+    let entry = entry_val.as_object().ok_or_else(|| {
+        ToolError::TlogVerification("Rekor entry value must be a JSON object".to_owned())
+    })?;
+    entry
+        .get("logID")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| ToolError::TlogVerification("Rekor entry missing logID".to_owned()))
 }
 
 /// Converts a Rekor v1 log entry response and its fetched checkpoint public key
@@ -153,14 +181,22 @@ pub fn convert_rekor_response_to_proof(
     statement_id: &str,
     checkpoint_public_key: &[u8],
 ) -> Result<(String, JsonValue), ToolError> {
-    let checkpoint_key_algorithm = rekor_key_algorithm_for_bytes(checkpoint_public_key)
+    let cached_key = CachedRekorPublicKey::from_raw_bytes(checkpoint_public_key.to_vec())
         .map_err(ToolError::TlogVerification)?;
-    let expected_log_id =
-        rekor_log_id_for_public_key(checkpoint_public_key).map_err(ToolError::TlogVerification)?;
-    let checkpoint_public_key_hex = hex::encode(checkpoint_public_key);
-
     let root = parse_json(resp_json)
         .map_err(|e| ToolError::TlogVerification(format!("invalid Rekor response JSON: {e}")))?;
+    convert_rekor_root_to_proof(&root, statement_id, &cached_key)
+}
+
+fn convert_rekor_root_to_proof(
+    root: &JsonValue,
+    statement_id: &str,
+    cached_key: &CachedRekorPublicKey,
+) -> Result<(String, JsonValue), ToolError> {
+    let checkpoint_key_algorithm = cached_key.algorithm;
+    let expected_log_id = cached_key.log_id.as_str();
+    let checkpoint_public_key_hex = cached_key.hex.as_str();
+
     let outer = root.as_object().ok_or_else(|| {
         ToolError::TlogVerification("Rekor response must be a JSON object".to_owned())
     })?;
@@ -185,7 +221,7 @@ pub fn convert_rekor_response_to_proof(
         .get("logID")
         .and_then(JsonValue::as_str)
         .ok_or_else(|| ToolError::TlogVerification("Rekor entry missing logID".to_owned()))?;
-    if !log_id.eq_ignore_ascii_case(&expected_log_id) {
+    if !log_id.eq_ignore_ascii_case(expected_log_id) {
         return Err(ToolError::TlogVerification(
             "Rekor entry logID does not match SHA-256(SPKI(checkpoint_public_key))".to_owned(),
         ));
@@ -267,7 +303,7 @@ pub fn convert_rekor_response_to_proof(
         ),
         (
             "checkpoint_public_key",
-            Json::text(&checkpoint_public_key_hex),
+            Json::text(checkpoint_public_key_hex),
         ),
         (
             "inclusion_proof",
@@ -323,7 +359,7 @@ pub fn convert_rekor_response_to_proof(
     );
     root_map.insert(
         "checkpoint_public_key".to_owned(),
-        JsonValue::String(checkpoint_public_key_hex),
+        JsonValue::String(checkpoint_public_key_hex.to_owned()),
     );
     root_map.insert(
         "inclusion_proof".to_owned(),
@@ -774,34 +810,6 @@ pub(crate) fn verify_rekor_proof_parsed(
     })
 }
 
-/// Returns the canonical `checkpoint_key_algorithm` name for raw Rekor public key bytes.
-pub(crate) fn rekor_key_algorithm_for_bytes(pk_bytes: &[u8]) -> Result<&'static str, String> {
-    if pk_bytes.len() == 32 {
-        Ok(REKOR_ALG_ED25519)
-    } else if pk_bytes.len() == 65 && pk_bytes.first() == Some(&0x04) {
-        Ok(REKOR_ALG_ECDSA_P256)
-    } else {
-        Err(
-            "unsupported Rekor checkpoint_public_key format (expected 32-byte Ed25519 or 65-byte uncompressed P-256 key)"
-                .to_owned(),
-        )
-    }
-}
-
-/// Validates that `checkpoint_key_algorithm` is supported and matches `pk_bytes`.
-fn validate_rekor_public_key(algorithm: &str, pk_bytes: &[u8]) -> Result<(), String> {
-    match algorithm {
-        REKOR_ALG_ED25519 if pk_bytes.len() == 32 => Ok(()),
-        REKOR_ALG_ECDSA_P256 if pk_bytes.len() == 65 && pk_bytes.first() == Some(&0x04) => Ok(()),
-        REKOR_ALG_ED25519 | REKOR_ALG_ECDSA_P256 => Err(format!(
-            "Rekor checkpoint_public_key length/format does not match checkpoint_key_algorithm '{algorithm}'"
-        )),
-        other => Err(format!(
-            "unsupported Rekor checkpoint_key_algorithm '{other}' (expected 'ed25519' or 'ecdsa-p256')"
-        )),
-    }
-}
-
 /// Returns the DER SubjectPublicKeyInfo encoding for raw Ed25519 (32 bytes) or
 /// uncompressed ECDSA P-256 (65 bytes) Rekor log public key bytes.
 pub fn rekor_spki_der(pk_bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -839,50 +847,6 @@ pub fn rekor_set_payload(
     ])
     .render()
     .into_bytes()
-}
-
-/// Computes the standard Rekor v1 `logID` (`hex(SHA-256(DER_SPKI(pk_bytes)))`).
-pub(crate) fn rekor_log_id_for_public_key(pk_bytes: &[u8]) -> Result<String, String> {
-    let spki = rekor_spki_der(pk_bytes)?;
-    Ok(hex::encode(sha256_digest(&spki)))
-}
-
-/// Decodes a PEM `PUBLIC KEY` (DER SPKI) from Rekor's `/api/v1/log/publicKey`
-/// endpoint into raw Ed25519 (32 bytes) or uncompressed ECDSA P-256 (65 bytes) key bytes.
-pub(crate) fn parse_rekor_public_key_pem(pem: &str) -> Result<Vec<u8>, String> {
-    let mut in_block = false;
-    let mut b64 = String::new();
-    for line in pem.lines() {
-        let trimmed = line.trim();
-        if trimmed == "-----BEGIN PUBLIC KEY-----" {
-            in_block = true;
-            b64.clear();
-            continue;
-        }
-        if trimmed == "-----END PUBLIC KEY-----" && in_block {
-            let der = decode_standard_whitespace(&b64)
-                .map_err(|e| format!("invalid Rekor public key PEM base64: {e}"))?;
-            if let Some(raw) = der.strip_prefix(&ED25519_SPKI_PREFIX)
-                && raw.len() == 32
-            {
-                return Ok(raw.to_vec());
-            }
-            if let Some(raw) = der.strip_prefix(&P256_SPKI_PREFIX)
-                && raw.len() == 65
-                && raw.first() == Some(&0x04)
-            {
-                return Ok(raw.to_vec());
-            }
-            return Err(
-                "unsupported Rekor public key SPKI (expected Ed25519 or uncompressed P-256)"
-                    .to_owned(),
-            );
-        }
-        if in_block {
-            b64.push_str(trimmed);
-        }
-    }
-    Err("Rekor public key response missing PEM PUBLIC KEY block".to_owned())
 }
 
 fn verify_rekor_raw_signature(

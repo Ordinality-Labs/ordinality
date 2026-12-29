@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
+use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
 
 use self::apply::{apply_repair, ApplyOutcome};
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};

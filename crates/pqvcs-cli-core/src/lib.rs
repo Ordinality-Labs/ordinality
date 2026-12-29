@@ -32,6 +32,7 @@ pub mod helpers;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
+mod ops_checkpoint_guard;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;
