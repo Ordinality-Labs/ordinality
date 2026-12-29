@@ -11,6 +11,8 @@ on:
       - '.github/ISSUE_TEMPLATE.md'
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
+      - 'site/**'
+      - 'scripts/automation/site_audit.py'
       - 'scripts/automation/storefront_audit.py'
       - 'scripts/automation/storefront_workflow_runs.py'
       - 'scripts/automation/storefront_drift_issue.py'
