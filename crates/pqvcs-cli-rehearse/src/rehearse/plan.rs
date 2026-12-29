@@ -101,8 +101,6 @@ pub(super) fn rehearse_with(
         rehearsal.completion = Completion::Incomplete(cap_reason);
     }
 
-    cache.persist_local_stats(repo);
-
     rehearsal.groups = Some(group_outcome.report);
     rehearsal.graph = Some(conflict_graph);
     rehearsal.waves = Some(wave_plan);

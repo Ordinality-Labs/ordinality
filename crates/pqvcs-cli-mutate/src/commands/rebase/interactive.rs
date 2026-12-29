@@ -435,9 +435,6 @@ fn discover_linear_stack(
         let wc_change = load_change(store, wc_id)?;
         ensure_no_existing_conflicts(&mut cache, wc_id, &wc_change, &active_wc, "rebase")?;
     }
-    if !args.dry_run {
-        cache.persist_local_stats(repo);
-    }
 
     Ok(DiscoveredStack {
         original_base,

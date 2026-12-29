@@ -491,7 +491,6 @@ fn prepare_merge_prompt(
     }
 
     let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
-    cache.persist_local_stats(repo);
     let mut out = String::from(
         "\n# Please enter the description for this merge. Lines starting\n\
          # with '#' will be ignored, and an empty message aborts the merge.\n#\n\

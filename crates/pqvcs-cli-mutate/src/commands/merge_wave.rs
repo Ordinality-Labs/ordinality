@@ -223,7 +223,6 @@ fn prepare_wave_merge_prompt(
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
     }
-    cache.persist_local_stats(repo);
 
     let mut out = format!(
         "\n# Please enter the description for this merge. Lines starting\n\
