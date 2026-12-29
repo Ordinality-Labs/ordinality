@@ -481,6 +481,44 @@ fn parallel_worker_panic_shuts_down_and_joins_cleanly() {
     );
 }
 
+/// Builds a per-record freshness report so a failing
+/// [`verify_wc_matches_state`] assertion names the offending path and every
+/// input that decided it instead of only reporting an opaque `false`.
+fn verify_freshness_failures(f: &Fixture, state: &WcState) -> Vec<String> {
+    use crate::wc::state::{fingerprint_of_path, mtime_ns};
+
+    let mut failures = Vec::new();
+    for (path, rec) in state.records.iter() {
+        let Ok(rel) = std::str::from_utf8(path) else {
+            failures.push(format!("{path:?}: non-UTF-8 record path"));
+            continue;
+        };
+        let abs = root(f).join(rel);
+        let Ok(meta) = fs::symlink_metadata(&abs) else {
+            failures.push(format!("{rel}: recorded but missing on disk"));
+            continue;
+        };
+        if state.is_fresh_regular_file(rec, &abs, &meta) {
+            continue;
+        }
+        let size = meta.len();
+        let mtime = mtime_ns(&meta);
+        failures.push(format!(
+            "{rel}: on_disk(kind={:?} size={size} mtime_ns={mtime}) \
+             recorded(size={} mtime_ns={}) written_ms={} may_be_fresh={} \
+             recorded_fingerprint={:?} current_fingerprint={:?}",
+            pqvcs_cli_core::helpers::classify_metadata_at(&abs, &meta),
+            rec.size,
+            rec.mtime_ns,
+            state.written_ms,
+            state.may_be_fresh(rec, size, mtime),
+            rec.fingerprint,
+            fingerprint_of_path(&abs),
+        ));
+    }
+    failures
+}
+
 #[test]
 fn same_size_same_mtime_replacement_detected_by_serial_parallel_and_verify() {
     use std::io::Write as _;
@@ -525,9 +563,11 @@ fn same_size_same_mtime_replacement_detected_by_serial_parallel_and_verify() {
     saved.written_ms = saved.written_ms.max(settled_ms);
     assert!(saved.is_fresh(&orig_rec, orig_rec.size, orig_rec.mtime_ns, Some(orig_fp)));
     saved.save(&f.repo).unwrap();
+    let fresh = verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap();
     assert!(
-        verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap(),
-        "unchanged settled working copy must verify as fresh"
+        fresh,
+        "unchanged settled working copy must verify as fresh; per-record failures: {:#?}",
+        verify_freshness_failures(&f, &saved)
     );
 
     // Replace dir/target.txt with different bytes of the exact same size and mtime
