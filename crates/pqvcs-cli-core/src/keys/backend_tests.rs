@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    default_composite_algorithm, delegation_path, device_entry_name, device_signer,
+    ensure_key_store_outside_repo_in, ensure_signer_file, env_setting_hint,
+    env_setting_placeholder, escape_path, fs, io, key_store_check_count, key_store_in_wc_error,
+    publish_delegation, read_bounded, read_delegation, read_signer, reset_key_store_check_count,
+    signer_from, signer_path, CliError, DelegationRecord, KernelError, KeyPair, KeyStore,
+    LazySigner, OsString, Path, PathBuf, Profile, PublicKeyFile, Repo, SigAlgorithm, SignedRecord,
+    Signer, StoredRecord, AGENT_KEY_VAR, AGENT_RUN_VAR, MAX_DELEGATION_FILE_LEN,
+    MAX_SIGNER_FILE_LEN,
+};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::record::{ActionType, DelegationScope};

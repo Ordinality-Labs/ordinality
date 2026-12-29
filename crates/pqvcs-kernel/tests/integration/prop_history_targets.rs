@@ -10,7 +10,9 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy,
+};
 use strategies::{change_for, conflict_for, hash_algorithm, tree_for, view_for};
 
 /// The tags of the object kinds a store accepts (M1 Requirement 4.4, M2
