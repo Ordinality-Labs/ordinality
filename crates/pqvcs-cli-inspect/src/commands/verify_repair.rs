@@ -141,6 +141,15 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
             progress.finish();
+            if let Some(unrep) = issues.bridge_config_unrepairable() {
+                return Err(CliError::VerifyUnrepairable {
+                    position: 0,
+                    reason: format!(
+                        "cannot safely repair: {} (.ord was not modified)",
+                        unrep.refusal_reason
+                    ),
+                });
+            }
             if issues.has_repairable_issues() {
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
@@ -256,6 +265,15 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
+            if let Some(unrep) = issues.bridge_config_unrepairable() {
+                return Err(CliError::VerifyUnrepairable {
+                    position: 0,
+                    reason: format!(
+                        "cannot safely repair: {} (.ord was not modified)",
+                        unrep.refusal_reason
+                    ),
+                });
+            }
             if issues.has_repairable_issues() {
                 return report_local_metadata_dry_run(ctx, &summary, &issues);
             }
@@ -676,7 +694,9 @@ fn apply_local_metadata_repair(
     }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
-    let backup_scope = if !issues.workspace_roots_corrupt.is_empty() {
+    let backup_scope = if !issues.workspace_roots_corrupt.is_empty()
+        || issues.bridge_config_repairable().is_some()
+    {
         RepairBackupScope::SharedAndWorkspace
     } else {
         RepairBackupScope::WorkspaceLocal
@@ -771,6 +791,14 @@ fn apply_local_metadata_repair(
             flush_dir(parent)?;
         }
         repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
+    }
+
+    if let Some(bridge) = issues.bridge_config_repairable() {
+        crate::git::colocate::write_config(&repo.dir().join("git"), &bridge.expected)?;
+        repaired_items.push(format!(
+            "reconstructed .ord/git/config (object_format = {})",
+            super::bridge_config::format_name(bridge.expected.object_format),
+        ));
     }
 
     for entry in &issues.workspace_roots_corrupt {
