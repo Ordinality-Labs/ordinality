@@ -279,6 +279,18 @@
           '<span class="mono lifecycle-manifest-title">' +
           escapeHtml(manifest.file || 'team-signers.manifest') +
           '</span>' +
+          '<span class="text-muted lifecycle-manifest-count" id="key-manifest-count">' +
+          escapeHtml(entryLabel) +
+          '</span>' +
+          '</div>' +
+          '<pre class="manifest-preview-pre" id="key-manifest-preview" tabindex="0" role="region" aria-label="Trust manifest preview">' +
+          escapeHtml(
+            state.keyManifestDiffMode
+              ? formatManifestDiff(kt)
+              : formatManifestText(kt, state.keyManifestDryRun)
+          ) +
+          '</pre>' +
+          '<div class="manifest-meta-row">' +
           '<div class="manifest-toolbar" role="group" aria-label="Key manifest controls">' +
           '<button type="button" class="btn btn-xs" id="key-manifest-copy-btn">Copy Manifest</button>' +
           '<button type="button" class="btn btn-xs" id="key-manifest-mode-btn" aria-pressed="' +
@@ -287,22 +299,10 @@
           (state.keyManifestDiffMode ? 'Raw View' : 'Diff View') +
           '</button>' +
           '</div>' +
-          '</div>' +
-          '<div class="manifest-meta-row">' +
-          '<span class="text-muted lifecycle-manifest-count" id="key-manifest-count">' +
-          escapeHtml(entryLabel) +
-          '</span>' +
           '<span class="mono manifest-status-text" id="key-manifest-status" aria-live="polite">' +
           escapeHtml(state.keyManifestStatus || '') +
           '</span>' +
           '</div>' +
-          '<pre class="manifest-preview-pre" id="key-manifest-preview" tabindex="0" role="region" aria-label="Key trust manifest preview">' +
-          escapeHtml(
-            state.keyManifestDiffMode
-              ? formatManifestDiff(kt)
-              : formatManifestText(kt, state.keyManifestDryRun)
-          ) +
-          '</pre>' +
           '<div class="lifecycle-actions-row lifecycle-actions-end">' +
           '<button type="button" class="btn btn-sm" id="key-export-manifest-btn">Export Manifest</button>' +
           '<button type="button" class="btn btn-sm" id="key-import-dryrun-btn">Dry-Run Import</button>' +
@@ -451,6 +451,26 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'key-revoke-btn') {
+            return [
+              container.querySelector('#key-export-btn'),
+              container.querySelector('#key-label-save-btn'),
+              container.querySelector('#key-rotate-btn')
+            ];
+          }
+          if (key === 'key-import-apply-btn') {
+            return [
+              container.querySelector('#key-import-dryrun-btn'),
+              container.querySelector('#key-export-manifest-btn')
+            ];
+          }
+          return [
+            container.querySelector('#key-rotate-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }
@@ -716,6 +736,31 @@
       }, {
         getKey: function (el) {
           return el ? el.id : null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && (snapshot.key || snapshot.id);
+          if (key === 'hosted-unenroll-btn') {
+            return [
+              container.querySelector('#hosted-enroll-btn'),
+              container.querySelector('#hosted-trust-publisher-btn'),
+              container.querySelector('#hosted-use-preview-digest-btn')
+            ];
+          }
+          if (
+            key === 'hosted-login-btn' ||
+            key === 'hosted-policy-pull-btn' ||
+            key === 'hosted-proof-push-btn' ||
+            key === 'hosted-sync-status-btn'
+          ) {
+            return [
+              container.querySelector('#hosted-client-mode-checkbox'),
+              container.querySelector('#hosted-enroll-btn')
+            ];
+          }
+          return [
+            container.querySelector('#hosted-enroll-btn'),
+            container.querySelector('button')
+          ];
         }
       });
     }
