@@ -9,7 +9,8 @@ use crate::commands::bisect::{
     BisectStatusArgs,
 };
 use crate::commands::branch::{
-    BranchArgs, BranchCommand, BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs,
+    BranchArgs, BranchCommand, BranchCreateArgs, BranchDeleteArgs, BranchListArgs,
+    BranchRenameArgs, BranchSetArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::commands::bundle::{
     BundleCommand, BundleCreateArgs, BundleImportArgs, BundleVerifyArgs,
@@ -391,6 +392,21 @@ impl NestedChild {
             }),
             Self::BranchSet => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::Set(BranchSetArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchRename => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Rename(BranchRenameArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchTrack => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Track(BranchTrackArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::BranchUntrack => Command::Branch(BranchArgs {
+                subcommand: Some(BranchCommand::Untrack(BranchUntrackArgs::from_arg_matches(
                     matches,
                 )?)),
             }),
