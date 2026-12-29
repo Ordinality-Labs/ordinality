@@ -203,6 +203,16 @@ commits = ["350cd5335969fc869a43d5fec4d4346fac5c3674"]
 paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
 regexes = ['''^stale-keepalive-secret-98765$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic resolution cache key test literals in commit 726d7f71"
+condition = "AND"
+commits = ["726d7f71ea92b6c61a79442d48af80d0173358f3"]
+paths = ['''^crates/pqvcs-cli-mutate/src/commands/resolve/tests/format_and_cache\.rs$''']
+regexes = [
+  '''^0123456789abcdef0123456789abcdef$''',
+  '''^fedcba9876543210fedcba9876543210$''',
+]
+
 [[rules]]
 id = "private-key"
 
