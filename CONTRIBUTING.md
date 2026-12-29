@@ -27,8 +27,9 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
   public issues, discussions, or pull requests for vulnerability reports.
 - **Bug reports and feature requests:** Use the structured templates under
   [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
-- **Preview questions and general feedback:** Use
-  [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
+- **Preview questions and general feedback:** See [SUPPORT.md](SUPPORT.md) or
+  open a structured issue via
+  [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
 
 ## Local build prerequisites
 

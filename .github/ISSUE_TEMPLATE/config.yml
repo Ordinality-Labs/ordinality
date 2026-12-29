@@ -3,9 +3,9 @@ contact_links:
   - name: Security vulnerability report
     url: https://github.com/Ordinality-Labs/ordinality/security/advisories/new
     about: Report vulnerabilities privately through GitHub Security Advisories (see SECURITY.md). Do not open public issues for security bugs.
-  - name: Preview questions and general discussion
-    url: https://github.com/Ordinality-Labs/ordinality/discussions
-    about: Ask preview usage questions, share evaluation feedback, or start general discussions in GitHub Discussions.
+  - name: Preview questions and support guidance
+    url: https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md
+    about: Read SUPPORT.md for preview support channels, bugreport instructions, and local recovery guidance, or choose an issue template above for usage questions and feedback.
   - name: Enterprise pilot and commercial licensing
     url: https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md#enterprise-pilot-and-commercial-licensing
     about: Contact enterprise@ordinality.dev for offline ML-DSA-87 Pilot trials, commercial licenses, and SLA inquiries. Do not post private organization, tenant ID, or procurement details in public issues or discussions.
