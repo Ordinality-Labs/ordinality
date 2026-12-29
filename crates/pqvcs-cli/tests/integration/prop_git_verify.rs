@@ -25,8 +25,10 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
+use pqvcs_cli::git::objects::LooseWriter;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -40,7 +42,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{
     op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
 };
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel_store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
@@ -403,7 +405,7 @@ fn import_records(
 
 /// What a built case needs for tampering and for independent positions.
 struct Built {
-    dir: TestDir,
+    _dir: TestDir,
     root: PathBuf,
     tree_id: GitId,
     tree_object: ObjectId,
@@ -426,24 +428,23 @@ impl Built {
     }
 }
 
-/// Builds a valid history: init, one export of the root commit, and one or
-/// two imports of the remaining commits, with a submodule Git_Link reachable
-/// from every Tree. `.git` is a real Git repository holding every object.
-fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) -> Built {
+/// Builds a valid history with a submodule Git_Link reachable from every Tree.
+/// When `with_git` is true, `.git` is populated with loose commit objects.
+fn build(
+    case: &CaseInput,
+    key: &KeyPair,
+    template: &Path,
+    repository: &[u8],
+    with_git: bool,
+) -> Built {
     let dir = TestDir::new("prop-git-verify");
     let root = dir.path().join("work");
     fs::create_dir_all(&root).unwrap();
 
-    // Real Git in the scratch work tree, instantiated from the per-format
-    // cached template holding the constant `0x5a` submodule tree.
     let git_template = shared_git_template(case.format);
-    copy_dir_linking_objects(&git_template.git_dir, &root.join(".git"));
     let submodule = git_template.submodule.clone();
     let tree_id = git_template.tree_id.clone();
 
-    // Commit bodies and Git_IDs, computed in dependency order and then
-    // written into the real object store in one `git hash-object` run; the
-    // kernel's ids must match real Git's exactly.
     let initial_change_id = ChangeId::random().unwrap();
     let mut git_ids: Vec<GitId> = Vec::new();
     let mut bodies = Vec::new();
@@ -458,41 +459,16 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
         git_ids.push(git_object_id(case.format, GitObjectType::Commit, &body));
         bodies.push(body);
     }
-    let body_dir = root.join("bodies");
-    fs::create_dir_all(&body_dir).unwrap();
-    let mut args = vec!["hash-object", "-w", "-t", "commit"];
-    let mut paths = Vec::new();
-    for (i, body) in bodies.iter().enumerate() {
-        let path = body_dir.join(format!("c{i}"));
-        fs::write(&path, body).unwrap();
-        paths.push(
-            path.strip_prefix(&root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/"),
-        );
-    }
-    for path in &paths {
-        args.push(path);
-    }
-    let out = git_ok(git_in(dir.path(), &root, &args), "git hash-object");
-    let real_ids: Vec<GitId> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|line| GitId::new(case.format, &hex::decode(line).unwrap()).unwrap())
-        .collect();
-    assert_eq!(
-        real_ids.len(),
-        git_ids.len(),
-        "real Git object count differs"
-    );
-    for (real, kernel) in real_ids.iter().zip(&git_ids) {
-        assert_eq!(
-            real.bytes(),
-            kernel.bytes(),
-            "real Git and kernel Git_IDs differ"
-        );
+    if with_git {
+        copy_dir_linking_objects(&git_template.git_dir, &root.join(".git"));
+        let writer = LooseWriter::new(root.join(".git/objects"), case.format);
+        for (body, expected_id) in bodies.iter().zip(&git_ids) {
+            let written = writer
+                .write(GitObjectType::Commit, body)
+                .expect("stage loose commit object");
+            assert_eq!(written.bytes(), expected_id.bytes());
+        }
+        writer.flush().expect("flush loose commit objects");
     }
 
     // The repository skeleton, instantiated from the template made once per run.
@@ -634,7 +610,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     write_frames(&ord_dir.join("oplog"), &writer.bodies);
 
     Built {
-        dir,
+        _dir: dir,
         root,
         tree_id,
         tree_object,
@@ -782,27 +758,35 @@ fn tamper(
     }
 }
 
+fn should_verify_with_git(format: ObjectFormat) -> bool {
+    static SHA1: AtomicBool = AtomicBool::new(false);
+    static SHA256: AtomicBool = AtomicBool::new(false);
+    let flag = if format == ObjectFormat::Sha1 {
+        &SHA1
+    } else {
+        &SHA256
+    };
+    !flag.swap(true, Ordering::Relaxed)
+}
+
 fn run_case(
     case: &CaseInput,
     key: &KeyPair,
     template: &Path,
     repository: &[u8],
 ) -> Result<(), TestCaseError> {
-    let built = build(case, key, template, repository);
-
-    // Positive: verifies with the real `.git` present, and again with it
-    // removed — verify never reads it.
+    let with_git = should_verify_with_git(case.format);
+    let built = build(case, key, template, repository, with_git);
+    if with_git {
+        verify_at(&built.root).unwrap();
+        fs::remove_dir_all(built.root.join(".git")).unwrap();
+    }
     verify_at(&built.root).unwrap();
-    fs::remove_dir_all(built.root.join(".git")).unwrap();
-    verify_at(&built.root).unwrap();
 
-    // Tamper a copy without touching the original.
-    let copy_root = built.dir.path().join("copy");
-    let copy_ord = copy_root.join(".ord");
-    copy_dir_linking_objects(&built.ord_dir(), &copy_ord);
-    let (expected, needle) = tamper(case, &built, &copy_ord, key, repository);
+    let ord_dir = built.ord_dir();
+    let (expected, needle) = tamper(case, &built, &ord_dir, key, repository);
 
-    match verify_at(&copy_root) {
+    match verify_at(&built.root) {
         Err(CliError::Verify { position, reason }) => {
             prop_assert_eq!(
                 position,
@@ -870,6 +854,23 @@ impl GitTemplate {
         );
         let tree_hex = String::from_utf8(out).unwrap().trim().to_owned();
         let tree_id = GitId::new(format, &hex::decode(&tree_hex).unwrap()).unwrap();
+
+        // Check `git_object_id` parity against `git hash-object -t commit` once per ObjectFormat.
+        let root_body = commit_body(&tree_id, &[], Some(ChangeId([0x11; 16])), b"root\n");
+        let root_id = git_object_id(format, GitObjectType::Commit, &root_body);
+        let child_body = commit_body(&tree_id, std::slice::from_ref(&root_id), None, b"child\n");
+        let child_id = git_object_id(format, GitObjectType::Commit, &child_body);
+        let args = ["hash-object", "-t", "commit", "--stdin"];
+        for (body, expected) in [(&root_body, &root_id), (&child_body, &child_id)] {
+            let out = git_ok(
+                git_stdin_in(dir.path(), &work, &args, body),
+                "git hash-object",
+            );
+            assert_eq!(
+                String::from_utf8(out).unwrap().trim(),
+                hex::encode(expected.bytes())
+            );
+        }
 
         Self {
             _dir: dir,

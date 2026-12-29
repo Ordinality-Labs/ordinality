@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fnmatch
 import math
 import multiprocessing
 import os
@@ -43,6 +44,7 @@ try:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 except ModuleNotFoundError:
@@ -50,6 +52,7 @@ except ModuleNotFoundError:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 
@@ -119,6 +122,12 @@ def select_modules_for_paths(
         if mapped is None:
             for prefix, modules in PREFIX_PATH_MODULES:
                 if path.startswith(prefix):
+                    mapped = modules
+                    break
+
+        if mapped is None:
+            for pattern, modules in GLOB_PATH_MODULES:
+                if fnmatch.fnmatchcase(path, pattern):
                     mapped = modules
                     break
 
@@ -276,7 +285,6 @@ _SLOW_METHOD_WEIGHTS: dict[str, float] = {
     "test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests": 26.0,
     "test_lane_cache_hash_is_scoped_to_transitive_crate_closure": 25.0,
     "test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only": 25.0,
-    "test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events": 24.0,
     "test_ci_static_scopes_secondary_clippy_and_fails_closed": 22.0,
     "test_check_sh_debuginfo_defaults_overrides_and_opt_in_flag": 22.0,
     "test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config": 20.0,
