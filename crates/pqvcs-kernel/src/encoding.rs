@@ -105,9 +105,11 @@ impl DomainTag {
     pub const OIDC_ATTESTATION: Self = Self("pqvcs/oidc-attestation/v1");
     /// `pqvcs/revocation/v1`: the on-ramp's signed key revocation/rotation entry payload.
     pub const REVOCATION: Self = Self("pqvcs/revocation/v1");
+    /// `pqvcs/rekor-key-id/v1`: the on-ramp's Rekor checkpoint key ID derivation input.
+    pub const REKOR_KEY_ID: Self = Self("pqvcs/rekor-key-id/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -145,6 +147,7 @@ impl DomainTag {
         Self::TLOG_CHECKPOINT,
         Self::OIDC_ATTESTATION,
         Self::REVOCATION,
+        Self::REKOR_KEY_ID,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.
