@@ -681,8 +681,8 @@ class WeightedLptBatchingTest(unittest.TestCase):
     def test_runner_cli_paths_stdin_and_failure_reporting_intact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             suite_dir = Path(tmp)
-            shutil.copy2(AUTOMATION_DIR / "run_tests.py", suite_dir / "run_tests.py")
-            shutil.copy2(AUTOMATION_DIR / "path_maps.py", suite_dir / "path_maps.py")
+            for name in ("run_tests.py", "run_tests_batching.py", "path_maps.py"):
+                shutil.copy2(AUTOMATION_DIR / name, suite_dir / name)
             (suite_dir / "test_one.py").write_text(
                 "import unittest\n\n\nclass OneTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
                 encoding="utf-8",
