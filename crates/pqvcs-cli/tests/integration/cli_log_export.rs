@@ -104,7 +104,18 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
     assert!(html.contains("id=\"run-filter\""), "{html}");
     assert!(html.contains("id=\"match-count\""), "{html}");
     assert!(html.contains("id=\"theme-toggle\""), "{html}");
+    assert!(html.contains("id=\"help-toggle\""), "{html}");
+    assert!(html.contains("id=\"shortcut-guide\""), "{html}");
     assert!(html.contains("id=\"detail-panel\""), "{html}");
+    assert!(
+        html.contains("\"files\":[{\"path\":\"f\",\"status\":\"A\",\"stat\":null}]"),
+        "default HTML export must embed root added file without --stat: {html}"
+    );
+    assert!(
+        html.contains("\"files\":[{\"path\":\"f\",\"status\":\"M\",\"stat\":null}]"),
+        "default HTML export must embed modified file without --stat: {html}"
+    );
+    assert!(html.contains("\"children\":[{"), "{html}");
     assert!(html.contains("\"signer\":\"you "), "{html}");
     assert!(html.contains("local:agent\""), "{html}");
     assert!(
@@ -121,6 +132,22 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
             "--format=html"
         ]))),
         html
+    );
+
+    // Passing --stat enriches embedded changed files with line stat summaries.
+    let html_stat = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=html",
+        "--stat",
+    ])));
+    assert!(
+        html_stat.contains("\"files\":[{\"path\":\"f\",\"status\":\"A\",\"stat\":\"+1 -0\"}]"),
+        "HTML --stat must include added line counts: {html_stat}"
+    );
+    assert!(
+        html_stat.contains("\"files\":[{\"path\":\"f\",\"status\":\"M\",\"stat\":\"+1 -1\"}]"),
+        "HTML --stat must include modified line counts: {html_stat}"
     );
 
     // Empty-state HTML renders cleanly when zero revisions match.

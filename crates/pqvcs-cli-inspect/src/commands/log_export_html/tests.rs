@@ -1,7 +1,7 @@
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
 use super::render_html;
-use crate::commands::log_export::ExportNode;
+use crate::commands::log_export::{ExportFile, ExportNode};
 use crate::commands::log_graph::NodeKind;
 use crate::display::escape;
 
@@ -30,6 +30,19 @@ fn rich_nodes() -> Vec<ExportNode> {
             run_id: None,
             kind: NodeKind::WorkingCopy,
             has_conflict: false,
+            files: vec![
+                ExportFile {
+                    path: escape(b"src/merge.rs"),
+                    status: "M".to_owned(),
+                    stat: Some("+14 -2".to_owned()),
+                },
+                ExportFile {
+                    path: escape(b"README.md"),
+                    status: "A".to_owned(),
+                    stat: Some("+8 -0".to_owned()),
+                },
+            ],
+            files_overflow: 3,
         },
         ExportNode {
             id: a2,
@@ -45,6 +58,12 @@ fn rich_nodes() -> Vec<ExportNode> {
             run_id: Some("aabbccdd".to_owned()),
             kind: NodeKind::Agent,
             has_conflict: false,
+            files: vec![ExportFile {
+                path: escape(b"src/agent_a.rs"),
+                status: "M".to_owned(),
+                stat: None,
+            }],
+            files_overflow: 0,
         },
         ExportNode {
             id: b1,
@@ -60,6 +79,12 @@ fn rich_nodes() -> Vec<ExportNode> {
             run_id: Some("11223344".to_owned()),
             kind: NodeKind::Conflicted,
             has_conflict: true,
+            files: vec![ExportFile {
+                path: escape(b"src/conflict.rs"),
+                status: "C".to_owned(),
+                stat: Some("Bin".to_owned()),
+            }],
+            files_overflow: 0,
         },
         ExportNode {
             id: a1,
@@ -75,6 +100,12 @@ fn rich_nodes() -> Vec<ExportNode> {
             run_id: Some("aabbccdd".to_owned()),
             kind: NodeKind::Agent,
             has_conflict: false,
+            files: vec![ExportFile {
+                path: escape(b"src/legacy.rs"),
+                status: "D".to_owned(),
+                stat: None,
+            }],
+            files_overflow: 0,
         },
         ExportNode {
             id: r0,
@@ -90,6 +121,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             run_id: None,
             kind: NodeKind::Regular,
             has_conflict: false,
+            files: vec![],
+            files_overflow: 0,
         },
     ]
 }
@@ -165,6 +198,12 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
         run_id: Some("run</script>\"".to_owned()),
         kind: NodeKind::Agent,
         has_conflict: false,
+        files: vec![ExportFile {
+            path: escape(b"src/</script><svg onload=alert(1)>&\"'.rs"),
+            status: "A".to_owned(),
+            stat: Some("+1 -0</script>".to_owned()),
+        }],
+        files_overflow: 0,
     }];
     let html = render_html(&nodes);
 
@@ -397,9 +436,17 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ("--muted", "--card-bg"),
         ("--muted", "--card-selected-bg"),
         ("--muted", "--surface-subtle"),
+        ("--text", "--lineage-ancestor-bg"),
+        ("--text", "--lineage-descendant-bg"),
+        ("--muted", "--lineage-ancestor-bg"),
+        ("--muted", "--lineage-descendant-bg"),
     ];
 
     let non_text_pairs: &[(&str, &str)] = &[
+        ("--lineage-ancestor", "--bg"),
+        ("--lineage-ancestor", "--card-bg"),
+        ("--lineage-descendant", "--bg"),
+        ("--lineage-descendant", "--card-bg"),
         ("--run-accent-0", "--bg"),
         ("--run-accent-1", "--bg"),
         ("--run-accent-2", "--bg"),
@@ -458,6 +505,7 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ".controls button:focus-visible",
         ".copy-btn:focus-visible",
         ".parent-btn:focus-visible",
+        ".file-btn:focus-visible",
         ".badge.run:focus-visible",
         ".cli-copy-btn:focus-visible",
     ] {
@@ -480,4 +528,69 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         !html.contains("fill=\"#ffffff\""),
         "SVG must not hardcode inline white fills on run-cluster pills"
     );
+}
+
+#[test]
+fn html_embeds_files_children_lineage_highlighting_and_shortcut_guide() {
+    let html = render_html(&rich_nodes());
+
+    // Embedded JSON payload carries changed files, overflow count, and precomputed children.
+    assert!(
+        html.contains(
+            "\"files\":[{\"path\":\"src/merge.rs\",\"status\":\"M\",\"stat\":\"+14 -2\"},{\"path\":\"README.md\",\"status\":\"A\",\"stat\":\"+8 -0\"}],\"filesOverflow\":3"
+        ),
+        "wc node must serialize files, stat summaries, and overflow count"
+    );
+    assert!(
+        html.contains(
+            "\"files\":[{\"path\":\"src/agent_a.rs\",\"status\":\"M\",\"stat\":null}],\"filesOverflow\":0"
+        ),
+        "node without --stat must serialize null stat"
+    );
+    // Root r0 (idx 4) has children b1 (idx 2) and a1 (idx 3); a2 (idx 1) has child wc (idx 0).
+    assert!(
+        html.contains(
+            "\"children\":[{\"idx\":0,\"change\":\"kkkkkkkk\",\"rev\":\"aaaaaaaaaaaa\"}]"
+        ),
+        "a2 must list wc as child"
+    );
+    assert!(
+        html.contains(
+            "\"children\":[{\"idx\":2,\"change\":\"mmmmmmmm\",\"rev\":\"cccccccccccc\"},{\"idx\":3,\"change\":\"llllllll\",\"rev\":\"dddddddddddd\"}]"
+        ),
+        "r0 must list b1 and a1 as children"
+    );
+
+    // Lineage highlighting, Children buttons, Changed Files sidebar, and file-path search.
+    assert!(html.contains("function collectLineage("));
+    assert!(html.contains("lineage-ancestor"));
+    assert!(html.contains("lineage-descendant"));
+    assert!(html.contains("lineage-dimmed"));
+    assert!(html.contains("addKv(detailBody, 'Children'"));
+    assert!(html.contains("addKv(detailBody, 'Changed Files'"));
+    assert!(html.contains("var filePaths = (n.files || []).map("));
+
+    // Toolbar ? button and keyboard shortcut guide with all 9 active bindings.
+    assert!(html.contains("id=\"help-toggle\""));
+    assert!(html.contains("id=\"shortcut-guide\""));
+    assert!(html.contains("id=\"help-close\""));
+    for binding in [
+        "<kbd>/</kbd>",
+        "<kbd>j</kbd>",
+        "<kbd>ArrowDown</kbd>",
+        "<kbd>k</kbd>",
+        "<kbd>ArrowUp</kbd>",
+        "<kbd>+</kbd>",
+        "<kbd>=</kbd>",
+        "<kbd>-</kbd>",
+        "<kbd>_</kbd>",
+        "<kbd>0</kbd>",
+        "<kbd>f</kbd>",
+        "<kbd>F</kbd>",
+        "<kbd>?</kbd>",
+        "<kbd>Escape</kbd>",
+    ] {
+        assert!(html.contains(binding), "missing shortcut binding {binding}");
+    }
+    assert!(html.contains("e.key === '?'"));
 }
