@@ -2,15 +2,15 @@
 
 Thank you for your interest in contributing to Ordinality.
 
-> **Early developer preview:** Default `ord` is local-first preview software
-> with zero hosted network calls, no background daemon, and no hosted
-> multi-tenant SaaS or multi-user landing service (an opt-in self-hosted
-> single-tenant governance appliance for `--features hosted-client` builds is
-> packaged separately under [`deploy/appliance/`](deploy/appliance/README.md)).
-> File formats are drafts and are not frozen. Do not claim FIPS validation,
-> CNSA 2.0 compliance (for either default or strict profiles), hardware-backed
-> keys, cryptographic certification, or compatibility guarantees in code,
-> documentation, or pull requests.
+> **Early developer preview:** Default `ord` is local-first early developer
+> preview software with zero hosted network calls, no background daemon, and no
+> hosted multi-tenant SaaS or multi-user landing service (an opt-in self-hosted
+> single-tenant governance appliance is packaged separately under
+> [`deploy/appliance/`](deploy/appliance/README.md)). File formats are drafts
+> and are not frozen. Do not claim FIPS validation, CNSA 2.0 compliance (for
+> either default or strict profiles), hardware-backed keys, cryptographic
+> certification, or compatibility guarantees in code, documentation, or pull
+> requests.
 
 ## Naming conventions
 

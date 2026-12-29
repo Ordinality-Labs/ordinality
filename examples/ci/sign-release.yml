@@ -1,20 +1,20 @@
 # Starter GitHub Actions workflow for signing release artifacts with `pqvcs-sign`.
 #
 # Early developer preview: Default `ord` is local-first preview software with
-# zero hosted network calls, no background daemon, no hosted multi-tenant SaaS,
-# no numbered stable release, and no GitHub Marketplace listings (an opt-in
-# self-hosted governance appliance is packaged separately under
-# `deploy/appliance/`). Preview prereleases (`v0.1.0-preview.N`) ship
-# checksummed Linux, macOS, and Windows binaries, while file formats remain
-# drafts and not frozen, neither the default composite profile nor the strict
-# ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
-# build or cryptographic certification is offered. Default software CI keys are
-# not hardware-backed (`pqvcs-sign` supports PKCS#11 HSMs via
-# `PQVCS_PKCS11_HELPER` or source builds with `--features pkcs11`). The
-# composite action runs on Linux (`ubuntu-latest`) in CI,
-# `scripts/onramp-action-test.sh` smoke-tests `default` and `strict` on Apple
-# Silicon macOS (`macos-15`) when Bash 4+ and `jq` are available, and Windows
-# runners are untested.
+# zero hosted network calls, no background daemon, and no hosted multi-tenant
+# SaaS or multi-user landing service (an opt-in self-hosted single-tenant
+# governance appliance is packaged separately under `deploy/appliance/`), with
+# no numbered stable release and no GitHub Marketplace listings. Preview
+# prereleases (`v0.1.0-preview.N`) ship checksummed Linux, macOS, and Windows
+# binaries, while file formats remain drafts and not frozen, neither the default
+# composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
+# compliant, and no FIPS-validated build or cryptographic certification is
+# offered. Default software CI keys are not hardware-backed (`pqvcs-sign`
+# supports PKCS#11 HSMs via `PQVCS_PKCS11_HELPER` or source builds with
+# `--features pkcs11`). The composite action is tested end-to-end on Linux
+# (`ubuntu-latest`) runners; `scripts/onramp-action-test.sh` smoke-tests
+# `default` and `strict` on Apple Silicon macOS (`macos-15`, requiring Bash 4+
+# and `jq`); Windows runners are untested.
 #
 # Setup:
 # 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):
