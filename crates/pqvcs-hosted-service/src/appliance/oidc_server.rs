@@ -299,31 +299,63 @@ fn handle_tls_connection(
     let _ = handle_http_connection(&mut tls, auth_config, appliance_dir, stop);
 }
 
-enum ContentLengthError {
-    Invalid,
-    TooLarge,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestFramingError {
+    InvalidContentLength,
+    ContentLengthTooLarge,
+    TransferEncodingWithContentLength,
+    UnsupportedTransferEncoding,
 }
 
-fn parse_content_length(head: &str) -> Result<usize, ContentLengthError> {
+pub(super) fn parse_content_length(head: &str) -> Result<usize, RequestFramingError> {
     let mut parsed: Option<usize> = None;
+    let mut has_content_length = false;
+    let mut has_transfer_encoding = false;
+    let mut cl_invalid = false;
+    let mut cl_too_large = false;
+
     for line in head.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let name = k.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+            continue;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            has_content_length = true;
             let val = v.trim();
             if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(ContentLengthError::Invalid);
+                cl_invalid = true;
+                continue;
             }
-            let len = match val.parse::<usize>() {
-                Ok(len) => len,
-                Err(_) if parsed.is_some() => return Err(ContentLengthError::Invalid),
-                Err(_) => return Err(ContentLengthError::TooLarge),
-            };
-            if parsed.is_some_and(|prev| prev != len) {
-                return Err(ContentLengthError::Invalid);
+            match val.parse::<usize>() {
+                Ok(len) => {
+                    if parsed.is_some_and(|prev| prev != len) {
+                        cl_invalid = true;
+                    } else {
+                        parsed = Some(len);
+                    }
+                }
+                Err(_) if parsed.is_some() => cl_invalid = true,
+                Err(_) => cl_too_large = true,
             }
-            parsed = Some(len);
         }
+    }
+
+    if has_transfer_encoding {
+        return if has_content_length {
+            Err(RequestFramingError::TransferEncodingWithContentLength)
+        } else {
+            Err(RequestFramingError::UnsupportedTransferEncoding)
+        };
+    }
+    if cl_invalid {
+        return Err(RequestFramingError::InvalidContentLength);
+    }
+    if cl_too_large {
+        return Err(RequestFramingError::ContentLengthTooLarge);
     }
     Ok(parsed.unwrap_or(0))
 }
@@ -397,7 +429,7 @@ fn handle_http_connection(
             }
             let content_length = match parse_content_length(head_str) {
                 Ok(len) => len,
-                Err(ContentLengthError::Invalid) => {
+                Err(RequestFramingError::InvalidContentLength) => {
                     return write_http_json(
                         stream,
                         400,
@@ -405,12 +437,28 @@ fn handle_http_connection(
                         &json!({"error": "invalid Content-Length header"}),
                     );
                 }
-                Err(ContentLengthError::TooLarge) => {
+                Err(RequestFramingError::ContentLengthTooLarge) => {
                     return write_http_json(
                         stream,
                         413,
                         "Payload Too Large",
                         &json!({"error": "request too large"}),
+                    );
+                }
+                Err(RequestFramingError::TransferEncodingWithContentLength) => {
+                    return write_http_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &json!({"error": "Transfer-Encoding and Content-Length headers cannot both be present"}),
+                    );
+                }
+                Err(RequestFramingError::UnsupportedTransferEncoding) => {
+                    return write_http_json(
+                        stream,
+                        501,
+                        "Not Implemented",
+                        &json!({"error": "Transfer-Encoding is not supported"}),
                     );
                 }
             };
