@@ -1,11 +1,17 @@
 //! Golden vector tests for `WC_State` (`pqvcs/wcstate/v1`).
 
 use std::collections::BTreeMap;
+use std::fs;
 
 use pqvcs_cli::wc::state::{Entry, PathState, WcFingerprint, WcRecord, WcState};
+use pqvcs_cli_test_support::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
+
+const WC_STATE_MAGIC: &[u8; 7] = b"\0ORDWC\x01";
+const WC_STATE_HEADER_LEN: usize = 12;
+const WC_STATE_COMP_ZSTD: u8 = 1;
 
 struct Case {
     id: String,
@@ -14,10 +20,15 @@ struct Case {
 
 impl Case {
     fn one(&self, key: &str) -> &[u8] {
+        self.opt_one(key)
+            .unwrap_or_else(|| panic!("{}: no {key}", self.id))
+    }
+
+    fn opt_one(&self, key: &str) -> Option<&[u8]> {
         let mut it = self.fields.iter().filter(|(k, _)| k == key);
-        let value = it.next().unwrap_or_else(|| panic!("{}: no {key}", self.id));
+        let value = it.next()?;
         assert!(it.next().is_none(), "{}: {key} repeated", self.id);
-        &value.1
+        Some(&value.1)
     }
 
     fn all(&self, key: &str) -> Vec<&[u8]> {
@@ -185,12 +196,36 @@ fn build_wc_state(case: &Case) -> WcState {
     WcState::from_parts(case.u64("written_ms"), records.into())
 }
 
+fn assert_valid_zstd_frame(bytes: &[u8], canonical_len: usize, label: &str) {
+    assert!(
+        bytes.len() > WC_STATE_HEADER_LEN,
+        "{label}: framed payload must exceed 12-byte header"
+    );
+    assert!(
+        bytes.len() < canonical_len,
+        "{label}: framed len ({}) must be strictly smaller than canonical len ({canonical_len})",
+        bytes.len()
+    );
+    assert_eq!(
+        bytes.get(..7),
+        Some(WC_STATE_MAGIC.as_slice()),
+        "{label}: magic"
+    );
+    assert_eq!(bytes.get(7), Some(&WC_STATE_COMP_ZSTD), "{label}: codec");
+    let declared_len = u32::from_be_bytes(bytes[8..12].try_into().expect("4-byte BE length"));
+    assert_eq!(
+        declared_len as usize, canonical_len,
+        "{label}: uncompressed_len"
+    );
+}
+
 #[test]
 fn wc_state_vectors() {
     let cases = parse(include_str!(
         "../../../pqvcs-kernel/vectors/history/wc-state.txt"
     ));
     assert_eq!(cases.len(), 4);
+    let mut framed_cases = 0usize;
     for case in &cases {
         let expected_encoding = case.one("encoding");
         let built = build_wc_state(case);
@@ -217,5 +252,64 @@ fn wc_state_vectors() {
             "{}: sha512",
             case.id
         );
+
+        if let Some(framed) = case.opt_one("framed_encoding") {
+            framed_cases += 1;
+            assert_valid_zstd_frame(
+                framed,
+                expected_encoding.len(),
+                &format!("{}: framed_encoding", case.id),
+            );
+            let dir = TestDir::new("golden_wc_state_framed");
+            let file = dir.path().join("wc-state");
+            fs::write(&file, framed).expect("write framed wc-state vector");
+            let loaded = WcState::load_from_optional(&file)
+                .expect("load framed wc-state vector")
+                .expect("framed wc-state must exist");
+            assert_eq!(loaded, built, "{}: framed decoded state", case.id);
+        }
+
+        // Verify save_to -> load_from_optional round-trips to the exact canonical state
+        // without requiring byte-identical Zstd re-encoding across library versions.
+        let dir = TestDir::new("golden_wc_state_roundtrip");
+        built.save_to(dir.path()).expect("save wc-state");
+        let file = dir.path().join("wc-state");
+        let disk_bytes = fs::read(&file).expect("read saved wc-state");
+        if disk_bytes.first() == Some(&0) {
+            assert_valid_zstd_frame(
+                &disk_bytes,
+                expected_encoding.len(),
+                &format!("{}: saved", case.id),
+            );
+        } else {
+            assert_eq!(
+                disk_bytes.as_slice(),
+                expected_encoding,
+                "{}: raw fallback bytes",
+                case.id
+            );
+        }
+        if case.opt_one("framed_encoding").is_none() {
+            assert_eq!(
+                disk_bytes.as_slice(),
+                expected_encoding,
+                "{}: small payload must stay uncompressed on disk",
+                case.id
+            );
+        }
+        let roundtripped = WcState::load_from_optional(&file)
+            .expect("load round-tripped wc-state")
+            .expect("saved wc-state must exist");
+        assert_eq!(roundtripped, built, "{}: save_to round-trip state", case.id);
+        assert_eq!(
+            roundtripped.encode().expect("re-encode round-tripped"),
+            expected_encoding,
+            "{}: save_to round-trip canonical bytes",
+            case.id
+        );
     }
+    assert!(
+        framed_cases >= 2,
+        "expected at least 2 Zstd-framed wc-state vectors, found {framed_cases}"
+    );
 }
