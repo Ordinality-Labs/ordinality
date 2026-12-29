@@ -115,7 +115,9 @@ fn html_renders_svg_clusters_edges_controls_and_is_deterministic() {
     assert!(html1.contains("class=\"run-cluster\" data-run=\"11223344\""));
     assert!(html1.contains("Agent run aabbccdd (2 revs)"));
     assert!(html1.contains("Agent run 11223344 (1 rev)"));
-    assert!(html1.contains("class=\"dag-edge\""));
+    assert!(html1.contains("class=\"dag-edge "));
+    assert!(html1.contains("class=\"dag-edge lane-color-0\""));
+    assert!(html1.contains("class=\"dag-edge run-accent-0\""));
     assert!(html1.contains("id=\"run-filter\""));
     assert!(html1.contains("id=\"match-count\""));
     assert!(html1.contains("5 / 5 shown"));
@@ -412,6 +414,14 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ("--run-pill-bg-3", "--bg"),
         ("--run-pill-bg-4", "--bg"),
         ("--run-pill-bg-5", "--bg"),
+        ("--lane-color-0", "--bg"),
+        ("--lane-color-1", "--bg"),
+        ("--lane-color-2", "--bg"),
+        ("--lane-color-3", "--bg"),
+        ("--lane-color-4", "--bg"),
+        ("--lane-color-5", "--bg"),
+        ("--compare-accent", "--bg"),
+        ("--compare-accent", "--compare-bg"),
         ("--card-link", "--bg"),
         ("--card-border-regular", "--bg"),
         ("--card-border-regular", "--card-bg"),
@@ -456,6 +466,10 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ".controls select:focus-visible",
         ".controls input:focus-visible",
         ".controls button:focus-visible",
+        ".conflict-chip:focus-visible",
+        ".legend-btn:focus-visible",
+        ".filter-pill:focus-visible",
+        ".range-clear-btn:focus-visible",
         ".copy-btn:focus-visible",
         ".parent-btn:focus-visible",
         ".badge.run:focus-visible",
@@ -480,4 +494,71 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         !html.contains("fill=\"#ffffff\""),
         "SVG must not hardcode inline white fills on run-cluster pills"
     );
+    assert!(
+        !html.contains("stroke=\"#"),
+        "SVG edges and glyphs must use theme-aware CSS classes instead of literal hex stroke attributes"
+    );
+    assert!(
+        !html.contains("fill=\"#"),
+        "SVG glyphs and pills must use theme-aware CSS classes instead of literal hex fill attributes"
+    );
+}
+
+#[test]
+fn html_exposes_accessible_svg_interactive_filters_range_compare_and_resolve_action() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Requirement 1 & 2: accessible SVG group, node aria-pressed, and zoom aria-labels.
+    assert!(
+        html.contains("role=\"group\" aria-label=\"Ordinality revision DAG\""),
+        "#dag-svg must use role=\"group\" so screen readers can reach child node buttons"
+    );
+    assert!(
+        !html.contains("role=\"img\""),
+        "#dag-svg must not hide interactive child buttons behind role=\"img\""
+    );
+    assert!(html.contains("role=\"button\" aria-pressed=\"false\""));
+    assert!(html.contains("setAttribute('aria-pressed', isSel ? 'true' : 'false')"));
+    assert!(html.contains(
+        "id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\""
+    ));
+    assert!(html.contains(
+        "id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom\""
+    ));
+    assert!(html
+        .contains("id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\""));
+    assert!(html.contains("id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\""));
+
+    // Requirement 3: interactive topbar conflict toggle, #run-filter conflicts option, and legend toggles.
+    assert!(html.contains(
+        "id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\""
+    ));
+    assert!(html.contains("1 conflict</button>"));
+    assert!(html.contains("<option value=\"conflicts\">Conflicts only</option>"));
+    for kind in ["working-copy", "agent", "conflicted", "regular"] {
+        assert!(
+            html.contains(&format!(
+                "class=\"legend-btn\" data-kind=\"{kind}\" aria-pressed=\"false\""
+            )),
+            "missing interactive legend toggle for {kind}"
+        );
+    }
+
+    // Requirement 4: clickable signer and ref filter pills in detail panel.
+    assert!(html.contains("function makeFilterPill("));
+    assert!(html.contains("'Filter by signer '"));
+    assert!(html.contains("'Filter by branch '"));
+    assert!(html.contains("'Filter by tag '"));
+    assert!(html.contains("'Filter by remote '"));
+
+    // Requirement 5 & 6: Shift+click/keyboard range comparison and ord resolve --show action.
+    assert!(html.contains("function handleNodeActivate("));
+    assert!(html.contains("e.shiftKey"));
+    assert!(html.contains("id = 'range-compare-banner'"));
+    assert!(html.contains("'Range Compare: '"));
+    assert!(html.contains("'ord resolve --show '"));
+    assert!(html.contains("'ord range-diff '"));
+    assert!(html.contains("'ord rebase -s ' + safeChange + ' -d ' + safeChangeB"));
+    assert!(html.contains("function clearCompare("));
 }

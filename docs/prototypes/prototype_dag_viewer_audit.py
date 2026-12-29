@@ -35,13 +35,19 @@ _OFFBRAND_INDIGO_RE = re.compile(r"#4f46e5\b", re.IGNORECASE)
 _REQUIRED_FOCUS_MARKERS = (
     ".dag-node:focus-visible",
     ".controls button:focus-visible",
+    ".conflict-chip:focus-visible",
+    ".legend-btn:focus-visible",
+    ".filter-pill:focus-visible",
+    ".range-clear-btn:focus-visible",
     ".copy-btn:focus-visible",
     ".parent-btn:focus-visible",
     ".cli-copy-btn:focus-visible",
 )
 
 _REQUIRED_CLI_ACTION_MARKERS = (
+    "'ord resolve --show '",
     "'ord diff -r '",
+    "'ord range-diff '",
     "'ord evolog -r '",
     "'ord rebase -s '",
     "'ord proof show '",
@@ -89,6 +95,21 @@ DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--card-border-agent", "--bg", _WCAG_NON_TEXT),
     ("--accent", "--bg", _WCAG_NON_TEXT),
     ("--accent", "--card-bg", _WCAG_NON_TEXT),
+    ("--run-accent-0", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-1", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-2", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-3", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-4", "--bg", _WCAG_NON_TEXT),
+    ("--run-accent-5", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-0", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-1", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-2", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-3", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-4", "--bg", _WCAG_NON_TEXT),
+    ("--lane-color-5", "--bg", _WCAG_NON_TEXT),
+    ("--compare-accent", "--bg", _WCAG_NON_TEXT),
+    ("--compare-accent", "--compare-bg", _WCAG_NON_TEXT),
+    ("--text", "--compare-bg", _WCAG_TEXT),
 )
 
 
