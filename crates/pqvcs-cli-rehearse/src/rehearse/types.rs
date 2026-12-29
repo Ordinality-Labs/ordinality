@@ -17,6 +17,12 @@ pub(crate) enum Source {
     GithubPr,
     /// An open GitLab merge request, listed only with `--forge`.
     GitlabMr,
+    /// An open Gitea pull request, listed only with `--forge`.
+    GiteaPr,
+    /// An open Forgejo pull request, listed only with `--forge`.
+    ForgejoPr,
+    /// An open Azure DevOps pull request, listed only with `--forge`.
+    AzureDevOpsPr,
 }
 
 impl Source {
@@ -29,6 +35,9 @@ impl Source {
             Self::GitRef => "git-ref",
             Self::GithubPr => "github-pr",
             Self::GitlabMr => "gitlab-mr",
+            Self::GiteaPr => "gitea-pr",
+            Self::ForgejoPr => "forgejo-pr",
+            Self::AzureDevOpsPr => "azure-devops-pr",
         }
     }
 }
