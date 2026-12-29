@@ -97,17 +97,18 @@ fn terminal_sanitized_mode_escapes_ansi_crlf_bidi_and_backslashes_without_double
     assert!(!plain_sanitized.contains('\r'));
     assert!(!plain_sanitized.contains('\u{202e}'));
     assert!(
-        plain_sanitized.contains(" \tctx\\\\dir\\x0d\n"),
+        plain_sanitized.contains(" \tctx\\\\dir\n"),
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("-\\x1b[31mold\\x0d\n"),
+        plain_sanitized.contains("-\\x1b[31mold\n"),
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\n"),
         "{plain_sanitized}"
     );
+    assert!(!plain_sanitized.contains("\\x0d"), "{plain_sanitized}");
     assert!(!plain_sanitized.contains("\\\\\\\\"));
     assert!(!plain_sanitized.contains("\\\\x1b"));
 
@@ -420,13 +421,14 @@ index 111..222 100644\n\
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("-\\x07\\x1b[31mold\\x0d\n"),
+        plain_sanitized.contains("-\\x07\\x1b[31mold\n"),
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\n"),
         "{plain_sanitized}"
     );
+    assert!(!plain_sanitized.contains("\\x0d"), "{plain_sanitized}");
     assert_eq!(strip_ansi(&colored_sanitized), plain_sanitized);
 }
 
@@ -721,4 +723,201 @@ Binary files a/old.bin and b/new.bin differ
     assert!(!big_colored.contains("\x1b[1;7;31m"));
     assert!(!big_colored.contains("\x1b[1;7;32m"));
     assert_eq!(strip_ansi(&big_colored), big_plain);
+}
+
+#[test]
+fn unified_terminal_sanitized_strips_single_trailing_cr_on_crlf_lines_only() {
+    let before = b"ctx\r\nold\rinner\r\ndouble\r\r\n\x1b[31mctl\r\neof_old\r";
+    let after = b"ctx\r\nnew\rinner\r\ndouble\r\r\n\x1b[32mctl\r\neof_new\r";
+    let text_diff = crate::commands::file_diff::diff_text_lines(
+        before,
+        after,
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    let patch = format!(
+        "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
+        text_diff.hunks
+    );
+    let diffs = [text_file_diff(b"win.txt", &patch)];
+
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_styled(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_styled(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(!plain.contains('\r'), "{plain:?}");
+    assert!(!colored.contains('\r'), "{colored:?}");
+    assert_eq!(strip_ansi(&colored), plain);
+    assert!(plain.contains(" ctx\n"), "{plain}");
+    assert!(plain.contains("-old\\x0dinner\n"), "{plain}");
+    assert!(plain.contains("+new\\x0dinner\n"), "{plain}");
+    assert!(plain.contains(" double\\x0d\n"), "{plain}");
+    assert!(plain.contains("-\\x1b[31mctl\n"), "{plain}");
+    assert!(plain.contains("+\\x1b[32mctl\n"), "{plain}");
+    assert!(
+        plain.contains("-eof_old\\x0d\n\\ No newline at end of file\n"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("+eof_new\\x0d\n\\ No newline at end of file\n"),
+        "{plain}"
+    );
+    assert!(!plain.contains("ctx\\x0d"), "{plain}");
+    assert!(!plain.contains("inner\\x0d"), "{plain}");
+    assert!(!plain.contains("ctl\\x0d"), "{plain}");
+}
+
+#[test]
+fn word_diff_strips_single_trailing_cr_on_crlf_lines_only() {
+    let before = b"ctx line\r\nalpha old\r\nremoved whole\r\nmid\rinner\r\ndouble\r\r\neof_old\r";
+    let after = b"ctx line\r\nalpha new\r\nadded whole\r\nmid\rinner2\r\ndouble\r\r\neof_new\r";
+    let text_diff = crate::commands::file_diff::diff_text_words(
+        before,
+        after,
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    let patch = format!(
+        "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
+        text_diff.hunks
+    );
+    let diffs = [text_file_diff(b"win.txt", &patch)];
+
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_with_layout(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchLayout::WordDiff,
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchLayout::WordDiff,
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(!plain.contains('\r'), "{plain:?}");
+    assert!(!colored.contains('\r'), "{colored:?}");
+    assert_eq!(strip_ansi(&colored), plain);
+    assert!(plain.contains(" ctx line\n"), "{plain}");
+    assert!(plain.contains("alpha [-old-]{+new+}\n"), "{plain}");
+    assert!(plain.contains("mid\\x0d[-inner-]{+inner2+}\n"), "{plain}");
+    assert!(plain.contains(" double\\x0d\n"), "{plain}");
+    assert!(
+        plain.contains("[-eof_old-]{+eof_new+}\\x0d\n\\ No newline at end of file\n"),
+        "{plain}"
+    );
+    assert!(!plain.contains("ctx line\\x0d"), "{plain}");
+    assert!(!plain.contains("alpha [-old-]{+new+}\\x0d"), "{plain}");
+    assert!(!plain.contains("whole\\x0d"), "{plain}");
+
+    // Purely added and purely deleted CRLF lines (whole-line spans) also render without \x0d.
+    let whole_diff = crate::commands::file_diff::diff_text_words(
+        b"keep\r\nonly_old\r\n",
+        b"keep\r\nonly_new_1\r\nonly_new_2\r\n",
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    let whole_patch = format!(
+        "diff --ord a/whole.txt b/whole.txt\n--- a/whole.txt\n+++ b/whole.txt\n{}",
+        whole_diff.hunks
+    );
+    let whole_diffs = [text_file_diff(b"whole.txt", &whole_patch)];
+    let mut whole_plain = String::new();
+    let mut whole_colored = String::new();
+    render_patches_with_layout(
+        &mut whole_plain,
+        &whole_diffs,
+        Style::plain(),
+        PatchLayout::WordDiff,
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut whole_colored,
+        &whole_diffs,
+        Style::colored(),
+        PatchLayout::WordDiff,
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    assert!(whole_plain.contains("{+only_new_2+}\n"), "{whole_plain}");
+    assert!(!whole_plain.contains("\\x0d"), "{whole_plain}");
+    assert_eq!(strip_ansi(&whole_colored), whole_plain);
+}
+
+#[test]
+fn side_by_side_strips_single_trailing_cr_and_preserves_full_pane_width() {
+    // At width = 80 with 3-char gutter, each pane has content_width = (80 - 3) / 2 - 5 = 33.
+    // A 33-character CRLF line must fit completely without losing 4 columns to `\x0d`.
+    let full_ctx = "C".repeat(33);
+    let full_old = format!("{}O", "a".repeat(32));
+    let full_new = format!("{}N", "b".repeat(32));
+    let before = format!("{full_ctx}\r\n{full_old}\r\nmid\rinner\r\ndouble\r\r\neof_bare\r");
+    let after = format!("{full_ctx}\r\n{full_new}\r\nmid\rinner2\r\ndouble\r\r\neof_bare\r");
+    let text_diff = crate::commands::file_diff::diff_text_lines(
+        before.as_bytes(),
+        after.as_bytes(),
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    let patch = format!(
+        "diff --ord a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n{}",
+        text_diff.hunks
+    );
+    let diffs = [text_file_diff(b"win.txt", &patch)];
+
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_with_layout(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(!plain.contains('\r'), "{plain:?}");
+    assert!(!colored.contains('\r'), "{colored:?}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // Full 33-column CRLF lines fit completely in both panes with no `\x0d` truncation.
+    assert!(
+        plain.contains(&format!("  1  {full_ctx} |   1  {full_ctx}\n")),
+        "{plain}"
+    );
+    assert!(
+        plain.contains(&format!("  2 -{full_old} |   2 +{full_new}\n")),
+        "{plain}"
+    );
+    // Mid-line CR, double CR, and EOF bare CR before no-newline marker stay escaped as `\x0d`.
+    assert!(plain.contains("mid\\x0dinner"), "{plain}");
+    assert!(plain.contains("mid\\x0dinner2"), "{plain}");
+    assert!(plain.contains("double\\x0d"), "{plain}");
+    assert!(plain.contains("eof_bare\\x0d"), "{plain}");
+    assert!(plain.contains("\\ No newline at end of file"), "{plain}");
+    assert!(!plain.contains("inner\\x0d"), "{plain}");
+    assert!(!plain.contains("inner2\\x0d"), "{plain}");
 }
