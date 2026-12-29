@@ -79,11 +79,30 @@ Remediation** (`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only
 
 ### GitHub Pages (hosted walkthrough)
 
-`README.md` promotes `https://ordinality-labs.github.io/ordinality/` as the
-zero-install browser walkthrough deployed from `docs/prototypes/` by
+Once enabled, `https://ordinality-labs.github.io/ordinality/` serves the mdBook
+documentation site and `https://ordinality-labs.github.io/ordinality/prototypes/`
+serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 `.github/workflows/pages.yml`. Enable GitHub Pages in repository settings with
 **GitHub Actions** as the build source (`build_type: "workflow"`), then dispatch
 `.github/workflows/pages.yml` on `main`.
+
+> **Temporary in-repo link fallback (restore after admin remediation):** While
+> GitHub Pages (`has_pages: false`) and GitHub Discussions
+> (`has_discussions: false`) remain disabled, `README.md` points visitors to
+> in-repo documentation (`docs/SUMMARY.md`) and the offline prototype
+> (`docs/prototypes/index.html` via
+> `python3 -m http.server 8765 --directory docs/prototypes`), and
+> `CONTRIBUTING.md`, `SUPPORT.md`, `.github/ISSUE_TEMPLATE.md`,
+> `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/documentation.md`,
+> and `.github/ISSUE_TEMPLATE/feature_request.yml` route usage questions and
+> preview feedback to `SUPPORT.md` and GitHub Issues instead of returning HTTP
+> 404. `scripts/automation/storefront_audit.py` continues to probe
+> `https://ordinality-labs.github.io/ordinality/` and check `has_pages` and
+> `has_discussions` so the storefront drift issue stays open until remediation
+> completes. After running `storefront-sync.yml` (`apply: true`) or
+> `storefront_sync.py --apply` and confirming HTTP 200 on both endpoints,
+> restore the hosted Pages links in `README.md` and the GitHub Discussions links
+> in those six files.
 
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
