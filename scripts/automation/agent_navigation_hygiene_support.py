@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,7 @@ MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 MAX_UNIGNORED_DOCS_DIR_BYTES = 640 * 1024
 MAX_UNIGNORED_DOCS_TOTAL_BYTES = 1024 * 1024
 MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
+MAX_UNIGNORED_REPO_CORPUS_BYTES = 24 * 1024 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
     "agentStop",
@@ -235,11 +237,20 @@ def _match_single_pattern(rel_path: str, pattern: str) -> bool:
 
     if pat.endswith("/**"):
         prefix = pat[:-3].rstrip("/")
-        return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        if "*" not in prefix and "?" not in prefix:
+            return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        return _glob_to_regex(pat).match(normalized_path) is not None
 
     if pat.endswith("/"):
         prefix = pat.rstrip("/")
-        return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        if "/" not in prefix:
+            parts = normalized_path.split("/")
+            return any(fnmatch.fnmatchcase(part, prefix) for part in parts[:-1]) or fnmatch.fnmatchcase(
+                normalized_path, prefix
+            )
+        if "*" not in prefix and "?" not in prefix:
+            return normalized_path == prefix or normalized_path.startswith(prefix + "/")
+        return _glob_to_regex(prefix + "/**").match(normalized_path) is not None
 
     if "/" not in pat:
         basename = normalized_path.rsplit("/", 1)[-1]
@@ -417,6 +428,90 @@ def total_unignored_docs_bytes(
             continue
         total += path.stat().st_size
     return total
+
+
+def _iter_repo_candidate_rel_paths(
+    repo_root: Path,
+    pruned_dirs: frozenset[str],
+) -> list[str]:
+    """Return sorted non-hidden relative POSIX paths across the repository.
+
+    Uses `git ls-files -z` when `repo_root` is a Git checkout so untracked
+    build/scratch files are excluded; falls back to `os.walk` for synthetic
+    non-Git test directories or environments without `git`.
+    """
+    if (repo_root / ".git").exists():
+        try:
+            proc = subprocess.run(
+                ["git", "ls-files", "-z"],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        else:
+            rel_paths: list[str] = []
+            for raw_entry in proc.stdout.split(b"\0"):
+                if not raw_entry:
+                    continue
+                rel_path = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                parts = rel_path.split("/")
+                if any(part.startswith(".") for part in parts):
+                    continue
+                if any(part in pruned_dirs for part in parts[:-1]):
+                    continue
+                rel_paths.append(rel_path)
+            return sorted(rel_paths)
+
+    rel_paths = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in pruned_dirs and not d.startswith(".")
+        )
+        dir_path = Path(dirpath)
+        for filename in sorted(filenames):
+            if filename.startswith("."):
+                continue
+            path = dir_path / filename
+            if not path.is_file():
+                continue
+            rel_paths.append(path.relative_to(repo_root).as_posix())
+    return sorted(rel_paths)
+
+
+def collect_unignored_repo_files(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> list[tuple[str, int]]:
+    """Return sorted (rel_path, size_bytes) for all unignored searchable files across repo_root.
+
+    Covers the entire repository including `crates/` (unlike `HYGIENE_SCAN_DIRS`)
+    using pure Python stdlib without requiring `rg` on PATH.
+    """
+    collected: list[tuple[str, int]] = []
+    for rel_path in _iter_repo_candidate_rel_paths(repo_root, pruned_dirs):
+        if is_ignored_by_patterns(rel_path, patterns):
+            continue
+        path = repo_root / rel_path
+        if not path.is_file():
+            continue
+        collected.append((rel_path, path.stat().st_size))
+    return collected
+
+
+def total_unignored_repo_bytes(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> int:
+    """Return total byte size of all unignored searchable files across the repository."""
+    return sum(
+        size for _, size in collect_unignored_repo_files(repo_root, patterns, pruned_dirs=pruned_dirs)
+    )
 
 
 def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:

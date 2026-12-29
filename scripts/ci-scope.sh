@@ -235,14 +235,14 @@ classify_paths() {
             deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
-        local crate_names=""
+        local crate_names="" _crate
         if [[ "$path" =~ ^crates/([^/]+)/ ]]; then
             crate_names="${BASH_REMATCH[1]}"
         else
             case "$path" in
                 docs/onramp/format.md|docs/onramp/schemas/*) crate_names="pqvcs-sign" ;;
                 artifacts/*/*.schema.json) crate_names="pqvcs-evidence-gate-adapter" ;;
-                docs/format-spec/*|docs/m2/format.md|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
+                docs/format-spec/*|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
                 docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
                 docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted-lifecycle" ;;
                 docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
@@ -252,11 +252,11 @@ classify_paths() {
                 docs/m9/schemas/*) crate_names="pqvcs-cli" ;;
             esac
         fi
+        case "$path" in crates/pqvcs-kernel/vectors/pack/*.txt|crates/pqvcs-kernel/vectors/objects/loose-framing.txt|docs/m2/format.md) crate_names="pqvcs-kernel pqvcs-kernel-store" ;; esac
         if [[ "$path_local_rust" == true ]]; then
             local_rust=true
         fi
         if [[ -n "$crate_names" ]]; then
-            local _crate
             for _crate in $crate_names; do
                 if [[ -z "$first_crate" ]]; then
                     first_crate="$_crate"
