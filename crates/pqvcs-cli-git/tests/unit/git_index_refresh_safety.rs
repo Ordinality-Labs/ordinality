@@ -270,7 +270,7 @@ fn windows_junction_ancestor_rejected_for_stat_refresh_and_attributes() {
     let entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"sub/a.txt")
+        .find(|e| e.path.as_ref() == b"sub/a.txt")
         .unwrap();
     assert_eq!(entry.stat, StatFields::default());
 
@@ -378,7 +378,7 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
     let leaf_entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"Sub/Item.txt")
+        .find(|e| e.path.as_ref() == b"Sub/Item.txt")
         .unwrap();
     let item_oid = leaf_entry.oid.to_vec();
     assert_eq!(leaf_entry.stat, StatFields::default());
@@ -405,7 +405,7 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
     let refreshed_entry = parsed
         .entries
         .iter()
-        .find(|e| e.path == b"Sub/Item.txt")
+        .find(|e| e.path.as_ref() == b"Sub/Item.txt")
         .unwrap();
     assert_ne!(refreshed_entry.stat, StatFields::default());
 
@@ -434,7 +434,7 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
         let hardlink_entry = parsed
             .entries
             .iter()
-            .find(|e| e.path == b"Sub/Item.txt")
+            .find(|e| e.path.as_ref() == b"Sub/Item.txt")
             .unwrap();
         assert_ne!(hardlink_entry.stat, StatFields::default());
         fs::remove_file(scratch.work.join("Sub/iTEM.TXT")).unwrap();

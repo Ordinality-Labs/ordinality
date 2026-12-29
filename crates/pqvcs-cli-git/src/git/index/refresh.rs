@@ -1,12 +1,12 @@
-//! Targeted in-process stat refresh for DIRC v2/v3 Git index files.
+//! Targeted in-process stat refresh for DIRC v2/v3/v4 Git index files.
 //!
 //! After `git read-tree --reset`, entries unchanged since the previous index
 //! already carry valid stat metadata, while newly added or modified entries
-//! have zeroed stat fields. When the index uses DIRC v2/v3 without split-index,
-//! we verify plain/CRLF/text zeroed entries in process and verify only zeroed
-//! delegated entries (`filter`, `ident`, `working-tree-encoding`) with targeted
-//! `git hash-object` calls, recomputing the trailing index checksum instead of
-//! spawning a full-tree `git update-index -q --refresh`.
+//! have zeroed stat fields. When the index uses DIRC v2/v3/v4 without
+//! split-index, we verify plain/CRLF/text zeroed entries in process and verify
+//! only zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)
+//! with targeted `git hash-object` calls, recomputing the trailing index
+//! checksum instead of spawning a full-tree `git update-index -q --refresh`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -123,11 +123,11 @@ pub fn refresh_dirc_entries(
     TargetedRefresh::Updated
 }
 
-/// Attempts to refresh zeroed stat entries in a DIRC v2/v3 index buffer in
-/// place. Returns [`TargetedRefresh::FallbackToGit`] whenever DIRC v4,
-/// split-index, malformed data, unreadable/missing tracked attribute files, or
-/// delegated Git filters (`filter`, `ident`, `working-tree-encoding`) apply to
-/// a zeroed path.
+/// Attempts to refresh zeroed stat entries in a DIRC v2/v3/v4 index buffer in
+/// place. Returns [`TargetedRefresh::FallbackToGit`] whenever split-index,
+/// malformed data, unreadable/missing tracked attribute files, or delegated
+/// Git filters (`filter`, `ident`, `working-tree-encoding`) apply to a zeroed
+/// path.
 #[doc(hidden)]
 pub fn refresh_zeroed_entries(
     git: &Git,
@@ -144,10 +144,10 @@ pub fn refresh_zeroed_entries(
     let mut tracked_attr_dirs = HashSet::new();
     let mut tracked_attr_paths: Vec<&[u8]> = Vec::new();
     for entry in &parsed.entries {
-        if let Some(dir) = tracked_gitattributes_dir(entry.path, cfg.ignorecase) {
+        if let Some(dir) = tracked_gitattributes_dir(entry.path.as_ref(), cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
             if cfg.ignorecase {
-                tracked_attr_paths.push(entry.path);
+                tracked_attr_paths.push(entry.path.as_ref());
             }
         }
         if entry.stat.is_zeroed()
@@ -160,7 +160,7 @@ pub fn refresh_zeroed_entries(
                 slot: entry.offset,
                 mode: entry.mode,
                 oid: entry.oid,
-                path: entry.path,
+                path: entry.path.as_ref(),
             });
         }
     }
@@ -170,7 +170,7 @@ pub fn refresh_zeroed_entries(
     }
     if cfg.ignorecase
         && has_scoped_case_collision(
-            parsed.entries.iter().map(|entry| entry.path),
+            parsed.entries.iter().map(|entry| entry.path.as_ref()),
             &zeroed,
             &tracked_attr_paths,
         )
