@@ -467,10 +467,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             paths,
             allow_patterns,
             deny_patterns,
-            reverted,
+            disposition,
         } => CliDiagnostic::with_hint(
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
-            format_agent_scope_hint(paths, *reverted),
+            format_agent_scope_hint(paths, *disposition),
         ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),

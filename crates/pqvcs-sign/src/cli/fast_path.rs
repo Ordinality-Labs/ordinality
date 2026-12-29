@@ -83,7 +83,7 @@ fn parse_status_fd(val: &str) -> Option<u32> {
 struct GlobalFlags {
     seen_json: bool,
     seen_quiet: bool,
-    seen_color: bool,
+    color: Option<ColorChoice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,39 +115,43 @@ impl GlobalFlags {
                 GlobalFlagStep::Consumed
             }
             "--color" => {
-                if self.seen_color {
+                if self.color.is_some() {
                     return GlobalFlagStep::ConflictOrInvalid;
                 }
                 let Some(val) = iter.next().and_then(|raw| raw.to_str()) else {
                     return GlobalFlagStep::ConflictOrInvalid;
                 };
-                if parse_color_arg(val).is_none() {
+                let Some(choice) = parse_color_arg(val) else {
                     return GlobalFlagStep::ConflictOrInvalid;
-                }
-                self.seen_color = true;
+                };
+                self.color = Some(choice);
                 GlobalFlagStep::Consumed
             }
             _ => {
                 let Some(val) = arg.strip_prefix("--color=") else {
                     return GlobalFlagStep::NotGlobal;
                 };
-                if self.seen_color || parse_color_arg(val).is_none() {
+                if self.color.is_some() {
                     return GlobalFlagStep::ConflictOrInvalid;
                 }
-                self.seen_color = true;
+                let Some(choice) = parse_color_arg(val) else {
+                    return GlobalFlagStep::ConflictOrInvalid;
+                };
+                self.color = Some(choice);
                 GlobalFlagStep::Consumed
             }
         }
     }
 
-    fn output_mode(self) -> OutputMode {
-        if self.seen_json {
-            OutputMode::Json
-        } else if self.seen_quiet {
-            OutputMode::Quiet
-        } else {
-            OutputMode::Human
-        }
+    fn output_mode(
+        self,
+        resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
+    ) -> OutputMode {
+        resolve(
+            self.seen_json,
+            self.seen_quiet,
+            self.color.unwrap_or_default(),
+        )
     }
 }
 
@@ -155,6 +159,7 @@ fn match_version_rest(
     total_len: usize,
     mut globals: GlobalFlags,
     mut iter: std::slice::Iter<'_, OsString>,
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
 ) -> Option<FastPath> {
     if total_len > MAX_VERSION_FAST_PATH_ARGS {
         return None;
@@ -166,13 +171,14 @@ fn match_version_rest(
             GlobalFlagStep::ConflictOrInvalid | GlobalFlagStep::NotGlobal => return None,
         }
     }
-    Some(FastPath::Version(globals.output_mode()))
+    Some(FastPath::Version(globals.output_mode(resolve)))
 }
 
 fn match_key_rest(
     total_len: usize,
     mut globals: GlobalFlags,
     mut iter: std::slice::Iter<'_, OsString>,
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
 ) -> Option<FastPath> {
     if total_len > MAX_KEY_FAST_PATH_ARGS {
         return None;
@@ -222,7 +228,7 @@ fn match_key_rest(
     }
 
     Some(FastPath::Key {
-        mode: globals.output_mode(),
+        mode: globals.output_mode(resolve),
         key_file,
         profile,
     })
@@ -232,6 +238,7 @@ fn match_inspect_rest(
     total_len: usize,
     mut globals: GlobalFlags,
     mut iter: std::slice::Iter<'_, OsString>,
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
 ) -> Option<FastPath> {
     if total_len > MAX_INSPECT_FAST_PATH_ARGS {
         return None;
@@ -254,7 +261,7 @@ fn match_inspect_rest(
     }
 
     Some(FastPath::Inspect {
-        mode: globals.output_mode(),
+        mode: globals.output_mode(resolve),
         args: InspectArgs {
             signature: signature?,
         },
@@ -265,6 +272,7 @@ fn match_verify_rest(
     total_len: usize,
     mut globals: GlobalFlags,
     mut iter: std::slice::Iter<'_, OsString>,
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
 ) -> Option<FastPath> {
     if total_len > MAX_VERIFY_FAST_PATH_ARGS {
         return None;
@@ -353,7 +361,7 @@ fn match_verify_rest(
     }
 
     Some(FastPath::Verify {
-        mode: globals.output_mode(),
+        mode: globals.output_mode(resolve),
         args: Box::new(VerifyArgs {
             files,
             keys,
@@ -388,6 +396,7 @@ fn match_git_signer_rest(
     total_len: usize,
     mut globals: GlobalFlags,
     mut iter: std::slice::Iter<'_, OsString>,
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
 ) -> Option<FastPath> {
     if total_len > MAX_GIT_SIGNER_FAST_PATH_ARGS {
         return None;
@@ -607,7 +616,7 @@ fn match_git_signer_rest(
     }
 
     Some(FastPath::GitSigner {
-        mode: globals.output_mode(),
+        mode: globals.output_mode(resolve),
         args: Box::new(GitSignerArgs {
             detach_sign,
             sign,
@@ -642,6 +651,25 @@ fn match_git_signer_rest(
 /// `verify`, and standard Git `git-signer` invocations, bypassing `clap`
 /// completely.
 pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+    match_fast_path_with_resolver(args, OutputMode::resolve)
+}
+
+#[cfg(test)]
+pub(super) fn match_fast_path_with_env_and_tty(
+    args: &[OsString],
+    env: impl Fn(&str) -> Option<OsString>,
+    stdout_is_tty: impl FnOnce() -> bool,
+    stderr_is_tty: impl FnOnce() -> bool,
+) -> Option<FastPath> {
+    match_fast_path_with_resolver(args, |json, quiet, color| {
+        OutputMode::resolve_with_env_and_tty(json, quiet, color, env, stdout_is_tty, stderr_is_tty)
+    })
+}
+
+fn match_fast_path_with_resolver(
+    args: &[OsString],
+    resolve: impl FnOnce(bool, bool, ColorChoice) -> OutputMode,
+) -> Option<FastPath> {
     if args.is_empty() || args.len() > MAX_VERIFY_FAST_PATH_ARGS {
         return None;
     }
@@ -655,11 +683,13 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
             GlobalFlagStep::Consumed => continue,
             GlobalFlagStep::ConflictOrInvalid => return None,
             GlobalFlagStep::NotGlobal => match arg {
-                "--version" | "-V" => return match_version_rest(args.len(), globals, iter),
-                "key" => return match_key_rest(args.len(), globals, iter),
-                "inspect" => return match_inspect_rest(args.len(), globals, iter),
-                "verify" => return match_verify_rest(args.len(), globals, iter),
-                "git-signer" => return match_git_signer_rest(args.len(), globals, iter),
+                "--version" | "-V" => {
+                    return match_version_rest(args.len(), globals, iter, resolve)
+                }
+                "key" => return match_key_rest(args.len(), globals, iter, resolve),
+                "inspect" => return match_inspect_rest(args.len(), globals, iter, resolve),
+                "verify" => return match_verify_rest(args.len(), globals, iter, resolve),
+                "git-signer" => return match_git_signer_rest(args.len(), globals, iter, resolve),
                 _ => return None,
             },
         }

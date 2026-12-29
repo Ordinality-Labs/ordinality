@@ -72,16 +72,44 @@ pub(crate) fn sync_workspace_wc_rev_nosync<S: ObjectStore + ?Sized>(
     }
 }
 
+/// What [`OpIndex::refresh_under_lock`] found when it caught up with the oplog.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RefreshOutcome {
+    /// The oplog grew since this index was opened, so pending views were rebased.
+    pub refreshed: bool,
+    /// Every concurrently appended operation was a scratch snapshot. Successive
+    /// snapshots of one working copy supersede each other's working-copy pointer,
+    /// so that divergence is coalescing rather than a silently lost update.
+    pub concurrent_scratch_only: bool,
+}
+
+impl RefreshOutcome {
+    const NONE: Self = Self {
+        refreshed: false,
+        concurrent_scratch_only: false,
+    };
+}
+
 pub(crate) fn rebase_if_refreshed<S: ObjectStore + ?Sized>(
-    refreshed: bool,
+    outcome: RefreshOutcome,
     store: &S,
     stale_base_view_id: Option<&ObjectId>,
     latest_view_id: Option<&ObjectId>,
     ops: &[PendingOp<'_>],
     is_same_view: impl Fn(u64) -> Result<bool, CliError>,
 ) -> Result<Option<Vec<View>>, CliError> {
-    refreshed
-        .then(|| rebase_pending_views(store, stale_base_view_id, latest_view_id, ops, is_same_view))
+    outcome
+        .refreshed
+        .then(|| {
+            rebase_pending_views(
+                store,
+                stale_base_view_id,
+                latest_view_id,
+                ops,
+                is_same_view,
+                outcome.concurrent_scratch_only,
+            )
+        })
         .transpose()
         .map(Option::flatten)
 }
@@ -89,10 +117,10 @@ pub(crate) fn rebase_if_refreshed<S: ObjectStore + ?Sized>(
 impl OpIndex {
     /// Refreshes this index from `.ord/oplog` if another workspace appended
     /// operations since it was opened. Caller must hold `repo.lock_oplog(LockMode::Write)`.
-    pub(crate) fn refresh_under_lock(&mut self, repo: &Repo) -> Result<bool, CliError> {
+    pub(crate) fn refresh_under_lock(&mut self, repo: &Repo) -> Result<RefreshOutcome, CliError> {
         let current_len = self.log.file_len()?;
         if current_len == self.log_file_len {
-            return Ok(false);
+            return Ok(RefreshOutcome::NONE);
         }
         let alg = repo.config().hash;
         let prev_frame_count = self.log.frames().len();
@@ -130,6 +158,10 @@ impl OpIndex {
             if let Some(err) = replay_err {
                 return Err(err);
             }
+            let concurrent_scratch_only = !staged.is_empty()
+                && staged
+                    .iter()
+                    .all(|(_, op, _)| op.operation_type == op_type::SNAPSHOT);
             for (id, op, sync_apply) in staged {
                 self.index.apply(id, op, sync_apply);
             }
@@ -173,7 +205,10 @@ impl OpIndex {
                 &self.index,
                 self.chain_state.as_ref(),
             );
-            return Ok(true);
+            return Ok(RefreshOutcome {
+                refreshed: true,
+                concurrent_scratch_only,
+            });
         }
 
         // File shrank or prefix boundary changed: fall back to full byte-0 replay.
@@ -197,7 +232,12 @@ impl OpIndex {
             &self.index,
             self.chain_state.as_ref(),
         );
-        Ok(true)
+        // A full replay tells us nothing about what the tail contained, so keep
+        // the strict working-copy rule.
+        Ok(RefreshOutcome {
+            refreshed: true,
+            concurrent_scratch_only: false,
+        })
     }
 }
 
@@ -219,6 +259,7 @@ pub(crate) fn rebase_pending_views<S: ObjectStore + ?Sized>(
     latest_view_id: Option<&ObjectId>,
     ops: &[PendingOp<'_>],
     is_same_view: impl Fn(u64) -> Result<bool, CliError>,
+    scratch_wc_supersede: bool,
 ) -> Result<Option<Vec<View>>, CliError> {
     let old_base = stale_base_view_id
         .map(|id| View::decode(&store.get(id)?).map_err(KernelError::from))
@@ -244,7 +285,7 @@ pub(crate) fn rebase_pending_views<S: ObjectStore + ?Sized>(
             }
             spec.view.clone()
         } else {
-            rebase_view_delta(&prev_old, spec.view, &cur_latest)?
+            rebase_view_delta(&prev_old, spec.view, &cur_latest, scratch_wc_supersede)?
         };
         prev_old = spec.view.clone();
         cur_latest = next_latest.clone();
@@ -260,11 +301,13 @@ pub(crate) fn rebase_view_delta(
     old_base: &View,
     proposed: &View,
     latest: &View,
+    scratch_wc_supersede: bool,
 ) -> Result<View, CliError> {
     let working_copy = if proposed.working_copy == old_base.working_copy {
         latest.working_copy.clone()
     } else if latest.working_copy == old_base.working_copy
         || latest.working_copy == proposed.working_copy
+        || scratch_wc_supersede
     {
         proposed.working_copy.clone()
     } else {

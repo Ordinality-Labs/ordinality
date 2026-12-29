@@ -131,24 +131,24 @@ fn working_copy_three_way_merge_and_conflict() {
     // Disjoint: only proposed changed working_copy.
     let prop = make_view(id(2), &[], &[], &[]);
     let latest = make_view(id(1), &[(b"feat", id(10))], &[], &[]);
-    let merged = rebase_view_delta(&base, &prop, &latest).unwrap();
+    let merged = rebase_view_delta(&base, &prop, &latest, false).unwrap();
     assert_eq!(merged.working_copy, id(2));
     assert_eq!(merged.branch(b"feat"), Some(&id(10)));
 
     // Disjoint: only latest changed working_copy.
     let prop_branch = make_view(id(1), &[(b"other", id(11))], &[], &[]);
     let latest_wc = make_view(id(3), &[], &[], &[]);
-    let merged = rebase_view_delta(&base, &prop_branch, &latest_wc).unwrap();
+    let merged = rebase_view_delta(&base, &prop_branch, &latest_wc, false).unwrap();
     assert_eq!(merged.working_copy, id(3));
     assert_eq!(merged.branch(b"other"), Some(&id(11)));
 
     // Convergent: both changed working_copy to the same revision.
     let same_wc = make_view(id(2), &[(b"feat", id(10))], &[], &[]);
-    let merged = rebase_view_delta(&base, &prop, &same_wc).unwrap();
+    let merged = rebase_view_delta(&base, &prop, &same_wc, false).unwrap();
     assert_eq!(merged.working_copy, id(2));
 
     // Conflict: both changed working_copy to different revisions.
-    let err = rebase_view_delta(&base, &prop, &latest_wc).unwrap_err();
+    let err = rebase_view_delta(&base, &prop, &latest_wc, false).unwrap_err();
     match &err {
         CliError::ConcurrentViewConflict { category, name, .. } => {
             assert_eq!(*category, "working copy");
@@ -157,6 +157,19 @@ fn working_copy_three_way_merge_and_conflict() {
         other => panic!("expected ConcurrentViewConflict, got {other:?}"),
     }
     assert!(err.to_string().contains("retry"), "{err}");
+}
+
+#[test]
+fn scratch_snapshot_supersede_lets_successive_working_copies_compose() {
+    let base = make_view(id(1), &[], &[], &[]);
+    let prop = make_view(id(2), &[], &[], &[]);
+    let latest = make_view(id(3), &[], &[], &[]);
+
+    // Two different working-copy moves conflict under the strict rule.
+    assert!(rebase_view_delta(&base, &prop, &latest, false).is_err());
+    // Successive scratch snapshots of one working copy supersede each other.
+    let merged = rebase_view_delta(&base, &prop, &latest, true).unwrap();
+    assert_eq!(merged.working_copy, id(2));
 }
 
 #[test]
@@ -184,7 +197,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         // Disjoint add/update/delete succeeds.
         let prop_disjoint = build(kind, &[(b"shared", id(10)), (b"prop-only", id(20))]);
         let latest_disjoint = build(kind, &[(b"shared", id(10)), (b"latest-only", id(30))]);
-        let merged = rebase_view_delta(&base, &prop_disjoint, &latest_disjoint).unwrap();
+        let merged = rebase_view_delta(&base, &prop_disjoint, &latest_disjoint, false).unwrap();
         let merged_entries = match kind {
             Kind::Branch => merged.branches(),
             Kind::Tag => merged.tags(),
@@ -195,7 +208,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         // Update-update conflict (different targets).
         let prop_upd = build(kind, &[(b"shared", id(11))]);
         let latest_upd = build(kind, &[(b"shared", id(12))]);
-        let err = rebase_view_delta(&base, &prop_upd, &latest_upd).unwrap_err();
+        let err = rebase_view_delta(&base, &prop_upd, &latest_upd, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -206,7 +219,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         );
 
         // Convergent update-update (same target) succeeds.
-        let merged_conv = rebase_view_delta(&base, &prop_upd, &prop_upd).unwrap();
+        let merged_conv = rebase_view_delta(&base, &prop_upd, &prop_upd, false).unwrap();
         let conv_entries = match kind {
             Kind::Branch => merged_conv.branches(),
             Kind::Tag => merged_conv.tags(),
@@ -217,7 +230,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         // Add-add conflict (different targets).
         let prop_add1 = build(kind, &[(b"shared", id(10)), (b"new-ref", id(21))]);
         let latest_add2 = build(kind, &[(b"shared", id(10)), (b"new-ref", id(22))]);
-        let err = rebase_view_delta(&base, &prop_add1, &latest_add2).unwrap_err();
+        let err = rebase_view_delta(&base, &prop_add1, &latest_add2, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -228,7 +241,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         );
 
         // Add-add conflict (same target).
-        let err = rebase_view_delta(&base, &prop_add1, &prop_add1).unwrap_err();
+        let err = rebase_view_delta(&base, &prop_add1, &prop_add1, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -240,7 +253,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
 
         // Modify-delete conflict (proposed updated, latest deleted).
         let latest_del = build(kind, &[]);
-        let err = rebase_view_delta(&base, &prop_upd, &latest_del).unwrap_err();
+        let err = rebase_view_delta(&base, &prop_upd, &latest_del, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -252,7 +265,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
 
         // Delete-modify conflict (proposed deleted, latest updated).
         let prop_del = build(kind, &[]);
-        let err = rebase_view_delta(&base, &prop_del, &latest_upd).unwrap_err();
+        let err = rebase_view_delta(&base, &prop_del, &latest_upd, false).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -263,7 +276,7 @@ fn named_entries_conflict_matrix_for_branches_tags_and_workspaces() {
         );
 
         // Delete-delete is convergent.
-        let merged_del = rebase_view_delta(&base, &prop_del, &latest_del).unwrap();
+        let merged_del = rebase_view_delta(&base, &prop_del, &latest_del, false).unwrap();
         let del_entries = match kind {
             Kind::Branch => merged_del.branches(),
             Kind::Tag => merged_del.tags(),
@@ -280,7 +293,7 @@ fn hierarchical_prefix_conflicts_rejected_for_branches_and_tags() {
     // Branch: latest adds `foo`, proposed adds `foo/bar`.
     let latest = make_view(id(1), &[(b"foo", id(10))], &[], &[]);
     let proposed = make_view(id(1), &[(b"foo/bar", id(11))], &[], &[]);
-    let err = rebase_view_delta(&base, &proposed, &latest).unwrap_err();
+    let err = rebase_view_delta(&base, &proposed, &latest, false).unwrap_err();
     match &err {
         CliError::ConcurrentViewConflict {
             category,
@@ -295,7 +308,7 @@ fn hierarchical_prefix_conflicts_rejected_for_branches_and_tags() {
     }
 
     // Reverse direction: latest adds `foo/bar`, proposed adds `foo`.
-    let err = rebase_view_delta(&base, &latest, &proposed).unwrap_err();
+    let err = rebase_view_delta(&base, &latest, &proposed, false).unwrap_err();
     assert!(matches!(
         &err,
         CliError::ConcurrentViewConflict {
@@ -307,14 +320,14 @@ fn hierarchical_prefix_conflicts_rejected_for_branches_and_tags() {
 
     // Non-colliding sibling prefix (`foo` vs `foobar`) succeeds.
     let sibling = make_view(id(1), &[(b"foobar", id(12))], &[], &[]);
-    let merged = rebase_view_delta(&base, &sibling, &latest).unwrap();
+    let merged = rebase_view_delta(&base, &sibling, &latest, false).unwrap();
     assert_eq!(merged.branch(b"foo"), Some(&id(10)));
     assert_eq!(merged.branch(b"foobar"), Some(&id(12)));
 
     // Tag prefix conflict (`v1` vs `v1/rc1`).
     let tag_latest = make_view(id(1), &[], &[(b"v1", id(10))], &[]);
     let tag_proposed = make_view(id(1), &[], &[(b"v1/rc1", id(11))], &[]);
-    let err = rebase_view_delta(&base, &tag_proposed, &tag_latest).unwrap_err();
+    let err = rebase_view_delta(&base, &tag_proposed, &tag_latest, false).unwrap_err();
     assert!(matches!(
         &err,
         CliError::ConcurrentViewConflict {
@@ -328,7 +341,7 @@ fn hierarchical_prefix_conflicts_rejected_for_branches_and_tags() {
     let base_with_foo = make_view(id(1), &[(b"foo", id(10))], &[], &[]);
     let latest_same = make_view(id(1), &[(b"foo", id(10)), (b"other", id(15))], &[], &[]);
     let prop_replace = make_view(id(1), &[(b"foo/bar", id(11))], &[], &[]);
-    let merged = rebase_view_delta(&base_with_foo, &prop_replace, &latest_same).unwrap();
+    let merged = rebase_view_delta(&base_with_foo, &prop_replace, &latest_same, false).unwrap();
     assert_eq!(merged.branch(b"foo"), None);
     assert_eq!(merged.branch(b"foo/bar"), Some(&id(11)));
     assert_eq!(merged.branch(b"other"), Some(&id(15)));
@@ -356,9 +369,14 @@ fn whole_view_operations_reject_concurrent_view_head_changes() {
             created: &[],
             second_input: None,
         }];
-        let err = rebase_pending_views(store, Some(&base_id), Some(&latest_id), &pending, |_| {
-            Ok(false)
-        })
+        let err = rebase_pending_views(
+            store,
+            Some(&base_id),
+            Some(&latest_id),
+            &pending,
+            |_| Ok(false),
+            false,
+        )
         .unwrap_err();
         assert!(
             matches!(
@@ -373,9 +391,14 @@ fn whole_view_operations_reject_concurrent_view_head_changes() {
         );
 
         // When base view did not change (e.g. concurrent same-view op), it succeeds.
-        let rebased = rebase_pending_views(store, Some(&base_id), Some(&base_id), &pending, |_| {
-            Ok(false)
-        })
+        let rebased = rebase_pending_views(
+            store,
+            Some(&base_id),
+            Some(&base_id),
+            &pending,
+            |_| Ok(false),
+            false,
+        )
         .unwrap()
         .unwrap();
         assert_eq!(rebased, vec![target_view.clone()]);
@@ -388,7 +411,7 @@ fn conflict_error_escapes_untrusted_ref_names() {
     let bad_name = b"feat\x1b[31m\nname";
     let latest = make_view(id(1), &[(bad_name.as_slice(), id(10))], &[], &[]);
     let proposed = make_view(id(1), &[(bad_name.as_slice(), id(11))], &[], &[]);
-    let err = rebase_view_delta(&base, &proposed, &latest).unwrap_err();
+    let err = rebase_view_delta(&base, &proposed, &latest, false).unwrap_err();
     let rendered = err.to_string();
     assert!(!rendered.contains('\x1b'), "raw ESC leaked: {rendered:?}");
     assert!(!rendered.contains('\n'), "raw newline leaked: {rendered:?}");
