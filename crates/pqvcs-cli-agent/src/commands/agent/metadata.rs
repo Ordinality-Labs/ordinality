@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::process::ExitStatus;
 
 #[cfg(test)]
-use pqvcs_cli_engine::commands::run_meta::{decode_run_metadata, encode_run_metadata};
+pub(super) use pqvcs_cli_engine::commands::run_meta::{decode_run_metadata, encode_run_metadata};
 pub(super) use pqvcs_cli_engine::commands::run_meta::{
     read_run_metadata, write_run_metadata, RunMetadata, MAX_RUN_MESSAGE_BYTES,
 };
@@ -194,7 +194,7 @@ mod tests {
             exit_code: Some(143),
             timed_out: true,
             timeout_ms: Some(2_000),
-            workspace_name: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert!(encoded.starts_with(b"ord/run-meta/v2\0"));
