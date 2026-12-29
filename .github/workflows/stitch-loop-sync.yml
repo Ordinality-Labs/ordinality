@@ -110,6 +110,7 @@ jobs:
           SPANNERCG_NO_DAEMON: '1'
         run: |
           set -euo pipefail
+          trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
           npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-status.json"
       - name: Run Stitch Loop sync
