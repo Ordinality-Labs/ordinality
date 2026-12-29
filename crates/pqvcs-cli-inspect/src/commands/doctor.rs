@@ -22,12 +22,12 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel_store::PackIndexIssue;
 
 use self::repair::RepairSummary;
+use super::bridge_config::{inspect_bridge_config, BridgeConfigInspection};
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::git::colocate;
 use crate::json::{self, Json};
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
@@ -102,6 +102,7 @@ pub(crate) struct DoctorSnapshot {
     pub(crate) opened_repo: Option<Repo>,
     pub(crate) repo_open_error: Option<String>,
     pub(crate) pack_index_issues: Vec<PackIndexIssue>,
+    pub(crate) bridge_config: Option<BridgeConfigInspection>,
 }
 
 /// Collects strictly read-only, non-blocking environment and repository
@@ -178,6 +179,7 @@ pub(crate) fn collect_diagnostics(
     let mut lock_status_out: Option<LockProbeStatus> = None;
     let mut repo_open_error: Option<String> = None;
     let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
+    let mut bridge_config: Option<BridgeConfigInspection> = None;
 
     if let Some(p) = progress.as_deref_mut() {
         p.phase("opening repository...");
@@ -241,6 +243,7 @@ pub(crate) fn collect_diagnostics(
                         });
                     }
                     Some(_) => {
+                        bridge_config = Some(inspect_bridge_config(&repo, Some(&idx)));
                         let profile = match repo.config().profile {
                             Profile::Default => "default",
                             Profile::Strict => "strict",
@@ -336,6 +339,7 @@ pub(crate) fn collect_diagnostics(
                             }
                             Err(CliError::Kernel(KernelError::NotFound(_)))
                                 if !pack_index_issues.is_empty() => {}
+                            Err(CliError::GitData(_)) => {}
                             Err(err) => {
                                 checks.push(DoctorCheck {
                                     name: "working_copy_cache",
@@ -348,6 +352,9 @@ pub(crate) fn collect_diagnostics(
                         }
                     }
                 },
+            }
+            if bridge_config.is_none() {
+                bridge_config = Some(inspect_bridge_config(&repo, None));
             }
             opened_repo = Some(repo);
         }
@@ -415,31 +422,67 @@ pub(crate) fn collect_diagnostics(
         Ok(git) => {
             let (major, minor, patch) = git.version();
             let ver = format!("{major}.{minor}.{patch}");
-            let message = match &opened_repo {
-                Some(repo) if colocate::is_colocated(repo) => {
-                    format!("Git {ver} available; colocation active")
-                }
-                Some(_) => format!("Git {ver} available; colocation inactive"),
-                None => format!("Git {ver} available"),
+            let (status, message) = match &bridge_config {
+                Some(BridgeConfigInspection::Valid(_)) => (
+                    CheckStatus::Ok,
+                    format!("Git {ver} available; colocation active"),
+                ),
+                Some(BridgeConfigInspection::Absent) => (
+                    CheckStatus::Ok,
+                    format!("Git {ver} available; colocation inactive"),
+                ),
+                Some(BridgeConfigInspection::Repairable(info)) => (
+                    CheckStatus::Error,
+                    format!(
+                        "Git {ver} available; invalid bridge config ({}); run 'ord doctor --fix' or 'ord verify --repair'",
+                        info.reason
+                    ),
+                ),
+                Some(BridgeConfigInspection::Unrepairable(info)) => (
+                    CheckStatus::Error,
+                    format!(
+                        "Git {ver} available; invalid bridge config ({}): {}; {}",
+                        info.read_error, info.refusal_reason, info.next
+                    ),
+                ),
+                None => (CheckStatus::Ok, format!("Git {ver} available")),
             };
             git_version = Some(ver);
             checks.push(DoctorCheck {
                 name: "git",
-                status: CheckStatus::Ok,
+                status,
                 message,
             });
         }
         Err(unavailable) => {
             git_unavailable = Some(unavailable.0);
-            let message = match &opened_repo {
-                Some(repo) if colocate::is_colocated(repo) => {
-                    format!("Git unavailable ({}); colocation is enabled", unavailable.0)
-                }
-                _ => format!("Git unavailable ({})", unavailable.0),
+            let (status, message) = match &bridge_config {
+                Some(BridgeConfigInspection::Valid(_)) => (
+                    CheckStatus::Warn,
+                    format!("Git unavailable ({}); colocation is enabled", unavailable.0),
+                ),
+                Some(BridgeConfigInspection::Repairable(info)) => (
+                    CheckStatus::Error,
+                    format!(
+                        "Git unavailable ({}); invalid bridge config ({}); run 'ord doctor --fix' or 'ord verify --repair'",
+                        unavailable.0, info.reason
+                    ),
+                ),
+                Some(BridgeConfigInspection::Unrepairable(info)) => (
+                    CheckStatus::Error,
+                    format!(
+                        "Git unavailable ({}); invalid bridge config ({}): {}; {}",
+                        unavailable.0, info.read_error, info.refusal_reason, info.next
+                    ),
+                ),
+                Some(BridgeConfigInspection::Absent) | None => (
+                    CheckStatus::Warn,
+                    format!("Git unavailable ({})", unavailable.0),
+                ),
             };
             checks.push(DoctorCheck {
                 name: "git",
-                status: CheckStatus::Warn,
+                status,
                 message,
             });
         }
@@ -455,6 +498,7 @@ pub(crate) fn collect_diagnostics(
         opened_repo,
         repo_open_error,
         pack_index_issues,
+        bridge_config,
     }
 }
 
