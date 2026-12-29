@@ -26,14 +26,12 @@ use rustix::fs::{openat, statat, unlinkat, AtFlags, Dir, FileType, Mode as FsMod
 #[cfg(unix)]
 use rustix::io::Errno;
 
-use crate::wc::portable::is_hfs_repository_alias;
+use crate::wc::portable::is_any_repository_alias;
 
 /// Returns whether a directory entry name is a `.git` or `.ord` repository or
-/// submodule marker (including ASCII case-folded and HFS+ alias spellings).
+/// submodule marker under any supported filesystem alias rule.
 pub(super) fn is_repo_marker_name(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b".git")
-        || name.eq_ignore_ascii_case(b".ord")
-        || is_hfs_repository_alias(name)
+    is_any_repository_alias(name)
 }
 
 fn repo_marker_error(display: &Path) -> CliError {
