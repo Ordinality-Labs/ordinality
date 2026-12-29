@@ -382,6 +382,12 @@ fn revoke_user_credential_locked(
     ))
 }
 
+/// Resolves the path to the appliance SIEM JSONL audit log from `iam-state.json`.
+pub(super) fn resolve_audit_log_path(appliance_dir: &Path) -> Result<PathBuf, String> {
+    let state = load_iam_state(appliance_dir)?;
+    Ok(appliance_dir.join(&state.audit_jsonl_file))
+}
+
 /// Reads and exports the appliance SIEM JSONL audit log, optionally writing a
 /// copy to `output_path`.
 pub fn export_audit_jsonl(
