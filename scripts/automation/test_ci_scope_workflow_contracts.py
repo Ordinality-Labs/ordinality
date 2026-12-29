@@ -24,12 +24,14 @@ from ci_scope_test_support import (
     parse_kv,
 )
 from ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
+from ci_scope_site_test import SiteCiScopeMixin
 from ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
 
 
 class CiScopeWorkflowContractsTest(
     CiScopeToolchainContractsMixin,
     CiScopeMacosContractsMixin,
+    SiteCiScopeMixin,
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
@@ -151,7 +153,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
-        for ro_job in ("windows_pr_core_build", "windows_e5"):
+        for ro_job in ("windows_pr_core_build", "windows_e5", "macos_pr_core_build"):
             with self.subTest(read_only_prune_job=ro_job):
                 ro_body = self._extract_check_workflow_job_body(workflow_text, ro_job)
                 for needle in (
@@ -372,15 +374,11 @@ class CiScopeWorkflowContractsTest(
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
                 {
-                    "fault": "false",
-                    "no_default": "false",
-                    "e5": "false",
-                    "doctest": "false",
-                    "sign_action": "false",
-                    "verify_proof_action": "false",
-                    "ord_tui": "false",
-                    "vscode_extension": "false",
-                    "appliance_container": "false",
+                    "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
+                    "sign_action": "false", "verify_proof_action": "false",
+                    "ord_tui": "false", "vscode_extension": "false", "appliance_container": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
+                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                 },
             )
 
@@ -827,23 +825,13 @@ class CiScopeWorkflowContractsTest(
                     {
                         k: unknown_out[k]
                         for k in (
-                            "rust",
-                            "linux_rust",
-                            "windows_rust",
-                            "macos_rust",
-                            "macos_specific",
-                            "static_scripts",
-                            "tier",
-                            "affected_crates",
+                            "rust", "linux_rust", "windows_rust", "macos_rust",
+                            "macos_specific", "static_scripts", "automation", "tier", "affected_crates",
                         )
                     },
                     {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
-                        "macos_rust": "true",
-                        "macos_specific": "false",
-                        "static_scripts": "false",
+                        "rust": "true", "linux_rust": "true", "windows_rust": "true", "macos_rust": "true",
+                        "macos_specific": "false", "static_scripts": "false", "automation": "true",
                         "tier": "high-risk-core",
                         "affected_crates": "",
                     },

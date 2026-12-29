@@ -59,9 +59,8 @@ fn temp_dir(prefix: &str) -> PathBuf {
 }
 
 fn ml_dsa_keypair() -> KeyPair {
-    KeyPair::generate_exportable(Profile::Strict)
-        .expect("strict ML-DSA-87 keygen")
-        .0
+    let (pair, _) = KeyPair::generate_exportable(Profile::Strict).expect("ML-DSA-87 keygen");
+    pair
 }
 
 fn sample_payload(entitlements: BTreeSet<EnterpriseEntitlement>) -> ApplianceLicensePayload {
@@ -698,8 +697,7 @@ fn runtime_quota_enforcement_for_max_repos_max_seats_and_license_status_usage() 
     .expect("bootstrap local evaluation pilot");
 
     // Re-sign the appliance license with tight quotas: max_repos = 2, max_seats = 1.
-    let issuer_sec_text =
-        fs::read_to_string(dir.join("keys").join("license-issuer.key")).expect("read issuer key");
+    let issuer_sec_text = fs::read_to_string(dir.join("keys/license-issuer.key")).expect("read");
     let (_sec, issuer_pair) =
         SecretKey::from_text_with_key_pair(&issuer_sec_text).expect("parse issuer key");
     let tenant_id = out.scope.team_id;

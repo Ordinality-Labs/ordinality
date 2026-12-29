@@ -6,6 +6,9 @@ pub(crate) mod merge_rehearsal;
 pub use self::merge_rehearsal::merge_from_rehearsal_with_terminal_for_test;
 pub(crate) mod pr_check;
 pub(crate) mod pr_check_refs;
+pub(crate) mod pr_provenance;
+#[cfg(test)]
+mod pr_provenance_tests;
 
 pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
 pub use pqvcs_cli_engine::commands::{
@@ -135,3 +138,5 @@ fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_git_export;

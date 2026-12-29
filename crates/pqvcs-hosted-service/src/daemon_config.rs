@@ -19,16 +19,12 @@ use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, 
 use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
-use crate::daemon_license::DaemonLicenseSpec;
+use crate::daemon_license::{load_and_verify_daemon_license, DaemonLicenseSpec};
 pub use crate::daemon_license::{
     spawn_daemon_license_watcher, DaemonLicenseReloader, DaemonLicenseWatcherHandle,
     LicensedDaemonService, SharedDaemonLicense, DEFAULT_DAEMON_LICENSE_POLL_INTERVAL,
 };
-use crate::license::{
-    current_time_ms, daemon_required_entitlement, load_and_verify_license,
-    load_and_verify_pinned_license, pinned_vendor_issuer_keys, DeploymentMode, LicenseError,
-    VerifiedApplianceLicense,
-};
+use crate::license::{DeploymentMode, LicenseError, VerifiedApplianceLicense};
 
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
@@ -707,47 +703,22 @@ fn load_daemon_license(
     };
     let license_path = resolve(root, license_rel)?;
     let issuer_path = issuer_key_file.map(|rel| resolve(root, rel)).transpose()?;
-    let verified = if deployment_mode.requires_pinned_vendor_root() {
-        load_and_verify_pinned_license(
-            &license_path,
-            issuer_path.as_deref(),
-            &pinned_vendor_issuer_keys(),
-        )
-        .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
-    } else {
-        let Some(issuer_path) = issuer_path.as_deref() else {
-            let err = LicenseError::Missing;
-            return Err(DaemonError::new(err.code(), err.to_string()));
-        };
-        load_and_verify_license(&license_path, issuer_path)
-            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
-    };
-    let check_time_ms = match parsed.optional_one("license.check_time_ms")? {
-        Some(raw) => Some(
+    let check_time_ms = parsed
+        .optional_one("license.check_time_ms")?
+        .map(|raw| {
             raw.parse::<u64>()
-                .map_err(|_| config_error("license.check_time_ms"))?,
-        ),
-        None => None,
-    };
-    let expected_tenant_id = Some(verified.payload().tenant_id);
-    let now_ms = check_time_ms.unwrap_or_else(current_time_ms);
-    if let Some(entitlement) = daemon_required_entitlement(daemon) {
-        verified
-            .authorize_entitlement_at(None, entitlement, now_ms)
-            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
-    }
-    Ok((
-        Some(verified),
-        Some(DaemonLicenseSpec {
-            daemon: daemon.to_owned(),
-            license_path,
-            issuer_key_path: issuer_path,
-            check_time_ms,
-            deployment_mode,
-            pinned_roots: None,
-            expected_tenant_id,
-        }),
-    ))
+                .map_err(|_| config_error("license.check_time_ms"))
+        })
+        .transpose()?;
+    let (verified, spec) = load_and_verify_daemon_license(
+        license_path,
+        issuer_path,
+        daemon,
+        check_time_ms,
+        deployment_mode,
+    )
+    .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
+    Ok((Some(verified), Some(spec)))
 }
 
 impl DaemonConfig {

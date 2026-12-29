@@ -97,6 +97,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             "ord proof verify --json",
             "ord proof verify --trust-anchors .ord/signers",
             "ord blame --json",
+            "ord tag show --json",
+            "ord tag verify --json",
         ):
             with self.subTest(bad_cmd=bad_cmd):
                 err = validate_ord_command(bad_cmd, global_flags, commands)
@@ -110,6 +112,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             "ord proof verify --help",
             "ord blame src/auth/token.rs --json",
             "ord log --author agent",
+            "ord tag show v0.2.0-rc1",
+            "ord tag verify v0.2.0-rc1",
         ):
             with self.subTest(good_cmd=good_cmd):
                 err = validate_ord_command(good_cmd, global_flags, commands)

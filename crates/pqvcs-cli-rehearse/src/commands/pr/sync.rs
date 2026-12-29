@@ -32,14 +32,9 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::proof::{
-    check_proof_for_branch, has_proof_block, upsert_proof_summary, ProofCheckOutcome,
-};
+use super::provenance::{refresh_pr_body, BodyRefreshResult, ProvenanceRenderer};
 pub(super) use super::stack::select_best_pr;
-use super::stack::{
-    collect_ordered_stack, compute_sync_plan, git_rev_parse_head, sync_stack_section, StackLink,
-    SyncBranchPlan,
-};
+use super::stack::{collect_ordered_stack, compute_sync_plan, StackLink, SyncBranchPlan};
 use super::sync_render::{
     render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
 };
@@ -70,12 +65,22 @@ pub struct PrSyncArgs {
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
     #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
+    /// Attach or refresh offline-verified Markdown provenance summaries on open pull/merge requests.
+    #[arg(long)]
+    pub refresh_provenance: bool,
+    /// Evaluate only the repository-local trust store when refreshing provenance.
+    #[arg(long)]
+    pub local_trust_only: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
-pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn sync(
+    args: &PrSyncArgs,
+    ctx: &RunContext,
+    mut provenance_renderer: Option<ProvenanceRenderer<'_>>,
+) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let mut progress = ProgressReporter::new(ctx);
 
@@ -115,7 +120,15 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
 
     if args.dry_run {
         progress.finish();
-        return render_sync_dry_run(ctx, &target, &remote, &trunk, &initial_pairs, !args.no_push);
+        return render_sync_dry_run(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &initial_pairs,
+            !args.no_push,
+            args.refresh_provenance,
+        );
     }
 
     // Phase 2: fetch remote trunk and fast-forward local trunk ref (no lock held).
@@ -250,41 +263,22 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             .get(&item.head_ref)
             .and_then(|s| s.body.as_deref());
 
-        let (updated_body, stack_updated, proof_digest) = if let Some(body_str) = current_body {
-            let mut desired = body_str.to_owned();
-            let mut stack_changed = false;
-            if surviving_links.len() > 1 || body_str.contains("<!-- ord-stack:begin -->") {
-                let before_stack = desired.clone();
-                sync_stack_section(&mut desired, &surviving_links, &item.head_ref);
-                stack_changed = desired != before_stack;
-            }
-            let mut refreshed_digest = None;
-            if has_proof_block(body_str) {
-                let rev_opt = branch_tips.get(&item.head_ref);
-                let git_head = git_rev_parse_head(&git, &item.head_ref);
-                if let Ok(ProofCheckOutcome::Verified(summary)) = check_proof_for_branch(
-                    &repo_root,
-                    &item.head_ref,
-                    rev_opt,
-                    git_head.as_deref(),
-                    None,
-                ) {
-                    let before_proof = desired.clone();
-                    upsert_proof_summary(&mut desired, &summary);
-                    if desired != before_proof {
-                        refreshed_digest = Some(summary.proof_digest);
-                    }
-                }
-            }
-            let body_changed = desired != body_str;
-            (
-                body_changed.then_some(desired),
-                stack_changed,
-                refreshed_digest,
-            )
-        } else {
-            (None, false, None)
-        };
+        let BodyRefreshResult {
+            updated_body,
+            stack_updated,
+            proof_digest,
+            provenance_updated,
+        } = refresh_pr_body(
+            current_body,
+            &surviving_links,
+            &repo_root,
+            &git,
+            &item.head_ref,
+            &item.new_base_ref,
+            branch_tips.get(&item.head_ref),
+            args.refresh_provenance,
+            &mut provenance_renderer,
+        )?;
 
         if base_changed || updated_body.is_some() {
             if base_changed {
@@ -301,6 +295,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
                     base_ref: item.new_base_ref.clone(),
                     stack_updated,
                     proof_digest,
+                    provenance_updated,
                 });
             }
             pending_edits.push(EditChangeRequest {
@@ -737,11 +732,12 @@ fn apply_local_sync(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_workspaces(
+    let next_view = View::new_with_tag_objects(
         next_default_wc,
         next_branches,
         view.tags().to_vec(),
         next_workspaces,
+        view.tag_objects().to_vec(),
     )?;
 
     let needs_checkout = old_wc_change.tree != next_wc_tree;

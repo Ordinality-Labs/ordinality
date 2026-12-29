@@ -26,6 +26,44 @@ use crate::license::{
     LicenseStatus, VerifiedApplianceLicense,
 };
 
+/// Loads, verifies, and checks daemon entitlement for a configured offline
+/// license, returning both the verified license and its hot-reload spec.
+pub(crate) fn load_and_verify_daemon_license(
+    license_path: PathBuf,
+    issuer_key_path: Option<PathBuf>,
+    daemon: &str,
+    check_time_ms: Option<u64>,
+    deployment_mode: DeploymentMode,
+) -> Result<(VerifiedApplianceLicense, DaemonLicenseSpec), LicenseError> {
+    let verified = if deployment_mode.requires_pinned_vendor_root() {
+        load_and_verify_pinned_license(
+            &license_path,
+            issuer_key_path.as_deref(),
+            &pinned_vendor_issuer_keys(),
+        )?
+    } else {
+        let Some(issuer_path) = issuer_key_path.as_deref() else {
+            return Err(LicenseError::Missing);
+        };
+        load_and_verify_license(&license_path, issuer_path)?
+    };
+    let expected_tenant_id = Some(verified.payload().tenant_id);
+    let now_ms = check_time_ms.unwrap_or_else(current_time_ms);
+    if let Some(entitlement) = daemon_required_entitlement(daemon) {
+        verified.authorize_entitlement_at(None, entitlement, now_ms)?;
+    }
+    let spec = DaemonLicenseSpec {
+        daemon: daemon.to_owned(),
+        license_path,
+        issuer_key_path,
+        check_time_ms,
+        deployment_mode,
+        pinned_roots: None,
+        expected_tenant_id,
+    };
+    Ok((verified, spec))
+}
+
 /// Default polling interval for daemon `license.txt` hot-reload detection.
 pub const DEFAULT_DAEMON_LICENSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 

@@ -215,6 +215,8 @@ fn colocated_text_log_staleness_check_skips_full_mapping_cache_decode() {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: false,
         find_renames: None,

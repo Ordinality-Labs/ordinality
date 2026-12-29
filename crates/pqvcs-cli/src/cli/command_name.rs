@@ -217,6 +217,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
             TagCommand::Set(_) => "tag set",
+            TagCommand::Show { .. } => "tag show",
+            TagCommand::Verify { .. } => "tag verify",
             TagCommand::Delete(_) => "tag delete",
         },
         Command::Key(cmd) => match cmd {

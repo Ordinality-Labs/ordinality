@@ -51,7 +51,7 @@ reset_scope_flags() {
     static_scripts=false; conformance_static=false; docs_static=false; prototype_browser=false; binary_replay=false
     deps=false; actions=false; action_pins=false; automation=false; m8_lab=false; cache_pruning=false
     sign_action=false; verify_proof_action=false; action_cold=false
-    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; appliance_container=false
+    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; site=false; appliance_container=false
     tier=docs; affected_crates=""
 }
 
@@ -61,7 +61,7 @@ set_fail_closed_scope_defaults() {
     static_scripts=true; conformance_static=true; docs_static=true; prototype_browser=true; binary_replay=true
     deps=true; actions=true; action_pins=true; automation=true; m8_lab=true; cache_pruning=true
     sign_action=true; verify_proof_action=true; action_cold=true
-    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; appliance_container=true
+    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; site=true; appliance_container=true
     tier=high-risk-core
     affected_crates=""
 }
@@ -114,11 +114,7 @@ classify_paths() {
         path="${path%$'\r'}"
         [[ -z "${path//[[:space:]]/}" ]] && continue
         saw_path=true
-        local path_automation=false
-        local path_static_script=false
-        local path_rust=false
-        local path_local_rust=false
-        local path_deps=false
+        local path_automation=false path_static_script=false path_rust=false path_local_rust=false path_deps=false path_wildcard=false
         case "$path" in .github/workflows/*|.github/actions/*|actions/*) actions=true ;; esac
         case "$path" in .github/workflows/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml|scripts/check-action-pins.py|scripts/check_action_pins.py) action_pins=true ;; esac
         case "$path" in
@@ -183,7 +179,7 @@ classify_paths() {
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-git/src/git/worktree_resolver.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
+                crates/pqvcs-platform-signers/*|crates/pqvcs-keystore/*|crates/pqvcs-cli-core/*|crates/pqvcs-cli-wc/*|crates/pqvcs-cli-git/*|crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/check.ps1)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
@@ -201,8 +197,10 @@ classify_paths() {
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/verifier-admission-checkpoint.*|\
                 examples/ci/*|examples/parallel-agents-demo/*|actions/compare-repro-records/*|actions/fetch-preview-binary.sh|actions/sign/*|actions/verify-proof/*|actions/verify-provenance/*|deny.toml|supply-chain/*) ;;
-                *)
+                crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/actions/*|actions/*/action.yml|actions/*/action.yaml)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
+                *)
+                    linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true; automation=true; path_automation=true; path_wildcard=true ;;
             esac
         fi
         case "$path" in
@@ -231,6 +229,7 @@ classify_paths() {
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
+        case "$path" in site/*|.github/workflows/check.yml) site=true ;; esac
         case "$path" in
             deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
@@ -274,7 +273,7 @@ classify_paths() {
             fi
         fi
 
-        if [[ "$path_deps" == true ]]; then
+        if [[ "$path_deps" == true || "$path_wildcard" == true ]]; then
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
             promote_tier "tests-only"
@@ -391,7 +390,7 @@ if [[ "$classify_stdin" == true ]]; then
         if [[ "$check_workflow_scoped" == true ]]; then
             for _flag in ${wf_flags[@]+"${wf_flags[@]}"}; do
                 case "$_flag" in
-                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|appliance_container)
+                    rust|linux_rust|linux_rust_static|cli_smoke|windows_rust|macos_rust|macos_specific|deps|static_scripts|conformance_static|docs_static|prototype_browser|actions|action_pins|automation|m8_lab|cache_pruning|sign_action|verify_proof_action|action_cold|sentry_sidecar|ord_tui|vscode_extension|pulumi|site|appliance_container)
                         printf -v "$_flag" '%s' true
                         case "$_flag" in
                             linux_rust) wf_linux_rust=true ;;
@@ -407,8 +406,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
-        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
+    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\n' \
+        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped"
     exit 0
 fi
 
@@ -424,7 +423,7 @@ reset_forced_scope_flags() {
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false; force_deps=false
     force_prototype_browser=false; force_actions=false; force_action_pins=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
-    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_appliance_container=false
+    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_site=false; force_appliance_container=false
     force_linux_fault=false; force_linux_no_default=false
     force_windows_fault=false; force_windows_no_default=false
     force_macos_fault=false; force_macos_no_default=false
@@ -476,6 +475,7 @@ map_failed_job_to_flags() {
         "check (linux prototype browser)"|linux_prototype_browser) force_prototype_browser=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux docs static)"|linux_docs_static) force_docs_static=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux pulumi)"|linux_pulumi) force_pulumi=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux site)"|linux_site) force_site=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux appliance container)"|linux_appliance_container) force_appliance_container=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux static)"|linux_static) force_rust=true; force_linux_rust=true; force_linux_rust_static=true; force_static_scripts=true; force_doctest=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux FaultInjection)") force_linux_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
@@ -500,7 +500,7 @@ map_failed_job_to_flags() {
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
         "prune target caches"|prune_target_caches|"prune target caches (dry-run)"|prune_target_caches_dry_run) force_cache_pruning=true; saw_mapped_leaf_failure=true ;;
         *) return 1 ;;
@@ -709,7 +709,7 @@ _parse_helper_json() {
     [[ "$raw" == "{"*"}" ]] || return 1
     body="${raw:1:${#raw}-2}"
     while [[ -n "$body" ]]; do
-        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
+        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,-]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
             key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
             [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
             if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
@@ -854,7 +854,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         for _flag in rust linux_rust linux_rust_static cli_smoke windows_rust macos_rust macos_specific deps static_scripts conformance_static \
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
             sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
-            pulumi appliance_container; do
+            pulumi site appliance_container; do
             _force_var="force_${_flag}"; _wf_var="wf_scope_${_flag}"
             [[ "${!_force_var}" == true || ( "$check_workflow_scoped" == true && "${!_wf_var:-}" == true ) ]] && printf -v "$_flag" '%s' true
         done
@@ -898,8 +898,10 @@ if [[ "$mode" == "check" ]]; then
         fi
     fi
 
+    static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
+        [[ "$linux_rust_static" != "true" ]] && { no_default_clippy=false; sign_https_clippy=false; firewall_provenance_clippy=false; }
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
@@ -910,9 +912,10 @@ if [[ "$mode" == "check" ]]; then
             if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"graph_cache_file\":\"${_j_cache}\"}"; then
                 _g_keys="fault no_default e5 doctest sign_action verify_proof_action ord_tui vscode_extension appliance_container"
                 for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
+                parsed_static_clippy_packages=""; parsed_no_default_clippy=""; parsed_sign_https_clippy=""; parsed_firewall_provenance_clippy=""
                 while IFS='=' read -r k v; do
                     case "$k" in
-                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container)
+                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container|static_clippy_packages|no_default_clippy|sign_https_clippy|firewall_provenance_clippy)
                             printf -v "parsed_${k}" '%s' "$v" ;;
                     esac
                 done <<< "$_helper_kv"
@@ -926,46 +929,38 @@ if [[ "$mode" == "check" ]]; then
                     for _gk in sign_action verify_proof_action ord_tui vscode_extension appliance_container; do
                         _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true
                     done
+                    if [[ ( "$parsed_static_clippy_packages" == "workspace" || ( "$parsed_static_clippy_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ && ${#parsed_static_clippy_packages} -le 4096 ) ) && "$parsed_no_default_clippy" =~ ^(true|false)$ && "$parsed_sign_https_clippy" =~ ^(true|false)$ && "$parsed_firewall_provenance_clippy" =~ ^(true|false)$ ]]; then
+                        static_clippy_packages="$parsed_static_clippy_packages"; no_default_clippy="$parsed_no_default_clippy"; sign_https_clippy="$parsed_sign_https_clippy"; firewall_provenance_clippy="$parsed_firewall_provenance_clippy"
+                    fi
                     graph_scoped=true
                 fi
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true
-            ord_tui=true; vscode_extension=true; appliance_container=true
+            sign_action=true; verify_proof_action=true; action_cold=true; ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
     [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
     [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
+    [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && ( "${wf_scope_linux_no_default:-}" == true || "${wf_scope_windows_no_default:-}" == true ) ) ]] && no_default_clippy=true
+    [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]] && { static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true; }
 
-    linux_fault=false; linux_no_default=false
-    windows_fault=false; windows_no_default=false
-    macos_fault=false; macos_no_default=false
+    linux_fault=false; linux_no_default=false; windows_fault=false; windows_no_default=false; macos_fault=false; macos_no_default=false
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    [[ "$force_linux_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_fault:-}" == true ) ]] && linux_fault=true
-    [[ "$force_linux_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_no_default:-}" == true ) ]] && linux_no_default=true
-    [[ "$force_windows_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_fault:-}" == true ) ]] && windows_fault=true
-    [[ "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_no_default:-}" == true ) ]] && windows_no_default=true
-    [[ "$force_macos_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_fault:-}" == true ) ]] && macos_fault=true
-    [[ "$force_macos_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_no_default:-}" == true ) ]] && macos_no_default=true
+    for _lane in linux_fault linux_no_default windows_fault windows_no_default macos_fault macos_no_default; do
+        _fv="force_${_lane}"; _wv="wf_scope_${_lane}"
+        [[ "${!_fv}" == true || ( "$check_workflow_scoped" == true && "${!_wv:-}" == true ) ]] && printf -v "$_lane" '%s' true
+    done
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
-    linux_lanes=()
-    [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
-    [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    linux_lanes=(); [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend"); [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-
-    macos_lanes=()
-    [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend")
-    [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
+    macos_lanes=(); [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend"); [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
     macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
-
-    windows_lanes=()
-    [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
-    [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
+    windows_lanes=(); [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests"); [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
@@ -982,13 +977,13 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest static_clippy_packages=$static_clippy_packages no_default_clippy=$no_default_clippy sign_https_clippy=$sign_https_clippy firewall_provenance_clippy=$firewall_provenance_clippy linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi site=$site appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
-printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
+printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
-    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
-        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
+    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nstatic_clippy_packages=%s\nno_default_clippy=%s\nsign_https_clippy=%s\nfirewall_provenance_clippy=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
+        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$static_clippy_packages" "$no_default_clippy" "$sign_https_clippy" "$firewall_provenance_clippy" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 fi

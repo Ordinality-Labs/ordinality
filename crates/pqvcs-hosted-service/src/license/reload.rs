@@ -8,11 +8,99 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use pqvcs_kernel::crypto::PublicKey;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted_runtime::hosted_scope::HostedOperation;
 
 use super::{
-    load_and_verify_license, load_and_verify_pinned_license, pinned_vendor_issuer_keys,
-    LicenseError, LicenseGate, VerifiedApplianceLicense,
+    load_and_verify_license, load_and_verify_pinned_license, operation_requires_entitlement,
+    pinned_vendor_issuer_keys, LicenseError, VerifiedApplianceLicense, MAX_EXTRA_QUOTA_KEY_LEN,
 };
+
+/// Service-admission license gate attached to [`crate::admission::ScopedServiceAdmission`].
+///
+/// Even when the license is `Missing` or `Invalid`, read-only audit inspection
+/// and `export` remain permanently unlocked; enterprise write operations fail
+/// closed with the underlying [`LicenseError`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LicenseGate {
+    /// A cryptographically verified offline ML-DSA-87 license.
+    Verified(VerifiedApplianceLicense),
+    /// No license file was provided to the self-hosted appliance.
+    Missing,
+    /// License loading or cryptographic verification failed at startup.
+    Invalid(LicenseError),
+}
+
+impl LicenseGate {
+    /// Wraps a verified license.
+    pub const fn verified(license: VerifiedApplianceLicense) -> Self {
+        Self::Verified(license)
+    }
+
+    /// Constructs a fail-closed gate for a missing license.
+    pub const fn missing() -> Self {
+        Self::Missing
+    }
+
+    /// Constructs a fail-closed gate preserving the verification/load error.
+    pub const fn invalid(error: LicenseError) -> Self {
+        Self::Invalid(error)
+    }
+
+    /// Loads and cryptographically verifies a license file and issuer public
+    /// key file from disk, returning `LicenseGate::Invalid` on failure so
+    /// read-only audit and export paths remain available.
+    pub fn load_from_files(license_path: &Path, issuer_key_path: &Path) -> Self {
+        match load_and_verify_license(license_path, issuer_key_path) {
+            Ok(verified) => Self::Verified(verified),
+            Err(err) => Self::Invalid(err),
+        }
+    }
+
+    /// Loads and cryptographically verifies a license file against the
+    /// compiled-in Ordinality Labs ML-DSA-87 vendor root key set, returning
+    /// `LicenseGate::Invalid` on failure so read-only audit and export paths
+    /// remain permanently available.
+    pub fn load_from_files_pinned(license_path: &Path, issuer_key_path: Option<&Path>) -> Self {
+        let roots = pinned_vendor_issuer_keys();
+        Self::load_from_files_with_roots(license_path, issuer_key_path, &roots)
+    }
+
+    /// Loads and cryptographically verifies a license file against an explicit
+    /// set of pinned ML-DSA-87 issuer root keys.
+    pub fn load_from_files_with_roots(
+        license_path: &Path,
+        issuer_key_path: Option<&Path>,
+        pinned_roots: &[PublicKey],
+    ) -> Self {
+        match load_and_verify_pinned_license(license_path, issuer_key_path, pinned_roots) {
+            Ok(verified) => Self::Verified(verified),
+            Err(err) => Self::Invalid(err),
+        }
+    }
+
+    /// Evaluates whether `operation` is permitted under this license gate.
+    ///
+    /// Permanently unlocked operations (`ExportEvidence`, `ReadAudit`,
+    /// `ReadEvidence`, `ReadPolicy`) always return `Ok(())`.
+    pub fn authorize_operation(
+        &self,
+        operation: HostedOperation,
+        tenant_id: [u8; 16],
+        trusted_time: TimeIntervalMs,
+    ) -> Result<(), LicenseError> {
+        let Some(required_entitlement) = operation_requires_entitlement(operation) else {
+            return Ok(());
+        };
+        match self {
+            Self::Verified(verified) => verified
+                .authorize_entitlement_interval(Some(tenant_id), required_entitlement, trusted_time)
+                .map(|_| ()),
+            Self::Missing => Err(LicenseError::Missing),
+            Self::Invalid(err) => Err(err.clone()),
+        }
+    }
+}
 
 /// Thread-safe, atomically swappable handle to a [`LicenseGate`].
 #[derive(Debug, Clone)]
@@ -102,4 +190,25 @@ impl SharedLicenseGate {
         self.replace(LicenseGate::Verified(verified.clone()));
         Ok(verified)
     }
+}
+
+pub(super) fn is_valid_extra_quota_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_EXTRA_QUOTA_KEY_LEN
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+pub(super) fn parse_u64(text: &str, field: &'static str) -> Result<u64, LicenseError> {
+    text.parse::<u64>()
+        .map_err(|_| LicenseError::Malformed(field))
+}
+
+pub(super) fn decode_fixed_hex<const N: usize>(
+    text: &str,
+    field: &'static str,
+) -> Result<[u8; N], LicenseError> {
+    let bytes = hex::decode(text).map_err(|_| LicenseError::Malformed(field))?;
+    bytes.try_into().map_err(|_| LicenseError::Malformed(field))
 }

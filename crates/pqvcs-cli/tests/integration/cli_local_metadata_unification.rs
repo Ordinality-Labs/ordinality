@@ -514,7 +514,7 @@ fn corrupt_workspace_root_detected_and_repaired_across_corruption_modes() {
     for (label, mode) in cases {
         let ord = OrdHarness::shared(&format!("corrupt-ws-root-{label}"));
         assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
-        fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
+        pqvcs_cli_test_support::write_backdated(&ord.work().join("hello.txt"), b"v1\n");
         assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
         let ws2_dir = ord.work().parent().unwrap().join(format!("ws2-{label}"));

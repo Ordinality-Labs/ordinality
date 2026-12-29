@@ -14,6 +14,18 @@ use super::iam::load_service_config_json;
 use super::iam_license::resolve_appliance_license_config;
 use crate::license::inspect_license_file_with_usage;
 
+/// Dispatches `/v1/admin/*` and `/scim/v2/*` requests, routing
+/// `/v1/admin/license-status` to the offline license-status handler.
+pub(super) fn dispatch_admin_or_scim(req: &HttpRequestContext<'_>) -> HttpResponse {
+    if req.path == "/v1/admin/license-status" {
+        handle_license_status_request(req)
+    } else if req.path.starts_with("/v1/admin/") {
+        super::admin_api::handle_admin_request(req)
+    } else {
+        super::scim_api::handle_scim_request(req)
+    }
+}
+
 /// Handles requests to `/v1/admin/license-status`.
 ///
 /// Requires operator bearer secret authentication or `AdminAuthConfig`
