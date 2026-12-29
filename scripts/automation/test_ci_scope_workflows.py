@@ -395,6 +395,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             m8_lab_lines,
         )
 
+        prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
+        self.assertIn(
+            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            prototype_audit_lines,
+        )
+        self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", prototype_audit_lines)
+
         review_lines = auto_step_lines("Check M4 review risks")
         self.assertIn(
             "if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'",

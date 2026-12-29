@@ -145,6 +145,7 @@ jobs:
         if: needs.scope.outputs.m8_lab == 'true'
         run: python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'
       - name: Audit prototype content and CLI syntax
+        if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')
         run: |
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
