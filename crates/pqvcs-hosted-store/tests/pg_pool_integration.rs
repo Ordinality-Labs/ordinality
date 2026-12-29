@@ -328,7 +328,7 @@ fn batched_fenced_transaction_preserves_ordering_digests_and_conflict_errors() {
     let url = pg_url();
     let pem = ca_pem();
     let scope = unique_scope(22);
-    let mut store = build_store(&url, pem.clone(), scope.clone(), 4);
+    let store = build_store(&url, pem.clone(), scope.clone(), 4);
     store.install_schema().expect("install schema");
 
     // Stage MAX_TRANSACTION_OBJECTS (64) objects in reverse order.
