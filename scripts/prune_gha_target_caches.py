@@ -75,6 +75,10 @@ ORD_TUI_TARGET_KEY_RE = re.compile(
     r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
+ORD_REPLAY_KEY_RE = re.compile(
+    r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
+)
 AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
     re.IGNORECASE,
@@ -84,9 +88,7 @@ DEFAULT_BUILDKIT_MAX_MIB = 1024
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 BUILDKIT_INDEX_V2_KEY_RE = re.compile(r"^index-(.+?)(?:-[0-9a-f]{8,})?#\d+$|^index-(.+?)-[0-9a-f]{8,}$")
 BUILDKIT_INDEX_KNOWN_SCOPES = frozenset({"appliance-container", "buildkit"})
-BUILDKIT_BLOB_KEY_RE = re.compile(
-    r"^(?:(?:blob|appliance-container|buildkit)(?:-[^:]+)?-)?(?:sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
-)
+BUILDKIT_BLOB_KEY_RE = re.compile(r"^(?:(?:blob|appliance-container|buildkit)(?:-[^:]+)?-)?(?:sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -98,6 +100,7 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 # of whether the pull request is open or closed.
 PR_IMMEDIATE_PURGE_PREFIXES = (
     "sccache/",
+    "ord-replay-",
     "ord-verify-proof-build-",
     "ord-verify-proof-deps-",
     "pqvcs-sign-build-",
@@ -117,6 +120,7 @@ FAMILY_ORDER = (
     "cargo-deny-advisory-db",
     "sentry-sidecar",
     "ord-tui-target",
+    "ord-replay",
     "aws-lc-prefix",
     "sccache-gha",
     "buildkit-index",
@@ -193,6 +197,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("ord-tui-target-"):
         match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
         return ("ord-tui-target", match.group(1)) if match else None
+    if cache_key.startswith("ord-replay-"):
+        match = ORD_REPLAY_KEY_RE.match(cache_key)
+        return ("ord-replay", match.group(1)) if match else None
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
@@ -210,9 +217,7 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
             return ("buildkit-index", f"index-{v2_match.group(1) or v2_match.group(2)}")
         scope = cache_key[len("index-") :]
         return ("buildkit-index", f"index-{scope}") if scope in BUILDKIT_INDEX_KNOWN_SCOPES else None
-    if (cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-")) or BUILDKIT_BLOB_KEY_RE.match(
-        cache_key
-    ):
+    if (cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-")) or BUILDKIT_BLOB_KEY_RE.match(cache_key):
         return ("buildkit-gha", "buildkit-")
     return None
 
@@ -421,6 +426,8 @@ def plan_cache_pruning(
             reason: str | None = None
             if isinstance(key, str) and key.startswith("sccache/"):
                 reason = f"PR sccache entry on PR #{pr_number}"
+            elif isinstance(key, str) and key.startswith("ord-replay-"):
+                reason = f"PR ord-replay entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith(
                 (
                     "ord-verify-proof-build-",
