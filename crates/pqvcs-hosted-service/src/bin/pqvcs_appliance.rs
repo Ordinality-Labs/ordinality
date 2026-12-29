@@ -692,6 +692,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
         .ok()
         .filter(|s| !s.trim().is_empty());
     let mut siem_state_file: Option<PathBuf> = None;
+    let mut allowed_private_jwks_hosts: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -700,6 +701,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
                 println!(
                     "pqvcs-appliance oidc-serve --appliance-dir <DIR> [--bind <ADDR>]\n\
                      [--admin-token-env <ENV>] [--scim-token-env <ENV>]\n\
+                     [--jwks-allow-private-host <HOST>]...\n\
                      [--siem-webhook-url <URL>] [--siem-auth-header-env <ENV>] [--siem-ca-cert <PATH>] [--siem-state-file <PATH>]"
                 );
                 return Ok(());
@@ -730,6 +732,13 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
             }
             "--siem-state-file" => {
                 siem_state_file = Some(PathBuf::from(next_arg(args, &mut i, "--siem-state-file")?));
+            }
+            "--jwks-allow-private-host" => {
+                allowed_private_jwks_hosts.push(next_arg(
+                    args,
+                    &mut i,
+                    "--jwks-allow-private-host",
+                )?);
             }
             other => return Err(format!("unknown oidc-serve flag `{other}`")),
         }
@@ -770,7 +779,9 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
         auth = auth.with_scim_token("idp-scim", &tok)?;
     }
 
-    let mut server = OidcExchangeServer::bind(dir.clone(), bind)?.with_admin_auth(auth);
+    let mut server = OidcExchangeServer::bind(dir.clone(), bind)?
+        .with_admin_auth(auth)
+        .with_allowed_private_jwks_hosts(allowed_private_jwks_hosts);
     if let Some(sink_url) = siem_webhook_url {
         let auth_header = if let Some(env_name) = siem_auth_header_env {
             Some(
