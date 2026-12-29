@@ -566,7 +566,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload Linux ord binary
-        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-ord-binary
@@ -1055,22 +1054,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Extract debug ord binary
+          name: linux-ord-binary
+          path: ${{ runner.temp }}/ord-bin
+      - name: Verify downloaded ord binary
         if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
         run: |
-          extract_dir="${RUNNER_TEMP}/ord-extract"
-          mkdir -p "$extract_dir"
-          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord
-          ord_bin="${extract_dir}/target/debug/ord"
+          set -euo pipefail
+          ord_bin="${RUNNER_TEMP}/ord-bin/ord"
           chmod +x "$ord_bin"
           if [[ ! -x "$ord_bin" ]]; then
-            echo "Extracted ord binary not found or not executable: $ord_bin" >&2
+            echo "Downloaded ord binary not found or not executable: $ord_bin" >&2
             exit 1
           fi
           echo "ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
@@ -1465,26 +1463,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Extract prebuilt ord from Linux nextest archive
+          name: linux-ord-binary
+          path: ${{ runner.temp }}/ord-bin
+      - name: Verify downloaded ord binary
         id: extract_ord
         if: needs.scope.outputs.linux_rust == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          extract_dir="${RUNNER_TEMP}/ord-extract"
-          rm -rf "$extract_dir"
-          mkdir -p "$extract_dir"
-          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord
-          ord_bin="${extract_dir}/target/debug/ord"
+          ord_bin="${RUNNER_TEMP}/ord-bin/ord"
           chmod +x "$ord_bin"
           if [[ ! -x "$ord_bin" ]]; then
-            echo "Extracted ord binary not found or not executable: $ord_bin" >&2
+            echo "Downloaded ord binary not found or not executable: $ord_bin" >&2
             exit 1
           fi
           echo "bin=${ord_bin}" >> "$GITHUB_OUTPUT"
