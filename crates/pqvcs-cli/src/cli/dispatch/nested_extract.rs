@@ -69,7 +69,7 @@ use pqvcs_cli_mutate::commands::stash::{
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCommentsArgs,
     PrCreateArgs, PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs,
-    PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
+    PrReplyArgs, PrResolveThreadArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 impl NestedChild {
@@ -213,6 +213,10 @@ impl NestedChild {
             Self::PrReview => {
                 Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))
             }
+            Self::PrReply => Command::Pr(PrCommand::Reply(PrReplyArgs::from_arg_matches(matches)?)),
+            Self::PrResolveThread => Command::Pr(PrCommand::ResolveThread(
+                PrResolveThreadArgs::from_arg_matches(matches)?,
+            )),
             Self::PrMerge => Command::Pr(PrCommand::Merge(PrMergeArgs::from_arg_matches(matches)?)),
             Self::FileAnnotate => Command::File(FileCommand::Annotate(
                 FileAnnotateArgs::from_arg_matches(matches)?,

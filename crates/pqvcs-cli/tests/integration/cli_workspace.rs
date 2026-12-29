@@ -15,6 +15,7 @@ use std::thread;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -477,24 +478,6 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
         !ord.work().join(".git/worktrees/wt-rollback").exists(),
         "rollback should have unregistered linked Git worktree metadata"
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]

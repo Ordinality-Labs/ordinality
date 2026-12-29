@@ -225,7 +225,7 @@ fn execute_pol_001(
     let subject = format!("m8-pol-001-{run_id}").into_bytes();
     let store = open_pg_store(runtime, core_scope.clone())?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -431,7 +431,7 @@ fn execute_pol_002(
     // Persist winner v2 to PgHostedStore
     let store = open_pg_store(runtime, core_scope)?;
     let committed = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -579,12 +579,12 @@ fn execute_pol_003(
     let store2 = open_pg_store(runtime, core_scope.clone())?;
     let (res1, res2) = std::thread::scope(|s| {
         let h1 = s.spawn(|| {
-            let mut coord = TransactionCoordinator::new(store1, AllowCoverage);
+            let coord = TransactionCoordinator::new(store1, AllowCoverage);
             let res = coord.execute(req_a.clone());
             (coord.into_parts().0, res)
         });
         let h2 = s.spawn(|| {
-            let mut coord = TransactionCoordinator::new(store2, AllowCoverage);
+            let coord = TransactionCoordinator::new(store2, AllowCoverage);
             let res = coord.execute(req_b.clone());
             (coord.into_parts().0, res)
         });
@@ -699,7 +699,7 @@ fn execute_pol_004(
     // Fresh warrant binding for changed pin persisted to PgHostedStore
     let store = open_pg_store(runtime, core_scope.clone())?;
     let (store, committed) = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         let ok = coord
             .execute(OperationRequest {
                 intent: OperationIntent {
@@ -728,7 +728,7 @@ fn execute_pol_004(
 
     // Negative control 1: warrant-pin-mismatch (retrying same request_id with v1 digest -> Conflict)
     let mismatch_err = {
-        let mut coord = TransactionCoordinator::new(store, AllowCoverage);
+        let coord = TransactionCoordinator::new(store, AllowCoverage);
         coord
             .execute(OperationRequest {
                 intent: OperationIntent {

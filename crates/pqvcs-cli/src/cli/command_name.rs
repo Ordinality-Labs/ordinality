@@ -179,6 +179,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::Diff(_) => "pr diff",
             PrCommand::Status(_) => "pr status",
             PrCommand::Review(_) => "pr review",
+            PrCommand::Reply(_) => "pr reply",
+            PrCommand::ResolveThread(_) => "pr resolve-thread",
             PrCommand::Merge(_) => "pr merge",
         },
         Command::File(cmd) => match cmd {

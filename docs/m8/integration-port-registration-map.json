@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 58445,
-        "sha384": "sha384:9bff417eb5ba991cd48c6eab619218c6deff354185df9e78e9872cba6a8183f32b88e91e5ebab38982edf559c1b6f013",
+        "bytes": 58454,
+        "sha384": "sha384:d10668381783d62e6f08b03c5d374dba270ea5c2124802efc5bfd13c89f733ac69418e88021b09fcf8b3a568f5a905d0",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -109,8 +109,8 @@
       {
         "id": "manifest/pqvcs-cli-core",
         "path": "crates/pqvcs-cli-core/Cargo.toml",
-        "bytes": 1744,
-        "sha384": "sha384:ff1dede1a95af405d5fc398f716ac2bb226cca1063b7c3c98cf5a9e3e770b50735797615609766dd8705ff5273fb6ce1",
+        "bytes": 1766,
+        "sha384": "sha384:d44d08e52252e6e51a5c7b6134748d64933d79d7a7a6e549a43d79097c58b29a3f8d66f59bc813f35e38b9afafde5bc4",
         "notes": "integrator-owned manifest for pqvcs-cli-core"
       },
       {
@@ -687,8 +687,8 @@
       "registryPackageCount": 186,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 58445,
-        "sha384": "sha384:9bff417eb5ba991cd48c6eab619218c6deff354185df9e78e9872cba6a8183f32b88e91e5ebab38982edf559c1b6f013"
+        "bytes": 58454,
+        "sha384": "sha384:d10668381783d62e6f08b03c5d374dba270ea5c2124802efc5bfd13c89f733ac69418e88021b09fcf8b3a568f5a905d0"
       }
     },
     "workspaceManifest": {
@@ -1218,8 +1218,8 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 25313,
-          "sha384": "sha384:1b7bfd248c0afa85cf17e34d2b2e3597dc51a4e506ed7d10c542b857b925f99cd9da8f95edc80c0f61f56a8cd5e2e1a5"
+          "bytes": 25321,
+          "sha384": "sha384:f0b833884938fe043c5ec4a7d3f467b17a8c0b5505bec73b0db0548ed1e0142f9ae7bc9267eddc7ffbc2893ff3bd3600"
         }
       ],
       "implementationPins": [
@@ -1255,8 +1255,8 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 25313,
-          "sha384": "sha384:1b7bfd248c0afa85cf17e34d2b2e3597dc51a4e506ed7d10c542b857b925f99cd9da8f95edc80c0f61f56a8cd5e2e1a5"
+          "bytes": 25321,
+          "sha384": "sha384:f0b833884938fe043c5ec4a7d3f467b17a8c0b5505bec73b0db0548ed1e0142f9ae7bc9267eddc7ffbc2893ff3bd3600"
         }
       ],
       "implementationPins": [
