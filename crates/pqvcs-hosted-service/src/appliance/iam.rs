@@ -24,8 +24,8 @@ use super::iam_helpers::{
 };
 pub use super::iam_helpers::{export_audit_jsonl, revoke_user_credential};
 pub(super) use super::iam_helpers::{
-    load_service_config_json, primary_scope_digest, revoke_user_credential_with_actor,
-    save_service_config_json, shared_audit_exporter,
+    load_service_config_json, primary_scope_digest, resolve_audit_log_path,
+    revoke_user_credential_with_actor, save_service_config_json, shared_audit_exporter,
 };
 use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
 pub use super::iam_types::{

@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::hash::ObjectId;
 
+use super::refs::fold_ref_key;
 use pqvcs_cli_core::display::{escape, shell_quote};
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 
 /// Percent-encodes `%` and `/` in a parked branch segment so every newly
 /// created parked ref has exactly two path components under `refs/ord/parked/`.
@@ -67,11 +68,11 @@ fn parse_parked_ref(name: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 }
 
 #[doc(hidden)]
-pub fn ref_paths_collide(left: &[u8], right: &[u8], ignorecase: bool) -> bool {
+pub fn ref_paths_collide(left: &[u8], right: &[u8], folding: NameFolding) -> bool {
     let (left_folded, right_folded);
-    let (left, right) = if ignorecase {
-        left_folded = fold_key(left);
-        right_folded = fold_key(right);
+    let (left, right) = if folding.any() {
+        left_folded = fold_ref_key(folding, left);
+        right_folded = fold_ref_key(folding, right);
         (left_folded.as_slice(), right_folded.as_slice())
     } else {
         (left, right)
@@ -229,27 +230,28 @@ pub struct ParkedName {
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct ParkedNumbering {
-    ignorecase: bool,
+    folding: NameFolding,
     highest: BTreeMap<Vec<u8>, Vec<u8>>,
     observed_refs: BTreeSet<Vec<u8>>,
 }
 
 impl ParkedNumbering {
-    /// Creates an empty tracker. When `ignorecase` is true (case-insensitive
-    /// Git `files` ref backend), branch and ref keys are folded with
-    /// [`fold_key`] so case-colliding parked refs advance the same counter.
+    /// Creates an empty tracker. When `folding.any()` is true (case- or
+    /// normalization-insensitive Git `files` ref backend), branch and ref keys
+    /// are folded with [`NameFolding::key`] so colliding parked refs advance
+    /// the same counter.
     #[doc(hidden)]
-    pub fn new(ignorecase: bool) -> Self {
+    pub fn new(folding: NameFolding) -> Self {
         Self {
-            ignorecase,
+            folding,
             highest: BTreeMap::new(),
             observed_refs: BTreeSet::new(),
         }
     }
 
     fn key(&self, raw: &[u8]) -> Vec<u8> {
-        if self.ignorecase {
-            fold_key(raw)
+        if self.folding.any() {
+            fold_ref_key(self.folding, raw)
         } else {
             raw.to_vec()
         }
@@ -317,7 +319,7 @@ impl ParkedNumbering {
         while self
             .observed_refs
             .iter()
-            .any(|existing| ref_paths_collide(&git_ref, existing, self.ignorecase))
+            .any(|existing| ref_paths_collide(&git_ref, existing, self.folding))
         {
             number = increment_decimal(&number);
             git_ref = parked_ref_for(base, &number);

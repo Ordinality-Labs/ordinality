@@ -3,9 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
-use crate::model::{
-    AgentRunSummary, DiffFile, EvologEntry, LogRevision, ResolveConflict, StatusChange,
-};
+use crate::model::{AgentRunSummary, DiffFile, LogRevision, ResolveConflict, StatusChange};
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
@@ -143,11 +141,6 @@ impl App {
         self.files.files.get(idx).map(String::as_str)
     }
 
-    pub fn selected_evolog_entry(&self) -> Option<&EvologEntry> {
-        let idx = *self.filtered_evolog_indices().get(self.evolog_selected)?;
-        self.evolog.entries.get(idx)
-    }
-
     pub fn selected_conflict(&self) -> Option<&ResolveConflict> {
         let idx = *self
             .filtered_conflict_indices()
@@ -170,6 +163,7 @@ impl App {
             Tab::Conflicts => self.filtered_conflict_indices().len(),
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
+            Tab::PullRequests => self.filtered_pr_indices().len(),
         }
     }
 
@@ -213,6 +207,11 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
+            Tab::PullRequests => {
+                if self.pr_selected > max_idx {
+                    self.pr_selected = max_idx;
+                }
+            }
         }
     }
 
@@ -230,6 +229,7 @@ impl App {
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
+            Tab::PullRequests => self.pr_scroll = 0,
             _ => {}
         }
     }
@@ -248,6 +248,7 @@ impl App {
             (Tab::Agents, PaneFocus::Right) => Some(&mut self.agent_scroll),
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
+            (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
             _ => None,
         }
     }
@@ -263,6 +264,7 @@ impl App {
                 PaneFocus::Left => Some(&mut self.proof_scroll),
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
+            Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Evolog | Tab::Conflicts => None,
         }
     }
@@ -404,6 +406,13 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
+            Tab::PullRequests => {
+                let next = step_index(self.pr_selected);
+                if next != self.pr_selected {
+                    self.pr_selected = next;
+                    self.pr_scroll = 0;
+                }
+            }
         }
     }
 
@@ -539,6 +548,7 @@ impl App {
                 }
             }
             Tab::Agents => self.request_selected_agent_detail(),
+            Tab::PullRequests => self.request_selected_pr_details(),
             _ => {}
         }
     }

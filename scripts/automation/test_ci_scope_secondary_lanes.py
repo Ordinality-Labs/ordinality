@@ -57,10 +57,17 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "name: linux-nextest-archive",
             "name: linux-e5-test-adapter",
             'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"',
+            "id: ord_cache_key",
+            "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli",
             "id: ord_cache",
+            "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+            "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}",
             "path: target/debug/ord",
             "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'",
             "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+            "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+            "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+            "continue-on-error: true",
             "uses: ./actions/setup-rust-toolchain",
             "uses: ./actions/cargo-registry-cache",
             "scripts/aws-lc-prefix.py cache-key",
@@ -172,15 +179,24 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope, windows_build]",
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "needs: [scope, windows_build, windows_pr_core_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "name: windows-nextest-archive",
+            "name: windows-pr-core-e5-archive",
+            "if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'",
             "name: windows-e5-test-adapter",
+            "name: windows-pr-core-e5-test-adapter",
             "PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe",
             'run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
+            "      - name: Run Windows E5 checks (PR core archive)\n"
+            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'\n"
+            "        shell: pwsh\n"
+            "        env:\n"
+            "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
+            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst"',
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success'\n"
+            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
         ):
@@ -617,7 +633,53 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             for line in windows_gate_match.group(1).splitlines()
         )
 
-        windows_cases = (*WINDOWS_GATE_CASES, *static_scripts_windows_gate_cases())
+        pr_e5_windows_cases = (
+            (
+                "pr_without_full_ci_e5_with_pr_core_build_and_windows_e5_succeeded_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_PR_CORE_BUILD_RESULT": "success",
+                    "WINDOWS_PR_CORE_SHARD_RESULT": "success",
+                    "WINDOWS_E5_RESULT": "success",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "pr_without_full_ci_e5_with_failed_pr_core_build_and_skipped_windows_e5_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_PR_CORE_BUILD_RESULT": "failure",
+                    "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
+                    "WINDOWS_E5_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+        )
+        windows_cases = (*WINDOWS_GATE_CASES, *pr_e5_windows_cases, *static_scripts_windows_gate_cases())
 
         self.run_gate_script_cases(
             windows_gate_script,
