@@ -178,9 +178,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            docs/prototypes/*|.github/workflows/check.yml)
-                prototype_browser=true
-                ;;
+            docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
             case "$path" in
@@ -248,9 +246,7 @@ classify_paths() {
         case "$path" in
             sidecars/sentry-telemetry/Cargo.toml|sidecars/sentry-telemetry/Cargo.lock|sidecars/ord-tui/Cargo.toml|sidecars/ord-tui/Cargo.lock) ;;
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
-                deps=true
-                path_deps=true
-                ;;
+                deps=true; path_deps=true ;;
         esac
         case "$path" in
             actions/sign/*.md) ;;
