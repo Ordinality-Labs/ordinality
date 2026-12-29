@@ -619,7 +619,11 @@ fn reset_with_session(
                 .unwrap_or(SystemTime::UNIX_EPOCH);
             match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time, export_hints) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
-                    dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
+                    dirc::serialize_dirc_with_checksum(
+                        cfg.object_format,
+                        &entries,
+                        dirc::prior_dirc_version(expected),
+                    )
                 }
                 refresh::TargetedRefresh::FallbackToGit => None,
             }
