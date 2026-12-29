@@ -36,6 +36,7 @@ use pqvcs_kernel::object::check_object;
 use pqvcs_kernel::store::StoreBatchPool;
 use pqvcs_kernel::store::{
     try_map_parallel, try_map_parallel_with_bytes, ObjectStore, ObjectWriteBatch, PreparedObject,
+    PARALLEL_MIN_BYTES,
 };
 
 /// Maximum number of temporary files held open per staging chunk on non-Linux
@@ -759,6 +760,14 @@ impl ObjectStore for FsStoreBatch<'_> {
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch_with_bytes(ids, 0)
+    }
+
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
             [single] => return Ok(vec![self.get(single)?]),
@@ -773,7 +782,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             out
         };
         let pack_snapshot = self.store.pack_cache.read_snapshot()?;
-        try_map_parallel(&lookups, |(id, lookup)| {
+        let fetch = |(id, lookup): &(&ObjectId, StagedLookup)| {
             let owned_lookup = match lookup {
                 StagedLookup::InMemory(bytes) => StagedLookup::InMemory(Arc::clone(bytes)),
                 StagedLookup::Loose(p) => StagedLookup::Loose(p.clone()),
@@ -781,6 +790,11 @@ impl ObjectStore for FsStoreBatch<'_> {
                 StagedLookup::None => StagedLookup::None,
             };
             read_staged_or_store_lookup(self.store, id, owned_lookup, Some(&pack_snapshot))
-        })
+        };
+        if total_bytes >= PARALLEL_MIN_BYTES {
+            try_map_parallel_with_bytes(&lookups, total_bytes, fetch)
+        } else {
+            try_map_parallel(&lookups, fetch)
+        }
     }
 }
