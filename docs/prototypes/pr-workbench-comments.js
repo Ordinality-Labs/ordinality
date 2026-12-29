@@ -64,7 +64,7 @@
         panel.setAttribute('aria-label', 'Pull request review comments');
         panel.innerHTML =
           '<div class="pr-comments-head">' +
-            '<span class="section-label">REVIEW COMMENTS (<span id="pr-comments-count">1</span>)</span>' +
+            '<h3 class="section-label">REVIEW COMMENTS (<span id="pr-comments-count">1</span>)</h3>' +
             '<label class="pr-comments-filter-label">' +
               '<input type="checkbox" id="pr-comments-unresolved-cb">' +
               '<span>--unresolved</span>' +
