@@ -245,8 +245,32 @@
       uiState.workspaceOpen = Boolean(open);
       if (els.wsPopover) els.wsPopover.hidden = !uiState.workspaceOpen;
       if (els.wsBtn) els.wsBtn.setAttribute('aria-expanded', String(uiState.workspaceOpen));
+      if (global.OrdAriaState) {
+        if (uiState.workspaceOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+          global.OrdAriaState.pushOverlay({
+            id: 'workspace-popover',
+            panel: els.wsPopover,
+            returnFocusEl: els.wsBtn,
+            restoreFocus: 'always',
+            isOpen: function () {
+              return uiState.workspaceOpen;
+            },
+            close: function () {
+              setWorkspacePopoverOpen(false, false);
+            },
+          });
+        } else if (!uiState.workspaceOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+          global.OrdAriaState.removeOverlay('workspace-popover');
+        }
+      }
       if (!uiState.workspaceOpen && restoreFocus && els.wsBtn) {
-        els.wsBtn.focus();
+        if (
+          !global.OrdFocusManager ||
+          typeof global.OrdFocusManager.moveFocusSafely !== 'function' ||
+          !global.OrdFocusManager.moveFocusSafely([els.wsBtn])
+        ) {
+          els.wsBtn.focus();
+        }
       }
     }
 
@@ -377,6 +401,12 @@
             }
             if (els.wsAddInput) {
               candidates.push(els.wsAddInput);
+            }
+            if (els.wsCloseBtn) {
+              candidates.push(els.wsCloseBtn);
+            }
+            if (els.wsBtn) {
+              candidates.push(els.wsBtn);
             }
             return candidates;
           },
@@ -630,9 +660,9 @@
           host.executeCommand(btn.getAttribute('data-ws-cmd') || '');
         });
       });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && uiState.workspaceOpen) {
-          setWorkspacePopoverOpen(false, true);
+      document.addEventListener('ord:overlay-close', function (e) {
+        if (e.detail && e.detail.id === 'mobile-nav-drawer' && uiState.workspaceOpen) {
+          setWorkspacePopoverOpen(false, false);
         }
       });
       document.addEventListener('click', function (e) {
