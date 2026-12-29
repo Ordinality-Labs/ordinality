@@ -57,7 +57,8 @@ except ModuleNotFoundError:
 
 DEFAULT_REPO = storefront_audit.DEFAULT_REPO
 DEFAULT_API_URL = storefront_audit.DEFAULT_API_URL
-DEFAULT_WALKTHROUGH_URL = "https://ordinality-labs.github.io/ordinality/"
+DEFAULT_HOMEPAGE_URL = storefront_audit.DEFAULT_HOMEPAGE_URL
+DEFAULT_WALKTHROUGH_URL = storefront_audit.DEFAULT_WALKTHROUGH_URL
 DEFAULT_PAGES_WORKFLOW = "pages.yml"
 DEFAULT_PAGES_WAIT_SECONDS = 180
 DEFAULT_PAGES_POLL_INTERVAL = 10
@@ -83,7 +84,9 @@ DESIRED_TOPICS: tuple[str, ...] = (
 __all__ = [
     "BOT_PR_KEEP_OPEN_LABELS",
     "DEFAULT_BOT_AUTHOR",
+    "DEFAULT_HOMEPAGE_URL",
     "DEFAULT_STALE_DAYS",
+    "DEFAULT_WALKTHROUGH_URL",
     "DESIRED_DESCRIPTION",
     "DESIRED_TOPICS",
     "BotPrDecision",
@@ -114,6 +117,8 @@ class StorefrontSettingsPlan:
     dispatch_pages_workflow: bool
     walkthrough_url: str
     walkthrough_live_before: bool
+    desired_homepage: str
+    desired_homepage_live_before: bool
     current_homepage: str
     homepage_live_before: bool
     topics_to_set: tuple[str, ...] | None
@@ -250,6 +255,7 @@ def plan_storefront_settings(
     pages_data: dict[str, Any] | None,
     *,
     walkthrough_url: str,
+    desired_homepage: str = DEFAULT_HOMEPAGE_URL,
     walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
     homepage_checker: Callable[[str], tuple[bool, str]] | None = None,
     desired_description: str = DESIRED_DESCRIPTION,
@@ -258,8 +264,10 @@ def plan_storefront_settings(
 ) -> StorefrontSettingsPlan:
     """Compute a declarative, idempotent plan for GitHub repository settings.
 
-    Never plans setting ``homepage`` to ``walkthrough_url`` directly unless
-    ``walkthrough_checker(walkthrough_url)`` already returns HTTP 200.
+    Keeps the GitHub repository homepage target (``desired_homepage``, default
+    ``https://ordinality.dev/``) separate from the hosted docs and walkthrough
+    GitHub Pages target (``walkthrough_url``). Never plans setting ``homepage``
+    to an unreachable URL.
     """
     validate_desired_metadata(desired_description, desired_topics)
     resolved_walkthrough_checker = walkthrough_checker or storefront_audit.check_walkthrough_url
@@ -303,12 +311,24 @@ def plan_storefront_settings(
     if current_homepage:
         homepage_live, _ = resolved_homepage_checker(current_homepage)
 
+    norm_desired_homepage = desired_homepage.strip()
+    same_as_walkthrough = norm_desired_homepage.rstrip("/") == walkthrough_url.strip().rstrip("/")
+    if same_as_walkthrough:
+        desired_homepage_live = walkthrough_live
+    elif current_homepage and current_homepage.rstrip("/") == norm_desired_homepage.rstrip("/"):
+        desired_homepage_live = homepage_live
+    else:
+        desired_homepage_live, _ = resolved_homepage_checker(norm_desired_homepage)
+
     pending_homepage_after_pages = False
-    if current_homepage != walkthrough_url:
-        if walkthrough_live:
-            repo_patch["homepage"] = walkthrough_url
-        else:
+    if current_homepage.rstrip("/") != norm_desired_homepage.rstrip("/"):
+        if desired_homepage_live:
+            repo_patch["homepage"] = norm_desired_homepage
+        elif same_as_walkthrough:
             pending_homepage_after_pages = True
+            if current_homepage and not homepage_live:
+                repo_patch["homepage"] = ""
+        else:
             if current_homepage and not homepage_live:
                 repo_patch["homepage"] = ""
 
@@ -317,6 +337,8 @@ def plan_storefront_settings(
         dispatch_pages_workflow=dispatch_pages,
         walkthrough_url=walkthrough_url,
         walkthrough_live_before=walkthrough_live,
+        desired_homepage=norm_desired_homepage,
+        desired_homepage_live_before=desired_homepage_live,
         current_homepage=current_homepage,
         homepage_live_before=homepage_live,
         topics_to_set=topics_to_set,
@@ -435,13 +457,27 @@ def apply_storefront_settings(
     final_patch = dict(plan.repo_patch)
     if plan.pending_homepage_after_pages:
         if walkthrough_live:
-            final_patch["homepage"] = plan.walkthrough_url
+            final_patch["homepage"] = plan.desired_homepage
         else:
-            if final_patch.get("homepage") == plan.walkthrough_url:
+            if final_patch.get("homepage") == plan.desired_homepage:
                 final_patch.pop("homepage", None)
             warnings.append(
                 f"Walkthrough URL {plan.walkthrough_url!r} did not return HTTP 200 "
                 f"({walkthrough_detail}); refused to set homepage to walkthrough URL."
+            )
+    else:
+        if (
+            plan.current_homepage.rstrip("/") != plan.desired_homepage.rstrip("/")
+            and not plan.desired_homepage_live_before
+        ):
+            warnings.append(
+                f"Homepage URL {plan.desired_homepage!r} did not return HTTP 2xx; "
+                "refused to set homepage to unreachable URL."
+            )
+        if plan.dispatch_pages_workflow and not walkthrough_live:
+            warnings.append(
+                f"Walkthrough URL {plan.walkthrough_url!r} did not return HTTP 200 "
+                f"({walkthrough_detail}) after dispatching {pages_workflow}."
             )
 
     if final_patch:
@@ -545,9 +581,13 @@ def format_sync_plan_markdown(
             lines.append(f"- Repository PATCH fields: `{', '.join(sorted(settings_plan.repo_patch))}`")
         else:
             lines.append("- Repository PATCH fields: already in sync")
+        lines.append(
+            f"- Homepage target: `{settings_plan.desired_homepage}` "
+            f"(live: `{settings_plan.desired_homepage_live_before}`)"
+        )
         if settings_plan.pending_homepage_after_pages:
             lines.append(
-                f"- Homepage guardrail: will set `homepage` to `{settings_plan.walkthrough_url}` "
+                f"- Homepage guardrail: will set `homepage` to `{settings_plan.desired_homepage}` "
                 "only after HTTP 200 probe succeeds"
             )
         lines.append("")
@@ -614,6 +654,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--token-env", default=None, help="Read the GitHub token strictly from this environment variable.")
     parser.add_argument("--allow-anonymous", action="store_true", help="Allow unauthenticated GET requests in --dry-run mode only.")
     parser.add_argument("--skip-settings", action="store_true", help="Skip repository metadata, topics, Pages, and Discussions reconciliation.")
+    parser.add_argument("--homepage-url", default=DEFAULT_HOMEPAGE_URL, help=f"Desired GitHub repository homepage URL (default: {DEFAULT_HOMEPAGE_URL}).")
     parser.add_argument("--force-dispatch-pages", action="store_true", help="Dispatch pages.yml on main even if walkthrough URL already returns HTTP 200.")
     parser.add_argument("--pages-wait-seconds", type=int, default=DEFAULT_PAGES_WAIT_SECONDS, help=f"Seconds to wait for Pages HTTP 200 (default: {DEFAULT_PAGES_WAIT_SECONDS}).")
     parser.add_argument("--pages-poll-interval", type=int, default=DEFAULT_PAGES_POLL_INTERVAL, help=f"Polling interval in seconds for Pages HTTP 200 (default: {DEFAULT_PAGES_POLL_INTERVAL}).")
@@ -648,6 +689,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_data,
                 pages_data,
                 walkthrough_url=walkthrough_url,
+                desired_homepage=args.homepage_url,
                 force_dispatch_pages=args.force_dispatch_pages,
             )
 
