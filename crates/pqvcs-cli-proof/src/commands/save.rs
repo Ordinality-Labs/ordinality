@@ -42,8 +42,8 @@ mod template;
 #[cfg(test)]
 use format::format_save_confirmation;
 use format::format_save_confirmation_with_verb;
-use paths::build_scoped_tree;
 pub use paths::paths_for_repo;
+use paths::{build_scoped_tree, build_scoped_tree_with_cache};
 #[cfg(test)]
 use template::TreeDiffSummary;
 use template::{
@@ -426,7 +426,9 @@ fn save_with_terminal_and_input(
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
-    let batch = repo.store().batch();
+    let batch = repo
+        .store()
+        .batch_with_pack_config(super::auto_pack::batch_pack_config(repo.config()));
     let scan = if let Some(pre) = pre_editor_scan {
         let can_reuse = pre.scan.report.warnings.is_empty()
             && pre.scan.report.too_large.is_empty()
@@ -516,10 +518,13 @@ fn save_with_terminal_and_input(
             )?;
             (tree, Some(cache))
         } else {
-            (
-                build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?,
-                None,
-            )
+            build_scoped_tree_with_cache(
+                &repo,
+                &batch,
+                &prev_change.tree,
+                &current.tree,
+                &save_paths,
+            )?
         };
         let description = match &message {
             Some(msg) => msg.as_bytes().to_vec(),
@@ -589,10 +594,7 @@ fn save_with_terminal_and_input(
                 materialize_selected_tree(&mut cache, &batch, repo.config().hash, base_tree, sel)?;
             (tree, Some(cache))
         } else {
-            (
-                build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?,
-                None,
-            )
+            build_scoped_tree_with_cache(&repo, &batch, base_tree, &current.tree, &save_paths)?
         };
         if saved_tree == *base_tree && !args.allow_empty {
             drop(save_cache);

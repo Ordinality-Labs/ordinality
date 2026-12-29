@@ -27,6 +27,8 @@ pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-server-sim.workspace = true
 pqvcs-wire.workspace = true
+# Unify `serde_core` target features (`result,std`) with `--workspace`.
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

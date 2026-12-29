@@ -224,11 +224,11 @@ impl App {
             Tab::Diff => self.diff_scroll = 0,
             Tab::Blame => {
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
-                    self.request_blame(&path);
+                    self.schedule_blame_debounce(path);
                 }
             }
             Tab::Agents => {
-                self.request_selected_agent_detail();
+                self.schedule_agent_detail_debounce();
             }
             _ => {}
         }
@@ -389,7 +389,7 @@ impl App {
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
-                        self.request_blame(&path);
+                        self.schedule_blame_debounce(path);
                     }
                 }
             }
@@ -400,7 +400,7 @@ impl App {
                 if next != self.agent_selected {
                     self.agent_selected = next;
                     self.agent_scroll = 0;
-                    self.request_selected_agent_detail();
+                    self.schedule_agent_detail_debounce();
                 }
             }
             Tab::ProofAndWaves => {}

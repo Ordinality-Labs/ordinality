@@ -4,8 +4,8 @@ use std::io::BufRead;
 
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::FsStoreBatch;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStoreBatch;
 use pqvcs_keystore::KeyStore;
 
 use super::super::editor::resolve_editor_for_repo;
