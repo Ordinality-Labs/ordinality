@@ -156,9 +156,27 @@ pub(super) fn validate_tool_conflict(
     }
     if conflict::is_mode_only_conflict(store, conflict)? {
         return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for mode-only conflict at {}: text merges cleanly and only file modes differ; use 'ord resolve --take <side>' instead",
-            escape(path)
+            "cannot launch merge tool for mode-only conflict at {escaped}: text merges cleanly and only file modes differ; use `ord resolve --take <side> {quoted}` instead",
         )));
     }
     Ok(())
+}
+
+pub(super) fn write_partial_summary(
+    ctx: &super::RunContext,
+    summary: &str,
+    err: CliError,
+) -> CliError {
+    write_partial_summary_or_err(summary, err, |text| super::write_stdout(ctx, text))
+}
+
+pub(super) fn write_partial_summary_or_err(
+    summary: &str,
+    err: CliError,
+    write: impl FnOnce(&str) -> Result<(), CliError>,
+) -> CliError {
+    match write(summary) {
+        Ok(()) => err,
+        Err(io_err) => io_err,
+    }
 }

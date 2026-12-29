@@ -411,3 +411,50 @@ fn format_save_confirmation_preserves_plain_and_emits_ansi_when_colored() {
     assert!(colored.contains("fix\\x1b[31mmsg"));
     assert!(colored.contains("\x1b[1mproof\x1b[0m \x1b[35m.ord/proofs/abc123.ocp\x1b[0m"));
 }
+
+#[test]
+fn format_save_confirmation_with_replay_renders_descendants_branches_and_conflicts() {
+    let moved = vec![b"feat-a".to_vec(), b"feat-b".to_vec()];
+    let replay = SaveReplayDisplay {
+        replayed_descendants: 2,
+        moved_branches: &moved,
+        conflict_summary: Some("conflicts:\n  shared.txt (in aabbccddeeff)\n"),
+    };
+    let plain = format_save_confirmation_with_verb(
+        "amended",
+        "kmnopqrs",
+        0,
+        1,
+        0,
+        b"base fix",
+        None,
+        &replay,
+        Style::plain(),
+    );
+    assert_eq!(
+        plain,
+        "amended kmnopqrs (0 added, 1 modified, 0 deleted): base fix\n\
+         replayed 2 descendants\n\
+         moved branch feat-a\n\
+         moved branch feat-b\n\
+         conflicts:\n  shared.txt (in aabbccddeeff)\n"
+    );
+    assert!(!plain.contains('\x1b'));
+
+    let colored = format_save_confirmation_with_verb(
+        "amended",
+        "kmnopqrs",
+        0,
+        1,
+        0,
+        b"base fix",
+        None,
+        &replay,
+        Style::colored(),
+    );
+    assert!(colored.contains("\x1b[1;32mamended\x1b[0m"));
+    assert!(colored.contains("replayed 2 descendants"));
+    assert!(colored.contains("moved branch feat-a"));
+    assert!(colored.contains("moved branch feat-b"));
+    assert!(colored.contains("shared.txt (in aabbccddeeff)"));
+}
