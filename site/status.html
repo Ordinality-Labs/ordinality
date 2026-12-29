@@ -1,14 +1,14 @@
 <section class="wrap intro">
-  <div class="micro">1.0 format approved</div>
+  <div class="micro">0.1.0 &middot; Early developer preview</div>
   <h1>Project <em>status.</em></h1>
-  <p>Here&rsquo;s what you can try locally on Windows or Linux.</p>
+  <p>Ordinality is local-first early developer preview software, not a numbered stable release or compatibility promise. Here&rsquo;s what you can try on Linux, Windows, and macOS (via container or Apple Silicon source build).</p>
 </section>
 <section class="wrap narrow availability" aria-label="Local features">
   <table>
     <caption>
       <span class="row">
-        <span>Source snapshot &middot; <time datetime="2026-12-20">December 20, 2026</time></span>
-        <a class="inline" href="{{repo}}/tree/65a673b87dea140999806f43bca39a4e6d1edd8f"><code>65a673b8</code> &#8599;</a>
+        <span>Source snapshot &middot; <time datetime="2026-12-28">December 28, 2026</time></span>
+        <a class="inline" href="{{repo}}/tree/d9228a2a632749b388f051ced70228cf4312279c"><code>d9228a2a6</code> &#8599;</a>
       </span>
     </caption>
     <thead><tr><th scope="col">Feature</th><th scope="col">What you can try</th></tr></thead>
@@ -16,9 +16,31 @@
       <tr><th scope="row">Signed history</th><td>Save a file and check its history</td></tr>
       <tr><th scope="row">Agent history</th><td>See the files each run changed</td></tr>
       <tr><th scope="row">Selective undo</th><td>Undo one agent run</td></tr>
-      <tr><th scope="row">Change proofs</th><td>Verify a sample change</td></tr>
+      <tr><th scope="row">Change proofs</th><td>Verify a sample change offline</td></tr>
       <tr><th scope="row">Release signing</th><td>Sign a build and check its signature</td></tr>
       <tr><th scope="row">Optional Git integration</th><td>Import and export commits</td></tr>
     </tbody>
   </table>
+  <aside class="panel limitations" aria-labelledby="limitations-heading">
+    <div class="micro kicker">Preview &amp; compliance limitations</div>
+    <h2 id="limitations-heading">What this preview <em>is not.</em></h2>
+    <dl>
+      <div>
+        <dt>Early developer preview (0.1.0)</dt>
+        <dd>Default <code>ord</code> is local-first software with zero hosted network calls and no background daemon. This preview is not a numbered stable release or compatibility promise. The recorded M8 freeze approval (<a href="{{repo}}/blob/main/docs/m8/founder-approval-record-1fe32f44.json"><code>docs/m8/founder-approval-record-1fe32f44.json</code></a>) was an internal milestone gate for candidate <code>1fe32f44</code> rather than a public 1.0 release.</dd>
+      </div>
+      <div>
+        <dt>Unfrozen draft file formats</dt>
+        <dd>File formats are drafts and are not frozen; any byte layout may still change before a 1.0 release. See the <a href="{{repo}}/blob/main/docs/format-spec/README.md">draft format specification</a>.</dd>
+      </div>
+      <div>
+        <dt>Software-only device keys</dt>
+        <dd>Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.</dd>
+      </div>
+      <div>
+        <dt>No CNSA 2.0 or FIPS compliance</dt>
+        <dd>Neither the default composite signature profile (ML-DSA-87 + ECDSA P-384) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.</dd>
+      </div>
+    </dl>
+  </aside>
 </section>

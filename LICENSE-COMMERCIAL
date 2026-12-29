@@ -17,7 +17,7 @@ ORDINALITY LABS COMMERCIAL OFFLINE APPLIANCE LICENSE
 2. Commercial License Requirement
    Production operation of the enterprise self-hosted single-tenant appliance
    requires a valid offline ML-DSA-87 signed license file issued by Ordinality
-   Labs (`enterprise@ordinality-labs.org`) and verified offline against the
+   Labs (`enterprise@ordinality.dev`) and verified offline against the
    compiled-in Ordinality Labs ML-DSA-87 issuer root key set. Seat counts,
    repository counts, validity windows, and enterprise entitlements are governed
    by the signed license payload and your executed commercial agreement with
@@ -41,4 +41,4 @@ ORDINALITY LABS COMMERCIAL OFFLINE APPLIANCE LICENSE
    WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
 
 For commercial licensing, offline trial issuance, renewals, and contractual SLA
-terms, see `SUPPORT.md` or contact `enterprise@ordinality-labs.org`.
+terms, see `SUPPORT.md` or contact `enterprise@ordinality.dev`.

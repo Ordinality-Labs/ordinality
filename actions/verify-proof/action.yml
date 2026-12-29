@@ -190,13 +190,17 @@ runs:
             crates/pqvcs-cli-rehearse \
             crates/pqvcs-cli-runtime \
             crates/pqvcs-cli-wc \
+            crates/pqvcs-hosted-client \
+            crates/pqvcs-hosted-net \
             crates/pqvcs-kernel \
+            crates/pqvcs-kernel-store \
             crates/pqvcs-keystore \
             crates/pqvcs-path-guard \
             crates/pqvcs-platform-signers \
+            crates/pqvcs-proof-verifier \
+            crates/pqvcs-server-error \
             crates/pqvcs-wire \
             crates/pqvcs-wire-proofs \
-            crates/pqvcs-server-error \
             \( \( -path 'crates/*/tests' -o -path 'crates/*/benches' -o -path 'crates/*/examples' \) -a ! -path 'crates/*/src/*' \) -prune -o \
             -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) -print \
             | LC_ALL=C sort \
