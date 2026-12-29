@@ -380,34 +380,34 @@ class AgentIgnoreHygieneMixin:
             self.assertEqual(rg_kept, sorted(ACTIVE_MILESTONE_SEARCHABLE_PATHS))
             self.assertEqual(py_kept, rg_kept)
 
-    def test_searchable_package_manifests_use_general_size_cap(self) -> None:
+    def test_package_manifests_use_source_cap_not_data_payload_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
             manifest_size = MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024
-            self.assertLess(manifest_size, MAX_UNIGNORED_DOCS_BYTES)
+            pkg_json = tmp_root / "editors" / "vscode" / "package.json"
+            pkg_json.parent.mkdir(parents=True, exist_ok=True)
+            pkg_json.write_bytes(b" " * manifest_size)
 
-            for rel in (
-                "editors/vscode/package.json",
-                "sidecars/ord-tui/Cargo.toml",
-            ):
-                target = tmp_root / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"a" * manifest_size)
+            cargo_toml = tmp_root / "sidecars" / "ord-tui" / "Cargo.toml"
+            cargo_toml.parent.mkdir(parents=True, exist_ok=True)
+            cargo_toml.write_bytes(b" " * manifest_size)
 
-            oversized_data = tmp_root / "editors" / "vscode" / "dump.json"
-            oversized_data.write_bytes(b"b" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1))
+            # Non-manifest JSON above 16 KiB must still be flagged.
+            data_json = tmp_root / "editors" / "vscode" / "generated-data.json"
+            data_json.write_bytes(b"x" * manifest_size)
 
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
-                [("editors/vscode/dump.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)],
+                [("editors/vscode/generated-data.json", manifest_size)],
             )
 
-            oversized_manifest = tmp_root / "editors" / "vscode" / "package.json"
-            oversized_manifest.write_bytes(b"c" * (MAX_UNIGNORED_DOCS_BYTES + 1))
+            # Package manifests exceeding the 200 KiB cap must still be flagged.
+            oversized_manifest = MAX_UNIGNORED_DOCS_BYTES + 1
+            pkg_json.write_bytes(b" " * oversized_manifest)
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
                 [
-                    ("editors/vscode/dump.json", MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1),
-                    ("editors/vscode/package.json", MAX_UNIGNORED_DOCS_BYTES + 1),
+                    ("editors/vscode/generated-data.json", manifest_size),
+                    ("editors/vscode/package.json", oversized_manifest),
                 ],
             )

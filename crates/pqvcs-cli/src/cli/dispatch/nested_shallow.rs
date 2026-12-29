@@ -72,6 +72,8 @@ impl NestedChild {
             Self::PrDiff => "diff",
             Self::PrStatus => "status",
             Self::PrReview => "review",
+            Self::PrReply => "reply",
+            Self::PrResolveThread => "resolve-thread",
             Self::PrMerge => "merge",
             Self::FileAnnotate => "annotate",
             Self::FileShow => "show",
@@ -241,6 +243,8 @@ impl NestedChild {
                 Self::PrDiff,
                 Self::PrStatus,
                 Self::PrReview,
+                Self::PrReply,
+                Self::PrResolveThread,
                 Self::PrMerge,
             ],
             TopCommand::File => &[
