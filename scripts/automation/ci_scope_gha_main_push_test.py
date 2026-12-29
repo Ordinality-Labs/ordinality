@@ -246,17 +246,7 @@ class CiScopeGhaMainPushMixin:
         self.assertEqual(out, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_main_push_inspect_failed_run_jobs_paginates_past_100_entries(self) -> None:
-        repo, _green_sha = self.init_workspace_repo()
-        (repo / "docs").mkdir(parents=True, exist_ok=True)
-        (repo / "docs" / "v1.md").write_text("v1\n", encoding="utf-8")
-        git(repo, "add", "docs/v1.md")
-        git(repo, "commit", "-m", "v1")
-        failed_sha = git(repo, "rev-parse", "HEAD")
-
-        (repo / "docs" / "v2.md").write_text("v2\n", encoding="utf-8")
-        git(repo, "add", "docs/v2.md")
-        git(repo, "commit", "-m", "v2")
-        head_sha = git(repo, "rev-parse", "HEAD")
+        repo, failed_sha, head_sha = self.get_workspace_docs_template_repo()
 
         bin_dir, config_path, log_path = self.install_gh_json_stub()
         runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
@@ -321,17 +311,7 @@ class CiScopeGhaMainPushMixin:
         self.assertIn("page=2", logged[2])
 
     def test_main_push_single_os_leaf_failure_forces_only_that_os_lane(self) -> None:
-        repo, _green_sha = self.init_workspace_repo()
-        (repo / "docs").mkdir(parents=True, exist_ok=True)
-        (repo / "docs" / "v1.md").write_text("v1\n", encoding="utf-8")
-        git(repo, "add", "docs/v1.md")
-        git(repo, "commit", "-m", "v1")
-        failed_sha = git(repo, "rev-parse", "HEAD")
-
-        (repo / "docs" / "v2.md").write_text("v2\n", encoding="utf-8")
-        git(repo, "add", "docs/v2.md")
-        git(repo, "commit", "-m", "v2")
-        head_sha = git(repo, "rev-parse", "HEAD")
+        repo, failed_sha, head_sha = self.get_workspace_docs_template_repo()
 
         bin_dir, config_path, _ = self.install_gh_json_stub()
         runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
