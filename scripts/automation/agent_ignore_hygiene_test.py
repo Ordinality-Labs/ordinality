@@ -235,11 +235,15 @@ class AgentIgnoreHygieneMixin:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(oversized)
 
-            # Non-media site source under 200 KiB and small media under 16 KiB stay allowed.
+            # Non-media site source under 200 KiB, small media under 16 KiB, and
+            # untracked Worker build outputs under site/dist/ stay allowed.
             css_file = tmp_root / "site" / "site.css"
             css_file.write_bytes(b"a" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 4096))
             small_img = tmp_root / "site" / "thumb.jpg"
             small_img.write_bytes(b"b" * 1024)
+            built_worker = tmp_root / "site" / "dist" / "worker.mjs"
+            built_worker.parent.mkdir(parents=True, exist_ok=True)
+            built_worker.write_bytes(b"c" * (MAX_UNIGNORED_DOCS_BYTES + 1024))
 
             # Searchable package manifests (e.g. editors/vscode/package.json) use the 200 KiB
             # source cap, whereas non-manifest JSON payloads under editors/ still hit 16 KiB.
