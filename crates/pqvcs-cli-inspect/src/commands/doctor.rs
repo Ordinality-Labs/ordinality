@@ -753,7 +753,7 @@ pub(crate) fn orphan_counts_json(report: &OrphanReport) -> Json {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render, OrphanClass, OrphanReport, PathBuf, Style, WorkingCopyMetadataStatus};
     use crate::commands::orphan::{OrphanItem, RecoveryGuidance};
     use crate::term::strip_ansi;
 
