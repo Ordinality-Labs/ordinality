@@ -600,6 +600,79 @@ fn resolve_git_dirs_rejects_submodule_and_mismatched_worktree_gitfile() {
     assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
 }
 
+#[test]
+fn resolve_git_dirs_rejects_oversized_and_symlink_worktree_metadata() {
+    let (dir, _env) = isolated("colocate-worktree-edge-cases");
+    let primary = dir.path().join("primary");
+    let wt_admin = primary.join(".git/worktrees/wt1");
+    let wt = dir.path().join("wt1");
+    fs::create_dir_all(&wt_admin).unwrap();
+    fs::create_dir_all(&wt).unwrap();
+
+    // Oversized .git file (> 4096 bytes) is rejected as NotColocatable.
+    fs::write(wt.join(".git"), vec![b'x'; 5000]).unwrap();
+    let err = resolve_git_dirs(&wt).unwrap_err();
+    assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+
+    // Oversized commondir is rejected as NotColocatable.
+    fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_admin.display())).unwrap();
+    fs::write(wt_admin.join("commondir"), vec![b'.'; 5000]).unwrap();
+    fs::write(
+        wt_admin.join("gitdir"),
+        format!("{}\n", wt.join(".git").display()),
+    )
+    .unwrap();
+    let err = resolve_git_dirs(&wt).unwrap_err();
+    assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // Symlink commondir file is rejected as NotColocatable.
+        let real_commondir = dir.path().join("real-commondir");
+        fs::write(&real_commondir, b"../..\n").unwrap();
+        fs::remove_file(wt_admin.join("commondir")).unwrap();
+        symlink(&real_commondir, wt_admin.join("commondir")).unwrap();
+        let err = resolve_git_dirs(&wt).unwrap_err();
+        assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
+    }
+}
+
+#[test]
+fn add_exclude_for_root_validates_info_dir_and_exclude_file() {
+    let (dir, _env) = isolated("colocate-exclude-validation");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(root.join(".git")).unwrap();
+
+    // Creates .git/info and .git/info/exclude on demand and is idempotent.
+    add_exclude_for_root(&root).unwrap();
+    add_exclude_for_root(&root).unwrap();
+    let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.lines().filter(|&l| l == "/.ord/").count(), 1);
+
+    // Rejects when .git/info is a regular file instead of a directory.
+    let bad_info_root = dir.path().join("bad-info");
+    fs::create_dir_all(bad_info_root.join(".git")).unwrap();
+    fs::write(bad_info_root.join(".git/info"), b"not a dir\n").unwrap();
+    let err = add_exclude_for_root(&bad_info_root).unwrap_err();
+    assert!(matches!(err, CliError::Io { .. }), "{err}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let sym_exclude_root = dir.path().join("sym-exclude");
+        fs::create_dir_all(sym_exclude_root.join(".git/info")).unwrap();
+        let target = dir.path().join("outside-exclude");
+        fs::write(&target, b"untouched\n").unwrap();
+        symlink(&target, sym_exclude_root.join(".git/info/exclude")).unwrap();
+        let err = add_exclude_for_root(&sym_exclude_root).unwrap_err();
+        assert!(matches!(err, CliError::Io { .. }), "{err}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "untouched\n");
+    }
+}
+
 #[cfg(not(windows))]
 #[test]
 fn preflight_missing_dot_git_reuses_git_handle_and_skips_rev_parse_after_init() {
