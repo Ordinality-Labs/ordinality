@@ -627,9 +627,9 @@ fn observe_upstream(git: &Git, config: &GitConfig, state: &GitState) -> Option<B
     observe_branch_upstream(git, config, state, branch)
 }
 
-/// Whether `.ord/git/export-pending` records a pending Git index update.
+/// Whether `<workspace_dir>/git/export-pending` records a pending Git index update.
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
-    let path = repo.dir().join("git").join("export-pending");
+    let path = repo.workspace_dir().join("git").join("export-pending");
     match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => Ok(bytes
             .split(|byte| *byte == b'\n')

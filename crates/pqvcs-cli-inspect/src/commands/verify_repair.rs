@@ -676,9 +676,7 @@ fn apply_local_metadata_repair(
     }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
-    let backup_scope = if issues.git_export_pending_corrupt().is_some()
-        || !issues.workspace_roots_corrupt.is_empty()
-    {
+    let backup_scope = if !issues.workspace_roots_corrupt.is_empty() {
         RepairBackupScope::SharedAndWorkspace
     } else {
         RepairBackupScope::WorkspaceLocal
