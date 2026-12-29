@@ -366,7 +366,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                     style.branch_badge(&row.tags.join(", "))
                 }
             }
-            LogPlaceholder::Git => match self.ensure_git_mapping()?.git_for_revision(row.id) {
+            LogPlaceholder::Git => match self.git_for_revision(row.id)? {
                 Some(git) => style.dim(&hex_prefix(git.bytes(), HEX_PREFIX)),
                 None => String::new(),
             },
