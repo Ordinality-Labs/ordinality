@@ -106,7 +106,7 @@ fn kind_rank(kind: ObjectKind) -> u8 {
         ObjectKind::FileManifest => KIND_FILE_MANIFEST,
         ObjectKind::Tree => KIND_TREE,
         ObjectKind::Change => KIND_CHANGE,
-        ObjectKind::View => KIND_VIEW,
+        ObjectKind::View | ObjectKind::Tag => KIND_VIEW,
         ObjectKind::Conflict => KIND_CONFLICT,
         ObjectKind::GitCommit => KIND_GIT_COMMIT,
         ObjectKind::GitSync => KIND_GIT_SYNC,
@@ -149,6 +149,7 @@ pub(super) fn extract_children_with_context(
             let cap = 1usize
                 .saturating_add(view.branches().len())
                 .saturating_add(view.tags().len())
+                .saturating_add(view.tag_objects().len())
                 .saturating_add(view.workspaces().len());
             let mut children = Vec::with_capacity(cap);
             let child_ctx = WalkContext::root(ctx.recency);
@@ -158,6 +159,9 @@ pub(super) fn extract_children_with_context(
             }
             for (_, target) in view.tags() {
                 children.push((target.clone(), child_ctx.clone()));
+            }
+            for (_, tag_obj) in view.tag_objects() {
+                children.push((tag_obj.clone(), child_ctx.clone()));
             }
             for (_, target) in view.workspaces() {
                 children.push((target.clone(), child_ctx.clone()));
@@ -237,6 +241,10 @@ pub(super) fn extract_children_with_context(
             }
             (children, Vec::new())
         }
+        InspectedObject::Tag(tag) => (
+            vec![(tag.target.clone(), WalkContext::root(ctx.recency))],
+            Vec::new(),
+        ),
         InspectedObject::GitCommit(commit) => (
             vec![(commit.revision.clone(), WalkContext::root(ctx.recency))],
             Vec::new(),

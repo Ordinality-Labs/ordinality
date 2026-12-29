@@ -246,6 +246,18 @@ impl NestedChild {
             Self::TagDelete => Command::Tag(TagCommand::Delete(TagDeleteArgs::from_arg_matches(
                 matches,
             )?)),
+            Self::TagShow => Command::Tag(TagCommand::Show {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
+            Self::TagVerify => Command::Tag(TagCommand::Verify {
+                name: matches
+                    .get_one::<String>("name")
+                    .cloned()
+                    .unwrap_or_default(),
+            }),
             Self::KeyExport => Command::Key(KeyCommand::Export(KeyExportArgs::from_arg_matches(
                 matches,
             )?)),

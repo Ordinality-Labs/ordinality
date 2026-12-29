@@ -84,6 +84,8 @@ impl NestedChild {
             Self::FileCheckIgnore => "check-ignore",
             Self::TagList => "list",
             Self::TagSet => "set",
+            Self::TagShow => "show",
+            Self::TagVerify => "verify",
             Self::TagDelete => "delete",
             Self::KeyExport => "export",
             Self::KeyExportManifest => "export-manifest",
@@ -258,7 +260,13 @@ impl NestedChild {
                 Self::FileTrack,
                 Self::FileCheckIgnore,
             ],
-            TopCommand::Tag => &[Self::TagList, Self::TagSet, Self::TagDelete],
+            TopCommand::Tag => &[
+                Self::TagList,
+                Self::TagSet,
+                Self::TagShow,
+                Self::TagVerify,
+                Self::TagDelete,
+            ],
             TopCommand::Key => &[
                 Self::KeyExport,
                 Self::KeyExportManifest,

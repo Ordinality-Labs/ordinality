@@ -98,6 +98,7 @@ pub(super) fn export_once(
             ExportReport {
                 observed,
                 updates: Vec::new(),
+                peeled_targets: std::collections::BTreeMap::new(),
                 head: None,
                 head_commit: None,
                 commits: Vec::new(),
@@ -133,7 +134,7 @@ pub(super) fn export_once(
             deletions: deletion_names(&updates),
         });
     }
-    let planned_ref_map = planned_refs(&report.observed, &updates);
+    let planned_ref_map = planned_refs(&report.observed, &updates, &report.peeled_targets);
     let head = match &report.head {
         Some(target) if operation.is_some() => {
             deferred_for_operation = true;
@@ -393,6 +394,7 @@ pub(super) fn export_once(
         mapping,
         &report.observed,
         &updates,
+        &report.peeled_targets,
         planned_ws_head,
         apply_outcome == ApplyRefsOutcome::Atomic && !pending && !interrupted_export,
     )?;
