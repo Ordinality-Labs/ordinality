@@ -11,8 +11,8 @@ use crate::regular_file;
 
 use super::frames::{
     all_zero_from_file, frame_index, frame_size, read_report, recover_tail, scan_checked_from,
-    scan_checked_from_parallel, strict_tail_ok, Frame, Opened, OpenedFrames, ReadOnly, Scan,
-    TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
+    scan_checked_from_parallel, scan_checked_from_raw, strict_tail_ok, Frame, Opened, OpenedFrames,
+    ReadOnly, Scan, TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
 };
 
 /// Minimum read size in bytes before fanning out Unix `pread` calls across
@@ -550,10 +550,21 @@ pub(crate) fn open_verified<T>(
     verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Opened<T>, KernelError> {
+    open_verified_raw(path, rule, verify_file, |_raw, body| decode(body))
+}
+
+/// Like [`open_verified`], exposing each frame's raw on-disk bytes alongside
+/// its body slice to `decode`.
+pub(crate) fn open_verified_raw<T>(
+    path: &Path,
+    rule: TailRule,
+    verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+    mut decode: impl FnMut(&[u8], &[u8]) -> Option<T>,
+) -> Result<Opened<T>, KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(path, true)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
-    let scanned = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
     finish_open(file, path, rule, file_len, scanned)
 }
 

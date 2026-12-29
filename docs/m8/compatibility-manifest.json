@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14580,
-      "sha384": "sha384:6601884175d94ecad20198a3805bfc33cae79088c2cbb9780ced9659c8641a026c555fb29769a6add19d45076cdf6e89",
+      "bytes": 14634,
+      "sha384": "sha384:5f271a69f048971687bcf16b1e9db080b5a6f2ec40df763b27e11452550c154a025b1a001cfb12d72135bc0af1ddef7a",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
