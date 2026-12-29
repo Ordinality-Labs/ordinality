@@ -556,6 +556,7 @@ fn rescue_order_child() {
             allow_empty: false,
             no_verify: false,
             amend: false,
+            no_rebase: false,
             verbose: false,
             patch: false,
             dry_run: false,
