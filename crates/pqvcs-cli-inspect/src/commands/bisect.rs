@@ -174,6 +174,7 @@ struct BisectOutput {
 
 fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
+    pqvcs_cli_engine::commands::rebase_state::refuse_rebase_in_progress(&repo)?;
     if BisectState::exists(&repo) {
         return Err(CliError::Bisect(
             "a bisect session is already in progress; your existing bisect state was kept; run 'ord bisect status' to inspect it or 'ord bisect reset' to end it".to_owned(),

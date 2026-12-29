@@ -466,7 +466,8 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
         "wc-state must not be rewritten when no special records exist"
     );
 
-    // 3. Matching special record: walks tree once, keeps record, does NOT rewrite wc-state.
+    // 3. Matching special record: uses targeted lookup (zero flatten_tree calls), keeps record,
+    //    does NOT rewrite wc-state.
     state.records.insert(
         b"a.txt".to_vec(),
         WcRecord {
@@ -494,7 +495,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
     assert!(filter_wc_state(&f.repo, f.repo.store(), &tree)
         .unwrap()
         .is_none());
-    assert_eq!(take_flatten_tree_calls(), 1);
+    assert_eq!(take_flatten_tree_calls(), 0);
     assert_eq!(
         fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
         old_time,
@@ -558,7 +559,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
     let filtered = filter_wc_state(&f.repo, f.repo.store(), &tree)
         .unwrap()
         .expect("expected filtered WcState when stale special records are pruned");
-    assert_eq!(take_flatten_tree_calls(), 1);
+    assert_eq!(take_flatten_tree_calls(), 0);
     assert!(filtered.records.contains_key(b"a.txt".as_slice()));
     assert!(filtered.records.contains_key(b"link".as_slice()));
     assert!(!filtered.records.contains_key(b"stale_unmat".as_slice()));
@@ -741,4 +742,181 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
     assert!(!cached.records.contains_key(b"changed.txt".as_slice()));
     assert!(!cached.records.contains_key(b"pending.txt".as_slice()));
     assert!(!cached.records.contains_key(b"conflict.txt".as_slice()));
+}
+
+#[test]
+fn filter_wc_state_uses_targeted_lookups_for_special_records() {
+    use pqvcs_kernel_test_support::CountingStore;
+
+    let rec = |state: PathState| WcRecord {
+        state,
+        size: 0,
+        mtime_ns: 0,
+        fingerprint: None,
+    };
+    let file_entry = |target: &ObjectId| Entry {
+        kind: EntryKind::File,
+        target: target.clone(),
+    };
+
+    let f = fixture();
+    let hash = f.repo.config().hash;
+    let target_a = store_file(f.repo.store(), hash, b"alpha\n", &ChunkerParams::default()).unwrap();
+    let target_b = store_file(f.repo.store(), hash, b"beta\n", &ChunkerParams::default()).unwrap();
+    let conflict_id = store_blob(f.repo.store(), b"conflict-obj").unwrap();
+    let link_target = store_blob(f.repo.store(), b"dest").unwrap();
+
+    let mut entries = BTreeMap::new();
+    for i in 0..128_usize {
+        let leaf = store_file(
+            f.repo.store(),
+            hash,
+            format!("unrelated {i}\n").as_bytes(),
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        entries.insert(format!("u{i:03}/file.txt").into_bytes(), file_entry(&leaf));
+    }
+    for path in [
+        b"nested/sub/keep_unmat.txt".as_slice(),
+        b"nested/sub/keep_pending.txt".as_slice(),
+        b"nested/sub/stale_present.txt".as_slice(),
+        b"nested/sub/case.txt".as_slice(),
+        b"nested/other/stale_unmat.txt".as_slice(),
+    ] {
+        entries.insert(path.to_vec(), file_entry(&target_a));
+    }
+    entries.insert(
+        b"nested/sub/keep_conflict.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: conflict_id.clone(),
+        },
+    );
+    let tree = pqvcs_cli_core::wc::tree::build_tree(f.repo.store(), &entries).unwrap();
+
+    let mut state = WcState::new(10);
+    state.set_base_tree(Some(tree.clone()), 1);
+    // Ordinary records remain untouched.
+    state.records.insert(
+        b"u000/file.txt".to_vec(),
+        rec(PathState::Normal(file_entry(&target_b))),
+    );
+    state.records.insert(
+        b"link".to_vec(),
+        rec(PathState::SymlinkAsFile {
+            target: link_target,
+        }),
+    );
+    // Matching special records (kept).
+    state.records.insert(
+        b"nested/sub/keep_unmat.txt".to_vec(),
+        rec(PathState::Unmaterialized {
+            entry: file_entry(&target_a),
+            reason: b"keep".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/sub/keep_pending.txt".to_vec(),
+        rec(PathState::Pending {
+            wanted: Some(file_entry(&target_a)),
+            disk: target_b.clone(),
+            reason: b"pending".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/sub/absent_pending.txt".to_vec(),
+        rec(PathState::Pending {
+            wanted: None,
+            disk: target_b.clone(),
+            reason: b"pending-remove".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/sub/keep_conflict.txt".to_vec(),
+        rec(PathState::ConflictWritten {
+            conflict: conflict_id.clone(),
+            written: None,
+        }),
+    );
+    // Stale special records (pruned), including case mismatch and empty path key.
+    state.records.insert(
+        b"nested/other/stale_unmat.txt".to_vec(),
+        rec(PathState::Unmaterialized {
+            entry: file_entry(&target_b),
+            reason: b"stale".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/other/missing_pending.txt".to_vec(),
+        rec(PathState::Pending {
+            wanted: Some(file_entry(&target_b)),
+            disk: target_a.clone(),
+            reason: b"stale-pending".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/sub/stale_present.txt".to_vec(),
+        rec(PathState::Pending {
+            wanted: None,
+            disk: target_b,
+            reason: b"now-present".to_vec(),
+        }),
+    );
+    state.records.insert(
+        b"nested/other/stale_conflict.txt".to_vec(),
+        rec(PathState::ConflictWritten {
+            conflict: conflict_id,
+            written: None,
+        }),
+    );
+    state.records.insert(
+        b"nested/sub/CASE.TXT".to_vec(),
+        rec(PathState::Unmaterialized {
+            entry: file_entry(&target_a),
+            reason: b"case-mismatch".to_vec(),
+        }),
+    );
+    state.save(&f.repo).unwrap();
+
+    let counting = CountingStore::new(f.repo.store());
+    let _ = take_flatten_tree_calls();
+    let filtered = filter_wc_state(&f.repo, &counting, &tree)
+        .unwrap()
+        .expect("expected stale special records to be pruned");
+    assert_eq!(take_flatten_tree_calls(), 0);
+    // Only root, nested, nested/sub, and nested/other trees should be read (4 unique trees),
+    // never any of the 128 unrelated directories.
+    assert_eq!(
+        counting.get_ids().len(),
+        4,
+        "expected only 4 unique tree reads (root, nested, nested/sub, nested/other)"
+    );
+    assert!(filtered.base_tree.is_none());
+
+    for kept in [
+        b"u000/file.txt".as_slice(),
+        b"link".as_slice(),
+        b"nested/sub/keep_unmat.txt".as_slice(),
+        b"nested/sub/keep_pending.txt".as_slice(),
+        b"nested/sub/absent_pending.txt".as_slice(),
+        b"nested/sub/keep_conflict.txt".as_slice(),
+    ] {
+        assert!(
+            filtered.records.contains_key(kept),
+            "expected {kept:?} kept"
+        );
+    }
+    for pruned in [
+        b"nested/other/stale_unmat.txt".as_slice(),
+        b"nested/other/missing_pending.txt".as_slice(),
+        b"nested/sub/stale_present.txt".as_slice(),
+        b"nested/other/stale_conflict.txt".as_slice(),
+        b"nested/sub/CASE.TXT".as_slice(),
+    ] {
+        assert!(
+            !filtered.records.contains_key(pruned),
+            "expected {pruned:?} pruned"
+        );
+    }
 }

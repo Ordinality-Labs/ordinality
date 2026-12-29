@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
 PREFIX_SCHEMA_VERSION = "v1"
 MANIFEST_FILENAME = "aws-lc-prefix.json"
 MIN_AWS_LC_VERSION = (4, 2, 0)
+_XCODE_SELECT_LINK = Path("/var/db/xcode_select_link")
+_DEFAULT_XCODE_DEVELOPER_DIR = Path("/Applications/Xcode.app/Contents/Developer")
 
 
 def normalize_os(raw_os: str | None = None) -> str:
@@ -160,39 +163,178 @@ def _run_version_cmd(argv: list[str]) -> str | None:
     return None
 
 
+def _version_sort_key(version: str) -> tuple[tuple[int, int, str], ...]:
+    key: list[tuple[int, int, str]] = []
+    for part in version.split("."):
+        if part.isdigit():
+            key.append((1, int(part), ""))
+        else:
+            key.append((0, 0, part))
+    return tuple(key)
+
+
+def _latest_msvc_toolset(vs_path: Path) -> str | None:
+    msvc_dir = vs_path / "VC" / "Tools" / "MSVC"
+    if not msvc_dir.is_dir():
+        return None
+    try:
+        toolsets = sorted(
+            (p.name for p in msvc_dir.iterdir() if p.is_dir()),
+            key=_version_sort_key,
+        )
+    except OSError:
+        return None
+    return toolsets[-1] if toolsets else None
+
+
+def _detect_vs_from_instances() -> list[str]:
+    program_data = (os.environ.get("ProgramData") or r"C:\ProgramData").strip() or r"C:\ProgramData"
+    instances_dir = (
+        Path(program_data) / "Microsoft" / "VisualStudio" / "Packages" / "_Instances"
+    )
+    if not instances_dir.is_dir():
+        return []
+    try:
+        entries = list(instances_dir.iterdir())
+    except OSError:
+        return []
+
+    candidates: list[tuple[tuple[tuple[int, int, str], ...], str, Path]] = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        state_path = entry / "state.json"
+        if not state_path.is_file():
+            continue
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw_ver = data.get("installationVersion")
+        raw_path = data.get("installationPath")
+        if not isinstance(raw_ver, str) or not isinstance(raw_path, str):
+            continue
+        vs_ver = raw_ver.strip()
+        vs_path_str = raw_path.strip()
+        if not vs_ver or not vs_path_str:
+            continue
+        vs_path = Path(vs_path_str)
+        if not vs_path.is_dir():
+            continue
+        candidates.append((_version_sort_key(vs_ver), vs_ver, vs_path))
+
+    if not candidates:
+        return []
+    _, best_ver, best_path = max(candidates, key=lambda item: item[0])
+    msvc_toolset = _latest_msvc_toolset(best_path)
+    if not msvc_toolset:
+        return []
+    return [f"vs={best_ver}", f"msvc={msvc_toolset}"]
+
+
+def _detect_vs_from_vswhere() -> list[str]:
+    parts: list[str] = []
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    vswhere = Path(program_files_x86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.is_file():
+        return parts
+    try:
+        proc = subprocess.run(
+            [str(vswhere), "-latest", "-products", "*", "-format", "json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except OSError:
+        proc = None
+    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+        try:
+            installs = json.loads(proc.stdout)
+        except (ValueError, TypeError):
+            installs = []
+        if isinstance(installs, list) and installs and isinstance(installs[0], dict):
+            entry = installs[0]
+            vs_ver = str(entry.get("installationVersion") or "").strip()
+            if vs_ver:
+                parts.append(f"vs={vs_ver}")
+            vs_path = str(entry.get("installationPath") or "").strip()
+            if vs_path:
+                msvc_toolset = _latest_msvc_toolset(Path(vs_path))
+                if msvc_toolset:
+                    parts.append(f"msvc={msvc_toolset}")
+    return parts
+
+
+def _resolve_xcode_developer_dir() -> Path | None:
+    dev_dir_env = os.environ.get("DEVELOPER_DIR", "").strip()
+    if dev_dir_env:
+        candidate = Path(dev_dir_env)
+        try:
+            return candidate.resolve() if candidate.is_dir() else None
+        except OSError:
+            return None
+
+    if _XCODE_SELECT_LINK.is_symlink() or _XCODE_SELECT_LINK.exists():
+        try:
+            resolved = _XCODE_SELECT_LINK.resolve()
+        except OSError:
+            return None
+        return resolved if resolved.is_dir() else None
+
+    if _DEFAULT_XCODE_DEVELOPER_DIR.is_dir():
+        try:
+            return _DEFAULT_XCODE_DEVELOPER_DIR.resolve()
+        except OSError:
+            return None
+
+    return None
+
+
+def _read_plist_dict(path: Path) -> dict[str, object] | None:
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _detect_macos_xcode_version() -> str | None:
+    dev_dir = _resolve_xcode_developer_dir()
+    if dev_dir is None:
+        return None
+
+    toolchain_plist = _read_plist_dict(
+        dev_dir / "Toolchains" / "XcodeDefault.xctoolchain" / "ToolchainInfo.plist"
+    )
+    version_plist = _read_plist_dict(dev_dir.parent / "version.plist")
+    if toolchain_plist is None or version_plist is None:
+        return None
+
+    raw_xcode_ver = version_plist.get("CFBundleShortVersionString")
+    xcode_ver = raw_xcode_ver.strip() if isinstance(raw_xcode_ver, str) else ""
+    raw_xcode_build = version_plist.get("ProductBuildVersion") or version_plist.get("CFBundleVersion")
+    xcode_build = raw_xcode_build.strip() if isinstance(raw_xcode_build, str) else ""
+    raw_toolchain_ver = toolchain_plist.get("Version") or toolchain_plist.get("CFBundleVersion")
+    toolchain_ver = raw_toolchain_ver.strip() if isinstance(raw_toolchain_ver, str) else ""
+
+    if not xcode_ver or not toolchain_ver:
+        return None
+
+    xcode_label = f"{xcode_ver} ({xcode_build})" if xcode_build else xcode_ver
+    return f"xcode={xcode_label}; toolchain={toolchain_ver}"
+
+
 def detect_compiler_version(target_os: str) -> str:
     if target_os == "windows":
-        parts: list[str] = []
-        program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        vswhere = Path(program_files_x86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
-        if vswhere.is_file():
-            try:
-                proc = subprocess.run(
-                    [str(vswhere), "-latest", "-products", "*", "-format", "json"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    check=False,
-                )
-            except OSError:
-                proc = None
-            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
-                try:
-                    installs = json.loads(proc.stdout)
-                except (ValueError, TypeError):
-                    installs = []
-                if isinstance(installs, list) and installs and isinstance(installs[0], dict):
-                    entry = installs[0]
-                    vs_ver = str(entry.get("installationVersion") or "").strip()
-                    if vs_ver:
-                        parts.append(f"vs={vs_ver}")
-                    vs_path = str(entry.get("installationPath") or "").strip()
-                    if vs_path:
-                        msvc_dir = Path(vs_path) / "VC" / "Tools" / "MSVC"
-                        if msvc_dir.is_dir():
-                            toolsets = sorted(p.name for p in msvc_dir.iterdir() if p.is_dir())
-                            if toolsets:
-                                parts.append(f"msvc={toolsets[-1]}")
+        parts = _detect_vs_from_instances()
+        if not parts:
+            parts = _detect_vs_from_vswhere()
         cl_exe = shutil.which("cl.exe") or shutil.which("cl")
         if cl_exe:
             cl_ver = _run_version_cmd([cl_exe])
@@ -202,6 +344,11 @@ def detect_compiler_version(target_os: str) -> str:
             return "; ".join(parts)
 
     cc_env = os.environ.get("CC", "").strip()
+    if target_os == "macos" and not cc_env:
+        xcode_ver = _detect_macos_xcode_version()
+        if xcode_ver:
+            return xcode_ver
+
     candidates: list[str] = []
     if cc_env:
         tokens = cc_env.split()

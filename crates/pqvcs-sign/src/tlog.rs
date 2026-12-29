@@ -226,6 +226,44 @@ pub(crate) fn submit_statement_to_tlog(
     Ok((resp_json, verified))
 }
 
+/// Writes a formatted transparency log proof JSON document to a new temporary
+/// file in `out_path`'s parent directory without calling `file.sync_all()` or
+/// renaming it into place. Returns the temporary file path so batch callers can
+/// flush all staged proofs with a shared barrier before renaming.
+pub(crate) fn stage_tlog_proof_nosync(
+    out_path: &Path,
+    json_text: &str,
+) -> Result<PathBuf, ToolError> {
+    let dir = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !dir.exists() {
+        fs::create_dir_all(dir).map_err(|source| ToolError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
+    let mut prefix = std::ffi::OsString::from(".");
+    prefix.push(out_path.file_name().unwrap_or_default());
+    let (tmp, file) = create_temp(dir, &prefix, |p| {
+        OpenOptions::new().write(true).create_new(true).open(p)
+    });
+    let mut file = file.map_err(|source| ToolError::Io {
+        path: tmp.clone(),
+        source,
+    })?;
+    let mut rendered = json_text.trim_end().to_owned();
+    rendered.push('\n');
+    if let Err(source) = file.write_all(rendered.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(ToolError::Io { path: tmp, source });
+    }
+    drop(file);
+    Ok(tmp)
+}
+
 /// Atomically writes a transparency log proof JSON document to `out_path`
 /// (temp-file write, `file.sync_all`, and atomic rename) without calling
 /// `sync_dir`. Callers writing a batch of proofs should call `sync_dir` once

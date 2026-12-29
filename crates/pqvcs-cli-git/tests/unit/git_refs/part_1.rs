@@ -94,7 +94,7 @@ fn loose_symbolic_ref_needs_fallback() {
     );
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
     assert!(matches!(
-        read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
+        read_files_state(&scratch.git_dir(), cfg.object_format, case_folding(false)).unwrap(),
         FastRead::Fallback
     ));
 }
@@ -120,7 +120,8 @@ fn malformed_or_invalid_loose_refs_need_fallback() {
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
         assert!(
             matches!(
-                read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
+                read_files_state(&scratch.git_dir(), cfg.object_format, case_folding(false))
+                    .unwrap(),
                 FastRead::Fallback
             ),
             "{file_name} must need the fallback"
@@ -833,11 +834,11 @@ fn dangling_branch_alias_is_present_on_disk() {
     dangle_release(&scratch, &hex::encode(first.bytes()));
     fs::create_dir_all(scratch.git_dir().join("refs/heads/emptied")).unwrap();
     let git_dir = scratch.git_dir();
-    assert!(files_ref_present(&git_dir, b"refs/heads/release", false).unwrap());
-    assert!(files_ref_present(&git_dir, b"refs/heads/main", false).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/absent", false).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/emptied", false).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/main/below", false).unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/release", case_folding(false)).unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/main", case_folding(false)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/absent", case_folding(false)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/emptied", case_folding(false)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/main/below", case_folding(false)).unwrap());
 }
 
 #[test]
@@ -856,7 +857,7 @@ fn creation_over_a_dangling_alias_is_refused_before_git_runs() {
         new: None,
         old: None,
     }];
-    let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name, false);
+    let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name, case_folding(false));
     for updates in [&create, &verify] {
         assert!(!expected_absence_holds(updates, present).unwrap());
     }

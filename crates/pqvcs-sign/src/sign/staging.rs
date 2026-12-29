@@ -55,18 +55,25 @@ pub(super) fn cleanup_remaining_staged<'a>(
     }
 }
 
+pub(super) fn cleanup_staged_items(items: impl IntoIterator<Item = StagedSignature>) {
+    for item in items {
+        let _ = fs::remove_file(&item.tmp);
+    }
+}
+
 pub(super) fn stage_batch(
     plans: &[BatchPlan<'_>],
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
     tlog: Option<TlogPipeline<'_>>,
+    defer_file_sync: bool,
 ) -> StageBatchOutput {
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(plans.len());
-    stage_batch_with_workers(plans, key, parsed_key, args, tlog, workers)
+    stage_batch_with_workers(plans, key, parsed_key, args, tlog, defer_file_sync, workers)
 }
 
 fn stage_batch_with_workers(
@@ -75,6 +82,7 @@ fn stage_batch_with_workers(
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
     tlog: Option<TlogPipeline<'_>>,
+    defer_file_sync: bool,
     workers: usize,
 ) -> StageBatchOutput {
     if plans.is_empty() {
@@ -96,7 +104,17 @@ fn stage_batch_with_workers(
         };
         let staged = plans
             .iter()
-            .map(|bp| stage_one(&bp.plan, key, parsed_key, &mut scratch, args, false))
+            .map(|bp| {
+                stage_one(
+                    &bp.plan,
+                    key,
+                    parsed_key,
+                    &mut scratch,
+                    args,
+                    false,
+                    defer_file_sync,
+                )
+            })
             .collect();
         return (staged, None);
     }
@@ -115,14 +133,32 @@ fn stage_batch_with_workers(
                 let order = &order;
                 let next = &next;
                 let tx = tlog_tx.clone();
-                scope.spawn(move || stage_worker(plans, order, next, key, parsed_key, args, tx))
+                scope.spawn(move || {
+                    stage_worker(
+                        plans,
+                        order,
+                        next,
+                        key,
+                        parsed_key,
+                        args,
+                        tx,
+                        defer_file_sync,
+                    )
+                })
             })
             .collect();
         let mut all = Vec::with_capacity(workers);
         // Move the main thread's SyncSender into stage_worker so every sender
         // clone is dropped once staging workers finish, closing the channel.
         all.push(stage_worker(
-            plans, &order, &next, key, parsed_key, args, tlog_tx,
+            plans,
+            &order,
+            &next,
+            key,
+            parsed_key,
+            args,
+            tlog_tx,
+            defer_file_sync,
         ));
         for handle in handles {
             match handle.join() {
@@ -154,6 +190,7 @@ fn stage_batch_with_workers(
     (staged, tlog_outcomes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_worker(
     plans: &[BatchPlan<'_>],
     order: &[usize],
@@ -162,6 +199,7 @@ fn stage_worker(
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
     tlog_tx: Option<mpsc::SyncSender<PipelinedTlogJob>>,
+    defer_file_sync: bool,
 ) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
     let mut results = Vec::new();
     let retain_sig_bytes = tlog_tx.is_some();
@@ -196,6 +234,7 @@ fn stage_worker(
             &mut scratch,
             args,
             retain_sig_bytes,
+            defer_file_sync,
         );
         if let (Some(tx), Ok(staged)) = (&tlog_tx, &mut outcome)
             && let Some(sig_bytes) = staged.sig_bytes.take()
@@ -217,6 +256,7 @@ fn stage_one(
     scratch: &mut VerifyScratch,
     args: &SignArgs,
     retain_sig_bytes: bool,
+    defer_file_sync: bool,
 ) -> Result<StagedSignature, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
@@ -247,6 +287,7 @@ fn stage_one(
         file,
         &mut input_file,
         retain_sig_bytes,
+        defer_file_sync,
     ) {
         Ok(retained) => retained,
         Err(e) => {
@@ -273,10 +314,14 @@ fn write_and_verify_staged(
     mut file: File,
     input: &mut File,
     retain_sig_bytes: bool,
+    defer_file_sync: bool,
 ) -> Result<Option<Vec<u8>>, ToolError> {
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| io_error(tmp, source))?;
+    let write_res = if defer_file_sync {
+        file.write_all(bytes)
+    } else {
+        file.write_all(bytes).and_then(|()| file.sync_all())
+    };
+    write_res.map_err(|source| io_error(tmp, source))?;
     drop(file);
 
     // Verify the bytes as written to disk against a fresh artifact read

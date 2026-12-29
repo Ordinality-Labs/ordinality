@@ -128,23 +128,38 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 8\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 9\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Empty, zero-filled, and legacy format-4..format-7 inputs are rejected.
+    // Round-trip every Normalization variant through format 9.
+    for norm in [
+        pqvcs_cli_core::wc::portable::Normalization::None,
+        pqvcs_cli_core::wc::portable::Normalization::Canonical,
+        pqvcs_cli_core::wc::portable::Normalization::Hfs,
+    ] {
+        cache.config.normalization = norm;
+        let text = render_cache(&cache);
+        let parsed = parse_cache(text.as_bytes()).expect("format 9 round-trip");
+        assert_eq!(parsed.config.normalization, norm);
+    }
+    cache.config.normalization = pqvcs_cli_core::wc::portable::Normalization::None;
+
+    // Empty, zero-filled, and legacy format-4..format-8 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 8\n", "format = 4\n", 1)
+        .replacen("format = 9\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 8\n", "format = 5\n", 1);
+    let legacy_v5 = rendered.replacen("format = 9\n", "format = 5\n", 1);
     assert!(parse_cache(legacy_v5.as_bytes()).is_none());
-    let legacy_v6 = rendered.replacen("format = 8\n", "format = 6\n", 1);
+    let legacy_v6 = rendered.replacen("format = 9\n", "format = 6\n", 1);
     assert!(parse_cache(legacy_v6.as_bytes()).is_none());
-    let legacy_v7 = rendered.replacen("format = 8\n", "format = 7\n", 1);
+    let legacy_v7 = rendered.replacen("format = 9\n", "format = 7\n", 1);
     assert!(parse_cache(legacy_v7.as_bytes()).is_none());
+    let legacy_v8 = rendered.replacen("format = 9\n", "format = 8\n", 1);
+    assert!(parse_cache(legacy_v8.as_bytes()).is_none());
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {
@@ -266,4 +281,70 @@ fn config_cache_tracks_external_and_info_attributes_and_invalidates_on_creation(
     assert!(cfg_with_global.attributes_file_exists);
     assert!(!cfg_with_global.info_attributes_exists);
     assert!(cfg_with_global.has_external_attributes());
+}
+
+#[cfg(unix)]
+#[test]
+fn config_probe_handles_read_only_git_dir_gracefully() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(PathBuf, u32);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = TestDir::new("config-probe-readonly");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    let git_dir = root.join(".git");
+    let orig_mode = fs::metadata(&git_dir).unwrap().permissions().mode();
+    let _restore = RestorePerms(git_dir.clone(), orig_mode);
+
+    fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Reading config with a read-only .git directory must succeed without error
+    // and fall back to Normalization::None (on non-root Unix where probe write fails).
+    let cfg = read(&git, &repo).unwrap();
+    assert!(matches!(cfg.ref_storage, RefStorage::Files));
+    assert_eq!(
+        cfg.normalization,
+        pqvcs_cli_core::wc::portable::Normalization::None
+    );
+}
+
+#[test]
+fn config_probe_skips_normalization_for_reftable_storage() {
+    let dir = TestDir::new("config-probe-reftable");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    fs::create_dir_all(&root).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("init")
+        .arg("--quiet")
+        .arg("--ref-format=reftable")
+        .arg(&root)
+        .output()
+        .unwrap();
+    if !init.status.success() {
+        // Older Git without reftable support; skip gracefully.
+        return;
+    }
+    let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let git = Git::find(&root).unwrap();
+    let cfg = read(&git, &repo).unwrap();
+    assert!(matches!(cfg.ref_storage, RefStorage::Reftable));
+    assert_eq!(
+        cfg.normalization,
+        pqvcs_cli_core::wc::portable::Normalization::None
+    );
 }
