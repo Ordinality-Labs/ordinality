@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    parse_diff_layout, parse_diff_side_by_side_overflow, resolve_diff_layout,
+    resolve_diff_side_by_side_overflow, DiffLayoutMode, DiffSideBySideOverflowMode,
+    LayeredPreferences, PrefKey, Preferences,
+};
 
 #[test]
 fn diff_layout_and_side_by_side_overflow_resolution_and_validation() {
