@@ -129,6 +129,20 @@ impl BridgeViolation {
     }
 }
 
+fn object_format_label(format: ObjectFormat) -> &'static str {
+    match format {
+        ObjectFormat::Sha1 => "SHA-1",
+        ObjectFormat::Sha256 => "SHA-256",
+    }
+}
+
+fn origin_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Exported => "exported",
+        Origin::Observed => "observed",
+    }
+}
+
 impl fmt::Display for BridgeViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -138,7 +152,9 @@ impl fmt::Display for BridgeViolation {
                 actual,
             } => write!(
                 f,
-                "{context} uses Git object format {actual:?} instead of {expected:?}"
+                "{context} uses Git object format {} instead of {}",
+                object_format_label(*actual),
+                object_format_label(*expected),
             ),
             Self::WrongOrigin {
                 commit_id,
@@ -146,8 +162,10 @@ impl fmt::Display for BridgeViolation {
                 actual,
             } => write!(
                 f,
-                "git commit record {} has origin {actual:?} instead of {expected:?}",
-                commit_id.render()
+                "git commit record {} has origin {} instead of {}",
+                commit_id.render(),
+                origin_label(*actual),
+                origin_label(*expected),
             ),
             Self::BodyHashMismatch { commit_id } => write!(
                 f,
