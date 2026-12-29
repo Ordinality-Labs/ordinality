@@ -415,6 +415,9 @@ impl BridgeProvider for GitBridgeProvider {
         let Some(latest_sync_id) = idx.git_syncs().last() else {
             return Ok(BTreeMap::new());
         };
+        if let Some(reader) = mapping::open_cache_reader(repo, idx, None)? {
+            return Ok(reader.remote_branches().clone());
+        }
         let latest_sync =
             GitSyncRecord::decode(&store.get(latest_sync_id)?).map_err(KernelError::from)?;
         if !latest_sync
