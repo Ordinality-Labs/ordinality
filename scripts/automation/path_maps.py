@@ -360,6 +360,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
     "scripts/automation/stitch_loop_sync_support.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
+    "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
@@ -433,6 +434,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
+    ("site/", ("test_site_audit",)),
 )
 
 GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (

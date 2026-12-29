@@ -1,36 +1,31 @@
 <section class="wrap intro">
-  <div class="micro">Linux, Windows &amp; macOS (container or Apple Silicon source)</div>
+  <div class="micro">macOS, Linux &amp; Windows &middot; Early developer preview</div>
   <h1>Try <em>Ordinality.</em></h1>
-  <p>Evaluate the <code>0.1.0</code> early developer preview in a container or build the command-line tools from source, sign your first save, and check a proof offline.</p>
+  <p>Evaluate the <code>0.1.0</code> early developer preview on macOS, Linux, or Windows via container, preview installer, Homebrew, or local source build&mdash;then initialize a Git-colocated repository, record a signed save, and verify a proof offline.</p>
 </section>
 <section class="wrap narrow panel build" id="build">
   <div class="micro kicker">01 / Setup</div>
-  <h2>Clone and <em>choose a path.</em></h2>
-  <p>Clone the canonical repository at <a href="{{repo}}">Ordinality-Labs/ordinality</a>. This is local-first <code>0.1.0</code> early developer preview software with no published prebuilt binaries, Homebrew formulae, or Intel macOS native builds assumed here—use the container fast path on macOS, Linux, or Windows, or build from source natively.</p>
-  <div class="snippet">
-    <div class="row"><span class="micro">Clone the repository</span><button class="copy" aria-label="Copy git clone commands" hidden>Copy</button></div>
-    <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
-cd ordinality</code></pre>
-    <p role="status"></p>
-  </div>
+  <h2>Choose a <em>preview path.</em></h2>
+  <p>Default <code>ord</code> is local-first early developer preview software from <a href="{{repo}}">Ordinality-Labs/ordinality</a> with zero hosted network calls and no background daemon. Evaluation containers, <code>v0.1.0-preview.N</code> prerelease archives (with ad-hoc signed / unsigned macOS binaries, not Apple Developer notarized), and source builds are for evaluation only&mdash;not a stable release or compatibility promise. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">interactive browser walkthrough</a> or browse the <a href="{{docs}}">hosted documentation</a>.</p>
   <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
     <button type="button" role="tab" id="tab-container" aria-selected="true" aria-controls="panel-container" tabindex="0">Container / 5-minute demo</button>
+    <button type="button" role="tab" id="tab-prebuilt" aria-selected="false" aria-controls="panel-prebuilt" tabindex="-1">Homebrew / Installer</button>
     <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
     <h3>Container &amp; 5-minute demo fast path</h3>
-    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Build and run the evaluation container from <code>Dockerfile</code>, or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>ord</code> on <code>PATH</code>).</p>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the GHCR evaluation container directly, or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>ord</code> on <code>PATH</code>).</p>
     <div class="snippet">
-      <div class="row"><span class="micro">Docker (macOS, Linux &amp; Windows)</span><button class="copy" aria-label="Copy Docker commands" hidden>Copy</button></div>
-      <pre><code>docker build -t ordinality-eval .
-docker run --rm ordinality-eval ord version --json
-docker run --rm -it ordinality-eval</code></pre>
+      <div class="row"><span class="micro">Docker / GHCR (macOS, Linux &amp; Windows)</span><button class="copy" aria-label="Copy Docker commands" hidden>Copy</button></div>
+      <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview</code></pre>
       <p role="status"></p>
     </div>
-    <p>Run the automated one-command five-minute agent-proof demo (or run <code>ord-demo</code> inside the container):</p>
+    <p>From a local clone of <a href="{{repo}}">Ordinality-Labs/ordinality</a>, you can also run the self-contained parallel-agents sandbox or five-minute demo scripts:</p>
     <div class="snippet">
-      <div class="row"><span class="micro">5-minute demo &middot; Linux / Bash</span><button class="copy" aria-label="Copy Linux five-minute demo command" hidden>Copy</button></div>
-      <pre><code>bash scripts/m5-demo-contract.sh</code></pre>
+      <div class="row"><span class="micro">Local sandbox &middot; macOS / Linux</span><button class="copy" aria-label="Copy macOS and Linux sandbox command" hidden>Copy</button></div>
+      <pre><code>bash examples/parallel-agents-demo/run.sh</code></pre>
       <p role="status"></p>
     </div>
     <div class="snippet">
@@ -39,22 +34,41 @@ docker run --rm -it ordinality-eval</code></pre>
       <p role="status"></p>
     </div>
   </div>
+  <div class="setup-panel" role="tabpanel" id="panel-prebuilt" aria-labelledby="tab-prebuilt">
+    <h3>Homebrew &amp; collision-aware preview installers</h3>
+    <p>Tagged <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, and <code>ord-tui</code> archives for Linux, macOS (<code>aarch64-apple-darwin</code> and <code>x86_64-apple-darwin</code>; ad-hoc signed / unsigned and not Apple Developer notarized), and Windows, plus the <code>editors/vscode</code> extension package, verified with <code>SHA256SUMS</code> and GitHub build provenance attestations.</p>
+    <div class="snippet">
+      <div class="row"><span class="micro">Homebrew (macOS &amp; Linux)</span><button class="copy" aria-label="Copy Homebrew commands" hidden>Copy</button></div>
+      <pre><code>brew tap Ordinality-Labs/tap
+brew install ordinality
+ordinality version --json</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet">
+      <div class="row"><span class="micro">Collision-aware installer scripts (macOS, Linux &amp; Windows)</span><button class="copy" aria-label="Copy installer script commands" hidden>Copy</button></div>
+      <pre><code>scripts/install-ord.sh --alias-only       # macOS / Linux
+pwsh scripts/install-ord.ps1 -AliasOnly   # Windows (PowerShell 7)</code></pre>
+      <p role="status"></p>
+    </div>
+  </div>
   <div class="setup-panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source">
     <h3>Build natively from source</h3>
-    <p>Native source prerequisites before compiling <code>ord</code> and <code>pqvcs-sign</code>:</p>
+    <p>Clone the canonical repository and install the native prerequisites before compiling <code>ord</code> and <code>pqvcs-sign</code>:</p>
     <ul class="prereq-list">
-      <li><strong>All platforms:</strong> Git 2.34+, Python 3, and <a href="https://rustup.rs/">rustup</a> (installs the pinned Rust <code>1.100.1</code> toolchain from <code>rust-toolchain.toml</code>).</li>
+      <li><strong>All platforms:</strong> Git 2.34+, Python 3, and <a href="https://rustup.rs/">rustup</a> (installs the pinned Rust toolchain from <code>rust-toolchain.toml</code>).</li>
+      <li><strong>macOS:</strong> <code>cmake</code> and Xcode Command Line Tools (Apple Silicon <code>aarch64-apple-darwin</code> is validated continuously in CI).</li>
       <li><strong>Linux:</strong> <code>cmake</code> and a C compiler and linker (<code>gcc</code> or <code>clang</code>) required by <code>aws-lc-sys</code>.</li>
       <li><strong>Windows:</strong> Visual Studio 2022 Build Tools with <strong>Desktop development with C++</strong>.</li>
-      <li><strong>macOS (Apple Silicon):</strong> <code>cmake</code> and Xcode Command Line Tools (Intel macOS native builds are not supported; use the container tab instead).</li>
     </ul>
     <div class="snippet">
-      <div class="row"><span class="micro">From the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
-      <pre><code id="build-command">rustup toolchain install
+      <div class="row"><span class="micro">Clone and build from the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
+      <pre><code id="build-command">git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       <p role="status" id="copy-note"></p>
     </div>
-    <p>Start each example below from the repository root. The commands use the copy of <code>ord</code> you just built in <code>target/release</code>. You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+    <p>The quickstart snippets below use the compiled binary in <code>target/release</code> (or set <code>ORD=ordinality</code> if you installed via Homebrew or the installer script).</p>
   </div>
 </section>
 <section class="paper" id="quickstart">
@@ -62,22 +76,63 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     <div>
       <div class="micro kicker">02 / Quickstart</div>
       <h2>Your first <em>signed change.</em></h2>
-      <p>Run the script in a terminal. It creates a temporary project, saves a text file and checks the signature on that save.</p>
+      <p>Run the script in a terminal. It creates a temporary Git repository, initializes Git-colocated Ordinality with <code>ord init</code>, saves a file, verifies the signed history, and inspects the Git commit mapping.</p>
       <figure class="reference-example">
-        <b>notes.txt → Signed save → Signature check</b>
-        <figcaption>Both examples use Ordinality on its own. The script prints the temporary folder containing your project and its signing key.</figcaption>
+        <b>git init &rarr; ord init (Git-colocated) &rarr; Signed save &rarr; Verify</b>
+        <figcaption>Git colocation is active by default when you run <code>ord init</code> inside a Git repository. Need Ordinality without Git? Pass <code>ord init --no-git</code> for a standalone repository.</figcaption>
       </figure>
     </div>
     <div>
       <div class="system-picker switch" role="group" aria-label="Quickstart platform" hidden>
-        <button value="windows" aria-pressed="true">Windows</button>
+        <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
+        <button value="windows" aria-pressed="false">Windows</button>
+      </div>
+      <div class="panel snippet" data-system="macos">
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$PWD/target/release/ord}"
+  DEMO="$(mktemp -d "${TMPDIR:-/tmp}/ord-preview.XXXXXX")"
+  echo "$DEMO"
+  export PQVCS_KEY_DIR="$DEMO/ord-keys"
+  mkdir "$DEMO/repo"
+  cd "$DEMO/repo"
+  git init
+  "$ORD" init
+  printf 'first draft\n' &gt; notes.txt
+  "$ORD" status
+  "$ORD" save -m 'first signed change'
+  "$ORD" verify
+  "$ORD" git mapping --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$PWD/target/release/ord}"
+  DEMO="$(mktemp -d)"
+  echo "$DEMO"
+  export PQVCS_KEY_DIR="$DEMO/ord-keys"
+  mkdir "$DEMO/repo"
+  cd "$DEMO/repo"
+  git init
+  "$ORD" init
+  printf 'first draft\n' &gt; notes.txt
+  "$ORD" status
+  "$ORD" save -m 'first signed change'
+  "$ORD" verify
+  "$ORD" git mapping --json
+)</code></pre>
+        <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="windows">
         <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
-  $Ord = (Resolve-Path 'target\release\ord.exe').Path
+  $Ord = if ($env:ORD) { $env:ORD } else { (Resolve-Path 'target\release\ord.exe').Path }
   $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
   Write-Output $Demo
   New-Item -ItemType Directory -Path "$Demo\repo" | Out-Null
@@ -85,34 +140,18 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   Push-Location -LiteralPath "$Demo\repo"
   try {
     $env:PQVCS_KEY_DIR = "$Demo\ord-keys"
-    &amp; $Ord init --no-git
-    Set-Content notes.txt 'standalone draft'
+    git init
+    &amp; $Ord init
+    Set-Content notes.txt 'first draft'
     &amp; $Ord status
     &amp; $Ord save -m 'first signed change'
     &amp; $Ord verify
+    &amp; $Ord git mapping --json
   } finally {
     Pop-Location
     $env:PQVCS_KEY_DIR = $Prior
   }
 }</code></pre>
-        <p role="status"></p>
-      </div>
-      <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
-        <pre><code>(
-  set -eu
-  ORD="$PWD/target/release/ord"
-  DEMO="$(mktemp -d)"
-  echo "$DEMO"
-  export PQVCS_KEY_DIR="$DEMO/ord-keys"
-  mkdir "$DEMO/repo"
-  cd "$DEMO/repo"
-  "$ORD" init --no-git
-  printf 'first draft\n' &gt; notes.txt
-  "$ORD" status
-  "$ORD" save -m 'first signed change'
-  "$ORD" verify
-)</code></pre>
         <p role="status"></p>
       </div>
     </div>
@@ -132,14 +171,41 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     </div>
     <div>
       <div class="system-picker switch" role="group" aria-label="Proof verification platform" hidden>
-        <button value="windows" aria-pressed="true">Windows</button>
+        <button value="macos" aria-pressed="true">macOS</button>
         <button value="linux" aria-pressed="false">Linux</button>
+        <button value="windows" aria-pressed="false">Windows</button>
+      </div>
+      <div class="panel snippet" data-system="macos">
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$PWD/target/release/ord}"
+  CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
+  FIXTURES="crates/pqvcs-cli/tests/fixtures"
+  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
+  cd "$CHECK"
+  "$ORD" proof verify change.ocp --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$PWD/target/release/ord}"
+  CHECK="$(mktemp -d)"
+  FIXTURES="crates/pqvcs-cli/tests/fixtures"
+  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
+  cd "$CHECK"
+  "$ORD" proof verify change.ocp --json
+)</code></pre>
+        <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="windows">
         <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
-  $Ord = (Resolve-Path 'target\release\ord.exe').Path
+  $Ord = if ($env:ORD) { $env:ORD } else { (Resolve-Path 'target\release\ord.exe').Path }
   $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $Check | Out-Null
   $Fixtures = 'crates\pqvcs-cli\tests\fixtures'
@@ -150,26 +216,13 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
 }</code></pre>
         <p role="status"></p>
       </div>
-      <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
-        <pre><code>(
-  set -eu
-  ORD="$PWD/target/release/ord"
-  CHECK="$(mktemp -d)"
-  FIXTURES="crates/pqvcs-cli/tests/fixtures"
-  cp "$FIXTURES/positive-agent-change.ocp" "$CHECK/change.ocp"
-  cd "$CHECK"
-  "$ORD" proof verify change.ocp --json
-)</code></pre>
-        <p role="status"></p>
-      </div>
     </div>
   </div>
 </section>
 <section class="wrap narrow chapter" id="commands">
   <div class="micro kicker">04 / Command explorer</div>
   <h2>Get to know <em>ord.</em></h2>
-  <p>Choose a command to see an example and what it does.</p>
+  <p>Choose a command to see an example and what it does, or browse the full <a href="{{docs}}">hosted CLI documentation</a>.</p>
   <div class="panel explorer">
     <div class="families" role="group" aria-label="Command family" hidden>
       <button aria-pressed="true">History</button>
@@ -179,7 +232,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     </div>
     <div class="commands" role="group" aria-label="CLI examples" hidden>
       <div>
-        <button data-example="ord init --no-git" data-note="Start a standalone Ordinality repository in the current folder.">init</button>
+        <button data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
         <button data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
         <button data-example="ord save -m &quot;Add CSV export&quot;" data-note="Save your export feature with a description you can find later.">save</button>
         <button data-example="ord restore --help" data-note="Review the options for restoring files from a revision before you change the working copy.">restore</button>
@@ -188,7 +241,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
       </div>
       <div>
-        <button data-example="ord agent --name agent -- ./update-chart" data-note="Replace ./update-chart with the command you use to launch your agent. Ordinality records its work under this run.">agent</button>
+        <button data-example="ord agent --name agent --scope &quot;src/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
         <button data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
         <button data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
         <button data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
@@ -202,17 +255,18 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
       </div>
       <div>
+        <button data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
         <button data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
         <button data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
-        <button data-example="ord git colocate" data-note="Optional: connect an existing Ordinality repository to Git.">git colocate</button>
+        <button data-example="ord git colocate" data-note="Connect an existing standalone Ordinality repository to Git.">git colocate</button>
         <button data-example="ord git sync" data-note="Import and export changes between Ordinality and Git on your computer.">git sync</button>
         <button data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
       </div>
     </div>
     <div class="example" aria-live="polite" aria-atomic="true">
-      <code id="example">ord init --no-git</code>
-      <p id="note">Start a standalone Ordinality repository in the current folder.</p>
+      <code id="example">ord init</code>
+      <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
     </div>
-    <noscript><p>Read the <a href="/docs/">command guides</a> for examples without JavaScript.</p></noscript>
+    <noscript><p>Read the <a href="/docs/">command guides</a> or <a href="{{docs}}">hosted documentation</a> for examples without JavaScript.</p></noscript>
   </div>
 </section>

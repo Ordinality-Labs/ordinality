@@ -35,6 +35,7 @@ human reconstruct it from pull requests.
 
 ## Try it now
 
+- **Project website:** Visit [https://ordinality.dev/](https://ordinality.dev/) for the product overview, interactive platform quickstart (`/try/`), documentation index (`/docs/`), and preview status (`/status/`).
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
 - **Hosted docs and interactive walkthrough:** Browse the searchable documentation site at [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/), launch the interactive browser walkthrough at [https://ordinality-labs.github.io/ordinality/prototypes/](https://ordinality-labs.github.io/ordinality/prototypes/) (no install), or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
 - **Five-minute proof demo:** Follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) to run the automated proof creation, out-of-scope refusal, and zero-network offline verification walkthrough on Linux, macOS, or Windows.
@@ -208,4 +209,4 @@ Ordinality uses an **open-core** model:
 - **Third-party notices:** See [NOTICE](NOTICE).
 - **Security vulnerabilities:** Report privately via [SECURITY.md](SECURITY.md)—do not open public issues or pull requests.
 
-Project repository: <https://github.com/Ordinality-Labs/ordinality>
+Project website: <https://ordinality.dev/> · Repository: <https://github.com/Ordinality-Labs/ordinality>

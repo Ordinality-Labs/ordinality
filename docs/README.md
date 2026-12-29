@@ -12,8 +12,12 @@
 
 This hub organizes Ordinality's public user guides, draft format specifications,
 interactive workflow prototypes, and archived engineering directories by topic.
-Start with the [repository overview](../README.md) for installation, quickstart
-commands, and preview limitations.
+Visit the [project website](https://ordinality.dev/) for the product overview
+and platform quickstart, browse the
+[hosted searchable documentation](https://ordinality-labs.github.io/ordinality/)
+or [interactive browser walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/),
+or start with the [repository overview](../README.md) for installation,
+quickstart commands, and preview limitations.
 
 ## User guides
 

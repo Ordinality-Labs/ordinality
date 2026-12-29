@@ -5,6 +5,8 @@ const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
+const docs = 'https://ordinality-labs.github.io/ordinality/';
+const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
@@ -15,12 +17,12 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Container demo, source build and proof check",
-    "Try Ordinality 0.1.0 early developer preview on Linux, Windows or macOS via Docker, Codespaces or a local source build."],
-  ['/docs/', 'docs', "Ordinality documentation | Guides, proofs and file formats",
-    "Find the local CLI and Git guides, explore agent attribution and proof verification, or read the draft signing and file format specifications."],
+  ['/try/', 'try', "Try Ordinality | macOS, Linux and Windows quickstart",
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows with Git-colocated ord init, container demos, Homebrew, or a local source build."],
+  ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
+    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
-    "Ordinality 0.1.0 early developer preview status, local features on Linux, Windows and macOS, and draft format and compliance limitations."]
+    "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and preview limitations."]
 ];
 const layout = read('layout.html');
 const assets = {};
@@ -31,8 +33,12 @@ function add(path, type, content) {
 for (const [path, id, title, description] of pages) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+  const mainHtml = read(`${id}.html`)
+    .replaceAll('{{repo}}', repo)
+    .replaceAll('{{docs}}', docs)
+    .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id, nav, title, description, path, origin, repo,
-    main: read(`${id}.html`).replaceAll('{{repo}}', repo),
+    main: mainHtml,
     art: id === 'home' ? '<script defer src="/assets/limit.js"></script>' : '' };
   add(path, 'text/html', layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
