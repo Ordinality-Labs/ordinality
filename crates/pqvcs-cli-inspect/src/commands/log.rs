@@ -33,8 +33,8 @@ use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Objec
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
 use super::diff::PatchRenderMode;
@@ -574,7 +574,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads the Git revision-to-commit mapping read-only, reusing
     /// `.ord/git/mapping-cache` in O(1) when current.
-    fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
+    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
         self.ensure_git_mapping_inner(None)
     }
 

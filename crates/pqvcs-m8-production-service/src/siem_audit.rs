@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::HostedScope as WireScope;
+use pqvcs_hosted_service::license::DeploymentMode;
 use pqvcs_hosted_service::JsonlAuditExporter;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use serde_json::Value;
@@ -35,9 +36,10 @@ impl SiemAuditHook {
         Self { exporter: None }
     }
 
-    pub(crate) fn from_operations_config(
+    pub(crate) fn open(
         base: &Path,
         operations_config: &Value,
+        deployment_mode: DeploymentMode,
         resolve: impl Fn(&Path, &str) -> Result<PathBuf, String>,
     ) -> Result<Self, String> {
         let exporter = operations_config
@@ -46,7 +48,7 @@ impl SiemAuditHook {
             .filter(|s| !s.trim().is_empty())
             .map(|rel| resolve(base, rel))
             .transpose()?
-            .map(JsonlAuditExporter::new)
+            .map(|path| JsonlAuditExporter::new(path).with_deployment_mode(deployment_mode))
             .map(Mutex::new);
         Ok(Self { exporter })
     }

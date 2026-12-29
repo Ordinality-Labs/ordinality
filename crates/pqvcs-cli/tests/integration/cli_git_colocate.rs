@@ -23,8 +23,10 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
-    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo};
-    use pqvcs_cli_test_support::git::{git_ignorecase, init_git};
+    use pqvcs_cli_test_support::git::{
+        colocated_repo, colocated_with_save_repo, git_ignorecase, init_git, ok_ord_in_process,
+        run_ord_in_process, run_ord_in_process_with_env,
+    };
 
     fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         fn visit(root: &Path, path: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
@@ -87,10 +89,10 @@ mod tests {
     fn colocated_templates_pass_ord_verify() {
         let empty = colocated_repo("template-verify-empty");
         assert_colocated(&empty);
-        ok(ord_command(&empty, &["verify"]));
+        ok_ord_in_process(&empty, &["verify"]);
 
         let saved = colocated_with_save_repo("template-verify-saved");
-        ok(ord_command(&saved, &["verify"]));
+        ok_ord_in_process(&saved, &["verify"]);
         assert_eq!(fs::read(saved.work().join("note.txt")).unwrap(), b"first\n");
     }
 
@@ -133,7 +135,7 @@ mod tests {
     fn no_git_opts_out_and_explicit_colocate_can_create_git() {
         let ord = OrdHarness::shared("colocate-opt-out");
         let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init", "--no-git"]));
+        probe.ok_in_process(&ord, &["init", "--no-git"]);
         assert!(probe.starts().is_empty());
         for path in [".git", ".ord/.git", ".ord/git/config"] {
             assert!(!ord.work().join(path).exists(), "unexpected {path}");
@@ -318,9 +320,10 @@ mod tests {
     #[test]
     fn missing_git_does_not_prevent_init_and_is_reported_once() {
         let ord = OrdHarness::shared("colocate-missing-git");
-        let mut init = ord_command(&ord, &["init"]);
-        init.env("ORD_GIT", ord.dir().join("missing-git"));
-        let out = ok(init);
+        let missing = ord.dir().join("missing-git");
+        let env = [("ORD_GIT", Some(missing.as_os_str()))];
+        let out = run_ord_in_process_with_env(&ord, &ord.work(), ["init"], &env);
+        assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             stdout.starts_with("initialized ord repository at "),
@@ -397,12 +400,12 @@ mod tests {
     fn config_cache_is_reused_and_refreshed_when_git_config_changes() {
         let ord = OrdHarness::shared("colocate-cache");
         let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init"]));
+        probe.ok_in_process(&ord, &["init"]);
         assert!(probe.starts().lines().any(|verb| verb == "config"));
         let ic = git_ignorecase(&ord);
         probe.clear();
 
-        ok(probe.command(&ord, &["save", "--allow-empty", "-m", "cached config"]));
+        probe.ok_in_process(&ord, &["save", "--allow-empty", "-m", "cached config"]);
         let starts = probe.starts();
         assert!(!starts.lines().any(|verb| verb == "config"), "{starts}");
         assert!(ic || starts.is_empty(), "{starts}");
@@ -416,7 +419,7 @@ mod tests {
             &ord,
             &["config", "--local", "user.name", "New Cache Identity"],
         );
-        ok(probe.command(&ord, &["save", "--allow-empty", "-m", "fresh config"]));
+        probe.ok_in_process(&ord, &["save", "--allow-empty", "-m", "fresh config"]);
         assert!(probe.starts().lines().any(|verb| verb == "config"));
         assert_eq!(
             git_ok(&ord, &["log", "-1", "--format=%an"]),
@@ -453,11 +456,11 @@ mod tests {
         let before = fs::read(&oplog).unwrap();
         let probe = GitProbe::new(&ord);
         for verb in ["log", "who"] {
-            ok(probe.command(&ord, &[verb]));
+            probe.ok_in_process(&ord, &[verb]);
             assert_eq!(probe.starts(), "", "ord {verb} started Git");
             assert_eq!(fs::read(&oplog).unwrap(), before, "ord {verb}");
         }
-        let verified = probe.command(&ord, &["verify"]).output().unwrap();
+        let verified = probe.run_in_process_with_env(&ord, &ord.work(), ["verify"], &[]);
         assert!(
             probe.starts().is_empty(),
             "verify started Git: {verified:?}"
@@ -476,7 +479,7 @@ mod tests {
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
-        let out = probe.command(&ord, &["verify"]).output().unwrap();
+        let out = probe.run_in_process_with_env(&ord, &ord.work(), ["verify"], &[]);
         assert!(probe.starts().is_empty(), "verify started Git");
         assert_eq!(fs::read(&oplog).unwrap(), before);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -500,12 +503,9 @@ mod tests {
         }
         let before = tree(&hooks);
         let config = fs::read(dot_git.join("config")).unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(
-            &ord,
-            &["save", "--allow-empty", "-m", "Bridge commit"],
-        );
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        ok_ord_in_process(&ord, &["init"]);
+        ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "Bridge commit"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
         assert_eq!(
             git_ok(&ord, &["log", "-1", "--format=%s"]),
             b"Bridge commit\n"
@@ -625,10 +625,7 @@ mod tests {
         git_ok(&ord, &["checkout", "-q", "main"]);
         git_ok(&ord, &["merge", "--no-commit", "--no-ff", "topic"]);
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(
-            &ord,
-            &["save", "--allow-empty", "-m", "saved-during-merge"],
-        );
+        ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "saved-during-merge"]);
         assert_eq!(
             git_ok(&ord, &["rev-parse", "refs/heads/main"]),
             base_tip,
@@ -719,9 +716,9 @@ mod tests {
         //    could not export while Git was unavailable.
         fs::write(ord.work().join("from-ord.txt"), b"from ord\n").unwrap();
         let missing_git = ord.dir().join("missing-git");
-        let mut save_cmd = ord_command(&ord, &["save", "-m", "ord commit"]);
-        save_cmd.env("ORD_GIT", &missing_git);
-        let save_out = save_cmd.output().unwrap();
+        let env = [("ORD_GIT", Some(missing_git.as_os_str()))];
+        let save_out =
+            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "ord commit"], &env);
         assert!(save_out.status.success(), "{save_out:?}");
 
         let exported = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
@@ -801,13 +798,12 @@ mod tests {
         // 1. Missing .git/config in a colocated repository fails closed.
         let saved_config = fs::read(ord.work().join(".git/config")).unwrap();
         fs::remove_file(ord.work().join(".git/config")).unwrap();
-        let status_missing_cfg = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["status"]);
+        let status_missing_cfg = run_ord_in_process(&ord, &["status"]);
         assert!(
             !status_missing_cfg.status.success(),
             "{status_missing_cfg:?}"
         );
-        let sync_missing_cfg =
-            pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["git", "sync"]);
+        let sync_missing_cfg = run_ord_in_process(&ord, &["git", "sync"]);
         assert!(!sync_missing_cfg.status.success(), "{sync_missing_cfg:?}");
         fs::write(ord.work().join(".git/config"), &saved_config).unwrap();
 
