@@ -225,6 +225,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
         allow_empty: false,
         no_verify: false,
         amend: false,
+        no_rebase: false,
         verbose: false,
         patch: false,
         dry_run: true,

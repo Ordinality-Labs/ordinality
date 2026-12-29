@@ -15,6 +15,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
+HELM_APPLIANCE_README_REL_PATH = Path("deploy/helm/ordinality-appliance/README.md")
+APPLIANCE_PREVIEW_README_REL_PATHS = (
+    APPLIANCE_README_REL_PATH,
+    HELM_APPLIANCE_README_REL_PATH,
+)
 APPLIANCE_DOCKERFILE_REL_PATH = Path("deploy/appliance/Dockerfile")
 RUST_TOOLCHAIN_REL_PATH = Path("rust-toolchain.toml")
 PROTOTYPE_INDEX_REL_PATH = Path("docs/prototypes/index.html")
@@ -96,16 +101,18 @@ def check_appliance_dockerfile_rust_pin(repo_root: Path) -> list[str]:
 
 
 def check_appliance_preview_disclaimer(repo_root: Path) -> list[str]:
-    """Verify deploy/appliance/README.md includes an explicit early-preview disclaimer."""
-    readme_path = repo_root / APPLIANCE_README_REL_PATH
-    if not readme_path.is_file():
-        return []
-    text = readme_path.read_text(encoding="utf-8")
-    if not EARLY_PREVIEW_DISCLAIMER_RE.search(text):
-        return [
-            f"{APPLIANCE_README_REL_PATH.as_posix()}:1: missing explicit early-preview disclaimer"
-        ]
-    return []
+    """Verify appliance READMEs include an explicit early-preview disclaimer."""
+    violations: list[str] = []
+    for rel_path in APPLIANCE_PREVIEW_README_REL_PATHS:
+        readme_path = repo_root / rel_path
+        if not readme_path.is_file():
+            continue
+        text = readme_path.read_text(encoding="utf-8")
+        if not EARLY_PREVIEW_DISCLAIMER_RE.search(text):
+            violations.append(
+                f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer"
+            )
+    return violations
 
 
 def scan_cli_help_and_prototype_sources(repo_root: Path) -> list[str]:
@@ -319,6 +326,28 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertTrue(any(v.startswith("deploy/appliance/README.md:1:") and "early-preview" in v for v in violations), violations)
                 (root / "deploy/appliance/README.md").write_text(
                     "# Appliance\n\n> **Early developer preview.** Not a production release.\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(scan_repository(root), [])
+
+        def test_requires_helm_appliance_preview_disclaimer(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/helm/ordinality-appliance").mkdir(parents=True)
+                (root / "deploy/helm/ordinality-appliance/README.md").write_text(
+                    "# Helm Chart\nDeploys appliance.\n", encoding="utf-8"
+                )
+                violations = scan_repository(root)
+                self.assertTrue(
+                    any(
+                        v.startswith("deploy/helm/ordinality-appliance/README.md:1:")
+                        and "early-preview" in v
+                        for v in violations
+                    ),
+                    violations,
+                )
+                (root / "deploy/helm/ordinality-appliance/README.md").write_text(
+                    "# Helm Chart\n\n> **Early developer preview.** Not a production release.\n",
                     encoding="utf-8",
                 )
                 self.assertEqual(scan_repository(root), [])

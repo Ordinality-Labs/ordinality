@@ -1,9 +1,11 @@
 //! Pre-save hook change computation for `ord save`.
 
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
 use super::super::file_diff::hunk_select::{materialize_selected_tree, HunkSelection};
 use super::super::integrate::load_change;
@@ -12,6 +14,7 @@ use super::paths::{build_scoped_tree, paths_for_repo};
 use super::{empty_tree_id, SaveArgs};
 use crate::error::CliError;
 use crate::helpers::load_view;
+use crate::keys::{ensure_key_store_outside_repo, VerifiedKeyStore};
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
@@ -109,4 +112,35 @@ fn compute_pre_save_changes(
         &empty_tree,
         need_staged,
     )
+}
+
+pub(super) fn resolve_signer_kind<'a>(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &'a KeyStore,
+) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
+    resolve_signer_kind_with_cached(ctx, repo, key_store, None)
+}
+
+pub(super) fn resolve_signer_kind_with_cached<'a>(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &'a KeyStore,
+    cached: Option<VerifiedKeyStore<'a>>,
+) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
+    use crate::hooks::SignerKind;
+    let verified = match cached {
+        Some(verified) => {
+            verified.ensure_for_repo(repo.root())?;
+            verified
+        }
+        None => ensure_key_store_outside_repo(repo.root(), key_store)?,
+    };
+    let signer = ctx.lazy_signer_from_verified(repo, verified.clone(), SystemClock.now())?;
+    let kind = if signer.is_agent() {
+        SignerKind::Agent
+    } else {
+        SignerKind::Device
+    };
+    Ok((kind, verified))
 }
