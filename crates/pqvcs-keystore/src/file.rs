@@ -47,7 +47,7 @@
 //! keys (Phase 2).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -138,9 +138,11 @@ pub struct DeviceKeyDirEnvStatus {
 /// with headroom while refusing arbitrary large reads.
 pub const MAX_KEY_FILE_LEN: usize = 512;
 mod durability;
+mod platform;
 mod private_io;
 mod rotate;
 pub use durability::durability_marker_name;
+pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
 #[cfg(not(unix))]
 use private_io::read_private_entry;
@@ -853,18 +855,6 @@ pub fn write_key(file: &mut File, text: &SecretText) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Opens a new file that must not exist, mode 0600 on Unix.
-pub fn create_private(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
 /// Creates `<dir>/<prefix>.tmp-<pid>-<nonce>` with `open`, which must refuse
 /// an existing file (`create_new`). While the name is taken, for example by a
 /// file left by an earlier process with the same PID, tries the next
@@ -946,22 +936,6 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
         let _ = dir;
         Ok(())
     }
-}
-
-/// On Unix, refuses a key file or key directory that grants group or others
-/// any access (as OpenSSH does), or whose owner differs from the process
-/// effective UID (`geteuid()`). Does nothing elsewhere: on Windows the file
-/// inherits the ACL of `%LOCALAPPDATA%`.
-#[cfg(unix)]
-pub fn check_private(path: &Path, meta: &fs::Metadata) -> Result<(), KeyStoreError> {
-    check_private_unix(path, meta, rustix::process::geteuid().as_raw())
-}
-
-/// See the Unix version: on Windows the file inherits the ACL of
-/// `%LOCALAPPDATA%`, so there is nothing to check.
-#[cfg(not(unix))]
-pub fn check_private(_path: &Path, _meta: &fs::Metadata) -> Result<(), KeyStoreError> {
-    Ok(())
 }
 
 /// [`check_private`] with `expected_uid` passed in, so tests can verify
