@@ -47,18 +47,17 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
     from scripts.rust_lexer import (
-        skip_balanced as _skip_balanced,
-        tokenize_rust as _tokenize_rust,
+        find_inline_test_module_spans as _find_inline_test_module_spans,
     )
 except ModuleNotFoundError:
     from rust_lexer import (
-        skip_balanced as _skip_balanced,
-        tokenize_rust as _tokenize_rust,
+        find_inline_test_module_spans as _find_inline_test_module_spans,
     )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,10 +71,13 @@ SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".ts", ".css", ".html")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
-_INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg\s*\([^)]*\btest\b")
+_INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
 # Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
 # Assumes no comment sits between `mod`, `<ident>`, and `{` (e.g., `mod tests /* ... */ {`).
-_INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+_INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"mod[ \t\r\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\{")
+_PARALLEL_SCAN_THRESHOLD = 64
+_MAX_SCAN_WORKERS = 2
+_SCAN_BATCH_SIZE = 256
 TIGHTEN_HINT = (
     "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
     "to lower caps and prune stale baseline entries."
@@ -172,64 +174,60 @@ def count_inline_test_lines(source: str) -> int:
     `#[cfg(test)]` struct fields/functions, `#[cfg(not(test))]`, and external
     `#[cfg(test)] mod tests;` declarations are ignored.
     """
-    if "test" not in source or "mod" not in source or "{" not in source:
+    if "cfg" not in source or "test" not in source or "mod" not in source or "{" not in source:
         return 0
     if _INLINE_TEST_CFG_PREFILTER_RE.search(source) is None:
         return 0
     if _INLINE_TEST_MOD_PREFILTER_RE.search(source) is None:
         return 0
 
-    tokens = _tokenize_rust(
-        source,
-        skip_inner_attrs=True,
-        emit_attrs=True,
-        emit_strings=False,
-        coalesce_double_colon=True,
+    return sum(
+        end_line - start_line + 1
+        for start_line, end_line in _find_inline_test_module_spans(source, TEST_CFG_RE)
     )
-    total = 0
-    i = 0
-    n = len(tokens)
-    while i < n:
-        if tokens[i][0] == "ATTR":
-            test_attr_line: int | None = None
-            while i < n and tokens[i][0] == "ATTR":
-                if test_attr_line is None and TEST_CFG_RE.match(tokens[i][1]):
-                    test_attr_line = tokens[i][2]
-                i += 1
-            if test_attr_line is not None and i < n:
-                j = i
-                if tokens[j][0] == "IDENT" and tokens[j][1] == "pub":
-                    j += 1
-                    if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "(":
-                        j = _skip_balanced(tokens, j, "(", ")")
-                if (
-                    j + 2 < n
-                    and tokens[j][0] == "IDENT"
-                    and tokens[j][1] == "mod"
-                    and tokens[j + 1][0] == "IDENT"
-                    and tokens[j + 2][0] == "PUNCT"
-                    and tokens[j + 2][1] == "{"
-                ):
-                    end_idx = _skip_balanced(tokens, j + 2, "{", "}")
-                    end_line = tokens[end_idx - 1][2]
-                    total += end_line - test_attr_line + 1
-                    i = end_idx
-                    continue
-            continue
-        i += 1
-    return total
 
 
 def _count_file_metrics(rel: str, full: Path, category: str) -> tuple[int, int]:
     """Return `(total_lines, inline_test_lines)` for a source file in a single read."""
-    raw = full.read_bytes()
-    lines = len(raw.splitlines())
+    with open(full, "rb") as fh:
+        raw = fh.read()
+    lines = (
+        raw.count(b"\n") + (1 if raw and raw[-1] != 10 else 0)
+        if b"\r" not in raw
+        else len(raw.splitlines())
+    )
     if category != "production" or not rel.endswith(".rs"):
         return lines, 0
-    if b"test" not in raw or b"mod" not in raw or b"{" not in raw:
+    if b"cfg" not in raw or b"test" not in raw or b"mod" not in raw or b"{" not in raw:
         return lines, 0
     source = raw.decode("utf-8", errors="surrogateescape")
     return lines, count_inline_test_lines(source)
+
+
+def _count_file_metrics_batch(
+    batch: list[tuple[str, Path, str]],
+) -> list[tuple[int, int]]:
+    return [_count_file_metrics(rel, full, category) for rel, full, category in batch]
+
+
+def _collect_file_metrics(
+    files: list[tuple[str, Path, str]],
+) -> list[tuple[int, int]]:
+    """Compute `(total_lines, inline_test_lines)` for `files` in original sorted order."""
+    if len(files) < _PARALLEL_SCAN_THRESHOLD:
+        return _count_file_metrics_batch(files)
+    max_workers = min(_MAX_SCAN_WORKERS, os.cpu_count() or 1, len(files))
+    if max_workers <= 1:
+        return _count_file_metrics_batch(files)
+    batches = [
+        files[i : i + _SCAN_BATCH_SIZE]
+        for i in range(0, len(files), _SCAN_BATCH_SIZE)
+    ]
+    metrics: list[tuple[int, int]] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        for batch_metrics in executor.map(_count_file_metrics_batch, batches):
+            metrics.extend(batch_metrics)
+    return metrics
 
 
 def iter_source_files(
@@ -454,8 +452,9 @@ def check_ratchet(
     scanned_test: dict[str, int] = {}
     scanned_inline: dict[str, int] = {}
 
-    for rel, full, category in files:
-        lines, inline_lines = _count_file_metrics(rel, full, category)
+    for (rel, _full, category), (lines, inline_lines) in zip(
+        files, _collect_file_metrics(files)
+    ):
         if category == "production":
             result.prod_checked += 1
             scanned_prod[rel] = lines

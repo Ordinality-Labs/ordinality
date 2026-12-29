@@ -18,8 +18,22 @@ HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "infra",
     "sidecars",
     "scripts",
+    "site",
 )
-DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
+BINARY_MEDIA_EXTENSIONS = frozenset(
+    {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".pdf",
+        ".woff",
+        ".woff2",
+    }
+)
+DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"}) | BINARY_MEDIA_EXTENSIONS
 LOCKFILE_NAMES = frozenset(
     {
         "Cargo.lock",
@@ -45,6 +59,7 @@ WINDOWS_ONLY_SHELL_TOKENS = ("cmd.exe", "where.exe", "%systemroot%")
 HOOK_COMMAND_KEYS = ("command", "bash")
 MAX_UNIGNORED_DOCS_BYTES = 200 * 1024
 MAX_UNIGNORED_DOCS_DIR_BYTES = 640 * 1024
+MAX_UNIGNORED_DOCS_TOTAL_BYTES = 1024 * 1024
 MAX_UNIGNORED_DATA_PAYLOAD_BYTES = 16 * 1024
 
 REQUIRED_COPILOT_LIFECYCLE_HOOKS = (
@@ -86,6 +101,10 @@ FORBIDDEN_AGENT_GUIDE_PHRASES: tuple[str, ...] = (
     "for that query only",
     "one failure does not retire the tool",
     "run it before deciding the task does not need it",
+)
+EAGER_ENTIRE_INCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])@(?:\./)?\.entire/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",
+    re.IGNORECASE,
 )
 
 
@@ -276,9 +295,10 @@ def find_large_unignored_data_files(
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
-    Files under scan_dirs with .json or .toml extensions are checked against
-    max_data_bytes; all other files are checked against max_bytes. Untracked
-    build/vendor directories in pruned_dirs are skipped during traversal.
+    Files under scan_dirs with data or binary media extensions
+    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes; all other
+    files are checked against max_bytes. Untracked build/vendor directories in
+    pruned_dirs are skipped during traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
@@ -376,6 +396,25 @@ def find_large_unignored_docs_dirs(
     )
 
 
+def total_unignored_docs_bytes(
+    repo_root: Path,
+    patterns: Sequence[str],
+) -> int:
+    """Return total byte size of all unignored files under docs/."""
+    docs_dir = repo_root / "docs"
+    if not docs_dir.is_dir():
+        return 0
+    total = 0
+    for path in sorted(docs_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_path = path.relative_to(repo_root).as_posix()
+        if is_ignored_by_patterns(rel_path, patterns):
+            continue
+        total += path.stat().st_size
+    return total
+
+
 def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
     return (
         isinstance(value, (int, float))
@@ -385,7 +424,7 @@ def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
 
 
 def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate .claude/settings.json tool/stop hooks are async and command hooks are bounded."""
+    """Validate .claude/settings.json tool/stop/prompt hooks are async and command hooks are bounded."""
     violations: list[str] = []
     hooks_map = payload.get("hooks")
     if not isinstance(hooks_map, dict):
@@ -401,6 +440,7 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
         if not isinstance(event_name, str) or not isinstance(entries, list):
             continue
         is_stop_event = event_name in CLAUDE_STOP_HOOK_EVENTS
+        is_prompt_submit_event = event_name == "UserPromptSubmit"
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
@@ -467,6 +507,11 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
                         f"{source}: {loc} {event_name} hook must set 'async': true "
                         f"(got {hook.get('async')!r})"
                     )
+                if is_prompt_submit_event and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
 
     if not saw_edit_pretool_hook:
         violations.append(
@@ -476,9 +521,15 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
 
 
 def find_entire_guide_hygiene_violations(guide_texts: dict[str, str]) -> list[str]:
-    """Validate Entire guides are capability-gated and allow session retirement on failure."""
+    """Validate Entire guides are capability-gated, allow retirement, and avoid eager @.entire/ includes."""
     violations: list[str] = []
     for rel_path, text in guide_texts.items():
+        if rel_path in {"AGENTS.md", "CLAUDE.md"}:
+            for match in EAGER_ENTIRE_INCLUDE_RE.finditer(text):
+                violations.append(
+                    f"{rel_path}: contains eager Entire include {match.group(0)!r}; "
+                    f"use a plain-text pointer instead of an @-include"
+                )
         normalized = " ".join(text.lower().split())
         if rel_path == ".entire/agent-guide.md":
             forbidden = FORBIDDEN_AGENT_GUIDE_PHRASES

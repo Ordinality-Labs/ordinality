@@ -14,6 +14,8 @@ mod create;
 mod lifecycle;
 mod proof;
 mod render;
+#[cfg(test)]
+mod render_tests;
 mod resolve;
 #[cfg(test)]
 mod resolve_tests;
@@ -146,6 +148,15 @@ pub struct PrCheckArgs {
     /// Override the Git remote name used when resolving the default trunk branch.
     #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is untrusted or revoked.
+    #[arg(long)]
+    pub require_trusted: bool,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is revoked.
+    #[arg(long)]
+    pub fail_on_revoked: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long)]
+    pub local_trust_only: bool,
 }
 
 /// Shared forge override flags for self-hosted and multi-forge instances.
@@ -617,7 +628,7 @@ pub(super) fn view_with_command_name(
         }
         if let Some(ref feedback) = reviews {
             let _ = writeln!(out);
-            comments::append_reviews_human(&mut out, feedback, args.unresolved);
+            comments::append_reviews_human(&mut out, feedback, args.unresolved, style);
         }
         if let Some(ref patch) = diff
             && !patch.is_empty()
