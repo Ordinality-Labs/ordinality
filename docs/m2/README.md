@@ -809,7 +809,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -984,6 +984,7 @@ Switches the active local branch (tracked in local-only `.ord/head`) or detaches
 Flags and forms:
 
 - `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
+- `ord switch -`: toggles back to the most recent prior attached branch recorded in local `.ord/head` history that still exists in the current view.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
 - `--track <upstream>` (requires `-c`/`--create`): validates `<upstream>` in a colocated Git repository and configures `branch.<target>.remote` and `branch.<target>.merge` in `.git/config` (previewed without mutating disk state under `-n` / `--dry-run`). `ord undo` restores the signed branch and `.ord/head`, but does not revert `.git/config` tracking edits.
@@ -995,6 +996,34 @@ Flags and forms:
 - `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`) including `carried_edits`, `orphaned_change_id`, `orphaned_revision`, and `conflicts`.
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
+
+### `ord next [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+
+Steps the working-copy parent (`@-`) forward along a linear stack of direct child revisions in the active view graph (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when there is no child revision or when a fork has multiple children (printing up to five candidate revisions and suggesting `ord switch --detach <rev>`).
+
+Flags:
+
+- `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
+- `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
+- `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
+- `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"next"`).
+
+### `ord prev [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+
+Steps the working-copy parent (`@-`) backward along a linear stack of parent revisions (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when at a root commit or when a merge commit has multiple parents (printing up to five candidate parents and suggesting `ord switch --detach <rev>`).
+
+Flags:
+
+- `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
+- `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
+- `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
+- `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"prev"`).
 
 ### `ord stash <push | list | show | apply | pop | drop | clear>`
 

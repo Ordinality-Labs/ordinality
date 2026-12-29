@@ -532,6 +532,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_preview_release",
                     "test_required_checks",
+                    "test_site_try_smoke",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
@@ -553,6 +554,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/bencher.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_bencher_paths",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_gha_sccache_and_scoped_caches",
@@ -739,6 +741,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_bencher_paths",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",

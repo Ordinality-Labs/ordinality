@@ -1279,6 +1279,8 @@ jobs:
           fi
       - name: Run live prototype CLI audit
         run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
+      - name: Run site try snippet smoke test
+        run: python3 scripts/site_try_smoke.py --ord "$ORD_BIN"
 
   linux_sign_action:
     name: check (linux sign action)
