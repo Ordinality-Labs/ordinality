@@ -220,7 +220,7 @@ fn save_dry_run_previews_all_modes_and_skips_hooks_and_editor() {
     let ctx = ord.run_context();
     let key_store = ctx.key_store().unwrap();
     let tty_args = SaveArgs {
-        message: None,
+        message: Default::default(),
         include: Vec::new(),
         allow_empty: false,
         no_verify: false,
