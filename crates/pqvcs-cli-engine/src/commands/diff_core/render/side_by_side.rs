@@ -4,8 +4,9 @@
 use std::fmt::Write as _;
 
 use super::{
-    render_patches_styled_with_options, split_lf_lines, tokenize_intraline, PatchRenderMode,
-    MAX_INTRALINE_LINE_BYTES, MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
+    render_patches_styled_with_options, split_patch_lines, strip_single_trailing_cr,
+    tokenize_intraline, PatchLine, PatchRenderMode, PatchRenderOptions, MAX_INTRALINE_LINE_BYTES,
+    MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
 };
 use crate::commands::diff_core::FileDiff;
 use crate::display::{display_width, escape, escape_preserving_tabs};
@@ -76,14 +77,18 @@ pub(super) fn render_patches_side_by_side(
     diffs: &[FileDiff],
     style: Style,
     width: usize,
+    syntax: bool,
 ) {
     if width < MIN_SIDE_BY_SIDE_WIDTH {
         render_patches_styled_with_options(
             out,
             diffs,
             style,
-            false,
-            PatchRenderMode::TerminalSanitized,
+            PatchRenderOptions {
+                word_diff: false,
+                syntax,
+                mode: PatchRenderMode::TerminalSanitized,
+            },
         );
         return;
     }
@@ -98,8 +103,11 @@ pub(super) fn render_patches_side_by_side(
                 out,
                 std::slice::from_ref(entry),
                 style,
-                false,
-                PatchRenderMode::TerminalSanitized,
+                PatchRenderOptions {
+                    word_diff: false,
+                    syntax,
+                    mode: PatchRenderMode::TerminalSanitized,
+                },
             );
             continue;
         };
@@ -119,7 +127,11 @@ fn render_single_patch_side_by_side(
     let mut deleted: Vec<SideLine<'_>> = Vec::new();
     let mut added: Vec<SideLine<'_>> = Vec::new();
 
-    for line in split_lf_lines(patch) {
+    for PatchLine {
+        text: line,
+        has_newline,
+    } in split_patch_lines(patch)
+    {
         if !in_hunk {
             if line.starts_with("@@ ") {
                 in_hunk = true;
@@ -159,22 +171,25 @@ fn render_single_patch_side_by_side(
             if !added.is_empty() {
                 flush_side_run(out, &mut deleted, &mut added, style, geom);
             }
+            let body = strip_single_trailing_cr(rest, has_newline);
             deleted.push(SideLine {
                 lineno: old_lineno,
-                body: expand_tabs(&escape_preserving_tabs(rest.as_bytes())),
+                body: expand_tabs(&escape_preserving_tabs(body.as_bytes())),
                 trailing_markers: Vec::new(),
             });
             old_lineno = old_lineno.saturating_add(1);
         } else if let Some(rest) = line.strip_prefix('+') {
+            let body = strip_single_trailing_cr(rest, has_newline);
             added.push(SideLine {
                 lineno: new_lineno,
-                body: expand_tabs(&escape_preserving_tabs(rest.as_bytes())),
+                body: expand_tabs(&escape_preserving_tabs(body.as_bytes())),
                 trailing_markers: Vec::new(),
             });
             new_lineno = new_lineno.saturating_add(1);
         } else if let Some(rest) = line.strip_prefix(' ') {
             flush_side_run(out, &mut deleted, &mut added, style, geom);
-            let body = expand_tabs(&escape_preserving_tabs(rest.as_bytes()));
+            let body = strip_single_trailing_cr(rest, has_newline);
+            let body = expand_tabs(&escape_preserving_tabs(body.as_bytes()));
             render_context_row(out, old_lineno, new_lineno, &body, style, geom);
             old_lineno = old_lineno.saturating_add(1);
             new_lineno = new_lineno.saturating_add(1);
@@ -581,7 +596,7 @@ fn parse_range_pair(part: &str) -> Option<(usize, usize)> {
 
 fn compute_gutter_width(patch: &str) -> usize {
     let mut max_line = 0usize;
-    for line in split_lf_lines(patch) {
+    for PatchLine { text: line, .. } in split_patch_lines(patch) {
         if line.starts_with("@@ ")
             && let Some((os, oc, ns, nc)) = parse_hunk_ranges(line)
         {

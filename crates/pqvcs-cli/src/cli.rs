@@ -18,6 +18,9 @@ mod complete;
 #[cfg(test)]
 mod complete_tests;
 mod dispatch;
+mod early_error;
+#[cfg(test)]
+mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
@@ -56,6 +59,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
@@ -65,8 +69,9 @@ use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
+use crate::commands::fix::{self, FixArgs};
 use crate::commands::gc::{self, GcArgs};
-use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
+use crate::commands::git::{self, CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
@@ -213,8 +218,12 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
+    /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
+    Fetch(FetchArgs),
     /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
+    /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
+    Push(PushArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
     /// Show line-level changes in the working copy or between revisions.
@@ -240,6 +249,8 @@ enum Command {
     Squash(SquashArgs),
     /// Conservatively fold unambiguous hunks into their originating ancestor revisions.
     Absorb(AbsorbArgs),
+    /// Format matching files across mutable revisions in one signed operation.
+    Fix(FixArgs),
     /// Partition a revision into two sequential revisions by path.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
@@ -294,6 +305,9 @@ enum Command {
     /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
+    /// Create, verify, or import signed offline history bundles.
+    #[command(subcommand)]
+    Bundle(BundleCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
@@ -492,7 +506,9 @@ fn run_with_sinks(
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Clone(a) => git::clone_top(a, &ctx),
+        Command::Fetch(a) => git::fetch_top(a, &ctx),
         Command::Pull(a) => git::pull_top(a, &ctx),
+        Command::Push(a) => git::push_top(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Show(a) => show::show(a, &ctx),
@@ -504,6 +520,7 @@ fn run_with_sinks(
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Absorb(a) => absorb::absorb(a, &ctx),
+        Command::Fix(a) => fix::fix(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
@@ -533,6 +550,7 @@ fn run_with_sinks(
         Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
+        Command::Bundle(command) => bundle::bundle(command, &ctx),
         Command::Version(a) => version::version(a, &ctx),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),

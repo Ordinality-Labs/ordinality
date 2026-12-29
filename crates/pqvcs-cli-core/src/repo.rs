@@ -27,7 +27,7 @@ use crate::error::CliError;
 use crate::temp_name;
 
 mod config;
-mod discovered;
+pub(crate) mod discovered;
 pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
@@ -35,7 +35,7 @@ pub use self::config::{
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     HOOK_TIMEOUT_ENV, MERGETOOL_PRESET_NAMES,
 };
-pub use self::discovered::DiscoveredRepo;
+pub use self::discovered::{DiscoveredRepo, VerifiedRepoDiscovery};
 
 /// The repository directory's name (`Repo_Dir`).
 pub(crate) const REPO_DIR: &str = ".ord";
@@ -143,22 +143,6 @@ impl Repo {
             return Err(e);
         }
         Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
-    }
-
-    /// Discovers the nearest `.ord` repository directory above `cwd` without
-    /// opening `.ord/config` or acquiring a lock. For secondary workspaces,
-    /// resolves and returns the shared primary `.ord` directory. Returns
-    /// `Ok(None)` when not inside a repository.
-    pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
-        Self::discover_repo(cwd).map(|opt| opt.map(|d| d.repo_dir))
-    }
-
-    #[cfg(test)]
-    fn discover_dir_checked(
-        cwd: &Path,
-        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-    ) -> Result<Option<PathBuf>, CliError> {
-        Self::discover_repo_checked(cwd, check_owner).map(|opt| opt.map(|d| d.repo_dir))
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -476,10 +460,18 @@ fn owner_denied(path: &Path) -> CliError {
     )
 }
 
-#[cfg(not(windows))]
 pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    let metadata = fs::symlink_metadata(dir).ok()?;
-    metadata.is_dir().then_some(metadata)
+    #[cfg(test)]
+    self::discovered::tests::test_hooks::record_probe_repo_dir();
+    #[cfg(not(windows))]
+    {
+        let metadata = fs::symlink_metadata(dir).ok()?;
+        metadata.is_dir().then_some(metadata)
+    }
+    #[cfg(windows)]
+    {
+        probe_repo_dir_with(dir, open_dir_handle)
+    }
 }
 
 #[cfg(windows)]
@@ -492,11 +484,6 @@ fn probe_repo_dir_with_precheck<T>(
         return None;
     }
     open(dir)
-}
-
-#[cfg(windows)]
-pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    probe_repo_dir_with(dir, open_dir_handle)
 }
 
 #[cfg(windows)]

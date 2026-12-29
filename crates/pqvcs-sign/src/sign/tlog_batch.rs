@@ -2,6 +2,7 @@
 //! for `pqvcs-sign sign`.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -9,11 +10,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use crate::error::ToolError;
 use crate::output::{BatchOut, OutputMode};
 use crate::tlog::{
-    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic_nosync,
-    TlogSubmissionContext, VerifiedTlogProof, TLOG_URL_VAR,
+    default_tlog_proof_path, stage_tlog_proof_nosync, submit_statement_to_tlog,
+    write_tlog_proof_atomic_nosync, TlogSubmissionContext, VerifiedTlogProof, TLOG_URL_VAR,
 };
 
-use super::{sync_dir_for_publish, SignArgs};
+use super::{sync, sync_dir_for_publish, SignArgs};
 
 /// Maximum concurrent transparency log submission workers.
 const MAX_TLOG_WORKERS: usize = 8;
@@ -172,6 +173,137 @@ pub(super) fn publish_tlog_outcomes<'a>(
     mode: OutputMode,
     out: &mut BatchOut,
 ) -> Result<(), ToolError> {
+    if outcomes.len() <= 1 {
+        return publish_tlog_outcomes_single(targets, outcomes, mode, out);
+    }
+
+    struct StagedProof<'a> {
+        target: TlogPublishTarget<'a>,
+        proof_path: PathBuf,
+        tmp: PathBuf,
+        verified: VerifiedTlogProof,
+    }
+    struct TlogDirGroup<'a> {
+        canonical_dir: &'a Path,
+        dir: &'a Path,
+        first_proof: PathBuf,
+    }
+
+    let mut staged: Vec<StagedProof<'a>> = Vec::with_capacity(outcomes.len());
+    let mut first_err: Option<ToolError> = None;
+
+    for (target, outcome) in targets.into_iter().zip(outcomes) {
+        match outcome {
+            Ok((proof_json, verified)) => {
+                let proof_path = default_tlog_proof_path(target.sig_path);
+                match stage_tlog_proof_nosync(&proof_path, &proof_json) {
+                    Ok(tmp) => staged.push(StagedProof {
+                        target,
+                        proof_path,
+                        tmp,
+                        verified,
+                    }),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+
+    // Phase 1: flush all staged proof temporary files via mount-grouped Linux
+    // syncfs(2) (with bounded-parallel sync_all fallback on ENOSYS/EPERM or
+    // non-Linux) before renaming any proof into place.
+    let mut syncfs_supported = sync::use_linux_syncfs(staged.len());
+    if !staged.is_empty() {
+        let phase1_items: Vec<(&Path, &Path)> = staged
+            .iter()
+            .map(|item| (item.target.dir, item.tmp.as_path()))
+            .collect();
+        match sync::sync_staged_files_phase1(&phase1_items, syncfs_supported) {
+            Ok(used_syncfs) => {
+                syncfs_supported = used_syncfs;
+            }
+            Err((_, path, source)) => {
+                for item in staged {
+                    let _ = fs::remove_file(&item.tmp);
+                }
+                return Err(first_err.unwrap_or(ToolError::Io { path, source }));
+            }
+        }
+    }
+
+    let mut dir_groups: Vec<TlogDirGroup<'_>> = Vec::new();
+    let mut succeeded: Vec<(PathBuf, VerifiedTlogProof)> = Vec::with_capacity(staged.len());
+    for item in staged {
+        match pqvcs_kernel::atomic_rename::rename_with_retry(&item.tmp, &item.proof_path) {
+            Ok(()) => {
+                if !dir_groups
+                    .iter()
+                    .any(|g| g.canonical_dir == item.target.canonical_dir)
+                {
+                    dir_groups.push(TlogDirGroup {
+                        canonical_dir: item.target.canonical_dir,
+                        dir: item.target.dir,
+                        first_proof: item.proof_path.clone(),
+                    });
+                }
+                succeeded.push((item.proof_path, item.verified));
+            }
+            Err(source) => {
+                let _ = fs::remove_file(&item.tmp);
+                if first_err.is_none() {
+                    first_err = Some(ToolError::Io {
+                        path: item.proof_path,
+                        source,
+                    });
+                }
+            }
+        }
+    }
+
+    // Phase 2: check thread-local DIR_SYNC_FAULTS on the main thread first,
+    // then flush remaining mounts with syncfs(2) or bounded-parallel sync_dir.
+    let dir_paths: Vec<&Path> = dir_groups.iter().map(|g| g.dir).collect();
+    let try_phase2_syncfs = syncfs_supported && sync::use_linux_syncfs(succeeded.len());
+    let dir_errors = sync::sync_published_dirs_phase2(&dir_paths, try_phase2_syncfs);
+
+    let mut first_sync_err: Option<ToolError> = None;
+    for (group, err) in dir_groups.iter().zip(dir_errors) {
+        if let Some(source) = err
+            && first_sync_err.is_none()
+        {
+            first_sync_err = Some(ToolError::PublicationUncertain {
+                path: group.first_proof.clone(),
+                source,
+            });
+        }
+    }
+
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    if let Some(err) = first_sync_err {
+        return Err(err);
+    }
+
+    emit_published_tlog_lines(mode, out, succeeded);
+    Ok(())
+}
+
+fn publish_tlog_outcomes_single<'a>(
+    targets: impl IntoIterator<Item = TlogPublishTarget<'a>>,
+    outcomes: Vec<TlogSubmissionOutcome>,
+    mode: OutputMode,
+    out: &mut BatchOut,
+) -> Result<(), ToolError> {
     struct TlogDirGroup<'a> {
         canonical_dir: &'a Path,
         dir: &'a Path,
@@ -215,7 +347,6 @@ pub(super) fn publish_tlog_outcomes<'a>(
         }
     }
 
-    // Flush each unique proof output directory once on the main thread.
     let mut first_sync_err: Option<ToolError> = None;
     for group in &dir_groups {
         if let Err(source) = sync_dir_for_publish(group.dir)
@@ -235,17 +366,27 @@ pub(super) fn publish_tlog_outcomes<'a>(
         return Err(err);
     }
 
-    if mode == OutputMode::Human {
+    emit_published_tlog_lines(mode, out, succeeded);
+    Ok(())
+}
+
+fn emit_published_tlog_lines(
+    mode: OutputMode,
+    out: &mut BatchOut,
+    succeeded: Vec<(PathBuf, VerifiedTlogProof)>,
+) {
+    if mode.is_human() {
+        let style = mode.stdout_style();
         for (proof_path, verified) in succeeded {
             out.line(format_args!(
-                "  tlog {} (index {}, tree_size {})",
+                "  {} {} (index {}, tree_size {})",
+                style.label("tlog"),
                 proof_path.display(),
                 verified.log_index,
                 verified.tree_size
             ));
         }
     }
-    Ok(())
 }
 
 pub(super) fn submit_and_publish_tlog_batch(

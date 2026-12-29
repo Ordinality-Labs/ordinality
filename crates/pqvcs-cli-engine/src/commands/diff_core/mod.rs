@@ -4,6 +4,7 @@
 pub mod plan;
 pub mod rename;
 pub mod render;
+pub(crate) mod syntax;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -30,7 +31,8 @@ pub use self::render::{
     collect_matching_paths, render_name_only, render_name_status_styled, render_patches_styled,
     render_patches_styled_with_options, render_patches_with_layout, render_stat_entries_styled,
     render_stat_summary_styled, resolve_changed_filter, write_diff_files, write_diff_summary,
-    write_diff_summary_counts, PatchLayout, PatchRenderMode, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    write_diff_summary_counts, PatchLayout, PatchRenderMode, PatchRenderOptions,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
@@ -253,6 +255,36 @@ pub fn diff_path_entries(
             find_copies: None,
         },
     )
+}
+
+/// Reads a stored file's verified bytes if its declared length is at most
+/// `max_bytes`, returning `Ok(None)` immediately without fetching any content
+/// chunks for oversized [`FileManifest`] objects.
+pub(crate) fn read_file_if_within_limit(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let mut reader = open_file(store, id)?;
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if reader.total_length() > max_u64 {
+        return Ok(None);
+    }
+    let total_len = usize::try_from(reader.total_length())
+        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total_len)
+        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+    while let Some(chunk) = reader.next_chunk()? {
+        if out.len().saturating_add(chunk.len()) > total_len {
+            return Err(KernelError::Integrity(id.clone()).into());
+        }
+        out.extend_from_slice(chunk);
+    }
+    if out.len() != total_len {
+        return Err(KernelError::Integrity(id.clone()).into());
+    }
+    Ok(Some(out))
 }
 
 /// Reads a stored file into an exact-capacity buffer, streaming chunked

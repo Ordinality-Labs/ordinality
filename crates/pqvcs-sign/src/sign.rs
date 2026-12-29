@@ -40,16 +40,19 @@ use crate::keys::{
     sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg, KEY_URI_HELP,
     SIGNER_BACKEND_HELP,
 };
-use crate::output::{BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
-use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
+use crate::sign_plan::{
+    build_claims, io_error, plan, report_batch_failure, shell_quote, verify_options,
+};
 use crate::tlog::TlogSubmissionContext;
 
 mod staging;
+mod sync;
 mod tlog_batch;
 
-use self::staging::{cleanup_remaining_staged, place_staged, stage_batch};
+use self::staging::{cleanup_remaining_staged, cleanup_staged_items, place_staged, stage_batch};
 use self::tlog_batch::{
     publish_tlog_outcomes, resolve_tlog_url, submit_and_publish_tlog_batch, TlogItem, TlogPipeline,
     TlogPublishTarget,
@@ -147,7 +150,7 @@ pub(crate) struct BatchPlan<'a> {
 
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
 pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
-    sign_with_mode(args, OutputMode::Human)
+    sign_with_mode(args, OutputMode::HUMAN)
 }
 
 /// Like [`sign`], formatting output according to `mode`.
@@ -189,7 +192,7 @@ pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
-    sign_with_env_and_mode(args, env, OutputMode::Human)
+    sign_with_env_and_mode(args, env, OutputMode::HUMAN)
 }
 
 /// Like [`sign_with_env`], formatting output according to `mode`.
@@ -320,17 +323,19 @@ fn sign_with_backend(
         }
         command
     });
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
             if let Some(command) = &upload_command {
+                let style = mode.stdout_style();
                 out.line(format_args!(
-                    "Attach the signatures to the release with:\n  {command}"
+                    "{}\n  {command}",
+                    style.dim("Attach the signatures to the release with:")
                 ));
             }
             out.finish()?;
         }
-        OutputMode::Quiet => {}
-        OutputMode::Json => {
+        OutputFormat::Quiet => {}
+        OutputFormat::Json => {
             let alg = escape(key.alg().id());
             let backend = key.kind().as_str();
             json::write_success_stream("sign", |w| {
@@ -372,44 +377,31 @@ fn emit_signed<'a>(
     digest: &str,
     key_id_hex: &str,
 ) {
-    match mode {
-        OutputMode::Human => {
-            out.line(format_args!("signed {}", p.input.display()));
-            out.line(format_args!("  digest {digest}"));
-            out.line(format_args!("  key {key_id_hex}"));
-            out.line(format_args!("  signature {}", p.out.display()));
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            out.line(format_args!("{} {}", style.ok("signed"), p.input.display()));
+            out.line(format_args!("  {} {digest}", style.label("digest")));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("key"),
+                style.key_id(key_id_hex)
+            ));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("signature"),
+                p.out.display()
+            ));
         }
-        OutputMode::Json => {
+        OutputFormat::Json => {
             json_files.push(SignedJsonEntry {
                 input: p.input,
                 out: p.out.as_path(),
                 digest: digest.to_owned(),
             });
         }
-        OutputMode::Quiet => {}
+        OutputFormat::Quiet => {}
     }
-}
-
-fn report_batch_failure(
-    mode: OutputMode,
-    failed: &Path,
-    err: ToolError,
-    signed: &[&Path],
-    uncertain: &[&Path],
-    not_signed: &[&Path],
-) -> ToolError {
-    if mode.is_json() {
-        return ToolError::BatchSign {
-            failed: failed.to_path_buf(),
-            source: Box::new(err),
-            signed: signed.iter().map(|p| p.to_path_buf()).collect(),
-            uncertain: uncertain.iter().map(|p| p.to_path_buf()).collect(),
-            not_signed: not_signed.iter().map(|p| p.to_path_buf()).collect(),
-        };
-    }
-    errln!("pqvcs-sign: could not sign {}", failed.display());
-    report_partial(signed, uncertain, not_signed);
-    err
 }
 
 /// Parallel staging (optionally pipelined with transparency log HTTP submission)
@@ -437,7 +429,15 @@ fn sign_batch<'a>(
             ca_bundle: args.ca_bundle.as_deref(),
             ctx,
         });
-    let (staged, tlog_outcomes) = stage_batch(plans, key, &parsed_key, args, tlog_pipeline);
+    let defer_file_sync = sync::use_linux_syncfs(plans.len());
+    let (staged, tlog_outcomes) = stage_batch(
+        plans,
+        key,
+        &parsed_key,
+        args,
+        tlog_pipeline,
+        defer_file_sync,
+    );
 
     struct PublishedItem<'a> {
         plan: &'a Plan<'a>,
@@ -451,22 +451,61 @@ fn sign_batch<'a>(
         first_out: &'a Path,
     }
 
-    let mut published: Vec<PublishedItem<'a>> = Vec::with_capacity(plans.len());
-    let mut dir_groups: Vec<DirGroup<'a>> = Vec::new();
+    // Identify the prefix of valid staged items before any placement call,
+    // cleaning up any staged temp files after the first staging failure.
+    let mut valid_prefix = Vec::with_capacity(plans.len());
     let mut failed_at: Option<(usize, ToolError)> = None;
-
     let mut iter = plans.iter().enumerate().zip(staged);
     while let Some(((i, bp), stage_result)) = iter.next() {
-        let staged_item = match stage_result {
-            Ok(item) => item,
+        match stage_result {
+            Ok(item) => valid_prefix.push((i, bp, item)),
             Err(e) => {
                 cleanup_remaining_staged(iter);
                 failed_at = Some((i, e));
                 break;
             }
-        };
+        }
+    }
+
+    // Phase 1: when per-file sync_all was deferred for Linux batch syncfs,
+    // flush all unique mounts (falling back to bounded-parallel sync_all on
+    // ENOSYS/EPERM) before placing any staged .pqsig into its final path.
+    let mut syncfs_supported = defer_file_sync;
+    if defer_file_sync && !valid_prefix.is_empty() {
+        let phase1_items: Vec<(&Path, &Path)> = valid_prefix
+            .iter()
+            .map(|(_, bp, item)| (bp.plan.dir.as_path(), item.tmp.as_path()))
+            .collect();
+        match sync::sync_staged_files_phase1(&phase1_items, true) {
+            Ok(used_syncfs) => {
+                syncfs_supported = used_syncfs;
+            }
+            Err((failed_pos, path, source)) => {
+                let failed_input = valid_prefix
+                    .get(failed_pos)
+                    .or_else(|| valid_prefix.first())
+                    .map(|(_, bp, _)| bp.plan.input)
+                    .unwrap_or_else(|| Path::new(""));
+                cleanup_staged_items(valid_prefix.into_iter().map(|(_, _, item)| item));
+                let not_signed: Vec<&Path> = plans.iter().map(|bp| bp.plan.input).collect();
+                return Err(report_batch_failure(
+                    mode,
+                    failed_input,
+                    io_error(&path, source),
+                    signed,
+                    &[],
+                    &not_signed,
+                ));
+            }
+        }
+    }
+
+    let mut published: Vec<PublishedItem<'a>> = Vec::with_capacity(valid_prefix.len());
+    let mut dir_groups: Vec<DirGroup<'a>> = Vec::new();
+    let mut prefix_iter = valid_prefix.into_iter();
+    while let Some((i, bp, staged_item)) = prefix_iter.next() {
         if let Err(e) = place_staged(&bp.plan, args.force, &staged_item.tmp) {
-            cleanup_remaining_staged(iter);
+            cleanup_staged_items(prefix_iter.map(|(_, _, item)| item));
             failed_at = Some((i, e));
             break;
         }
@@ -493,14 +532,19 @@ fn sign_batch<'a>(
         });
     }
 
-    // Flush each unique directory that received published files once on the
-    // main thread so thread-local directory-sync test hooks fire deterministically.
+    // Phase 2: check thread-local directory-sync test hooks on the main thread
+    // first, then flush remaining unique mounts with syncfs(2) or bounded-parallel
+    // sync_dir fallback.
+    let dir_paths: Vec<&Path> = dir_groups.iter().map(|g| g.dir).collect();
+    let try_phase2_syncfs = syncfs_supported && sync::use_linux_syncfs(published.len());
+    let dir_errors = sync::sync_published_dirs_phase2(&dir_paths, try_phase2_syncfs);
+
     let mut dir_synced: Vec<bool> = Vec::with_capacity(dir_groups.len());
     let mut first_sync_err: Option<(&'a Path, ToolError)> = None;
-    for group in &dir_groups {
-        match sync_dir_for_publish(group.dir) {
-            Ok(()) => dir_synced.push(true),
-            Err(source) => {
+    for (group, err) in dir_groups.iter().zip(dir_errors) {
+        match err {
+            None => dir_synced.push(true),
+            Some(source) => {
                 dir_synced.push(false);
                 if first_sync_err.is_none() {
                     first_sync_err = Some((

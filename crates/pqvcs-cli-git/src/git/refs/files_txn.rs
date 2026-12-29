@@ -24,16 +24,19 @@ use super::super::binary::Git;
 use super::super::config::{GitConfig, RefStorage};
 use super::txn::head_link_matches;
 use super::{
-    byte_lines, files_ignorecase, loose_ref_path, parse_git_id, valid_head_ref_name, HeadLink,
-    HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
+    byte_lines, files_name_folding, fold_ref_key, loose_ref_path, parse_git_id,
+    valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate, MAX_REF_FILE_BYTES,
 };
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 
 mod packed;
+mod reflog;
+
 #[cfg(test)]
 use packed::has_folded_packed_df_conflict;
 use packed::{has_packed_df_conflict, PackedRefsLoader};
+use reflog::{append_reflog_entry, reflog_identity, sanitize_reflog_message, should_write_reflog};
 
 /// Outcome of attempting an in-process `RefStorage::Files` ref transaction.
 pub(super) enum FilesTxnOutcome {
@@ -208,6 +211,43 @@ fn read_head_link_raw(git_dir: &Path, format: ObjectFormat) -> Result<Option<Hea
     }
 }
 
+/// Prunes empty parent directories created during Step 1 when a transaction
+/// aborts or falls back before Step 4 commits. Must be declared before lock
+/// guards so locks are removed before directory pruning runs on drop.
+struct CreatedDirGuard<'a> {
+    common_dir: &'a Path,
+    targets: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl<'a> CreatedDirGuard<'a> {
+    fn new(common_dir: &'a Path) -> Self {
+        Self {
+            common_dir,
+            targets: Vec::new(),
+            armed: true,
+        }
+    }
+
+    fn record(&mut self, target_path: PathBuf) {
+        self.targets.push(target_path);
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CreatedDirGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            for target in self.targets.iter().rev() {
+                prune_empty_ref_dirs(self.common_dir, target);
+            }
+        }
+    }
+}
+
 /// Removes empty ancestor directories of `leaf_path` under `base_dir` using
 /// non-recursive `fs::remove_dir`, stopping strictly before the top-level
 /// namespace roots (`base_dir`, `refs`, `refs/heads`, `refs/tags`,
@@ -275,14 +315,16 @@ fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 type DirEntry = (Vec<u8>, Vec<u8>);
 
 struct DirListingCache {
+    folding: NameFolding,
     entries: HashMap<PathBuf, Vec<DirEntry>>,
     #[cfg(test)]
     read_dir_calls: usize,
 }
 
 impl DirListingCache {
-    fn new() -> Self {
+    fn new(folding: NameFolding) -> Self {
         Self {
+            folding,
             entries: HashMap::new(),
             #[cfg(test)]
             read_dir_calls: 0,
@@ -303,7 +345,7 @@ impl DirListingCache {
                         let Some(entry_bytes) = super::os_bytes(&entry.file_name()) else {
                             continue;
                         };
-                        let folded = fold_key(&entry_bytes);
+                        let folded = fold_ref_key(self.folding, &entry_bytes);
                         list.push((entry_bytes, folded));
                     }
                 }
@@ -341,8 +383,9 @@ fn inspect_loose_ref_spelling(
     cache: &mut DirListingCache,
 ) -> Result<LooseRefSpelling, CliError> {
     let mut dir = common_dir.to_path_buf();
+    let folding = cache.folding;
     for component in name.split(|&b| b == b'/') {
-        let wanted_folded = fold_key(component);
+        let wanted_folded = fold_ref_key(folding, component);
         let mut exact_exists = false;
         for (entry_bytes, entry_folded) in cache.entries_for(&dir)? {
             if entry_bytes.as_slice() == component {
@@ -415,7 +458,7 @@ pub(super) fn try_apply_files_transaction(
 
     let git_dir = git.git_dir();
     let common_dir = git.common_dir();
-    let ignorecase = files_ignorecase(cfg);
+    let folding = files_name_folding(cfg);
 
     // Validate HEAD target ref name before acquiring any locks.
     if let Some(h) = head
@@ -427,17 +470,17 @@ pub(super) fn try_apply_files_transaction(
         )));
     }
 
-    // Reject duplicate ref names (or folded duplicates on ignorecase repos)
+    // Reject duplicate ref names (or folded duplicates on folding repos)
     // in a single transaction by falling back.
     let mut seen_names = HashSet::with_capacity(updates.len());
-    let mut seen_folded = ignorecase.then(|| HashSet::with_capacity(updates.len()));
+    let mut seen_folded = folding.any().then(|| HashSet::with_capacity(updates.len()));
     let mut has_deletions = false;
     for u in updates {
         if !seen_names.insert(u.name.as_slice()) {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
         if let Some(folded) = seen_folded.as_mut()
-            && !folded.insert(fold_key(&u.name))
+            && !folded.insert(fold_ref_key(folding, &u.name))
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
@@ -446,32 +489,15 @@ pub(super) fn try_apply_files_transaction(
         }
     }
 
-    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format);
-
     // Sort update references by ref name for deterministic lock ordering.
     let mut sorted_updates: Vec<&RefUpdate> = updates.iter().collect();
     sorted_updates.sort_by(|a, b| a.name.cmp(&b.name));
 
-    if ignorecase && !sorted_updates.is_empty() {
-        if packed_loader
-            .has_ignorecase_packed_conflict(&sorted_updates)
-            .map_err(RefError::Cli)?
-        {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-    } else if has_deletions {
-        let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        };
-        let deletes_packed = updates
-            .iter()
-            .any(|u| u.new.is_none() && u.old.is_some() && packed.contains_key(&u.name));
-        if deletes_packed {
-            return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-    }
+    // Step 1: Acquire HEAD.lock (if requested), sorted per-ref .lock files,
+    // and packed-refs.lock (for deletions), following Git's lock order.
+    // Declared first so Drop prunes newly created empty dirs after locks drop.
+    let mut created_dirs = CreatedDirGuard::new(common_dir);
 
-    // Step 1: Acquire HEAD.lock (if requested) and all ref .lock files.
     let mut head_lock = if head.is_some() {
         match LockFile::acquire(git_dir.join("HEAD")).map_err(RefError::Cli)? {
             Ok(lock) => Some(lock),
@@ -486,14 +512,6 @@ pub(super) fn try_apply_files_transaction(
     for &update in &sorted_updates {
         if has_loose_df_conflict(common_dir, &update.name).map_err(RefError::Cli)? {
             return Ok(FilesTxnOutcome::FallbackToGit);
-        }
-        if update.old.is_none() {
-            let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
-                return Ok(FilesTxnOutcome::FallbackToGit);
-            };
-            if has_packed_df_conflict(packed, &update.name) {
-                return Ok(FilesTxnOutcome::FallbackToGit);
-            }
         }
         let target_path = loose_ref_path(common_dir, &update.name).map_err(RefError::Cli)?;
         if let Some(parent) = target_path.parent() {
@@ -511,8 +529,9 @@ pub(super) fn try_apply_files_transaction(
                 Err(e) => return Err(RefError::Cli(CliError::io(parent, e))),
             };
             if !parent_exists {
-                if ignorecase {
-                    let cache = missing_parent_dir_cache.get_or_insert_with(DirListingCache::new);
+                if folding.any() {
+                    let cache = missing_parent_dir_cache
+                        .get_or_insert_with(|| DirListingCache::new(folding));
                     if has_case_colliding_loose_ref(common_dir, &update.name, cache)
                         .map_err(RefError::Cli)?
                     {
@@ -528,12 +547,56 @@ pub(super) fn try_apply_files_transaction(
                     }
                     return Err(RefError::Cli(CliError::io(parent, e)));
                 }
+                created_dirs.record(target_path.clone());
                 missing_parent_dir_cache = None;
             }
         }
         match LockFile::acquire(target_path).map_err(RefError::Cli)? {
             Ok(lock) => ref_locks.push((update, lock)),
             Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
+        }
+    }
+
+    let packed_lock = if has_deletions {
+        match LockFile::acquire(common_dir.join("packed-refs")).map_err(RefError::Cli)? {
+            Ok(lock) => Some(lock),
+            Err(_) => return Ok(FilesTxnOutcome::FallbackToGit),
+        }
+    } else {
+        None
+    };
+
+    // Load packed-refs lazily only after all Step 1 locks are held so CAS,
+    // deletion, folding, D/F, and reflog checks never see a pre-lock view.
+    let mut packed_loader = PackedRefsLoader::new(common_dir, cfg.object_format, folding);
+
+    if folding.any() && !sorted_updates.is_empty() {
+        if packed_loader
+            .has_folding_packed_conflict(&sorted_updates)
+            .map_err(RefError::Cli)?
+        {
+            return Ok(FilesTxnOutcome::FallbackToGit);
+        }
+    } else if has_deletions {
+        let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
+            return Ok(FilesTxnOutcome::FallbackToGit);
+        };
+        let deletes_packed = updates
+            .iter()
+            .any(|u| u.new.is_none() && u.old.is_some() && packed.contains_key(&u.name));
+        if deletes_packed {
+            return Ok(FilesTxnOutcome::FallbackToGit);
+        }
+    }
+
+    for &update in &sorted_updates {
+        if update.old.is_none() {
+            let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            };
+            if has_packed_df_conflict(packed, &update.name) {
+                return Ok(FilesTxnOutcome::FallbackToGit);
+            }
         }
     }
 
@@ -544,28 +607,28 @@ pub(super) fn try_apply_files_transaction(
             return Ok(FilesTxnOutcome::FallbackToGit);
         };
         if let Some(h) = head {
-            if !head_link_matches(&link, &h.old, ignorecase) {
+            if !head_link_matches(&link, &h.old, folding) {
                 return Err(RefError::Moved);
             }
-            if ignorecase && !head_link_matches(&link, &h.old, false) {
+            if folding.any() && !head_link_matches(&link, &h.old, NameFolding::default()) {
                 return Ok(FilesTxnOutcome::FallbackToGit);
             }
         }
         Some(link)
     } else {
         let link = read_head_link_raw(git_dir, cfg.object_format).map_err(RefError::Cli)?;
-        if ignorecase
+        if folding.any()
             && let Some(HeadLink::Symbolic(branch)) = link.as_ref()
-            && updates
-                .iter()
-                .any(|u| u.name != *branch && fold_key(&u.name) == fold_key(branch))
+            && updates.iter().any(|u| {
+                u.name != *branch && fold_ref_key(folding, &u.name) == fold_ref_key(folding, branch)
+            })
         {
             return Ok(FilesTxnOutcome::FallbackToGit);
         }
         link
     };
 
-    let mut under_lock_dir_cache = ignorecase.then(DirListingCache::new);
+    let mut under_lock_dir_cache = folding.any().then(|| DirListingCache::new(folding));
     let mut ref_actual_old: Vec<Option<GitId>> = Vec::with_capacity(ref_locks.len());
     for &(update, ref lock) in &ref_locks {
         let spelling = if let Some(dir_cache) = under_lock_dir_cache.as_mut() {
@@ -603,12 +666,12 @@ pub(super) fn try_apply_files_transaction(
     }
 
     let head_needs_write = if let (Some(h), Some(link)) = (head, current_head_link.as_ref()) {
-        !head_link_matches(link, &h.new, false)
+        !head_link_matches(link, &h.new, NameFolding::default())
     } else {
         false
     };
 
-    // Resolve old HEAD commit OID before modifying refs, for HEAD reflog.
+    // Resolve old and new HEAD commit OIDs under locks before modifying refs, for HEAD reflog.
     let old_head_oid = if head_needs_write {
         resolve_head_oid(
             current_head_link.as_ref(),
@@ -616,6 +679,20 @@ pub(super) fn try_apply_files_transaction(
             cfg.object_format,
             &mut packed_loader,
         )
+    } else {
+        None
+    };
+    let new_head_oid = if head_needs_write && let Some(h) = head {
+        match &h.new {
+            HeadState::Detached(id) => Some(id.clone()),
+            HeadState::Attached(name) | HeadState::Unborn(name) => updates
+                .iter()
+                .find(|u| u.name == *name)
+                .map(|u| u.new.clone())
+                .unwrap_or_else(|| {
+                    resolve_ref_oid(name, common_dir, cfg.object_format, &mut packed_loader)
+                }),
+        }
     } else {
         None
     };
@@ -644,6 +721,7 @@ pub(super) fn try_apply_files_transaction(
     }
 
     // Step 4: Commit all ref updates and HEAD.
+    created_dirs.disarm();
     for (update, lock) in ref_locks {
         match (&update.new, &update.old) {
             (Some(_), _) => {
@@ -663,6 +741,11 @@ pub(super) fn try_apply_files_transaction(
                 lock.release();
             }
         }
+    }
+
+    // Release packed-refs.lock only after all deleted loose ref files are removed.
+    if let Some(lock) = packed_lock {
+        lock.release();
     }
 
     if let Some(lock) = head_lock {
@@ -712,29 +795,17 @@ pub(super) fn try_apply_files_transaction(
 
     // Update .git/logs/HEAD when HEAD itself changed or its attached branch moved.
     if head_needs_write {
-        if let Some(h) = head {
-            let new_head_oid = match &h.new {
-                HeadState::Detached(id) => Some(id.clone()),
-                HeadState::Attached(name) | HeadState::Unborn(name) => updates
-                    .iter()
-                    .find(|u| u.name == *name)
-                    .map(|u| u.new.clone())
-                    .unwrap_or_else(|| {
-                        resolve_ref_oid(name, common_dir, cfg.object_format, &mut packed_loader)
-                    }),
-            };
-            let _ = append_reflog_entry(
-                git_dir,
-                b"HEAD",
-                cfg.object_format,
-                old_head_oid.as_ref(),
-                new_head_oid.as_ref(),
-                &committer_name,
-                &committer_email,
-                timestamp,
-                &sanitized_reason,
-            );
-        }
+        let _ = append_reflog_entry(
+            git_dir,
+            b"HEAD",
+            cfg.object_format,
+            old_head_oid.as_ref(),
+            new_head_oid.as_ref(),
+            &committer_name,
+            &committer_email,
+            timestamp,
+            &sanitized_reason,
+        );
     } else if let Some(HeadLink::Symbolic(branch)) = current_head_link.as_ref()
         && let Some(u) = updates
             .iter()
@@ -784,86 +855,6 @@ fn resolve_head_oid(
         HeadLink::Detached(id) => Some(id.clone()),
         HeadLink::Symbolic(name) => resolve_ref_oid(name, common_dir, format, packed_loader),
     }
-}
-
-fn should_write_reflog(common_dir: &Path, name: &[u8]) -> bool {
-    if name.starts_with(b"refs/heads/")
-        || name.starts_with(b"refs/remotes/")
-        || name.starts_with(b"refs/notes/")
-    {
-        return true;
-    }
-    loose_ref_path(&common_dir.join("logs"), name)
-        .ok()
-        .is_some_and(|p| p.is_file())
-}
-
-fn sanitize_ident_field(raw: &[u8], fallback: &str) -> String {
-    let text = String::from_utf8_lossy(raw);
-    let cleaned: String = text
-        .chars()
-        .filter(|&c| !matches!(c, '<' | '>' | '\n' | '\r'))
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        fallback.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn reflog_identity(cfg: &GitConfig) -> (String, String) {
-    let name = cfg.name.as_deref().map_or_else(
-        || "Ordinality".to_owned(),
-        |n| sanitize_ident_field(n, "Ordinality"),
-    );
-    let email = cfg.email.as_deref().map_or_else(
-        || "ordinality@localhost".to_owned(),
-        |e| sanitize_ident_field(e, "ordinality@localhost"),
-    );
-    (name, email)
-}
-
-fn sanitize_reflog_message(reason: &str) -> String {
-    reason
-        .chars()
-        .map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_reflog_entry(
-    git_dir: &Path,
-    ref_name: &[u8],
-    format: ObjectFormat,
-    old_id: Option<&GitId>,
-    new_id: Option<&GitId>,
-    name: &str,
-    email: &str,
-    timestamp: u64,
-    message: &str,
-) -> io::Result<()> {
-    let log_path = if ref_name == b"HEAD" {
-        git_dir.join("logs").join("HEAD")
-    } else {
-        loose_ref_path(&git_dir.join("logs"), ref_name)
-            .map_err(|_| io::Error::other("unrepresentable reflog path"))?
-    };
-    if let Some(parent) = log_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::symlink_metadata(&log_path).is_ok_and(|meta| meta.is_dir()) {
-        fs::remove_dir(&log_path)?;
-    }
-    let zero_len = format.digest_len().saturating_mul(2);
-    let old_hex = old_id.map_or_else(|| "0".repeat(zero_len), |id| hex::encode(id.bytes()));
-    let new_hex = new_id.map_or_else(|| "0".repeat(zero_len), |id| hex::encode(id.bytes()));
-    let line = format!("{old_hex} {new_hex} {name} <{email}> {timestamp} +0000\t{message}\n");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    file.write_all(line.as_bytes())
 }
 
 #[cfg(test)]

@@ -1106,6 +1106,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pqvcs-cli",
+ "pqvcs-cli-core",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "proptest",
@@ -1706,6 +1707,7 @@ dependencies = [
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "thiserror",

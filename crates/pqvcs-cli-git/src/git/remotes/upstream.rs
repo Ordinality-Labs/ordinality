@@ -5,12 +5,13 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_kernel::git::{parse_commit_body, GitId, GitObjectType};
 
 use crate::git::binary::Git;
 use crate::git::config::{GitConfig, RefStorage};
 use crate::git::objects::CatFile;
+use crate::git::refs;
 use crate::git::refs::{is_managed_ref_name, GitState};
 
 use super::{parse_upstream_track, BranchUpstream};
@@ -73,12 +74,13 @@ pub fn observe_branch_upstream(
     local_ref.extend_from_slice(b"refs/heads/");
     local_ref.extend_from_slice(branch);
 
-    let Some(local_oid) = lookup_ref_oid(state, &local_ref, config.ignorecase) else {
+    let folding = refs::files_name_folding(config);
+    let Some(local_oid) = lookup_ref_oid(state, &local_ref, folding) else {
         return observe_branch_upstream_via_git(git, branch);
     };
 
     let display_name = strip_upstream_prefix(&upstream_ref);
-    let Some(upstream_oid) = lookup_ref_oid(state, &upstream_ref, config.ignorecase) else {
+    let Some(upstream_oid) = lookup_ref_oid(state, &upstream_ref, folding) else {
         return Some(BranchUpstream {
             name: display_name,
             full_ref: upstream_ref,
@@ -221,14 +223,18 @@ fn apply_fetch_refspec(spec: &[u8], merge_ref: &[u8]) -> RefspecMatch {
     }
 }
 
-fn lookup_ref_oid<'a>(state: &'a GitState, ref_name: &[u8], ignorecase: bool) -> Option<&'a GitId> {
+fn lookup_ref_oid<'a>(
+    state: &'a GitState,
+    ref_name: &[u8],
+    folding: NameFolding,
+) -> Option<&'a GitId> {
     if let Some(oid) = state.refs.get(ref_name) {
         return Some(oid);
     }
-    if ignorecase {
-        let target = fold_key(ref_name);
+    if folding.any() {
+        let target = refs::fold_ref_key(folding, ref_name);
         for (name, oid) in &state.refs {
-            if fold_key(name) == target {
+            if refs::fold_ref_key(folding, name) == target {
                 return Some(oid);
             }
         }

@@ -12,6 +12,7 @@ use pqvcs_kernel::log::ServerEnvelope;
 use pqvcs_keystore::KeyStoreError;
 
 use super::*;
+use crate::error::ScopeViolationDisposition;
 
 pub(super) fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, require_hint: bool) {
     assert!(!diag.summary.is_empty(), "{label}: empty summary");
@@ -409,6 +410,11 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             "UnknownRun",
             CliError::UnknownRun("deadbeef".to_owned()),
             "ord agent list",
+        ),
+        (
+            "Key",
+            CliError::Key("unknown key prefix".to_owned()),
+            "ord key list --full",
         ),
         (
             "UntrustedSigner",
@@ -829,7 +835,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
                 paths: vec!["Cargo.toml".to_owned()],
                 allow_patterns: vec!["src/**".to_owned()],
                 deny_patterns: vec!["src/secret/**".to_owned()],
-                reverted: false,
+                disposition: ScopeViolationDisposition::Kept,
             },
             true,
         ),
@@ -839,7 +845,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
                 paths: vec!["Cargo.toml".to_owned()],
                 allow_patterns: vec!["src/**".to_owned()],
                 deny_patterns: vec!["src/secret/**".to_owned()],
-                reverted: true,
+                disposition: ScopeViolationDisposition::Reverted,
             },
             true,
         ),

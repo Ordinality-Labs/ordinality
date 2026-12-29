@@ -69,7 +69,8 @@ saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 $ ord agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && ord save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
+hint: ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection
+ord: automatically reverted out-of-scope path(s): src/secrets/key.txt
 exit=1
 ```
 
@@ -318,6 +319,68 @@ $ ord agent list -n 5
 $ ord agent show <run-prefix> --stat
 $ ord undo --run <run-prefix> --yes
 ```
+
+---
+
+## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)
+
+If your coding client supports the Model Context Protocol (MCP), build and run
+the standalone `ord-mcp` stdio sidecar (`sidecars/ord-mcp/`) instead of wrapping
+raw shell commands. `ord-mcp` invokes `ord -C <repo> --lock-timeout <duration>
+--no-pager --json` over the `ordinality.cli.v1` contract, exposes typed JSON
+Schemas with MCP safety annotations (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`), and propagates `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
+`ORD_NON_INTERACTIVE=1` to child `ord` processes.
+
+Build the sidecar from source:
+
+```console
+$ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml
+```
+
+### Claude Code
+
+Register `ord-mcp` in a project `.mcp.json` file (or via `claude mcp add`):
+
+```json
+{
+  "mcpServers": {
+    "ordinality": {
+      "command": "ord-mcp",
+      "args": [
+        "--repo",
+        ".",
+        "--ord-bin",
+        "ord",
+        "--lock-timeout",
+        "5s"
+      ]
+    }
+  }
+}
+```
+
+Or add it from the CLI:
+
+```console
+$ claude mcp add --transport stdio ordinality -- \
+    ord-mcp --repo . --ord-bin ord --lock-timeout 5s
+```
+
+### Codex
+
+Add an `[mcp_servers.ordinality]` entry to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.ordinality]
+command = "ord-mcp"
+args = ["--repo", ".", "--ord-bin", "ord", "--lock-timeout", "5s"]
+```
+
+When launching Claude Code or Codex inside `ord agent ... -- <client>`,
+`ord-mcp` inherits `ORD_AGENT_RUN` and `ORD_AGENT_KEY` from the environment so
+`ord_save` and other write tools sign under the active delegated run without
+interactive prompts.
 
 For full low-level command syntax and lock/recovery details, see the
 [Local CLI user guide](../m2/README.md) (`ord agent` and `ord workspace`

@@ -35,8 +35,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            7,
-            f"expected seven Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, windows_pr_core_build, and split secondary builds), got: {invocations}",
+            8,
+            f"expected eight Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, PR core + E5 in windows_pr_core_build, and split secondary builds), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -185,7 +185,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
@@ -342,9 +342,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
-        self.assertIn("fetch-depth: 0", scope_body)
+        self.assertIn("fetch-depth: 1", scope_body)
         self.assertIn("filter: blob:none", scope_body)
-        self.assertNotIn("fetch-depth: 1", scope_body)
+        self.assertNotIn("fetch-depth: 0", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             scope_body,
@@ -394,6 +394,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "run: python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'",
             m8_lab_lines,
         )
+
+        prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
+        self.assertIn(
+            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            prototype_audit_lines,
+        )
+        self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", prototype_audit_lines)
 
         review_lines = auto_step_lines("Check M4 review risks")
         self.assertIn(
@@ -575,7 +583,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("path: ${{ runner.temp }}/ord-bin", cli_smoke_body)
         self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
-        self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
@@ -608,7 +618,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
-        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign", sign_body)
+        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh default", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh strict", sign_body)
         self.assertNotIn("cargo run", sign_body)
@@ -656,9 +666,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             if line.strip()
         }
         self.assertEqual(perm_lines, {"actions: read", "contents: read"})
-        self.assertIn("fetch-depth: 0", job_body)
+        self.assertIn("fetch-depth: 1", job_body)
         self.assertIn("filter: blob:none", job_body)
-        self.assertNotIn("fetch-depth: 1", job_body)
+        self.assertNotIn("fetch-depth: 0", job_body)
 
         step_match = re.search(
             r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
@@ -829,7 +839,15 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
+            "uses: docker/setup-buildx-action@",
+            "uses: docker/build-push-action@",
+            "context: .",
+            "file: deploy/appliance/Dockerfile",
+            "load: true",
+            "tags: ordinality-appliance:ci-smoke",
+            "cache-from: type=gha,scope=appliance-container",
+            "type=gha,mode=max,scope=appliance-container",
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
@@ -841,12 +859,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "--local-evaluation-pilot",
         ):
             self.assertIn(snippet, appliance_body)
-        for forbidden in (
-            "docker/setup-buildx-action",
-            "docker/build-push-action",
-            "type=gha",
-        ):
-            self.assertNotIn(forbidden, appliance_body)
+        self.assertNotIn("docker build ", appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

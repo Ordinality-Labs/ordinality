@@ -16,19 +16,16 @@
 //! File formats in Ordinality are early preview drafts.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
-use pqvcs_kernel::regular_file::{self, BoundedFile};
+use std::path::Path;
 
 use crate::error::CliError;
-use crate::repo::{bad, flush_dir};
+use crate::repo::bad;
 
 mod agent;
 mod alias;
+mod diff;
+mod fix;
+mod io;
 mod template;
 mod template_preset;
 use agent::{
@@ -38,8 +35,15 @@ use agent::{
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
-    RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
-    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    RemoteActionsPolicy, ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV,
+    AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+use diff::DEFAULT_DIFF_SYNTAX_STR;
+pub use diff::{parse_diff_syntax, resolve_diff_syntax, DiffSyntaxMode};
+use fix::validate_fix_tool_name;
+pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
+pub use io::{
+    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
 };
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
@@ -89,7 +93,9 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "clone",
+    "fetch",
     "pull",
+    "push",
     "status",
     "diff",
     "show",
@@ -98,6 +104,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "describe",
     "squash",
     "absorb",
+    "fix",
     "split",
     "abandon",
     "rebase",
@@ -125,6 +132,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "doctor",
     "config",
     "proof",
+    "bundle",
     "pr",
     "version",
     "agent",
@@ -203,6 +211,8 @@ pub enum PrefKey {
     UiTime,
     /// Default unified diff context line count (`diff.context`).
     DiffContext,
+    /// Default terminal diff syntax highlighting mode (`diff.syntax`: `auto`, `always`, or `never`).
+    DiffSyntax,
     /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
     DiffTool,
     /// Custom 2-way diff tool command template (`diff.tool_cmd`).
@@ -245,6 +255,15 @@ pub enum PrefKey {
         name: String,
         /// Profile field (`name`, `hours`, `scope`, or `deny_paths`).
         field: AgentProfileField,
+    },
+    /// Default revset expression for `ord fix` (`fix.default_revset`).
+    FixDefaultRevset,
+    /// Named formatter tool field (`fix.tool.<name>.<field>`).
+    FixTool {
+        /// Validated formatter tool identifier.
+        name: String,
+        /// Tool field (`command`, `patterns`, or `enabled`).
+        field: FixToolField,
     },
     /// Command alias (`alias.<name>`).
     Alias(String),
@@ -293,6 +312,10 @@ impl PrefKey {
             "diff.context",
             "preference: default unified diff context lines",
         ),
+        (
+            "diff.syntax",
+            "preference: default diff syntax highlighting mode",
+        ),
         ("diff.tool", "preference: default diff tool preset"),
         ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
@@ -336,7 +359,11 @@ impl PrefKey {
         ),
         (
             "agent.on_scope_violation",
-            "preference: default action on out-of-scope edits",
+            "preference: action on out-of-scope agent edits (revert, keep, or prompt)",
+        ),
+        (
+            "agent.remote_actions",
+            "preference: remote push/PR policy inside agent runs (deny, prompt, or allow)",
         ),
         (
             "agent.default_scope",
@@ -347,12 +374,8 @@ impl PrefKey {
             "preference: denied repository-relative path globs",
         ),
         (
-            "agent.on_scope_violation",
-            "preference: action on out-of-scope agent edits (revert, keep, or prompt)",
-        ),
-        (
-            "agent.remote_actions",
-            "preference: remote push/PR policy inside agent runs (deny, prompt, or allow)",
+            "fix.default_revset",
+            "preference: default revset for ord fix",
         ),
     ];
 
@@ -366,6 +389,7 @@ impl PrefKey {
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
             "diff.context" => Ok(Self::DiffContext),
+            "diff.syntax" => Ok(Self::DiffSyntax),
             "diff.tool" => Ok(Self::DiffTool),
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
@@ -384,6 +408,7 @@ impl PrefKey {
             "agent.remote_actions" => Ok(Self::AgentRemoteActions),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "fix.default_revset" => Ok(Self::FixDefaultRevset),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
                     if let Some((name, raw_field)) = rest.rsplit_once('.')
@@ -391,6 +416,18 @@ impl PrefKey {
                     {
                         validate_agent_profile_name(name)?;
                         return Ok(Self::AgentProfile {
+                            name: name.to_owned(),
+                            field,
+                        });
+                    }
+                    return Err(CliError::ConfigUnknownKey(key.to_owned()));
+                }
+                if let Some(rest) = key.strip_prefix("fix.tool.") {
+                    if let Some((name, raw_field)) = rest.rsplit_once('.')
+                        && let Some(field) = FixToolField::parse(raw_field)
+                    {
+                        validate_fix_tool_name(name)?;
+                        return Ok(Self::FixTool {
                             name: name.to_owned(),
                             field,
                         });
@@ -424,6 +461,7 @@ impl PrefKey {
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
             Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffSyntax => "diff.syntax".to_owned(),
             Self::DiffTool => "diff.tool".to_owned(),
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
@@ -445,6 +483,10 @@ impl PrefKey {
             Self::AgentProfile { name, field } => {
                 format!("agent.profile.{name}.{}", field.as_str())
             }
+            Self::FixDefaultRevset => "fix.default_revset".to_owned(),
+            Self::FixTool { name, field } => {
+                format!("fix.tool.{name}.{}", field.as_str())
+            }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
             Self::TemplateAlias(name) => format!("template-alias.{name}"),
@@ -458,6 +500,7 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
@@ -606,6 +649,7 @@ impl Preferences {
         let key_str = key.as_key_string();
         validate_raw_value(&key_str, &value)?;
         validate_agent_pref_value(&key, &value)?;
+        validate_fix_pref_value(&key, &value)?;
         self.entries.insert(key, value);
         Ok(())
     }
@@ -661,6 +705,7 @@ impl Preferences {
             })?;
             validate_raw_value(raw_key, value)?;
             validate_agent_pref_value(&key, value)?;
+            validate_fix_pref_value(&key, value)?;
             if entries.insert(key, value.to_owned()).is_some() {
                 return Err(bad(raw_key, "duplicate key"));
             }
@@ -832,6 +877,30 @@ impl LayeredPreferences {
             .map(|(v, _)| v)
     }
 
+    /// Configured `fix.default_revset` override (Local > Global), if any.
+    pub fn fix_default_revset(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::FixDefaultRevset)
+            .map(|(v, _)| v)
+    }
+
+    /// Returns all configured formatter tool names in sorted order across both
+    /// global and local layers.
+    pub fn fix_tool_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for (key, _) in self.global.iter().chain(self.local.iter()) {
+            if let PrefKey::FixTool { name, .. } = key {
+                names.insert(name.clone());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Resolves all configured formatter tools in deterministic sorted order
+    /// with Local overriding Global per field.
+    pub fn resolve_fix_tools(&self) -> Result<Vec<FixToolConfig>, CliError> {
+        fix::resolve_fix_tools_impl(self)
+    }
+
     /// Whether automatic conflict resolution replay from `.ord/resolution-cache/`
     /// is enabled (Local > Global > built-in default `true`).
     pub fn merge_reuse_resolutions(&self) -> bool {
@@ -840,113 +909,6 @@ impl LayeredPreferences {
             None => true,
         }
     }
-}
-
-/// Resolves the user-global preferences file path using `crate::env::var_os`.
-///
-/// Order:
-/// 1. `$ORD_CONFIG_HOME/preferences`
-/// 2. Unix: `$XDG_CONFIG_HOME/ord/preferences`, then `$HOME/.config/ord/preferences`
-/// 3. Windows: `%APPDATA%\ord\preferences`
-pub fn global_preferences_path() -> Result<PathBuf, CliError> {
-    if let Some(dir) = non_empty_env(CONFIG_HOME_ENV) {
-        return Ok(PathBuf::from(dir).join("preferences"));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = non_empty_env("APPDATA") {
-            return Ok(PathBuf::from(appdata).join("ord").join("preferences"));
-        }
-        Err(bad(
-            "preferences",
-            "cannot locate global preferences directory: set ORD_CONFIG_HOME or APPDATA",
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
-            return Ok(PathBuf::from(xdg).join("ord").join("preferences"));
-        }
-        if let Some(home) = non_empty_env("HOME") {
-            return Ok(PathBuf::from(home)
-                .join(".config")
-                .join("ord")
-                .join("preferences"));
-        }
-        Err(bad(
-            "preferences",
-            "cannot locate global preferences directory: set ORD_CONFIG_HOME, XDG_CONFIG_HOME, or HOME",
-        ))
-    }
-}
-
-/// Path to the repository-local preferences file inside `repo_dir`.
-pub fn local_preferences_path(repo_dir: &Path) -> PathBuf {
-    repo_dir.join("preferences")
-}
-
-fn non_empty_env(name: &str) -> Option<OsString> {
-    crate::env::var_os(name).filter(|v| !v.is_empty())
-}
-
-/// Reads and parses a preferences file if it exists, returning an empty
-/// [`Preferences`] when the file does not exist.
-pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
-    let bytes = match regular_file::read_bounded_following_symlinks(path, MAX_PREFS_LEN) {
-        Ok(BoundedFile::Bytes(bytes)) => bytes,
-        Ok(BoundedFile::NotFound) => return Ok(Preferences::new()),
-        Ok(BoundedFile::TooLarge) => return Err(bad("preferences", "too long")),
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
-            });
-        }
-        Err(source) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    Preferences::parse(&bytes)
-}
-
-/// Atomically writes `prefs` to `path` using a sibling temporary file,
-/// `sync_all`, rename, and directory flush.
-pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliError> {
-    let rendered = prefs.render();
-    let bytes = rendered.as_bytes();
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_PREFS_LEN) {
-        return Err(bad("preferences", "too long"));
-    }
-    Preferences::parse(bytes)?;
-
-    let parent = path.parent().ok_or_else(|| CliError::Io {
-        path: path.to_path_buf(),
-        source: io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "preferences path has no parent directory",
-        ),
-    })?;
-    fs::create_dir_all(parent).map_err(|source| CliError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-
-    atomic_publish_file(
-        path,
-        bytes,
-        AtomicPublishOptions::default()
-            .with_temp_prefix("preferences.tmp")
-            .with_sync_parent_dir(false),
-    )
-    .map_err(|err| CliError::Io {
-        path: err.path,
-        source: err.source,
-    })?;
-    flush_dir(parent)?;
-    Ok(())
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a

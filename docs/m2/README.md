@@ -173,7 +173,7 @@ The only commands excluded from `--json` support are:
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
-- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing|sparse>` support `--json`);
+- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
 - `ord key <export|export-manifest|import|rotate|revoke|label|trust|untrust>` (`ord key list` supports `--json`).
@@ -186,13 +186,13 @@ Each successful `ordinality.cli.v1` command writes exactly one minified JSON obj
 
 The `schema` value is `ordinality.cli.v1`. Existing fields and their meanings are stable in this schema. Later releases may add fields; consumers must ignore fields they do not know. A breaking change uses a new schema value.
 
-When one of these commands invoked with `--json` starts and then fails, standard output is empty and standard error ends with one error envelope:
+When one of these commands invoked with `--json` fails—whether during startup (alias expansion, preference loading, argument parsing, or `--json` combined with `--quiet`) or while running—standard output is empty and standard error ends with one error envelope:
 
 ```json
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
+`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
 ### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
@@ -205,8 +205,8 @@ See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-h
 Exit statuses across the CLI are:
 
 - `0`: success (including accepted proofs in `ord proof create` and `ord proof verify`);
-- `1`: the command ran and failed, including verification failure, repository errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
-- `2`: command-line usage error (reported by the argument parser before the command runs);
+- `1`: the command failed, including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
+- `2` / `64`: command-line usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts; emits an `ordinality.cli.v1` `invalid_usage` envelope on stderr when `--json` is active);
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
@@ -805,7 +805,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions`, `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions`, `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
@@ -941,18 +941,21 @@ Example:
 ord blame -r main -L 1,20 src/lib.rs
 ```
 
-### `ord branch <list | create | set | delete>`
+### `ord branch <list | create | set | rename | track | untrack | delete>`
 
-Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`. Also available under the alias `ord bookmark`.
+Creates, lists, moves, renames, configures upstream tracking for, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`. Also available under the alias `ord bookmark`.
 
 Subcommands:
 
-- `ord branch [list] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. Bare `ord branch` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
-- `ord branch create <name> [-r <revision> | --revision <revision>] [--json]`: opens with an exclusive write lock and creates a new local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). Refuses to overwrite an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch [list] [-v | --verbose] [--json]`: opens the repository with a shared read lock, takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. Bare `ord branch` defaults to `list`. Pass `-v` / `--verbose` to show upstream tracking, ahead/behind counts, and `[gone]` status. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.head` and `data.branches`.
+- `ord branch create <name> [-r <revision> | --revision <revision>] [--track <upstream>] [--json]`: opens with an exclusive write lock and creates a new local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). Refuses to overwrite an existing branch. Pass `--track <upstream>` in a colocated Git repository to configure `branch.<name>.remote` and `branch.<name>.merge` in `.git/config`. Records a signed operation and syncs with colocated Git `refs/heads/*`.
 - `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock and creates or moves a local branch pointing to a saved revision (defaults to `@-`; `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch rename [<old>] <new> [-f | --force] [--json]`: opens with an exclusive write lock and renames `<old>` (or the currently active branch when `<old>` is omitted) to `<new>` in one signed `BRANCH` operation, updating `.ord/head` and colocated Git `HEAD` when active and migrating any `[branch "<old>"]` section to `[branch "<new>"]` in colocated `.git/config`. Refuses invalid names, path-prefix collisions with unrelated branches, overwriting an existing `<new>` branch, or renaming a branch checked out in another linked workspace unless `-f` / `--force` is passed. `ord undo` restores the signed branch name and `.ord/head` state, but does not revert external `.git/config` tracking edits.
+- `ord branch track <upstream> [<branch>] [--json]`: validates `<upstream>` (e.g. `origin/main` or `refs/remotes/origin/main`) against configured Git remotes and fetched remote-tracking refs, then writes `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config` for `<branch>` (defaults to the active branch). Requires a colocated Git repository. Because `.git/config` lives outside the signed operation log, `ord undo` does not revert tracking edits.
+- `ord branch untrack [<branch>] [--json]`: clears `branch.<name>.remote` and `branch.<name>.merge` from colocated `.git/config` for `<branch>` (defaults to the active branch), removing the empty `[branch "<name>"]` section when no other keys remain. Requires a colocated Git repository.
 - `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock, removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
 
-### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>] [--track <upstream>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, guarding unsaved working-copy edits unless `--carry` or `--discard` is passed, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
 
@@ -961,6 +964,7 @@ Flags and forms:
 - `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
+- `--track <upstream>` (requires `-c`/`--create`): validates `<upstream>` in a colocated Git repository and configures `branch.<target>.remote` and `branch.<target>.merge` in `.git/config` (previewed without mutating disk state under `-n` / `--dry-run`). `ord undo` restores the signed branch and `.ord/head`, but does not revert `.git/config` tracking edits.
 - `--detach` (mutually exclusive with `-c`/`--create`): detaches `.ord/head` (and colocated Git `HEAD`) at `<target>` revision (defaults to `@-` when `<target>` is omitted; `@` is refused).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target branch or revision (copying directly when the target tree matches `@-`, or three-way merging and recording conflicts when divergent).
 - `--discard` (mutually exclusive with `--carry`): snapshots unsaved working-copy edits into the old working-copy revision, switches cleanly to the target tree, and prints the orphaned Change ID with `ord undo` and `ord restore --from <change_id>` recovery hints.
@@ -1035,15 +1039,15 @@ Manages signer public key export, team signer manifests, local device key rotati
 
 Subcommands:
 
-- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
-- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID`, or all repository signers (`--all`) without exposing secret key bytes.
+- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID` or unique hex prefix of at least 4 characters) in `pqvcs/publickey/v1` format without exposing secret key bytes.
+- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID` (or unique hex prefix of at least 4 characters), or all repository signers (`--all`) without exposing secret key bytes.
 - `ord key import <MANIFEST> [--local] [--dry-run] [--yes]`: validates a plain-text team signer manifest and any inline or relative `pqvcs/publickey/v1` files, previews a deterministic diff, requires explicit confirmation (`--yes` or interactive prompt; never auto-trusts repository-tracked manifests), installs public keys into `.ord/signers/`, and atomically updates the user-global or repo-local (`--local`) trust store.
-- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
-- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
-- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
-- `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+- `ord key list [--full] [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID` (12-character prefixes with shortest unique prefixes highlighted by default, or full 96-character IDs with `--full`), label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label to a full 96-character hex `Key_ID` or unique hex prefix (at least 4 characters) in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
+- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository; existing files take precedence over hex prefixes), a full 96-character hex `Key_ID`, or a unique hex prefix (at least 4 characters) matching a known key, optionally assigning a label at the same time.
+- `ord key untrust <KEY_ID> [--local]`: clears local trust for a full 96-character hex `Key_ID` or unique hex prefix (at least 4 characters), or records a repo-local untrust override with `--local`, without deleting signer files in `signers/`.
 - `ord key rotate [--local] [--label <NAME>]`: atomically archives the existing active device key under a unique non-overwriting backup entry in the private key directory, generates a fresh device keypair for the active profile, installs the new public key into `.ord/signers/` without removing historical signer files, and carries over or assigns the label.
-- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
+- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` (full 96-character hex ID or unique hex prefix of at least 4 characters) as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
 
 Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is untrusted or revoked.
 
@@ -1250,8 +1254,8 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 Exit statuses are:
 
 - `0`: success;
-- `1`: a failed operation (including verification failure, repository errors, and structured refusals from `ord proof create` or `ord proof verify`);
-- `2`: a usage error from argument parsing;
+- `1`: a failed operation (including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, and I/O errors in `--json` mode);
+- `2` / `64`: a usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` usage errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts);
 - `3`: an `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74`: an I/O error (`EX_IOERR`) while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 

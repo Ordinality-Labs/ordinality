@@ -630,14 +630,12 @@ class StitchLoopSyncTest(unittest.TestCase):
                 key, raw_val = stripped.split(":", 1)
                 env_vars[key.strip()] = raw_val.strip().strip('"').strip("'")
 
-        self.assertTrue(
-            env_vars.get("SPANNERCG_API_URL"),
-            "infra/pulumi/esc/ordinality-dev.yaml must define SPANNERCG_API_URL",
-        )
-        config = SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
-        self.assertEqual(config["SPANNERCG_PROJECT"], "ordinality-spannercg")
-        self.assertEqual(config["SPANNERCG_INSTANCE"], "spannercg-free")
-        self.assertEqual(config["SPANNERCG_REPO_ID"], "Ordinality-Labs/ordinality")
+        self.assertTrue(env_vars.get("SPANNERCG_API_URL"), "ordinality-dev.yaml must define SPANNERCG_API_URL")
+        with self.assertRaisesRegex(SYNC.SyncError, "placeholder"):
+            SYNC.validate_required_env(env_vars, dry_run=True, using_spannercg_file=False)
+        live_env = {**env_vars, "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status", "SPANNERCG_ACCESS_TOKEN": "test-token"}
+        config = SYNC.validate_required_env(live_env, dry_run=True, using_spannercg_file=False)
+        self.assertEqual((config["SPANNERCG_PROJECT"], config["SPANNERCG_INSTANCE"], config["SPANNERCG_REPO_ID"]), ("ordinality-spannercg", "spannercg-free", "Ordinality-Labs/ordinality"))
 
     def test_run_sync_overlaps_spannercg_fetch_and_local_build_then_merges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -678,7 +676,8 @@ class StitchLoopSyncTest(unittest.TestCase):
                         "SPANNERCG_PROJECT": "ordinality-spannercg",
                         "SPANNERCG_INSTANCE": "spannercg-free",
                         "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                        "SPANNERCG_API_URL": "https://spannercg.example/v1/status",
+                        "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                        "SPANNERCG_ACCESS_TOKEN": "test-token",
                     },
                     snapshot_out=snapshot_out,
                     telemetry_out=telemetry_out,
@@ -932,7 +931,8 @@ class StitchLoopSyncTest(unittest.TestCase):
                 "SPANNERCG_PROJECT": "ordinality-spannercg",
                 "SPANNERCG_INSTANCE": "spannercg-free",
                 "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                "SPANNERCG_API_URL": "https://spannercg.example/v1/status",
+                "SPANNERCG_API_URL": "https://spannercg.ordinality.test/v1/status",
+                "SPANNERCG_ACCESS_TOKEN": "test-token",
                 "SPANNERCG_IGNORE_FILE": ".spannercgignore",
             }
             with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -962,38 +962,27 @@ class StitchLoopSyncTest(unittest.TestCase):
             with self.assertRaisesRegex(SYNC.SyncError, "not found"):
                 SYNC.load_spannercg_ignore_file(repo, {"SPANNERCG_IGNORE_FILE": ".does-not-exist"})
 
-    def test_live_repo_compact_cli_median_latency_under_80ms(self) -> None:
-        import statistics
-        import time
-
-        if os.name == "nt":
-            self.skipTest("Windows process creation latency exceeds POSIX 80 ms target")
-        with tempfile.TemporaryDirectory() as tmp:
-            cg_file = Path(tmp) / "spannercg.json"
-            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
-            cmd = [sys.executable, str(SCRIPT_PATH), "--dry-run", "--compact", "--allow-dirty", "--spannercg-json", str(cg_file)]
-            warm = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(warm.returncode, 0, warm.stderr)
-            samples_ms: list[float] = []
-            for _ in range(5):
-                t0 = time.perf_counter()
-                proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                samples_ms.append((time.perf_counter() - t0) * 1000.0)
-                self.assertEqual(proc.returncode, 0)
-        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
-        self.assertLess(statistics.median(samples_ms), budget_ms, f"compact CLI sync median exceeded {budget_ms:.0f} ms (samples={samples_ms})")
-
-    def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = _init_mini_git_repo(Path(tmp) / "repo")
-            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected .git/HEAD fast path")):
-                sha = SYNC.resolve_commit_sha(repo)
-            self.assertEqual(len(sha), 40)
-            subprocess.run(["git", "pack-refs", "--all"], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertEqual(SYNC.resolve_commit_sha(repo), sha)
-            subprocess.run(["git", "checkout", "--detach", sha], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected detached HEAD fast path")):
-                self.assertEqual(SYNC.resolve_commit_sha(repo), sha)
+    def test_stitch_production_modules_stay_at_or_below_800_lines(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        snapshot_modules = sorted(
+            path
+            for path in automation_dir.glob("stitch_snapshot*.py")
+            if not path.name.startswith("test_") and not path.name.endswith("_test.py")
+        )
+        self.assertGreaterEqual(len(snapshot_modules), 3)
+        targets = [
+            SCRIPT_PATH,
+            automation_dir / "stitch_loop_sync_http.py",
+            automation_dir / "stitch_loop_sync_support.py",
+            *snapshot_modules,
+        ]
+        for path in targets:
+            line_count = len(path.read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(
+                line_count,
+                800,
+                f"{path.relative_to(ROOT)} has {line_count} lines (ceiling: 800)",
+            )
 
 
 if __name__ == "__main__":

@@ -36,6 +36,17 @@ impl std::fmt::Display for InvalidPathReason {
     }
 }
 
+/// What happened (or will happen) on disk to out-of-scope paths rejected during an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeViolationDisposition {
+    /// Rejected paths were kept on disk for manual inspection or `ord restore`.
+    Kept,
+    /// Rejected paths are currently on disk, and `ord agent` will automatically revert them when the run closes.
+    PendingRevert,
+    /// `ord agent` already reverted the rejected paths on disk to their pre-run state.
+    Reverted,
+}
+
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
@@ -404,7 +415,7 @@ pub enum CliError {
     /// An agent operation attempted to modify paths outside its signed delegation scope.
     #[error(
         "{}",
-        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.reverted)
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.disposition)
     )]
     AgentScopeViolation {
         /// Escaped repository-relative paths rejected by the delegation scope.
@@ -413,8 +424,8 @@ pub enum CliError {
         allow_patterns: Vec<String>,
         /// Escaped active deny patterns from the delegation scope.
         deny_patterns: Vec<String>,
-        /// Whether `ord agent` automatically reverted the rejected paths on disk.
-        reverted: bool,
+        /// What happened (or will happen) on disk to the rejected paths.
+        disposition: ScopeViolationDisposition,
     },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
@@ -559,6 +570,9 @@ pub enum CliError {
         /// Doctor contract exit status.
         exit_code: u8,
     },
+    /// A signed history bundle operation (`ord bundle`) failed.
+    #[error("bundle error: {0}")]
+    Bundle(String),
 }
 
 impl CliError {
@@ -698,6 +712,7 @@ impl CliError {
             Self::JsonUnsupported { .. } => "json_unsupported",
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
+            Self::Bundle(_) => "bundle_error",
         }
     }
 }
@@ -765,7 +780,7 @@ fn format_agent_scope_violation(
     paths: &[String],
     allow_patterns: &[String],
     deny_patterns: &[String],
-    reverted: bool,
+    disposition: ScopeViolationDisposition,
 ) -> String {
     let rejected = if paths.is_empty() {
         "(unknown path)".to_owned()
@@ -782,10 +797,14 @@ fn format_agent_scope_violation(
         details.push_str("; denied: ");
         details.push_str(&deny_patterns.join(", "));
     }
-    let hint = if reverted {
-        "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
-    } else {
-        match paths.first() {
+    let hint = match disposition {
+        ScopeViolationDisposition::Reverted => {
+            "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
+        }
+        ScopeViolationDisposition::PendingRevert => {
+            "ord agent will automatically revert rejected path(s) when this run closes; pass '--on-scope-violation keep' to inspect them".to_owned()
+        }
+        ScopeViolationDisposition::Kept => match paths.first() {
             Some(first) if paths.len() == 1 => {
                 format!("rejected path(s) kept on disk; run 'ord restore {first}'")
             }
@@ -793,7 +812,7 @@ fn format_agent_scope_violation(
                 "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
             ),
             None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
-        }
+        },
     };
     format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }

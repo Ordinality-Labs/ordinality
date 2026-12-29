@@ -31,7 +31,7 @@
       "role": "m8-contract",
       "required": true,
       "bytes": 11926,
-      "sha384": "sha384:68636be0910f1c37eb0349a36a5f237466c79029a08708920d03653272796a45b944538bb68f374593dcb52ee71e952d",
+      "sha384": "sha384:f509098494449c6989fb621c0b6ba0f51658ec49ee42a3b07d2b858596d8fd14eb6dac5619120ede77e2f37b403594cc",
       "notes": "M8 requirements governing the compatibility inventory"
     },
     {
@@ -202,7 +202,7 @@
       "role": "legacy-contract",
       "required": true,
       "bytes": 15083,
-      "sha384": "sha384:0a4fabd3e639d294c7d5ea5a0d09cff01813b6a9d695ffe16e8ab0513705de5178c57f979cf17b2f969a8604cf157543",
+      "sha384": "sha384:50a9b7cb548bfa369c5de57e619dc77b363cdb8b53df445e640b042583d8557091dcbd53283d218723b3bb974ade04a4",
       "notes": "M7 requirements input to the pinned qualification contract"
     },
     {
@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 25244,
-      "sha384": "sha384:58a343ad0081d4dc8f0c497c30767756638356d3d1e9f246ac7eb0ab248117086651f546803820d3e6141ddb76bace1c",
+      "bytes": 25372,
+      "sha384": "sha384:6e1fb86fcdfc91022555a498c9e602578fcc19594a2734a3a22b3b7ad1c2b4f4ed4cca51224a27904db2e2f190b3dffe",
       "notes": "M5 read-only verifier oracle contract"
     },
     {

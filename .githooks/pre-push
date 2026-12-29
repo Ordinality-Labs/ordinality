@@ -203,6 +203,11 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
+run_pulumi_all_checks() {
+    run_pulumi_package_checks "infra/pulumi"
+    run_pulumi_package_checks "infra/pulumi/policy"
+}
+
 run_sentry_sidecar_checks() {
     if [ ! -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
         return 0
@@ -213,7 +218,6 @@ run_sentry_sidecar_checks() {
         cargo_env_sourced=true
     fi
     step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
-    step "Sentry sidecar cargo check" without_hook_git_environment_command "$python_bin" cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
     step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
     if command -v cargo-nextest >/dev/null 2>&1; then
         step "Sentry sidecar cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
@@ -239,15 +243,25 @@ run_ord_tui_checks() {
     if [ ! -f "sidecars/ord-tui/Cargo.toml" ]; then
         return 0
     fi
-    ensure_ord_cli_built
     step "ord-tui cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
-    step "ord-tui cargo check" without_hook_git_environment_command "$python_bin" cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
     step "ord-tui cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
     if command -v cargo-nextest >/dev/null 2>&1; then
         step "ord-tui cargo nextest run" without_hook_git_environment_command "$python_bin" cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
     else
         step "ord-tui cargo test" without_hook_git_environment_command "$python_bin" cargo test --locked --manifest-path sidecars/ord-tui/Cargo.toml
     fi
+}
+
+has_pushed_vscode_extension_files() {
+    case "
+${pushed_changed_files}
+" in
+        *"
+editors/vscode/"*)
+            return 0
+            ;;
+    esac
+    return 1
 }
 
 verify_vscode_vsix() {
@@ -275,26 +289,35 @@ run_vscode_extension_checks() {
         return 0
     fi
     if ! command -v npm >/dev/null 2>&1; then
-        printf 'FAILED [pre-push]: npm is required for VS Code extension checks in editors/vscode but was not found on PATH.\n' >&2
-        printf 'Install Node.js/npm and install dependencies with:\n' >&2
-        printf '  (cd editors/vscode && npm ci)\n' >&2
-        exit 1
+        if [ "$vscode_extension_strict" = "true" ]; then
+            printf 'FAILED [pre-push]: npm is required for VS Code extension checks in editors/vscode but was not found on PATH.\n' >&2
+            printf 'Install Node.js/npm and install dependencies with:\n' >&2
+            printf '  (cd editors/vscode && npm ci)\n' >&2
+            exit 1
+        fi
+        printf '==> [pre-push] skipping VS Code extension tests locally (npm was not found on PATH; enforced in CI)\n'
+        return 0
     fi
     if [ ! -d "editors/vscode/node_modules" ]; then
-        printf 'FAILED [pre-push]: editors/vscode/node_modules is missing for VS Code extension checks.\n' >&2
-        printf 'Install dependencies with:\n' >&2
-        printf '  (cd editors/vscode && npm ci)\n' >&2
-        exit 1
-    fi
-    ensure_ord_cli_built
-    step "VS Code extension test (editors/vscode)" run_npm_in_dir "editors/vscode" test
-    for _stale_vsix in editors/vscode/ordinality-vscode-*.vsix; do
-        if [ -e "$_stale_vsix" ]; then
-            rm -f "$_stale_vsix"
+        if [ "$vscode_extension_strict" = "true" ]; then
+            printf 'FAILED [pre-push]: editors/vscode/node_modules is missing for VS Code extension checks.\n' >&2
+            printf 'Install dependencies with:\n' >&2
+            printf '  (cd editors/vscode && npm ci)\n' >&2
+            exit 1
         fi
-    done
-    step "VS Code extension package (editors/vscode)" run_npm_in_dir "editors/vscode" run package
-    step "VS Code extension VSIX verification (editors/vscode)" verify_vscode_vsix
+        printf '==> [pre-push] skipping VS Code extension tests locally (editors/vscode/node_modules is missing; run "(cd editors/vscode && npm ci)" to enable locally; enforced in CI)\n'
+        return 0
+    fi
+    step "VS Code extension test (editors/vscode)" run_npm_in_dir "editors/vscode" test
+    if [ "$vscode_extension_strict" = "true" ]; then
+        for _stale_vsix in editors/vscode/ordinality-vscode-*.vsix; do
+            if [ -e "$_stale_vsix" ]; then
+                rm -f "$_stale_vsix"
+            fi
+        done
+        step "VS Code extension package (editors/vscode)" run_npm_in_dir "editors/vscode" run package
+        step "VS Code extension VSIX verification (editors/vscode)" verify_vscode_vsix
+    fi
 }
 
 is_zero_oid() {
@@ -852,7 +875,7 @@ run_bg_step() {
     _prefix="$1"
     shift
     _rc=0
-    "$@" >"${_prefix}.out" 2>"${_prefix}.err" || _rc=$?
+    ( "$@" ) >"${_prefix}.out" 2>"${_prefix}.err" || _rc=$?
     printf '%s\n' "$_rc" >"${_prefix}.rc"
     return "$_rc"
 }
@@ -954,7 +977,7 @@ classify_docs_static_modes() {
         while IFS= read -r _path; do
             [ -z "$_path" ] && continue
             case "$_path" in
-                .github/workflows/*|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|docs/prototypes/prototype_*.py|packaging/homebrew/ordinality.rb.tmpl)
+                .github/workflows/*|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_*.py|packaging/homebrew/ordinality.rb.tmpl)
                     docs_static_full=true
                     break
                     ;;
@@ -979,7 +1002,7 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
-                README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
+                README.md|docs/README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
                     ;;
             esac
@@ -1007,6 +1030,11 @@ pid_action_pins=""
 pid_automation=""
 pid_m8_lab=""
 py_bg_pids=""
+pid_pulumi=""
+pid_sentry_sidecar=""
+pid_ord_tui=""
+pid_vscode_extension=""
+visual_bg_pids=""
 
 if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
@@ -1126,8 +1154,8 @@ wait_and_flush_py_bg_pids() {
     rc_action_pins=0; [ -n "$pid_action_pins" ] && { wait "$pid_action_pins" || rc_action_pins=$?; }
     rc_automation=0; [ -n "$pid_automation" ] && { wait "$pid_automation" || rc_automation=$?; }
     rc_m8_lab=0; [ -n "$pid_m8_lab" ] && { wait "$pid_m8_lab" || rc_m8_lab=$?; }
-    pre_push_bg_pids=""
     py_bg_pids=""
+    pre_push_bg_pids="$visual_bg_pids"
 
     py_batch_rc=0
     flush_py_bg_step "$pid_doc_honesty" "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty"
@@ -1139,6 +1167,32 @@ wait_and_flush_py_bg_pids() {
     return "$py_batch_rc"
 }
 
+flush_visual_bg_step() {
+    [ -n "$1" ] || return 0
+    _step_rc=0
+    flush_bg_step "$2" "$3" "$4" || _step_rc=$?
+    if [ "$visual_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+        visual_batch_rc="$_step_rc"
+    fi
+}
+
+wait_and_flush_visual_bg_pids() {
+    [ -n "$visual_bg_pids" ] || return 0
+    rc_pulumi=0; [ -n "$pid_pulumi" ] && { wait "$pid_pulumi" || rc_pulumi=$?; }
+    rc_sentry_sidecar=0; [ -n "$pid_sentry_sidecar" ] && { wait "$pid_sentry_sidecar" || rc_sentry_sidecar=$?; }
+    rc_ord_tui=0; [ -n "$pid_ord_tui" ] && { wait "$pid_ord_tui" || rc_ord_tui=$?; }
+    rc_vscode_extension=0; [ -n "$pid_vscode_extension" ] && { wait "$pid_vscode_extension" || rc_vscode_extension=$?; }
+    visual_bg_pids=""
+    pre_push_bg_pids="$py_bg_pids"
+
+    visual_batch_rc=0
+    flush_visual_bg_step "$pid_pulumi" "Pulumi TypeScript checks" "$pre_push_tmp/pulumi" "$rc_pulumi"
+    flush_visual_bg_step "$pid_sentry_sidecar" "Sentry sidecar checks" "$pre_push_tmp/sentry_sidecar" "$rc_sentry_sidecar"
+    flush_visual_bg_step "$pid_ord_tui" "ord-tui sidecar checks" "$pre_push_tmp/ord_tui" "$rc_ord_tui"
+    flush_visual_bg_step "$pid_vscode_extension" "VS Code extension checks" "$pre_push_tmp/vscode_extension" "$rc_vscode_extension"
+    return "$visual_batch_rc"
+}
+
 defer_py_bg_wait=false
 if [ "$needs_rust" = "true" ] && [ "${ORD_FULL_PREPUSH:-0}" != "1" ]; then
     defer_py_bg_wait=true
@@ -1148,21 +1202,80 @@ if [ -n "$py_bg_pids" ] && [ "$defer_py_bg_wait" = "false" ]; then
     wait_and_flush_py_bg_pids || exit $?
 fi
 
-if [ "$needs_pulumi" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
-    run_pulumi_package_checks "infra/pulumi"
-    run_pulumi_package_checks "infra/pulumi/policy"
+vscode_extension_strict=false
+if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+    || [ "$rust_fail_open" = "true" ] \
+    || [ "$privacy_fail_open" = "true" ] \
+    || has_pushed_vscode_extension_files; then
+    vscode_extension_strict=true
 fi
 
-if [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
-    run_sentry_sidecar_checks
+will_run_pulumi=false
+if { [ "$needs_pulumi" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && { [ -f "infra/pulumi/package.json" ] || [ -f "infra/pulumi/policy/package.json" ]; }; then
+    will_run_pulumi=true
 fi
 
-if [ "$needs_ord_tui" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
-    run_ord_tui_checks
+will_run_sentry_sidecar=false
+if { [ "$needs_sentry_sidecar" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && [ -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
+    will_run_sentry_sidecar=true
 fi
 
-if [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
-    run_vscode_extension_checks
+will_run_ord_tui=false
+if { [ "$needs_ord_tui" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
+    will_run_ord_tui=true
+fi
+
+will_run_vscode_extension=false
+if { [ "$needs_vscode_extension" = "true" ] || [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; } \
+    && [ -f "editors/vscode/package.json" ]; then
+    will_run_vscode_extension=true
+fi
+
+will_need_ord_cli=false
+if [ "$will_run_ord_tui" = "true" ]; then
+    will_need_ord_cli=true
+elif [ "$will_run_vscode_extension" = "true" ] \
+    && command -v npm >/dev/null 2>&1 \
+    && [ -d "editors/vscode/node_modules" ]; then
+    will_need_ord_cli=true
+fi
+
+if [ "$will_need_ord_cli" = "true" ]; then
+    ensure_ord_cli_built
+fi
+
+if [ "$will_run_pulumi" = "true" ] \
+    || [ "$will_run_sentry_sidecar" = "true" ] \
+    || [ "$will_run_ord_tui" = "true" ] \
+    || [ "$will_run_vscode_extension" = "true" ]; then
+    ensure_pre_push_tmp
+fi
+
+if [ "$will_run_pulumi" = "true" ]; then
+    start_bg_step "$pre_push_tmp/pulumi" run_pulumi_all_checks
+    pid_pulumi="$bg_step_pid"
+    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_pulumi"
+fi
+
+if [ "$will_run_sentry_sidecar" = "true" ]; then
+    start_bg_step "$pre_push_tmp/sentry_sidecar" run_sentry_sidecar_checks
+    pid_sentry_sidecar="$bg_step_pid"
+    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_sentry_sidecar"
+fi
+
+if [ "$will_run_ord_tui" = "true" ]; then
+    start_bg_step "$pre_push_tmp/ord_tui" run_ord_tui_checks
+    pid_ord_tui="$bg_step_pid"
+    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_ord_tui"
+fi
+
+if [ "$will_run_vscode_extension" = "true" ]; then
+    start_bg_step "$pre_push_tmp/vscode_extension" run_vscode_extension_checks
+    pid_vscode_extension="$bg_step_pid"
+    visual_bg_pids="${visual_bg_pids:+$visual_bg_pids }$pid_vscode_extension"
 fi
 
 if [ "$needs_rust" = "false" ]; then
@@ -1202,26 +1315,38 @@ if [ "$needs_rust" = "false" ]; then
 
         step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
     fi
+    if [ -n "$visual_bg_pids" ]; then
+        wait_and_flush_visual_bg_pids || exit $?
+    fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0
 fi
 
 if [ "${ORD_FULL_PREPUSH:-0}" = "1" ]; then
+    full_rc=0
     case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT)
             if ! command -v pwsh >/dev/null 2>&1; then
                 printf 'FAILED [pre-push]: PowerShell 7 (pwsh) is required to run scripts/check.ps1 on Windows.\n' >&2
-                exit 1
+                full_rc=1
+            else
+                printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
+                without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1 || full_rc=$?
             fi
-            printf '==> [pre-push] pwsh scripts/check.ps1 (ORD_FULL_PREPUSH=1)\n'
-            without_hook_git_environment_command "$python_bin" pwsh scripts/check.ps1
             ;;
         *)
             printf '==> [pre-push] scripts/check.sh (ORD_FULL_PREPUSH=1)\n'
-            without_hook_git_environment_command "$python_bin" bash scripts/check.sh
+            without_hook_git_environment_command "$python_bin" bash scripts/check.sh || full_rc=$?
             ;;
     esac
-    exit $?
+    visual_bg_rc=0
+    if [ -n "$visual_bg_pids" ]; then
+        wait_and_flush_visual_bg_pids || visual_bg_rc=$?
+    fi
+    if [ "$full_rc" -ne 0 ]; then
+        exit "$full_rc"
+    fi
+    exit "$visual_bg_rc"
 fi
 
 changed_crates="$(printf '%s\n' "$affected_crates" | tr ',' '\n' | while IFS= read -r crate; do
@@ -1288,9 +1413,16 @@ py_bg_rc=0
 if [ -n "$py_bg_pids" ]; then
     wait_and_flush_py_bg_pids || py_bg_rc=$?
 fi
+visual_bg_rc=0
+if [ -n "$visual_bg_pids" ]; then
+    wait_and_flush_visual_bg_pids || visual_bg_rc=$?
+fi
 if [ "$worker_rc" -ne 0 ]; then
     exit "$worker_rc"
 fi
 if [ "$py_bg_rc" -ne 0 ]; then
     exit "$py_bg_rc"
+fi
+if [ "$visual_bg_rc" -ne 0 ]; then
+    exit "$visual_bg_rc"
 fi

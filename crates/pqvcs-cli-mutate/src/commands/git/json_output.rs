@@ -5,6 +5,7 @@ use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::json;
 use crate::CliError;
 
+use super::remote::RemoteEntry;
 use super::FetchArgs;
 
 /// Stable schema tag for `ord git colocate --json` payloads.
@@ -13,12 +14,14 @@ pub(crate) const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
 pub(crate) const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
 /// Stable schema tag for `ord clone --json` / `ord git clone --json` payloads.
 pub(crate) const GIT_CLONE_JSON_SCHEMA: &str = "pqvcs/clone/v1";
-/// Stable schema tag for `ord git fetch --json` payloads.
+/// Stable schema tag for `ord fetch --json` / `ord git fetch --json` payloads.
 pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
 /// Stable schema tag for `ord pull --json` / `ord git pull --json` payloads.
 pub(crate) const GIT_PULL_JSON_SCHEMA: &str = "pqvcs/pull/v1";
-/// Stable schema tag for `ord git push --json` payloads.
+/// Stable schema tag for `ord push --json` / `ord git push --json` payloads.
 pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
+/// Stable schema tag for `ord git remote --json` payloads.
+pub(crate) const GIT_REMOTE_JSON_SCHEMA: &str = "pqvcs/git-remote/v1";
 
 pub(super) fn print_mapping_json(
     ctx: &super::RunContext,
@@ -95,8 +98,12 @@ pub(super) fn format_sync_json(
     })
 }
 
-pub(super) fn format_fetch_json(args: &FetchArgs, imported: &ImportSummary) -> String {
-    json::success_stream("git fetch", 256, |w| {
+pub(super) fn format_fetch_json(
+    command: &str,
+    args: &FetchArgs,
+    imported: &ImportSummary,
+) -> String {
+    json::success_stream(command, 256, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_FETCH_JSON_SCHEMA);
             obj.field_bool("prune", args.prune);
@@ -120,7 +127,9 @@ pub(super) fn format_fetch_json(args: &FetchArgs, imported: &ImportSummary) -> S
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_push_json(
+    command: &str,
     dry_run: bool,
     up_to_date: bool,
     remote: &str,
@@ -128,7 +137,7 @@ pub(super) fn format_push_json(
     refspecs: &[String],
     exported_commits: usize,
 ) -> String {
-    json::success_stream("git push", 320, |w| {
+    json::success_stream(command, 320, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_PUSH_JSON_SCHEMA);
             obj.field_bool("dry_run", dry_run);
@@ -258,6 +267,105 @@ pub(super) fn format_pull_stack_json(
                     arr.str(b);
                 }
             });
+        });
+    })
+}
+
+pub(super) fn format_remote_list_json(command: &str, remotes: &[RemoteEntry]) -> String {
+    json::success_stream(command, 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "list");
+            obj.field_array("remotes", |arr| {
+                for r in remotes {
+                    arr.object(|item| {
+                        item.field_str("name", &r.name);
+                        match &r.fetch_url {
+                            Some(url) => item.field_str("fetch_url", url),
+                            None => item.field_null("fetch_url"),
+                        }
+                        match &r.push_url {
+                            Some(url) => item.field_str("push_url", url),
+                            None => item.field_null("push_url"),
+                        }
+                    });
+                }
+            });
+        });
+    })
+}
+
+pub(super) fn format_remote_add_json(
+    name: &str,
+    url: &str,
+    fetched: bool,
+    imported_commits: usize,
+) -> String {
+    json::success_stream("git remote add", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "add");
+            obj.field_str("name", name);
+            obj.field_str("url", url);
+            obj.field_bool("fetched", fetched);
+            obj.field_u64("imported_commits", imported_commits as u64);
+        });
+    })
+}
+
+pub(super) fn format_remote_remove_json(name: &str) -> String {
+    json::success_stream("git remote remove", 192, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "remove");
+            obj.field_str("name", name);
+        });
+    })
+}
+
+pub(super) fn format_remote_rename_json(old: &str, new: &str) -> String {
+    json::success_stream("git remote rename", 192, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "rename");
+            obj.field_str("old", old);
+            obj.field_str("new", new);
+        });
+    })
+}
+
+pub(super) fn format_remote_set_url_json(name: &str, url: &str, push: bool) -> String {
+    json::success_stream("git remote set-url", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "set-url");
+            obj.field_str("name", name);
+            obj.field_str("url", url);
+            obj.field_bool("push", push);
+        });
+    })
+}
+
+pub(super) fn format_remote_show_json(
+    name: &str,
+    fetch_url: Option<&str>,
+    push_url: Option<&str>,
+    output: &str,
+) -> String {
+    json::success_stream("git remote show", 384, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", GIT_REMOTE_JSON_SCHEMA);
+            obj.field_str("action", "show");
+            obj.field_str("name", name);
+            match fetch_url {
+                Some(url) => obj.field_str("fetch_url", url),
+                None => obj.field_null("fetch_url"),
+            }
+            match push_url {
+                Some(url) => obj.field_str("push_url", url),
+                None => obj.field_null("push_url"),
+            }
+            obj.field_str("output", output);
         });
     })
 }

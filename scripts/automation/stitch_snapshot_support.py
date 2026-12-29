@@ -22,6 +22,20 @@ def parse_yaml_scalar(raw: str) -> str:
     return value
 
 
+def _is_placeholder_url(
+    url: str,
+    *,
+    hosts: frozenset[str],
+    suffixes: tuple[str, ...],
+) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
+
+
 def check_pulumi_esc_spannercg_repo(
     repo_root: str | os.PathLike[str],
     *,
@@ -29,21 +43,54 @@ def check_pulumi_esc_spannercg_repo(
     spannercg_re: Any,
     canonical_repo: str,
     retired_repos: frozenset[str],
+    spannercg_api_url_re: Any = None,
+    stitch_api_key_re: Any = None,
+    placeholder_url_hosts: frozenset[str] = frozenset(),
+    placeholder_url_suffixes: tuple[str, ...] = (),
+    placeholder_api_keys: frozenset[str] = frozenset(),
+    warnings: list[str] | None = None,
 ) -> list[str]:
-    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+    """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
     rel = os.fspath(esc_rel_path).replace("\\", "/")
     esc_path = os.path.join(os.fspath(repo_root), os.fspath(esc_rel_path))
     if not os.path.isfile(esc_path):
         return []
     repo_id = None
+    api_url = None
+    stitch_key = None
     with open(esc_path, encoding="utf-8") as handle:
         for line in handle.read().splitlines():
             stripped = line.lstrip()
-            if stripped and not stripped.startswith("#"):
+            if not stripped or stripped.startswith("#"):
+                continue
+            if repo_id is None:
                 match = spannercg_re.match(line)
                 if match:
                     repo_id = parse_yaml_scalar(match.group(1))
-                    break
+                    continue
+            if api_url is None and spannercg_api_url_re is not None:
+                match = spannercg_api_url_re.match(line)
+                if match:
+                    api_url = parse_yaml_scalar(match.group(1))
+                    continue
+            if stitch_key is None and stitch_api_key_re is not None:
+                match = stitch_api_key_re.match(line)
+                if match:
+                    stitch_key = parse_yaml_scalar(match.group(1))
+                    continue
+    if warnings is not None:
+        if api_url and _is_placeholder_url(
+            api_url, hosts=placeholder_url_hosts, suffixes=placeholder_url_suffixes
+        ):
+            warnings.append(
+                f"{rel}: SPANNERCG_API_URL uses placeholder host ({api_url}); "
+                "configure a real endpoint in Pulumi ESC or GitHub Actions secrets/variables"
+            )
+        if stitch_key and stitch_key in placeholder_api_keys:
+            warnings.append(
+                f"{rel}: STITCH_API_KEY uses placeholder value; "
+                "configure a real secret in Pulumi ESC or GitHub Actions secrets"
+            )
     if not repo_id:
         return [f"{rel}: missing or empty SPANNERCG_REPO_ID"]
     if repo_id.lower() in retired_repos:
@@ -199,7 +246,7 @@ def validate_ord_cli_envelope(
 def run_offline_check(
     repo_root: str | os.PathLike[str],
     *,
-    check_pulumi_fn: Callable[[Any], list[str]],
+    check_pulumi_fn: Callable[..., list[str]],
     parse_crates_fn: Callable[[Any], list[str]],
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
     validate_snapshot_fn: Callable[..., list[str]],
@@ -207,9 +254,10 @@ def run_offline_check(
     default_repo_name: str,
     cli_schema: str,
     canonical_spannercg_repo: str,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
-    errors = check_pulumi_fn(repo_root)
+    errors = check_pulumi_fn(repo_root, warnings=warnings)
     crates, doc_hashes = parse_crates_fn(repo_root), collect_doc_hashes_fn(repo_root)
     status_data = {
         "working_copy": "ord-change:0000000000000000",
@@ -723,81 +771,3 @@ def collect_ord_cli(
     else:
         rel_binary = os.path.basename(binary)
     return {"available": True, "binary": rel_binary, "version": version_env, "status": status_env}
-
-
-def parse_args_argparse(
-    argv: list[str] | None, *, default_repo_root: Callable[[], str | os.PathLike[str]]
-) -> Any:
-    import argparse
-    from pathlib import Path
-
-    default_root = Path(default_repo_root())
-    parser = argparse.ArgumentParser(
-        description="Build and validate Ordinality Stitch context snapshots and check doc drift."
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    check_cmd = subparsers.add_parser(
-        "check", help="Run offline context-doc drift and snapshot contract checks."
-    )
-    check_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    ws_map_cmd = subparsers.add_parser(
-        "workspace-map",
-        help="Emit workspace member names, crate paths, and local path dependencies as JSON offline.",
-    )
-    ws_map_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    ws_map_cmd.add_argument(
-        "--compact",
-        action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace.",
-    )
-    build_cmd = subparsers.add_parser(
-        "build", help="Build and validate an ordinality.stitch.snapshot.v1 JSON payload."
-    )
-    build_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    build_cmd.add_argument(
-        "--spannercg-json",
-        type=Path,
-        default=None,
-        help="Path to a JSON file containing the spannercg status block.",
-    )
-    build_cmd.add_argument(
-        "--ord-bin",
-        type=str,
-        default=None,
-        help="Path to the ord binary to invoke for version/status JSON.",
-    )
-    build_cmd.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="Allow building a snapshot from a dirty working tree.",
-    )
-    build_cmd.add_argument(
-        "--allow-missing-spannercg",
-        action="store_true",
-        help="Allow omitting the spannercg status block (for local debugging only).",
-    )
-    build_cmd.add_argument(
-        "--compact",
-        action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace, summarize crates by count/sha256, prune empty optional status/git fields, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
-    )
-    build_cmd.add_argument(
-        "--recent-commits",
-        type=int,
-        default=None,
-        help="Maximum number of recent commits to include in git.recent_commits (default: 5 with --compact, 20 otherwise).",
-    )
-    build_cmd.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Write JSON output to this path instead of stdout.",
-    )
-    validate_cmd = subparsers.add_parser(
-        "validate", help="Validate an existing ordinality.stitch.snapshot.v1 JSON file."
-    )
-    validate_cmd.add_argument("snapshot", type=Path)
-    validate_cmd.add_argument("--repo-root", type=Path, default=None)
-    validate_cmd.add_argument("--allow-dirty", action="store_true")
-    validate_cmd.add_argument("--allow-missing-spannercg", action="store_true")
-    return parser.parse_args(argv)

@@ -1,11 +1,14 @@
 import hashlib
 import json
+import os
+import plistlib
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import aws_lc_prefix as _aws_lc_prefix
 
@@ -358,6 +361,324 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("sibling DLL", msg)
 
+    def test_windows_compiler_detection_uses_single_vswhere_json_query_and_preserves_key(self) -> None:
+        import os
+        from unittest import mock
+
+        pf_x86 = self.root / "ProgramFilesX86"
+        vswhere = pf_x86 / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        vswhere.parent.mkdir(parents=True, exist_ok=True)
+        vswhere.write_bytes(b"fake-vswhere")
+
+        vs_install = self.root / "VS2022"
+        (vs_install / "VC" / "Tools" / "MSVC" / "14.42.34433").mkdir(parents=True, exist_ok=True)
+        (vs_install / "VC" / "Tools" / "MSVC" / "14.43.34808").mkdir(parents=True, exist_ok=True)
+
+        payload = json.dumps(
+            [
+                {
+                    "installationVersion": "17.13.35825.156",
+                    "installationPath": str(vs_install),
+                }
+            ]
+        )
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout=payload, stderr="")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "ProgramFiles(x86)": str(pf_x86),
+                    "ProgramData": str(self.root / "missing_program_data"),
+                },
+                clear=False,
+            ),
+            mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(self.mod.shutil, "which", return_value=None),
+        ):
+            detected = self.mod.detect_compiler_version("windows")
+
+        self.assertEqual(detected, "vs=17.13.35825.156; msvc=14.43.34808")
+        self.assertEqual(len(calls), 1, "vswhere.exe must be invoked exactly once")
+        self.assertEqual(
+            calls[0],
+            [str(vswhere), "-latest", "-products", "*", "-format", "json"],
+        )
+
+        # Cache key must be identical to the explicit legacy compiler string.
+        from_detected = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Windows",
+            runner_arch="X64",
+            compiler_version=detected,
+        )
+        from_expected = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Windows",
+            runner_arch="X64",
+            compiler_version="vs=17.13.35825.156; msvc=14.43.34808",
+        )
+        self.assertEqual(from_detected["key"], from_expected["key"])
+
+    def _write_vs_instance(
+        self, instances_dir: Path, instance_id: str, payload: dict[str, object] | str, *, encoding: str = "utf-8"
+    ) -> None:
+        inst_dir = instances_dir / instance_id
+        inst_dir.mkdir(parents=True, exist_ok=True)
+        (inst_dir / "state.json").write_text(
+            payload if isinstance(payload, str) else json.dumps(payload), encoding=encoding
+        )
+
+    def _create_fake_xcode(
+        self,
+        name: str,
+        *,
+        short_version: str = "16.2",
+        product_build: str = "16C5032a",
+        toolchain_version: str = "16.2.0.0.1.1",
+        include_version_plist: bool = True,
+    ) -> Path:
+        contents_dir = self.root / name / "Contents"
+        dev_dir = contents_dir / "Developer"
+        tc_dir = dev_dir / "Toolchains" / "XcodeDefault.xctoolchain"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        if include_version_plist:
+            with (contents_dir / "version.plist").open("wb") as fh:
+                plistlib.dump({"CFBundleShortVersionString": short_version, "ProductBuildVersion": product_build}, fh)
+        with (tc_dir / "ToolchainInfo.plist").open("wb") as fh:
+            plistlib.dump({"Identifier": "com.apple.dt.toolchain.XcodeDefault", "Version": toolchain_version}, fh)
+        return dev_dir
+
+    def test_windows_instances_fast_path_parity_upgrade_and_cl_preservation(self) -> None:
+        program_data = self.root / "ProgramData"
+        instances_dir = program_data / "Microsoft" / "VisualStudio" / "Packages" / "_Instances"
+
+        vs_old = self.root / "VS2022_old"
+        (vs_old / "VC" / "Tools" / "MSVC" / "14.39.33519").mkdir(parents=True, exist_ok=True)
+        self._write_vs_instance(instances_dir, "old", {"installationVersion": "17.9.34721.98", "installationPath": str(vs_old)})
+        self._write_vs_instance(instances_dir, "missing", {"installationVersion": "18.0.10000.1", "installationPath": str(self.root / "no_vs")})
+        self._write_vs_instance(instances_dir, "bad", "{not valid json")
+
+        vs_latest = self.root / "VS2022_latest"
+        for toolset in ("14.9.30000", "14.42.34433", "14.43.34808"):
+            (vs_latest / "VC" / "Tools" / "MSVC" / toolset).mkdir(parents=True, exist_ok=True)
+        self._write_vs_instance(
+            instances_dir, "latest", {"installationVersion": "17.13.35825.156", "installationPath": str(vs_latest)}, encoding="utf-8-sig"
+        )
+
+        no_subproc = mock.patch.object(self.mod.subprocess, "run", side_effect=AssertionError("fast path must not spawn subprocesses"))
+        with mock.patch.dict(os.environ, {"ProgramData": str(program_data)}, clear=False), no_subproc, mock.patch.object(self.mod.shutil, "which", return_value=None):
+            detected = self.mod.detect_compiler_version("windows")
+        self.assertEqual(detected, "vs=17.13.35825.156; msvc=14.43.34808")
+
+        key_args = dict(cargo_lock=self.cargo_lock, cargo_toml=self.cargo_toml, runner_os="Windows", runner_arch="X64")
+        base_key = self.mod.compute_cache_key(**key_args, compiler_version=detected)["key"]
+        vswhere_key = self.mod.compute_cache_key(**key_args, compiler_version="vs=17.13.35825.156; msvc=14.43.34808")["key"]
+        self.assertEqual(base_key, vswhere_key)
+
+        (vs_latest / "VC" / "Tools" / "MSVC" / "14.44.35207").mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(os.environ, {"ProgramData": str(program_data)}, clear=False), no_subproc, mock.patch.object(self.mod.shutil, "which", return_value=None):
+            upgraded = self.mod.detect_compiler_version("windows")
+        self.assertEqual(upgraded, "vs=17.13.35825.156; msvc=14.44.35207")
+        self.assertNotEqual(base_key, self.mod.compute_cache_key(**key_args, compiler_version=upgraded)["key"])
+
+        cl_calls: list[list[str]] = []
+
+        def fake_cl(argv, **kwargs):
+            cl_calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="Microsoft (R) C/C++ 19.44\n")
+
+        with (
+            mock.patch.dict(os.environ, {"ProgramData": str(program_data)}, clear=False),
+            mock.patch.object(self.mod.subprocess, "run", side_effect=fake_cl),
+            mock.patch.object(self.mod.shutil, "which", side_effect=lambda n: r"C:\cl.exe" if n == "cl.exe" else None),
+        ):
+            with_cl = self.mod.detect_compiler_version("windows")
+        self.assertEqual(cl_calls, [[r"C:\cl.exe"]])
+        self.assertEqual(with_cl, "vs=17.13.35825.156; msvc=14.44.35207; cl=Microsoft (R) C/C++ 19.44")
+
+    def test_windows_falls_back_to_vswhere_when_instances_incomplete(self) -> None:
+        program_data = self.root / "ProgramDataIncomplete"
+        vs_no_msvc = self.root / "VS2022_no_msvc"
+        vs_no_msvc.mkdir(parents=True, exist_ok=True)
+        self._write_vs_instance(
+            program_data / "Microsoft" / "VisualStudio" / "Packages" / "_Instances",
+            "inst1",
+            {"installationVersion": "17.13.35825.156", "installationPath": str(vs_no_msvc)},
+        )
+        pf_x86 = self.root / "ProgramFilesX86Fallback"
+        vswhere = pf_x86 / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        vswhere.parent.mkdir(parents=True, exist_ok=True)
+        vswhere.write_bytes(b"fake-vswhere")
+        vs_real = self.root / "VS2022_real"
+        (vs_real / "VC" / "Tools" / "MSVC" / "14.43.34808").mkdir(parents=True, exist_ok=True)
+        payload = json.dumps([{"installationVersion": "17.13.35825.156", "installationPath": str(vs_real)}])
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout=payload, stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {"ProgramData": str(program_data), "ProgramFiles(x86)": str(pf_x86)}, clear=False),
+            mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(self.mod.shutil, "which", return_value=None),
+        ):
+            detected = self.mod.detect_compiler_version("windows")
+        self.assertEqual(detected, "vs=17.13.35825.156; msvc=14.43.34808")
+        self.assertEqual(len(calls), 1)
+
+    def test_macos_plist_fast_path_and_fallbacks(self) -> None:
+        dev_16_2 = self._create_fake_xcode("Xcode_16_2.app", short_version="16.2", product_build="16C5032a", toolchain_version="16.2.0.0.1.1")
+        dev_16_3 = self._create_fake_xcode("Xcode_16_3.app", short_version="16.3", product_build="16E140", toolchain_version="16.3.0.0.1.2")
+        env_clean = {k: v for k, v in os.environ.items() if k not in ("CC", "DEVELOPER_DIR")}
+        no_subproc = mock.patch.object(self.mod.subprocess, "run", side_effect=AssertionError("macOS plist fast path must not spawn subprocesses"))
+
+        with mock.patch.dict(os.environ, {**env_clean, "DEVELOPER_DIR": str(dev_16_2)}, clear=True), no_subproc:
+            ver_16_2 = self.mod.detect_compiler_version("macos")
+        self.assertEqual(ver_16_2, "xcode=16.2 (16C5032a); toolchain=16.2.0.0.1.1")
+
+        xcode_link = self.root / "xcode_select_link"
+        xcode_link.symlink_to(dev_16_3)
+        with (
+            mock.patch.dict(os.environ, env_clean, clear=True),
+            mock.patch.object(self.mod, "_XCODE_SELECT_LINK", xcode_link),
+            mock.patch.object(self.mod, "_DEFAULT_XCODE_DEVELOPER_DIR", self.root / "missing_default"),
+            no_subproc,
+        ):
+            ver_16_3 = self.mod.detect_compiler_version("macos")
+        self.assertEqual(ver_16_3, "xcode=16.3 (16E140); toolchain=16.3.0.0.1.2")
+
+        with (
+            mock.patch.dict(os.environ, env_clean, clear=True),
+            mock.patch.object(self.mod, "_XCODE_SELECT_LINK", self.root / "no_link"),
+            mock.patch.object(self.mod, "_DEFAULT_XCODE_DEVELOPER_DIR", dev_16_2),
+            no_subproc,
+        ):
+            self.assertEqual(self.mod.detect_compiler_version("macos"), ver_16_2)
+
+        key_args = dict(cargo_lock=self.cargo_lock, cargo_toml=self.cargo_toml, runner_os="macOS", runner_arch="ARM64")
+        self.assertNotEqual(
+            self.mod.compute_cache_key(**key_args, compiler_version=ver_16_2)["key"],
+            self.mod.compute_cache_key(**key_args, compiler_version=ver_16_3)["key"],
+        )
+
+        calls: list[list[str]] = []
+
+        def fake_cc(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout="Apple clang version 16.0.0\n", stderr="")
+
+        clt_dir = self._create_fake_xcode("CommandLineTools", include_version_plist=False)
+        bad_dir = self._create_fake_xcode("Xcode_malformed.app")
+        (bad_dir.parent / "version.plist").write_bytes(b"not a valid plist")
+        fallback_cases = [
+            ("cc_override", {**env_clean, "CC": "sccache /opt/homebrew/bin/clang", "DEVELOPER_DIR": str(dev_16_2)}, "/opt/homebrew/bin/clang"),
+            ("command_line_tools", {**env_clean, "DEVELOPER_DIR": str(clt_dir)}, "/usr/bin/cc"),
+            ("malformed_plist", {**env_clean, "DEVELOPER_DIR": str(bad_dir)}, "/usr/bin/cc"),
+        ]
+        for label, case_env, expected_bin in fallback_cases:
+            with self.subTest(case=label):
+                calls.clear()
+                with (
+                    mock.patch.dict(os.environ, case_env, clear=True),
+                    mock.patch.object(self.mod.shutil, "which", side_effect=lambda c: "/usr/bin/cc" if c == "cc" else c),
+                    mock.patch.object(self.mod.subprocess, "run", side_effect=fake_cc),
+                ):
+                    self.assertEqual(self.mod.detect_compiler_version("macos"), "Apple clang version 16.0.0")
+                self.assertEqual(calls, [[expected_bin, "--version"]])
+
+    def test_verify_fast_checks_archive_size_and_falls_back_to_sha256_when_missing(self) -> None:
+        from unittest import mock
+
+        archive_bytes = b"!<arch>\nfake-aws-lc-archive-fast-mode\n"
+        target_dir, cargo_home = self._create_fake_build(
+            layout="nested",
+            target_os="windows",
+            archive_bytes=archive_bytes,
+        )
+        prefix = self.root / "prefix_fast"
+        self.mod.extract_prefix(
+            prefix=prefix,
+            target_dir=target_dir,
+            profile="debug",
+            cargo_lock=self.cargo_lock,
+            cargo_home=cargo_home,
+            repo_root=self.root,
+            target_os="windows",
+            target_arch="x64",
+            build_if_missing=False,
+        )
+
+        manifest_path = prefix / self.mod.MANIFEST_FILENAME
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["archive_size"], len(archive_bytes))
+
+        # 1. --fast mode succeeds without hashing the archive.
+        with mock.patch.object(
+            self.mod.hashlib, "sha256", side_effect=AssertionError("fast verify must not hash")
+        ):
+            rc_fast = self.mod.main(
+                [
+                    "verify",
+                    "--prefix",
+                    str(prefix),
+                    "--cargo-lock",
+                    str(self.cargo_lock),
+                    "--os",
+                    "Windows",
+                    "--arch",
+                    "X64",
+                    "--fast",
+                ]
+            )
+        self.assertEqual(rc_fast, 0)
+
+        # 2. --fast mode rejects archive size mismatch.
+        (prefix / "lib" / "crypto.lib").write_bytes(archive_bytes + b"extra")
+        ok_size, msg_size = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertFalse(ok_size)
+        self.assertIn("archive size mismatch", msg_size)
+
+        # 3. Legacy manifest without archive_size falls back to full SHA-256 even with --fast.
+        (prefix / "lib" / "crypto.lib").write_bytes(archive_bytes)
+        manifest.pop("archive_size")
+        manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+
+        ok_legacy, _ = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertTrue(ok_legacy)
+
+        # Same-length corruption on legacy manifest must be caught by SHA-256 fallback.
+        corrupted_same_len = b"X" * len(archive_bytes)
+        (prefix / "lib" / "crypto.lib").write_bytes(corrupted_same_len)
+        ok_corrupt, msg_corrupt = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertFalse(ok_corrupt)
+        self.assertIn("archive SHA-256 mismatch", msg_corrupt)
+
     def test_real_repo_cargo_lock_cache_key_cli(self) -> None:
         proc = subprocess.run(
             [
@@ -395,8 +716,10 @@ class AwsLcPrefixTest(unittest.TestCase):
             "scripts/aws-lc-prefix.py",
             "cache-key",
             "verify",
+            "--fast",
             "--allow-missing",
             "shell: bash",
+            "shell: cmd",
             "shell: pwsh",
             "sleep 5",
             "sleep 10",
@@ -516,6 +839,35 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", tier4_match.group(1))
         self.assertNotIn("retry-on-miss:", tier4_match.group(1))
 
+        milestone_match = re.search(
+            r"^  tier4_milestone_python:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            nightly_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(milestone_match, "missing tier4_milestone_python job in nightly.yml")
+        assert milestone_match is not None
+        milestone_body = milestone_match.group(1)
+        milestone_prefix_step = re.search(
+            r"^      - name: Restore AWS-LC static prefix\n(.*?)(?=^      - |\Z)",
+            milestone_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            milestone_prefix_step,
+            "tier4_milestone_python missing Restore AWS-LC static prefix step",
+        )
+        assert milestone_prefix_step is not None
+        milestone_prefix_body = milestone_prefix_step.group(1)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", milestone_prefix_body)
+        self.assertIn("env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'", milestone_prefix_body)
+        self.assertIn("steps.boundary_cache.outputs.cache-hit != 'true'", milestone_prefix_body)
+        self.assertIn("runner.environment == 'github-hosted'", milestone_prefix_body)
+        self.assertNotIn("retry-on-miss:", milestone_prefix_body)
+        self.assertLess(
+            milestone_body.index("- name: Restore AWS-LC static prefix"),
+            milestone_body.index("- name: Prebuild aws_lc_primitive_boundary"),
+        )
+
     def test_repro_yml_unsets_aws_lc_sys_system_dir(self) -> None:
         text = REPRO_YML.read_text(encoding="utf-8")
         step_idx = text.find("- name: Record build")
@@ -548,18 +900,35 @@ class AwsLcPrefixTest(unittest.TestCase):
         assert bench_match is not None
         bench_body = bench_match.group(1)
 
-        # Read-only mold restore/install/configure before target cache restore.
+        # Read-only CI tools setup (providing mold) and configure before target cache restore.
+        self.assertEqual(
+            text.count("'actions/setup-ci-tools/**'"),
+            2,
+            "bencher.yml must list actions/setup-ci-tools/** in push.paths and pull_request.paths",
+        )
+        setup_ci_tools_match = re.search(
+            r"      - name: Setup CI tools\n(.*?)(?=      - name: |\Z)",
+            bench_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(setup_ci_tools_match, "missing Setup CI tools step in bencher.yml")
+        assert setup_ci_tools_match is not None
+        self.assertIn("uses: ./actions/setup-ci-tools", setup_ci_tools_match.group(1))
+        self.assertNotIn("save:", setup_ci_tools_match.group(1))
+
         for needle in (
-            "- name: Restore mold cache",
-            "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
-            "- name: Check preinstalled mold",
-            "- name: Install mold",
-            "tool: mold@3.0.0",
             "- name: Configure mold",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         ):
             self.assertIn(needle, bench_body)
-        self.assertNotIn("- name: Save mold cache", bench_body)
+        for legacy in (
+            "- name: Restore mold cache",
+            "mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+            "- name: Check preinstalled mold",
+            "- name: Install mold",
+            "- name: Save mold cache",
+        ):
+            self.assertNotIn(legacy, bench_body)
 
         # Read-only AWS-LC static prefix restore via shared composite action before target cache restore.
         self.assertEqual(
@@ -571,6 +940,8 @@ class AwsLcPrefixTest(unittest.TestCase):
             "- name: Restore AWS-LC static prefix",
             "id: aws_lc_prefix",
             "uses: ./actions/restore-aws-lc-prefix",
+            "- name: Compute UTC cache bucket",
+            "id: cache_bucket",
         ):
             self.assertIn(needle, bench_body)
         self.assertNotIn("retry-on-miss:", bench_body)
@@ -578,8 +949,20 @@ class AwsLcPrefixTest(unittest.TestCase):
 
         target_restore_idx = bench_body.find("- name: Restore target cache")
         self.assertGreater(target_restore_idx, -1)
+        self.assertLess(bench_body.find("- name: Setup CI tools"), bench_body.find("- name: Configure mold"))
         self.assertLess(bench_body.find("- name: Configure mold"), target_restore_idx)
         self.assertLess(bench_body.find("- name: Restore AWS-LC static prefix"), target_restore_idx)
+        self.assertLess(bench_body.find("- name: Compute UTC cache bucket"), target_restore_idx)
+
+        target_key_match = re.search(r"^\s+key:\s*(rust-target-bench-.+)$", bench_body, flags=re.MULTILINE)
+        self.assertIsNotNone(target_key_match, "missing rust-target-bench-* primary key in bencher.yml")
+        assert target_key_match is not None
+        target_key = target_key_match.group(1)
+        self.assertIn("crates/pqvcs-bench/Cargo.toml", target_key)
+        self.assertIn("crates/pqvcs-kernel/Cargo.toml", target_key)
+        self.assertIn("${{ steps.cache_bucket.outputs.date }}", target_key)
+        self.assertNotIn("crates/pqvcs-bench/**", target_key)
+        self.assertNotIn("crates/pqvcs-kernel/**", target_key)
 
         # Target cache save output and prune_caches gating.
         self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", bench_body)

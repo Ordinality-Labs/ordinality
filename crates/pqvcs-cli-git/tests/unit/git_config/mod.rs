@@ -41,6 +41,12 @@ fn batch_path(path: &Path) -> String {
 /// A wrapper around the real Git binary. Once `marker` exists, every
 /// invocation fails loudly, proving whether a later cache read ran Git.
 fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
+    cached_probe_git_named(dir, "git-probe", real, marker)
+}
+
+/// Like [`cached_probe_git`], allowing callers to pick the script name (such as
+/// `"git"` for `PATH`-based resolution tests).
+fn cached_probe_git_named(dir: &Path, name: &str, real: &Path, marker: &Path) -> PathBuf {
     #[cfg(not(windows))]
     let unix = format!(
         "#!/bin/sh\nif [ -e {} ]; then\n    echo 'wrapper disabled' >&2\n    exit 42\nfi\nexec {} \"$@\"\n",
@@ -57,7 +63,7 @@ fn cached_probe_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
         batch_path(marker),
         batch_path(real)
     );
-    fake_git(dir, "git-probe", &unix, &windows)
+    fake_git(dir, name, &unix, &windows)
 }
 
 /// A fake Git that accepts `version`, refuses ownership discovery, and
@@ -120,6 +126,7 @@ fn sample_cache() -> Cache {
             eol: Eol::Native,
             symlinks: true,
             ignorecase: false,
+            normalization: pqvcs_cli_core::wc::portable::Normalization::None,
             name: None,
             email: None,
             editor: None,
@@ -772,7 +779,7 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
     env.remove("ORD_GIT");
-    env.set("PATHEXT", ".EXE;.CMD");
+    env.set("PATHEXT", ".EXE;.CMD;.BAT");
     env.set("MSYSTEM", "UCRT64");
 
     let repo = init_repos(&root);
@@ -792,7 +799,7 @@ fn executable_selection_env_changes_invalidate_config_cache() {
         .expect("warm config-cache should hit with matching executable env");
     assert_eq!(cached_git.version(), git.version());
 
-    // Changing each executable-selection variable must invalidate the cache.
+    // Changing ORD_GIT must invalidate the cache.
     env.set("ORD_GIT", &real);
     assert!(
         read_cache_valid(&repo).unwrap().is_none(),
@@ -801,12 +808,14 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     env.set("ORD_GIT", &wrapped);
     assert!(read_cache_valid(&repo).unwrap().is_some());
 
+    // Benign PATH and PATHEXT changes hit the warm cache when ORD_GIT still
+    // resolves to the same binary.
     let orig_path = pqvcs_cli_core::env::var_os("PATH");
     env.set("PATH", dir.path().join("other-path"));
-    assert!(
-        read_cache_valid(&repo).unwrap().is_none(),
-        "changing PATH must invalidate config-cache"
-    );
+    let (cached_git, _) = read_cache_valid(&repo)
+        .unwrap()
+        .expect("benign PATH change should hit config-cache when resolved binary is unchanged");
+    assert_eq!(cached_git.version(), git.version());
     if let Some(orig) = orig_path {
         env.set("PATH", orig);
     } else {
@@ -814,14 +823,16 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     }
     assert!(read_cache_valid(&repo).unwrap().is_some());
 
-    env.set("PATHEXT", ".COM;.EXE");
-    assert!(
-        read_cache_valid(&repo).unwrap().is_none(),
-        "changing PATHEXT must invalidate config-cache"
-    );
-    env.set("PATHEXT", ".EXE;.CMD");
+    env.set("PATHEXT", ".COM;.EXE;.BAT");
+    let (cached_git, _) = read_cache_valid(&repo)
+        .unwrap()
+        .expect("benign PATHEXT change should hit config-cache when resolved binary is unchanged");
+    assert_eq!(cached_git.version(), git.version());
+    env.set("PATHEXT", ".EXE;.CMD;.BAT");
     assert!(read_cache_valid(&repo).unwrap().is_some());
 
+    // Changing MSYSTEM must always invalidate the cache even when the resolved
+    // binary would otherwise be unchanged.
     env.set("MSYSTEM", "MINGW64");
     assert!(
         read_cache_valid(&repo).unwrap().is_none(),
@@ -835,6 +846,128 @@ fn executable_selection_env_changes_invalidate_config_cache() {
         "MSYSTEM change must bypass stale cache and re-probe Git: {refreshed:?}"
     );
     env.set("MSYSTEM", "UCRT64");
+    assert!(read_cache_valid(&repo).unwrap().is_some());
+}
+
+#[test]
+fn path_changes_verify_resolved_git_identity_without_spawning_or_writing_cache() {
+    let dir = TestDir::new("config-cache-path-identity");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+    env.set("PATHEXT", ".EXE;.CMD;.BAT");
+    env.set("MSYSTEM", "UCRT64");
+
+    let repo = init_repos(&root);
+    let real = Git::find(&root).unwrap().exe().to_path_buf();
+
+    let primary_bin = dir.path().join("primary-bin");
+    let empty_bin = dir.path().join("empty-bin");
+    let shadow_bin = dir.path().join("shadow-bin");
+    fs::create_dir(&primary_bin).unwrap();
+    fs::create_dir(&empty_bin).unwrap();
+    fs::create_dir(&shadow_bin).unwrap();
+
+    let marker = dir.path().join("git-disabled");
+    let _primary_git = cached_probe_git_named(&primary_bin, "git", &real, &marker);
+    let _shadow_git = cached_probe_git_named(&shadow_bin, "git", &real, &marker);
+
+    let base_path = std::env::join_paths([primary_bin.as_path()]).unwrap();
+    env.set("PATH", &base_path);
+
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let initial_cache_bytes = fs::read(&cache_path).unwrap();
+    let initial_cache_mtime = fs::metadata(&cache_path).unwrap().modified().unwrap();
+
+    // Disable both wrappers so any git subprocess spawn fails loudly.
+    fs::write(&marker, b"disabled").unwrap();
+
+    // 1. Prepending an empty directory to PATH keeps the same resolved binary:
+    //    warm cache must hit across validate_warm_cache, read_cached_config_after_dot_git_check
+    //    (via git_wc_rules_read_only), find_and_read_read_only, and read_with_discovery (via read).
+    let prepended_path =
+        std::env::join_paths([empty_bin.as_path(), primary_bin.as_path()]).unwrap();
+    env.set("PATH", &prepended_path);
+
+    let (cached_git, _) = read_cache_valid(&repo)
+        .unwrap()
+        .expect("prepending an empty dir to PATH must hit validate_warm_cache");
+    assert_eq!(cached_git.version(), git.version());
+
+    let found_ro = find_and_read_read_only(&repo).unwrap();
+    assert!(
+        matches!(found_ro, FoundGitConfig::Ready(..)),
+        "find_and_read_read_only must hit warm cache on benign PATH change: {found_ro:?}"
+    );
+
+    let rules = pqvcs_cli_git::git_wc_rules_read_only(&repo).unwrap();
+    assert!(
+        rules.excludes.is_some(),
+        "git_wc_rules_read_only must hit read_cached_config_after_dot_git_check on benign PATH change"
+    );
+
+    let _cfg = read(&git, &repo).unwrap();
+
+    // Read-only paths must not rewrite .ord/git/config-cache.
+    assert_eq!(fs::read(&cache_path).unwrap(), initial_cache_bytes);
+    assert_eq!(
+        fs::metadata(&cache_path).unwrap().modified().unwrap(),
+        initial_cache_mtime
+    );
+
+    // 2. Benign PATHEXT change (still resolving git.bat on Windows) must also hit.
+    env.set("PATHEXT", ".COM;.EXE;.CMD;.BAT");
+    assert!(
+        read_cache_valid(&repo).unwrap().is_some(),
+        "benign PATHEXT change must hit warm cache when resolved binary is unchanged"
+    );
+    assert!(
+        pqvcs_cli_git::git_wc_rules_read_only(&repo)
+            .unwrap()
+            .excludes
+            .is_some(),
+        "git_wc_rules_read_only must hit warm cache on benign PATHEXT change"
+    );
+    env.set("PATHEXT", ".EXE;.CMD;.BAT");
+
+    // 3. Shadowing PATH with a second git binary must invalidate the cache and trigger discovery.
+    let shadowed_path =
+        std::env::join_paths([shadow_bin.as_path(), primary_bin.as_path()]).unwrap();
+    env.set("PATH", &shadowed_path);
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "shadowing PATH with a different git binary must invalidate config-cache"
+    );
+    let shadowed_read = find_and_read(&repo);
+    assert!(
+        matches!(
+            shadowed_read,
+            Ok(FoundGitConfig::Unavailable(Unavailable(
+                "git version failed"
+            )))
+        ),
+        "shadowed PATH must bypass stale cache and probe the new binary: {shadowed_read:?}"
+    );
+
+    // 4. Removing git from PATH must invalidate the cache and report Unavailable.
+    let missing_path = std::env::join_paths([empty_bin.as_path()]).unwrap();
+    env.set("PATH", &missing_path);
+    assert!(
+        read_cache_valid(&repo).unwrap().is_none(),
+        "missing git on PATH must invalidate config-cache"
+    );
+    let missing_read = find_and_read_read_only(&repo).unwrap();
+    assert!(
+        matches!(missing_read, FoundGitConfig::Unavailable(_)),
+        "missing git on PATH must report Unavailable instead of reusing stale cache: {missing_read:?}"
+    );
+
+    // Restoring the benign PATH hits the warm cache again.
+    env.set("PATH", &prepended_path);
     assert!(read_cache_valid(&repo).unwrap().is_some());
 }
 

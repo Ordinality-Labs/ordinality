@@ -6,7 +6,7 @@
 //! directory). Secret key bytes are never written to output, logs, or error
 //! messages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
@@ -16,7 +16,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_keystore::{device_entry_name, RotatedKey};
+use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 
 mod manifest;
 mod manifest_format;
@@ -64,7 +64,7 @@ pub enum KeyCommand {
 /// Arguments of `ord key export`.
 #[derive(Debug, Args)]
 pub struct KeyExportArgs {
-    /// Export this repository signer Key_ID instead of the current device key.
+    /// Export this repository signer Key_ID (or unique hex prefix) instead of the current device key.
     #[arg(value_name = "KEY_ID")]
     pub key_id: Option<String>,
     /// Write the public key file to <PATH> instead of standard output.
@@ -75,7 +75,7 @@ pub struct KeyExportArgs {
 /// Arguments of `ord key export-manifest`.
 #[derive(Debug, Args)]
 pub struct KeyExportManifestArgs {
-    /// Export this repository signer Key_ID instead of the active device key.
+    /// Export this repository signer Key_ID (or unique hex prefix) instead of the active device key.
     #[arg(value_name = "KEY_ID")]
     pub key_id: Option<String>,
     /// Export all repository signers (and the active device key if present).
@@ -128,7 +128,7 @@ pub struct KeyRotateArgs {
 /// Arguments of `ord key revoke`.
 #[derive(Debug, Args)]
 pub struct KeyRevokeArgs {
-    /// Signer Key_ID (96 hex characters).
+    /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
     #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Record revocation in the repository-local store instead of the user-global store.
@@ -150,7 +150,7 @@ pub struct KeyListArgs {
 /// Arguments of `ord key label`.
 #[derive(Debug, Args)]
 pub struct KeyLabelArgs {
-    /// Signer Key_ID (96 hex characters).
+    /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
     #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Human-readable label for this signer.
@@ -164,7 +164,7 @@ pub struct KeyLabelArgs {
 /// Arguments of `ord key trust`.
 #[derive(Debug, Args)]
 pub struct KeyTrustArgs {
-    /// Path to a pqvcs/publickey/v1 file or a 96-character hex Key_ID.
+    /// Path to a pqvcs/publickey/v1 file, full 96-character hex Key_ID, or unique hex prefix.
     #[arg(value_name = "KEY_FILE_OR_KEY_ID")]
     pub target: String,
     /// Optional human-readable label to assign to this signer.
@@ -178,7 +178,7 @@ pub struct KeyTrustArgs {
 /// Arguments of `ord key untrust`.
 #[derive(Debug, Args)]
 pub struct KeyUntrustArgs {
-    /// Signer Key_ID (96 hex characters).
+    /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
     #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Clear trust in the repository-local store instead of the user-global store.
@@ -204,7 +204,7 @@ pub fn key(command: &KeyCommand, ctx: &RunContext) -> Result<(), CliError> {
 fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
     let public_key = match &args.key_id {
         Some(raw_id) => {
-            let id = parse_key_id(raw_id)?;
+            let id = resolve_key_id(raw_id, ctx)?;
             let repo = ctx.open_repo(LockMode::Read)?;
             read_signer(&repo, &id)?.ok_or_else(|| {
                 CliError::Key(format!(
@@ -277,17 +277,8 @@ fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
 
-    if let Some(store) = &key_store {
-        let active_id = match &repo {
-            Some(r) => device_key(r, store)?.map(|(id, _)| id),
-            None => {
-                let entry = device_entry_name(device_algorithm(Profile::Default));
-                store.load_metadata(entry)?.map(|(id, _)| id)
-            }
-        };
-        if let Some(id) = active_id {
-            items.entry(id).or_default().active_device = true;
-        }
+    if let Some(id) = active_device_key_id(repo.as_ref(), key_store.as_ref())? {
+        items.entry(id).or_default().active_device = true;
     }
 
     if let Some(repo) = &repo {
@@ -419,8 +410,106 @@ fn list_repo_signer_ids(repo: &Repo) -> Result<Vec<KeyId>, CliError> {
     Ok(ids)
 }
 
+fn active_device_key_id(
+    repo: Option<&Repo>,
+    key_store: Option<&KeyStore>,
+) -> Result<Option<KeyId>, CliError> {
+    let Some(store) = key_store else {
+        return Ok(None);
+    };
+    match repo {
+        Some(r) => Ok(device_key(r, store)?.map(|(id, _)| id)),
+        None => {
+            let entry = device_entry_name(device_algorithm(Profile::Default));
+            Ok(store.load_metadata(entry)?.map(|(id, _)| id))
+        }
+    }
+}
+
+fn collect_known_key_ids(
+    repo: Option<&Repo>,
+    key_store: Option<&KeyStore>,
+    trust_store: &TrustStore,
+) -> Result<BTreeSet<KeyId>, CliError> {
+    let mut ids: BTreeSet<KeyId> = trust_store.entries().keys().copied().collect();
+    if let Some(id) = active_device_key_id(repo, key_store)? {
+        ids.insert(id);
+    }
+    if let Some(repo) = repo {
+        for id in list_repo_signer_ids(repo)? {
+            ids.insert(id);
+        }
+    }
+    Ok(ids)
+}
+
+fn is_hex_key_candidate(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn resolve_key_id(raw: &str, ctx: &RunContext) -> Result<KeyId, CliError> {
+    let full_len = KeyId::LEN.saturating_mul(2);
+    if raw.len() == full_len && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return parse_key_id(raw);
+    }
+    let repo = match ctx.open_repo(LockMode::Read) {
+        Ok(repo) => Some(repo),
+        Err(CliError::NoRepository) => None,
+        Err(err) => return Err(err),
+    };
+    let key_store = crate::keys::device_key_store().ok();
+    let trust_store = TrustStore::load_merged(repo.as_ref(), key_store.as_ref())?;
+    resolve_key_id_with(raw, repo.as_ref(), key_store.as_ref(), &trust_store)
+}
+
+pub(super) fn resolve_key_id_with(
+    raw: &str,
+    repo: Option<&Repo>,
+    key_store: Option<&KeyStore>,
+    trust_store: &TrustStore,
+) -> Result<KeyId, CliError> {
+    let full_len = KeyId::LEN.saturating_mul(2);
+    if raw.len() == full_len && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return parse_key_id(raw);
+    }
+    if !is_hex_key_candidate(raw) || raw.len() > full_len {
+        return Err(CliError::Key(format!(
+            "invalid Key_ID '{}': expected a hex prefix of at least {MIN_UNIQUE_PREFIX} characters or a full {full_len}-character hex Key_ID",
+            escape(raw.as_bytes())
+        )));
+    }
+    if raw.len() < MIN_UNIQUE_PREFIX {
+        return Err(CliError::Key(format!(
+            "Key_ID prefix '{}' is too short: expected at least {MIN_UNIQUE_PREFIX} hex characters (or a full {full_len}-character hex Key_ID)",
+            escape(raw.as_bytes())
+        )));
+    }
+    let needle = raw.to_ascii_lowercase();
+    let known = collect_known_key_ids(repo, key_store, trust_store)?;
+    let mut matches: Vec<KeyId> = known
+        .into_iter()
+        .filter(|id| hex::encode(id.as_bytes()).starts_with(&needle))
+        .collect();
+    match matches.len() {
+        0 => Err(CliError::Key(format!(
+            "no known key matches Key_ID prefix '{}'; pass a full {full_len}-character hex Key_ID for an unknown key",
+            escape(raw.as_bytes())
+        ))),
+        1 => matches.pop().ok_or_else(|| {
+            CliError::Key(format!(
+                "no known key matches Key_ID prefix '{}'",
+                escape(raw.as_bytes())
+            ))
+        }),
+        count => Err(CliError::Key(format!(
+            "ambiguous Key_ID prefix '{}' matches {count} keys; use more hex characters",
+            escape(raw.as_bytes())
+        ))),
+    }
+}
+
 fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let id = parse_key_id(&args.key_id)?;
+    let id = resolve_key_id(&args.key_id, ctx)?;
     validate_label(&args.label)?;
     let scope_name = if args.local {
         let repo = ctx.open_repo(LockMode::Write)?;
@@ -527,9 +616,8 @@ fn resolve_trust_target(
     ctx: &RunContext,
 ) -> Result<(KeyId, Option<PublicKey>), CliError> {
     let candidate_path = ctx.resolve_external(Path::new(target));
-    if let Ok(id) = parse_key_id(target)
-        && !candidate_path.is_file()
-    {
+    if !candidate_path.is_file() && is_hex_key_candidate(target) {
+        let id = resolve_key_id(target, ctx)?;
         return Ok((id, None));
     }
     let bytes = match read_bounded(&candidate_path, MAX_PUBLIC_KEY_FILE_LEN) {
@@ -554,7 +642,7 @@ fn resolve_trust_target(
 }
 
 fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let id = parse_key_id(&args.key_id)?;
+    let id = resolve_key_id(&args.key_id, ctx)?;
     let scope_name = if args.local {
         let repo = ctx.open_repo(LockMode::Write)?;
         let path = local_store_path(&repo);
@@ -698,7 +786,7 @@ fn rotate(args: &KeyRotateArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let id = parse_key_id(&args.key_id)?;
+    let id = resolve_key_id(&args.key_id, ctx)?;
     if let Some(reason) = &args.reason {
         manifest_format::validate_reason(reason)?;
     }
