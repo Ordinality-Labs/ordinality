@@ -12,8 +12,8 @@ doctest = false
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default"]
-mldsa-context = ["pqvcs-cli-core/mldsa-context", "pqvcs-kernel/mldsa-context"]
+default = ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default", "pqvcs-kernel-store/default"]
+mldsa-context = ["pqvcs-cli-core/mldsa-context", "pqvcs-kernel/mldsa-context", "pqvcs-kernel-store/mldsa-context"]
 # Test-only hooks that stop a Checkout at chosen points (design.md, "Testing Strategy").
 # Off by default; never in a release build.
 fault-injection = []

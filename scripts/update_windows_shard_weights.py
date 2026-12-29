@@ -27,12 +27,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = ROOT / ".config" / "windows-shard-weights.json"
+DEFAULT_MACOS_OUTPUT = ROOT / ".config" / "macos-shard-weights.json"
 SCHEMA_VERSION = 1
 DEFAULT_WEIGHT_SECS = 0.25
 DEFAULT_MIN_TEST_WEIGHT_SECS = 0.5
 DEFAULT_MIN_MODULE_WEIGHT_SECS = 0.5
 DEFAULT_SHARD_OVERHEAD_SECS = {"1": 0.0}
 DEFAULT_M7_PROBE_OVERHEAD_SECS = 8.0
+DEFAULT_MACOS_WEIGHT_SECS = 0.05
+DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS = 0.15
+DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS = 0.15
+DEFAULT_MACOS_SHARD_OVERHEAD_SECS = {"4": 12.0}
 
 
 def discover_junit_files(inputs: Iterable[Path]) -> list[Path]:
@@ -110,24 +115,29 @@ def _aggregate(values: list[float], mode: str) -> float:
     raise ValueError(f"Unsupported aggregation mode: {mode}")
 
 
-def load_existing_overhead(path: Path) -> dict[str, float]:
+def load_existing_overhead(
+    path: Path,
+    *,
+    default_overhead: dict[str, float] | None = None,
+) -> dict[str, float]:
     """Read shard_overhead_secs from an existing weights manifest if present."""
+    fallback = dict(default_overhead if default_overhead is not None else DEFAULT_SHARD_OVERHEAD_SECS)
     if not path.is_file():
-        return dict(DEFAULT_SHARD_OVERHEAD_SECS)
+        return fallback
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return dict(DEFAULT_SHARD_OVERHEAD_SECS)
+        return fallback
     overhead_raw = raw.get("shard_overhead_secs")
     if not isinstance(overhead_raw, dict):
-        return dict(DEFAULT_SHARD_OVERHEAD_SECS)
+        return fallback
     result: dict[str, float] = {}
     for key, val in overhead_raw.items():
         if isinstance(key, str) and isinstance(val, (int, float)) and not isinstance(val, bool):
             val_f = float(val)
             if math.isfinite(val_f) and val_f >= 0.0:
                 result[key] = round(val_f, 3)
-    return result or dict(DEFAULT_SHARD_OVERHEAD_SECS)
+    return result or fallback
 
 
 def load_existing_m7_probe_overhead(path: Path) -> float:
@@ -197,6 +207,7 @@ def build_weights_manifest(
     default_weight_secs: float = DEFAULT_WEIGHT_SECS,
     shard_overhead_secs: dict[str, float] | None = None,
     m7_probe_overhead_secs: float = DEFAULT_M7_PROBE_OVERHEAD_SECS,
+    include_m7_probe_overhead: bool = True,
 ) -> dict[str, object]:
     """Aggregate parsed JUnit records into a deterministic weights manifest dict."""
     per_test: dict[str, list[float]] = defaultdict(list)
@@ -230,14 +241,16 @@ def build_weights_manifest(
         )
     }
 
-    return {
+    manifest: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "default_weight_secs": round(float(default_weight_secs), 3),
-        "m7_probe_overhead_secs": round(float(m7_probe_overhead_secs), 3),
         "shard_overhead_secs": overhead,
         "module_weights_secs": module_weights,
         "test_weights_secs": test_weights,
     }
+    if include_m7_probe_overhead:
+        manifest["m7_probe_overhead_secs"] = round(float(m7_probe_overhead_secs), 3)
+    return manifest
 
 
 def _parse_overhead_arg(raw: str) -> tuple[str, float]:
@@ -265,10 +278,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="One or more cargo-nextest JUnit XML files or directories containing them.",
     )
     parser.add_argument(
+        "--platform",
+        choices=("windows", "macos"),
+        default="windows",
+        help="Target shard weights platform manifest defaults (default: windows).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help=f"Output weights manifest JSON path (default: {DEFAULT_OUTPUT}).",
+        default=None,
+        help=(
+            f"Output weights manifest JSON path (default: {DEFAULT_OUTPUT} for windows, "
+            f"{DEFAULT_MACOS_OUTPUT} for macos)."
+        ),
     )
     parser.add_argument(
         "--aggregate",
@@ -279,20 +301,29 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--min-test-weight",
         type=float,
-        default=DEFAULT_MIN_TEST_WEIGHT_SECS,
-        help=f"Minimum test duration in seconds to record in test_weights_secs (default: {DEFAULT_MIN_TEST_WEIGHT_SECS}).",
+        default=None,
+        help=(
+            f"Minimum test duration in seconds to record in test_weights_secs "
+            f"(default: {DEFAULT_MIN_TEST_WEIGHT_SECS} for windows, {DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS} for macos)."
+        ),
     )
     parser.add_argument(
         "--min-module-weight",
         type=float,
-        default=DEFAULT_MIN_MODULE_WEIGHT_SECS,
-        help=f"Minimum module duration in seconds to record in module_weights_secs (default: {DEFAULT_MIN_MODULE_WEIGHT_SECS}).",
+        default=None,
+        help=(
+            f"Minimum module duration in seconds to record in module_weights_secs "
+            f"(default: {DEFAULT_MIN_MODULE_WEIGHT_SECS} for windows, {DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS} for macos)."
+        ),
     )
     parser.add_argument(
         "--default-weight",
         type=float,
-        default=DEFAULT_WEIGHT_SECS,
-        help=f"Fallback weight in seconds for unlisted tests (default: {DEFAULT_WEIGHT_SECS}).",
+        default=None,
+        help=(
+            f"Fallback weight in seconds for unlisted tests "
+            f"(default: {DEFAULT_WEIGHT_SECS} for windows, {DEFAULT_MACOS_WEIGHT_SECS} for macos)."
+        ),
     )
     parser.add_argument(
         "--shard-overhead",
@@ -358,10 +389,29 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: No valid testcase duration records found in JUnit XML inputs.", file=sys.stderr)
         return 1
 
+    is_macos = args.platform == "macos"
+    output_path = args.output if args.output is not None else (DEFAULT_MACOS_OUTPUT if is_macos else DEFAULT_OUTPUT)
+    min_test_weight = (
+        args.min_test_weight
+        if args.min_test_weight is not None
+        else (DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS if is_macos else DEFAULT_MIN_TEST_WEIGHT_SECS)
+    )
+    min_module_weight = (
+        args.min_module_weight
+        if args.min_module_weight is not None
+        else (DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS if is_macos else DEFAULT_MIN_MODULE_WEIGHT_SECS)
+    )
+    default_weight = (
+        args.default_weight
+        if args.default_weight is not None
+        else (DEFAULT_MACOS_WEIGHT_SECS if is_macos else DEFAULT_WEIGHT_SECS)
+    )
+    default_overhead = DEFAULT_MACOS_SHARD_OVERHEAD_SECS if is_macos else DEFAULT_SHARD_OVERHEAD_SECS
+
     if args.shard_overhead is not None:
         overhead = {shard: secs for shard, secs in args.shard_overhead}
     else:
-        overhead = load_existing_overhead(args.output)
+        overhead = load_existing_overhead(output_path, default_overhead=default_overhead)
 
     if args.m7_probe_overhead is not None:
         if not math.isfinite(args.m7_probe_overhead) or args.m7_probe_overhead < 0.0:
@@ -369,12 +419,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         m7_probe_overhead = args.m7_probe_overhead
     else:
-        m7_probe_overhead = load_existing_m7_probe_overhead(args.output)
+        m7_probe_overhead = load_existing_m7_probe_overhead(output_path)
 
     old_manifest: dict[str, object] | None = None
-    if args.output.is_file():
+    if output_path.is_file():
         try:
-            loaded = json.loads(args.output.read_text(encoding="utf-8"))
+            loaded = json.loads(output_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 old_manifest = loaded
         except (OSError, json.JSONDecodeError):
@@ -383,11 +433,12 @@ def main(argv: list[str] | None = None) -> int:
     manifest = build_weights_manifest(
         all_records,
         aggregate_mode=args.aggregate,
-        min_test_weight_secs=args.min_test_weight,
-        min_module_weight_secs=args.min_module_weight,
-        default_weight_secs=args.default_weight,
+        min_test_weight_secs=min_test_weight,
+        min_module_weight_secs=min_module_weight,
+        default_weight_secs=default_weight,
         shard_overhead_secs=overhead,
         m7_probe_overhead_secs=m7_probe_overhead,
+        include_m7_probe_overhead=not is_macos,
     )
 
     drift = compute_manifest_drift(old_manifest, manifest)
@@ -407,10 +458,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(rendered, encoding="utf-8", newline="\n")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(rendered, encoding="utf-8", newline="\n")
     print(
-        f"Wrote {args.output} from {len(xml_files)} JUnit XML file(s) "
+        f"Wrote {output_path} from {len(xml_files)} JUnit XML file(s) "
         f"({len(all_records)} testcase record(s); "
         f"{len(manifest['test_weights_secs'])} test weight(s), "
         f"{len(manifest['module_weights_secs'])} module weight(s))."
