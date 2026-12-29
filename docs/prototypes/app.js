@@ -482,36 +482,35 @@
 
   function switchView(viewName, updateHash, options) {
     var opts = options || {};
-    if (ALL_VIEWS.indexOf(viewName) === -1) {
-      viewName = 'working-copy';
-    }
+    if (ALL_VIEWS.indexOf(viewName) === -1) viewName = 'working-copy';
     var prevView = state.activeView;
+    var activeEl = document.activeElement;
+    var outgoingPanel = activeEl && activeEl.closest ? activeEl.closest('.view-panel') : null;
+    var moreMenu = document.getElementById('more-views-menu');
+    var morePopover = moreMenu ? moreMenu.querySelector('.more-views-popover') : null;
+    var shouldRelocateFocus = Boolean(
+      (outgoingPanel && outgoingPanel.getAttribute('data-view-panel') !== viewName) ||
+        (moreMenu && moreMenu.open && morePopover && morePopover.contains(activeEl))
+    );
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
-      if (tab.getAttribute('data-view') === viewName) {
-        tab.setAttribute('aria-current', 'page');
-      } else {
-        tab.removeAttribute('aria-current');
-      }
+      if (tab.getAttribute('data-view') === viewName) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
     });
-    var moreMenu = document.getElementById('more-views-menu');
     if (moreMenu) {
       var isMoreActive = MORE_VIEWS.indexOf(viewName) !== -1;
       moreMenu.open = false;
       moreMenu.classList.toggle('has-active', isMoreActive);
       var moreSummary = moreMenu.querySelector('.more-views-summary');
       if (moreSummary) {
-        moreSummary.textContent = isMoreActive
-          ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName)
-          : 'More Views';
+        moreSummary.textContent = isMoreActive ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName) : 'More Views';
       }
     }
+    var incomingPanel = null;
     document.querySelectorAll('.view-panel').forEach(function (panel) {
-      if (panel.getAttribute('data-view-panel') === viewName) {
-        panel.classList.add('is-active');
-      } else {
-        panel.classList.remove('is-active');
-      }
+      var isTarget = panel.getAttribute('data-view-panel') === viewName;
+      panel.classList.toggle('is-active', isTarget);
+      if (isTarget) incomingPanel = panel;
     });
     if (viewName === 'conflict-resolver') {
       renderConflictResolver();
@@ -522,11 +521,12 @@
     } else if (viewName === 'git-bridge') {
       renderGitBridge();
     }
-    if (VIEW_TITLES[viewName]) {
-      document.title = VIEW_TITLES[viewName];
-    }
+    if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) {
       window.history.replaceState(null, '', serializeHashRoute(viewName));
+    }
+    if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) {
+      window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     }
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) {
       announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');

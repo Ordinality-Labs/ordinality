@@ -704,12 +704,14 @@
       }, {
         getKey: function (el) {
           if (!el || !el.getAttribute) return null;
-          return (
-            el.id ||
-            el.getAttribute('data-hosted-ret-step') ||
-            el.getAttribute('data-hosted-exp-step') ||
-            el.getAttribute('data-copy-reveal')
-          );
+          if (el.id) return 'id:' + el.id;
+          var retStep = el.getAttribute('data-hosted-ret-step');
+          if (retStep !== null) return 'hosted-ret-step:' + retStep;
+          var expStep = el.getAttribute('data-hosted-exp-step');
+          if (expStep !== null) return 'hosted-exp-step:' + expStep;
+          var copyReveal = el.getAttribute('data-copy-reveal');
+          if (copyReveal !== null) return 'copy-reveal:' + copyReveal;
+          return null;
         }
       });
 
