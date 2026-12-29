@@ -1,4 +1,5 @@
 use super::{read_files_state_with_mapping, FastRead};
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::ObjectFormat;
 use std::path::Path;
@@ -40,7 +41,7 @@ pub fn read_state_count() -> usize {
 pub fn read_files_state(
     git_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> Result<FastRead, CliError> {
-    read_files_state_with_mapping(git_dir, git_dir, format, ignorecase, None, None)
+    read_files_state_with_mapping(git_dir, git_dir, format, folding, None, None)
 }

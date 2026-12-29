@@ -40,7 +40,9 @@ pub(super) fn command_label(command: &Command) -> &'static str {
     match command {
         Command::Init(_) => "init",
         Command::Clone(_) => "clone",
+        Command::Fetch(_) => "fetch",
         Command::Pull(_) => "pull",
+        Command::Push(_) => "push",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
