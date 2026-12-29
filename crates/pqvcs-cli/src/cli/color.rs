@@ -74,7 +74,7 @@ pub(super) fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> Cl
     }
 }
 
-fn should_emit_clap_ansi_with_tty(color: clap::ColorChoice, is_terminal: bool) -> bool {
+pub(super) fn should_emit_clap_ansi_with_tty(color: clap::ColorChoice, is_terminal: bool) -> bool {
     match color {
         clap::ColorChoice::Always => true,
         clap::ColorChoice::Never => false,
