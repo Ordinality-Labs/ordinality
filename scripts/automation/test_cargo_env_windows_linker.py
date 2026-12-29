@@ -82,15 +82,15 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
             'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
             'printf \'MSVC_RUSTFLAGS=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS-<unset>}"\n'
-            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
-            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
-            "fi\n"
             "if command -v _cargo_env_sccache_live >/dev/null 2>&1; then\n"
             "  printf 'LEAKED_FN=_cargo_env_sccache_live\\n'\n"
             "fi\n"
             "printf '===VARS===\\n'\n"
             "set\n"
         )
+        cargo_env_text = (ROOT / "scripts" / "cargo-env.sh").read_text(encoding="utf-8")
+        self.assertNotIn("_cargo_env_mold_link_works", cargo_env_text)
+        self.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", cargo_env_text)
         result = subprocess.run(
             [self.sh, "-c", script],
             env=env,
