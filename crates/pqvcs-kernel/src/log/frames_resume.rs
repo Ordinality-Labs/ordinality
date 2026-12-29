@@ -11,8 +11,8 @@ use crate::regular_file;
 
 use super::frames::{
     all_zero_from_file, frame_index, frame_size, read_report, save_tail, scan_checked_from,
-    scan_checked_from_raw, strict_tail_ok, Frame, OpenReport, Opened, OpenedFrames, ReadOnly, Scan,
-    TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
+    scan_checked_from_parallel, scan_checked_from_raw, strict_tail_ok, Frame, OpenReport, Opened,
+    OpenedFrames, ReadOnly, Scan, TailRule, PREFIX_LEN, SCAN_READ_BUF_CAPACITY,
 };
 
 /// Minimum read size in bytes before fanning out Unix `pread` calls across
@@ -22,16 +22,16 @@ const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
 
 /// Minimum frames in one batch before running CRC32C and `process_body` across
 /// scoped worker threads.
-const PARALLEL_PROCESS_THRESHOLD: usize = 64;
+pub(super) const PARALLEL_PROCESS_THRESHOLD: usize = 64;
 
 #[derive(Clone, Copy)]
-struct RawFrameSpan {
-    offset: u64,
-    len: u32,
-    body_start: usize,
-    body_end: usize,
-    expected_crc: u32,
-    frame_end: u64,
+pub(super) struct RawFrameSpan {
+    pub(super) offset: u64,
+    pub(super) len: u32,
+    pub(super) body_start: usize,
+    pub(super) body_end: usize,
+    pub(super) expected_crc: u32,
+    pub(super) frame_end: u64,
 }
 
 enum BatchOutcome<T> {
@@ -131,7 +131,7 @@ fn read_chunk_into(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn refill_chunk_buf(
+pub(super) fn refill_chunk_buf(
     file: &File,
     seq_reader: &mut Option<BufReader<&File>>,
     file_len: u64,
@@ -156,7 +156,9 @@ fn refill_chunk_buf(
         return Ok(());
     }
     let read_offset = pos.saturating_add(u64::try_from(leftover).unwrap_or(u64::MAX));
-    buf.resize(desired_total, 0);
+    if buf.len() < desired_total {
+        buf.resize(desired_total, 0);
+    }
     if let Some(dest) = buf.get_mut(leftover..desired_total) {
         read_chunk_into(file, seq_reader, read_offset, dest, workers)?;
     }
@@ -531,12 +533,36 @@ pub(crate) fn open_verified_raw<T>(
     let (file, metadata) = regular_file::open_with_metadata(path, true)?;
     verify_file(&file, &metadata)?;
     let file_len = metadata.len();
+    let scanned = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    finish_open(file, path, file_len, scanned)
+}
+
+/// Opens the frame file at `path` and scans every frame from byte 0 using
+/// zero-copy chunked reads and parallel CRC32C + `decode` verification when
+/// the batch exceeds the parallel threshold.
+pub(crate) fn open_parallel<T: Send>(
+    path: &Path,
+    rule: TailRule,
+    decode: impl Fn(&[u8]) -> Option<T> + Sync,
+) -> Result<Opened<T>, KernelError> {
+    let (file, metadata) = regular_file::open_with_metadata(path, true)?;
+    let file_len = metadata.len();
+    let scanned = scan_checked_from_parallel(&file, file_len, rule, 0, Vec::new(), &decode)?;
+    finish_open(file, path, file_len, scanned)
+}
+
+fn finish_open<T>(
+    file: File,
+    path: &Path,
+    file_len: u64,
+    scanned: Scan<T>,
+) -> Result<Opened<T>, KernelError> {
     let Scan {
         frames,
         end,
         bodies,
         corruption,
-    } = scan_checked_from_raw(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    } = scanned;
     if let Some(index) = corruption {
         return Err(KernelError::Corrupt { index });
     }

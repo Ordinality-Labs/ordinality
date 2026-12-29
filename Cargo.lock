@@ -1708,6 +1708,7 @@ dependencies = [
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "thiserror",

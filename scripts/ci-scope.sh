@@ -208,7 +208,7 @@ classify_paths() {
                     linux_rust_static=true; path_local_rust=true; rust_compile=true ;;
                 scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py)
                     linux_rust_static=true ;;
-                scripts/agent-workflows-doc-smoke.sh|examples/parallel-agents-demo/run.sh)
+                scripts/agent-workflows-doc-smoke.sh|scripts/tutorial-doc-smoke.sh|docs/guides/tutorial.md|examples/parallel-agents-demo/run.sh)
                     cli_smoke=true ;;
                 docs/m7/wire-vectors/README.md) ;;
                 docs/m4/operations-guide.md)
