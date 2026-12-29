@@ -98,6 +98,7 @@
         '<div class="doctor-secondary-actions">' +
           '<button type="button" class="btn btn-sm doctor-cmd-btn" id="doctor-run-btn" data-doctor-cmd="ord doctor">ord doctor</button>' +
           '<button type="button" class="btn btn-sm doctor-cmd-btn" id="doctor-strict-btn" data-doctor-cmd="ord doctor --strict">ord doctor --strict</button>' +
+          '<button type="button" class="btn btn-sm doctor-cmd-btn" id="doctor-verify-btn" data-doctor-cmd="ord verify --json">ord verify</button>' +
         '</div>' +
       '</div>' +
       '<div class="doctor-checks-list" id="doctor-checks-list" role="region" aria-label="Repository health checks"></div>' +
@@ -156,6 +157,7 @@
     var hasDryRun = tokens.indexOf('--dry-run') !== -1 || tokens.indexOf('-n') !== -1;
     var hasYes = tokens.indexOf('--yes') !== -1;
     var hasStrict = tokens.indexOf('--strict') !== -1;
+    var isVerify = tokens[0] === 'ord' && tokens[1] === 'verify';
 
     var unresolved = state.checks.filter(function (c) {
       return c.status !== 'ok';
@@ -164,7 +166,23 @@
     var previewText = '';
     var announcement = '';
 
-    if (hasFix && hasDryRun) {
+    if (isVerify) {
+      previewText =
+        'verify: all signed operations, SHA-384 object digests, and local trust anchors verified (0 errors).\n' +
+        JSON.stringify(
+          {
+            schema: 'ordinality.cli.v1',
+            command: 'verify',
+            ok: true,
+            verified_ops: 14,
+            verified_objects: 38,
+            trust_anchors: 'local-keyring'
+          },
+          null,
+          2
+        );
+      announcement = 'Repository integrity verified via ord verify (0 errors).';
+    } else if (hasFix && hasDryRun) {
       if (unresolved.length > 0) {
         previewText =
           'Planned fix: remove stale .ord/op.lock (no repo changes made)\n' +
