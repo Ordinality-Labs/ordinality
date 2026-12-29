@@ -1,12 +1,55 @@
 const byId = id => document.getElementById(id);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const motionKey = 'ordinality.motion';
+const motionToggles = document.querySelectorAll('.motion-toggle');
+
+function readMotionPreference() {
+  try {
+    const saved = localStorage.getItem(motionKey);
+    return saved === 'paused' || saved === 'playing' ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMotionPreference(value) {
+  try {
+    if (value === null) localStorage.removeItem(motionKey);
+    else localStorage.setItem(motionKey, value);
+  } catch {
+    // Fall back to in-memory toggle state when storage is unavailable.
+  }
+}
+
+let motionOverride = readMotionPreference();
 
 function syncMotion() {
-  document.body.classList.toggle('moving', !reduced.matches);
-  if (reduced.matches) document.getAnimations().forEach(animation => animation.cancel());
+  const moving = motionOverride ? motionOverride === 'playing' : !reduced.matches;
+  document.body.classList.toggle('moving', moving);
+  if (!moving) document.getAnimations().forEach(animation => animation.cancel());
+  for (const button of motionToggles) {
+    button.setAttribute('aria-pressed', String(!moving));
+  }
   document.dispatchEvent(new Event('motionchange'));
 }
-reduced.addEventListener('change', syncMotion);
+
+for (const button of motionToggles) {
+  button.hidden = false;
+  button.addEventListener('click', () => {
+    const moving = document.body.classList.contains('moving');
+    motionOverride = moving ? 'paused' : 'playing';
+    writeMotionPreference(motionOverride);
+    syncMotion();
+  });
+}
+
+reduced.addEventListener('change', () => {
+  if (reduced.matches && motionOverride === 'playing') {
+    motionOverride = null;
+    writeMotionPreference(null);
+  }
+  syncMotion();
+});
 syncMotion();
 
 function reveal(element) {
