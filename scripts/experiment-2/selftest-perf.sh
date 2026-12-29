@@ -373,3 +373,251 @@ readonly_row_safety() {
     )
 }
 check 'read-only command rows skip repo copies and preserve base-repo immutability' readonly_row_safety
+
+simple_git_classifier_checks() {
+    # Valid single-line metacharacter-free git commands
+    e2e_is_simple_git_scenario 'git status' || return 1
+    e2e_is_simple_git_scenario 'git log --oneline --all' || return 1
+    e2e_is_simple_git_scenario 'git range-diff HEAD~1..HEAD HEAD~1..HEAD' || return 1
+    e2e_is_simple_git_scenario 'git for-each-repo --config=maintenance.repo config --list' || return 1
+    e2e_is_simple_git_scenario 'git url-parse -c scheme file:///tmp/repository' || return 1
+
+    # Rejected: non-git, bare git, git_help, multiline, tabs, and shell metacharacters
+    ! e2e_is_simple_git_scenario 'git_help' || return 1
+    ! e2e_is_simple_git_scenario 'git' || return 1
+    ! e2e_is_simple_git_scenario 'git   ' || return 1
+    ! e2e_is_simple_git_scenario 'ord status' || return 1
+    ! e2e_is_simple_git_scenario $'git status\ngit log' || return 1
+    ! e2e_is_simple_git_scenario $'git status\r' || return 1
+    ! e2e_is_simple_git_scenario $'git\tstatus' || return 1
+    ! e2e_is_simple_git_scenario 'git status; git log' || return 1
+    ! e2e_is_simple_git_scenario 'git status && git log' || return 1
+    ! e2e_is_simple_git_scenario 'git diff | git patch-id' || return 1
+    ! e2e_is_simple_git_scenario 'git status > out.txt' || return 1
+    ! e2e_is_simple_git_scenario 'git apply < patch' || return 1
+    ! e2e_is_simple_git_scenario 'git rev-parse $(echo HEAD)' || return 1
+    ! e2e_is_simple_git_scenario 'git rev-parse `echo HEAD`' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-remote "$EXPERIMENT_REMOTE"' || return 1
+    ! e2e_is_simple_git_scenario "git log --format='%H'" || return 1
+    ! e2e_is_simple_git_scenario 'git log --format="%H"' || return 1
+    ! e2e_is_simple_git_scenario 'git status \n' || return 1
+    ! e2e_is_simple_git_scenario 'git verify-pack .git/objects/pack/*.pack' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-files a?b' || return 1
+    ! e2e_is_simple_git_scenario 'git ls-files [a-z].txt' || return 1
+    ! e2e_is_simple_git_scenario 'git status # comment' || return 1
+    ! e2e_is_simple_git_scenario 'git log {a,b}' || return 1
+    ! e2e_is_simple_git_scenario 'git status (sub)' || return 1
+    ! e2e_is_simple_git_scenario 'git log !HEAD' || return 1
+    ! e2e_is_simple_git_scenario 'git status ~/repo' || return 1
+    ! e2e_is_simple_git_scenario 'git config --file=~/cfg --list' || return 1
+}
+check 'e2e_is_simple_git_scenario accepts plain git commands and rejects metacharacters' simple_git_classifier_checks
+
+run_eval_pair_git_help_and_simple_git() {
+    local dir="$tmp/eval-pair"
+    mkdir -p "$dir/bin" "$dir/repo-c" "$dir/repo-p"
+    cat > "$dir/bin/fake-git" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-C" ]; then
+    repo="$2"
+    shift 2
+else
+    repo="$PWD"
+fi
+cmd="${1:-}"
+case "$cmd" in
+    help0)
+        printf 'usage: git help0 [<options>]\n'
+        exit 0
+        ;;
+    help1-usage)
+        printf 'usage: git help1-usage [<options>]\n' >&2
+        exit 1
+        ;;
+    help129-usage)
+        printf 'Usage: git help129-usage [<options>]\n' >&2
+        exit 129
+        ;;
+    help1-err)
+        printf "git: 'help1-err' is not a git command.\n" >&2
+        exit 1
+        ;;
+    help129-err)
+        printf 'fatal: unknown option\n' >&2
+        exit 129
+        ;;
+    help2-err)
+        printf 'usage: git help2-err\n' >&2
+        exit 2
+        ;;
+    help-slow)
+        sleep 10
+        exit 0
+        ;;
+    simple-ok)
+        printf 'repo=%s args=%s\n' "$repo" "$*"
+        exit 0
+        ;;
+    simple-fail)
+        printf 'boom:%s\n' "$*" >&2
+        exit 3
+        ;;
+    simple-slow)
+        sleep 10
+        exit 0
+        ;;
+    *)
+        printf 'unexpected:%s\n' "$*" >&2
+        exit 9
+        ;;
+esac
+SH
+    chmod +x "$dir/bin/fake-git"
+    printf '#!/bin/sh\nexit 0\n' > "$dir/bin/nonexec-git"
+    chmod -x "$dir/bin/nonexec-git"
+
+    (
+        export E2E_GIT_BIN="$dir/bin/fake-git"
+
+        # 1. git_help exit 0 -> 0, stdout populated, stderr empty
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/h0-c.out" "$dir/h0-c.err" "$dir/h0-p.out" "$dir/h0-p.err" "" "" "$dir" help0
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        grep -Fq 'usage: git help0' "$dir/h0-c.out" && [ ! -s "$dir/h0-c.err" ] || exit 1
+        grep -Fq 'usage: git help0' "$dir/h0-p.out" && [ ! -s "$dir/h0-p.err" ] || exit 1
+
+        # 2. git_help exit 1 with usage -> normalized to 0 on stdout
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/h1-c.out" "$dir/h1-c.err" "$dir/h1-p.out" "$dir/h1-p.err" "" "" "$dir" help1-usage
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        grep -Fq 'usage: git help1-usage' "$dir/h1-c.out" && [ ! -s "$dir/h1-c.err" ] || exit 1
+
+        # 3. git_help exit 129 with Usage: -> normalized to 0 on stdout
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/h129-c.out" "$dir/h129-c.err" "$dir/h129-p.out" "$dir/h129-p.err" "" "" "$dir" help129-usage
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        grep -Fq 'Usage: git help129-usage' "$dir/h129-c.out" && [ ! -s "$dir/h129-c.err" ] || exit 1
+
+        # 4. git_help exit 1 / 129 without usage and exit 2 -> keep status, route output to stderr
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/he1-c.out" "$dir/he1-c.err" "$dir/he1-p.out" "$dir/he1-p.err" "" "" "$dir" help1-err
+        [ "$E2E_EVAL_CODE_C" = "1" ] && [ "$E2E_EVAL_CODE_P" = "1" ] || exit 1
+        [ ! -s "$dir/he1-c.out" ] && grep -Fq 'not a git command' "$dir/he1-c.err" || exit 1
+
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/he129-c.out" "$dir/he129-c.err" "$dir/he129-p.out" "$dir/he129-p.err" "" "" "$dir" help129-err
+        [ "$E2E_EVAL_CODE_C" = "129" ] && [ "$E2E_EVAL_CODE_P" = "129" ] || exit 1
+        [ ! -s "$dir/he129-c.out" ] && grep -Fq 'fatal: unknown option' "$dir/he129-c.err" || exit 1
+
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/he2-c.out" "$dir/he2-c.err" "$dir/he2-p.out" "$dir/he2-p.err" "" "" "$dir" help2-err
+        [ "$E2E_EVAL_CODE_C" = "2" ] && [ "$E2E_EVAL_CODE_P" = "2" ] || exit 1
+        [ ! -s "$dir/he2-c.out" ] && grep -Fq 'usage: git help2-err' "$dir/he2-c.err" || exit 1
+
+        # 5. git_help timeout -> 124 preserved on both sides
+        E2E_SCENARIO_TIMEOUT=1 e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/hto-c.out" "$dir/hto-c.err" "$dir/hto-p.out" "$dir/hto-p.err" "" "" "$dir" help-slow
+        [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
+
+        # 6. Simple git direct parallel execution preserves stdout, stderr, and exit codes
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok --flag=1 HEAD~1..HEAD' \
+            "$dir/s-c.out" "$dir/s-c.err" "$dir/s-p.out" "$dir/s-p.err" "" "" "$dir" simple-ok
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        grep -Fq "repo=$dir/repo-c args=simple-ok --flag=1 HEAD~1..HEAD" "$dir/s-c.out" || exit 1
+        grep -Fq "repo=$dir/repo-p args=simple-ok --flag=1 HEAD~1..HEAD" "$dir/s-p.out" || exit 1
+        [ ! -s "$dir/s-c.err" ] && [ ! -s "$dir/s-p.err" ] || exit 1
+
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-fail arg1' \
+            "$dir/sf-c.out" "$dir/sf-c.err" "$dir/sf-p.out" "$dir/sf-p.err" "" "" "$dir" simple-fail
+        [ "$E2E_EVAL_CODE_C" = "3" ] && [ "$E2E_EVAL_CODE_P" = "3" ] || exit 1
+        grep -Fq 'boom:simple-fail arg1' "$dir/sf-c.err" || exit 1
+
+        # 7. Launch-failure detection on fast paths: unset/missing/non-executable E2E_GIT_BIN and rejecting timeout (125)
+        E2E_GIT_BIN="" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok' \
+            "$dir/lu-c.out" "$dir/lu-c.err" "$dir/lu-p.out" "$dir/lu-p.err" "" "" "$dir" simple-ok
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:127" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:127" ] || exit 1
+
+        E2E_GIT_BIN="$dir/bin/missing-git" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/lm-c.out" "$dir/lm-c.err" "$dir/lm-p.out" "$dir/lm-p.err" "" "" "$dir" help0
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:127" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:127" ] || exit 1
+
+        E2E_GIT_BIN="$dir/bin/nonexec-git" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok' \
+            "$dir/ln-c.out" "$dir/ln-c.err" "$dir/ln-p.out" "$dir/ln-p.err" "" "" "$dir" simple-ok
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:126" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:126" ] || exit 1
+
+        PATH="$rejecting_path" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" git_help \
+            "$dir/lr-c.out" "$dir/lr-c.err" "$dir/lr-p.out" "$dir/lr-p.err" "" "" "$dir" help0
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:125" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:125" ] || exit 1
+        [ ! -s "$dir/lr-c.out" ] && grep -Fq 'unrecognized option' "$dir/lr-c.err" || exit 1
+
+        PATH="$rejecting_path" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-ok' \
+            "$dir/lrs-c.out" "$dir/lrs-c.err" "$dir/lrs-p.out" "$dir/lrs-p.err" "" "" "$dir" simple-ok
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:125" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:125" ] || exit 1
+        E2E_ROW_PROBLEMS=()
+        e2e_check_scenario_codes "$E2E_EVAL_CODE_C" "$E2E_EVAL_CODE_P" "$dir/lrs-c.err" "$dir/lrs-p.err"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] || exit 1
+
+        # 8. Simple git timeout -> 124 preserved on both sides
+        E2E_SCENARIO_TIMEOUT=1 e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'git simple-slow' \
+            "$dir/sto-c.out" "$dir/sto-c.err" "$dir/sto-p.out" "$dir/sto-p.err" "" "" "$dir" simple-slow
+        [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
+
+        # 9. Non-fast-path scenario falls back to e2e_run_eval cleanly
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fb-c.out" "$dir/fb-c.err" "$dir/fb-p.out" "$dir/fb-p.err" "" "" "$dir" fallback
+        [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
+        [ "$(cat "$dir/fb-c.out")" = "colocated" ] && [ "$(cat "$dir/fb-p.out")" = "plain" ] || exit 1
+    )
+}
+if command -v timeout >/dev/null 2>&1; then
+    check 'e2e_run_eval_pair normalizes git_help, runs simple git directly, and detects launch failures' run_eval_pair_git_help_and_simple_git
+fi
+
+parallel_prepare_pair_checks() {
+    local dir="$tmp/prepare-pair"
+    mkdir -p "$dir/base-colocated/.ord" "$dir/base-plain"
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+
+        git init -q --template= -b main "$dir/base-colocated"
+        git -C "$dir/base-colocated" config user.name 'Selftest'
+        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
+        printf 'hello\n' > "$dir/base-colocated/README.md"
+        printf 'marker\n' > "$dir/base-colocated/.ord/state"
+        git -C "$dir/base-colocated" add README.md
+        git -C "$dir/base-colocated" commit -q -m 'base'
+        cp -a "$dir/base-colocated/." "$dir/base-plain/"
+        e2e_strip_ord_from_plain "$dir/base-plain"
+        git clone -q --bare "$dir/base-colocated" "$dir/base-remote.git"
+
+        E2E_BASE_COLOCATED="$dir/base-colocated"
+        E2E_BASE_PLAIN="$dir/base-plain"
+        E2E_BASE_REMOTE="$dir/base-remote.git"
+        export E2E_BASE_COLOCATED E2E_BASE_PLAIN E2E_BASE_REMOTE
+
+        # 1. Parallel base + remote copy succeeds and configures origin on both sides
+        e2e_prepare_pair "$dir/row-ok" - 1 || exit 1
+        [ -f "$dir/row-ok/colocated/README.md" ] && [ -d "$dir/row-ok/colocated/.ord" ] || exit 1
+        [ -f "$dir/row-ok/plain/README.md" ] && [ ! -d "$dir/row-ok/plain/.ord" ] || exit 1
+        [ -d "$dir/row-ok/remote-colocated.git" ] && [ -d "$dir/row-ok/remote-plain.git" ] || exit 1
+        [ "$(git -C "$dir/row-ok/colocated" remote get-url origin)" = "$dir/row-ok/remote-colocated.git" ] || exit 1
+        [ "$(git -C "$dir/row-ok/plain" remote get-url origin)" = "$dir/row-ok/remote-plain.git" ] || exit 1
+
+        # 2. Failure in colocated copy propagates non-zero when plain copy succeeds
+        ! E2E_BASE_COLOCATED="$dir/does-not-exist" e2e_prepare_pair "$dir/row-fail-c" - 0 2>/dev/null || exit 1
+
+        # 3. Failure in plain copy propagates non-zero when colocated copy succeeds
+        mkdir -p "$dir/row-fail-p"
+        printf 'blocker\n' > "$dir/row-fail-p/plain"
+        ! e2e_prepare_pair "$dir/row-fail-p" - 0 2>/dev/null || exit 1
+
+        # 4. Failure in parallel remote copy propagates non-zero
+        mkdir -p "$dir/row-fail-r"
+        printf 'blocker\n' > "$dir/row-fail-r/remote-plain.git"
+        ! e2e_prepare_pair "$dir/row-fail-r" - 1 2>/dev/null || exit 1
+    )
+}
+check 'e2e_prepare_pair overlaps base/remote copies and propagates copy failures' parallel_prepare_pair_checks
