@@ -1,12 +1,13 @@
-//! Shared DIRC v2/v3 Git index reader, writer, staged-tree hasher, and
+//! Shared DIRC v2/v3/v4 Git index reader, writer, staged-tree hasher, and
 //! in-memory target-tree merger.
 //!
-//! This module provides one validated DIRC v2/v3 parser shared by staged-tree
-//! capture, in-process index reset, and targeted stat refresh. Non-standard
-//! index layouts (DIRC v4, split-index `"link"`, non-zero merge stages,
-//! intent-to-add entries, or malformed data) return `None` so callers fall back
-//! to Git.
+//! This module provides one validated DIRC v2/v3/v4 parser shared by
+//! staged-tree capture, in-process index reset, and targeted stat refresh.
+//! Non-standard index layouts (split-index `"link"`, sparse-directory `"sdir"`
+//! / mode `0o040000`, non-zero merge stages, intent-to-add entries, or
+//! malformed data) return `None` so callers fall back to Git.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
@@ -20,6 +21,7 @@ use crate::git::objects::{tree_body, GitTreeEntry, LooseWriter};
 use super::{empty_tree, IndexSnapshot};
 
 mod rebuild;
+mod v4;
 pub(super) use rebuild::build_replacement_entries;
 #[doc(hidden)]
 pub use rebuild::build_replacement_index;
@@ -238,8 +240,22 @@ fn write_u32_be(buf: &mut [u8], offset: usize, value: u32) -> Option<()> {
     Some(())
 }
 
-/// A borrowed entry parsed from a validated DIRC v2/v3 index buffer.
-#[derive(Debug, Clone, Copy)]
+/// Returns the DIRC header version of a prior [`IndexSnapshot`], preferring
+/// `snapshot.parsed` when present and falling back to the raw 4-byte header
+/// version field when `snapshot.bytes` starts with `DIRC`.
+pub(super) fn prior_dirc_version(snapshot: &IndexSnapshot) -> Option<u32> {
+    if let Some(validated) = snapshot.parsed.as_deref() {
+        return Some(validated.version);
+    }
+    let bytes = snapshot.bytes.as_deref()?;
+    if bytes.get(0..4) != Some(b"DIRC".as_slice()) {
+        return None;
+    }
+    read_u32_be(bytes, 4)
+}
+
+/// A borrowed entry parsed from a validated DIRC v2/v3/v4 index buffer.
+#[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct DircEntryRef<'a> {
     pub(super) offset: usize,
@@ -250,10 +266,10 @@ pub struct DircEntryRef<'a> {
     pub(super) assume_valid: bool,
     pub(super) skip_worktree: bool,
     pub(super) intent_to_add: bool,
-    pub path: &'a [u8],
+    pub path: Cow<'a, [u8]>,
 }
 
-/// A validated DIRC v2/v3 index parsed from raw bytes.
+/// A validated DIRC v2/v3/v4 index parsed from raw bytes.
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct ParsedDirc<'a> {
@@ -265,7 +281,7 @@ pub struct ParsedDirc<'a> {
     pub(super) has_intent_to_add: bool,
 }
 
-/// An owned DIRC v2/v3 entry ready for serialization.
+/// An owned DIRC v2/v3/v4 entry ready for serialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct DircEntry {
@@ -276,7 +292,7 @@ pub struct DircEntry {
     pub path: Vec<u8>,
 }
 
-/// Offset-backed entry parsed from a validated DIRC v2/v3 index buffer.
+/// Offset-backed entry parsed from a validated DIRC v2/v3/v4 index buffer.
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedDircEntry {
     pub(super) offset: usize,
@@ -290,18 +306,21 @@ pub(crate) struct ValidatedDircEntry {
     pub(super) path_range: Range<usize>,
 }
 
-/// Offset-backed validated DIRC v2/v3 index with its verified trailing checksum.
+/// Offset-backed validated DIRC v2/v3/v4 index with its verified trailing checksum.
 ///
-/// Stores byte ranges into the original index buffer so it can be cached on
+/// Stores byte ranges into the original index buffer (for v2/v3) or into
+/// `path_arena` (for v4 prefix-compressed paths) so it can be cached on
 /// [`IndexSnapshot`] without self-referential lifetimes and reused across
 /// staged-tree capture, `last-index-state` validation, and replacement index
 /// construction.
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedDirc {
     pub(super) format: ObjectFormat,
+    pub(super) version: u32,
     pub(super) body_end: usize,
     pub(super) checksum: Vec<u8>,
     pub(super) entries: Vec<ValidatedDircEntry>,
+    pub(super) path_arena: Vec<u8>,
     pub(super) tree_extension_range: Option<Range<usize>>,
     pub(super) has_non_zero_stage: bool,
     pub(super) has_assume_valid: bool,
@@ -309,11 +328,17 @@ pub(crate) struct ValidatedDirc {
 }
 
 impl ValidatedDirc {
-    /// Materializes a borrowed [`ParsedDirc`] view backed by `buf`.
-    pub(super) fn as_parsed<'a>(&self, buf: &'a [u8]) -> Option<ParsedDirc<'a>> {
+    /// Materializes a borrowed [`ParsedDirc`] view backed by `buf` (and
+    /// `self.path_arena` for DIRC v4 entries).
+    pub(super) fn as_parsed<'a>(&'a self, buf: &'a [u8]) -> Option<ParsedDirc<'a>> {
         if buf.len() != self.body_end.checked_add(self.checksum.len())? {
             return None;
         }
+        let path_source = if self.version == 4 {
+            self.path_arena.as_slice()
+        } else {
+            buf
+        };
         let mut entries = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             entries.push(DircEntryRef {
@@ -325,11 +350,50 @@ impl ValidatedDirc {
                 assume_valid: entry.assume_valid,
                 skip_worktree: entry.skip_worktree,
                 intent_to_add: entry.intent_to_add,
-                path: buf.get(entry.path_range.clone())?,
+                path: Cow::Borrowed(path_source.get(entry.path_range.clone())?),
             });
         }
         let tree_extension = match &self.tree_extension_range {
             Some(range) => Some(buf.get(range.clone())?),
+            None => None,
+        };
+        Some(ParsedDirc {
+            format: self.format,
+            body_end: self.body_end,
+            entries,
+            tree_extension,
+            has_non_zero_stage: self.has_non_zero_stage,
+            has_intent_to_add: self.has_intent_to_add,
+        })
+    }
+
+    /// Consumes `self` into a [`ParsedDirc`] borrowing v2/v3 paths zero-copy
+    /// from `buf` and taking owned slices from `path_arena` for DIRC v4.
+    fn into_parsed<'a>(self, buf: &'a [u8]) -> Option<ParsedDirc<'a>> {
+        if buf.len() != self.body_end.checked_add(self.checksum.len())? {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for entry in self.entries {
+            let path = if self.version == 4 {
+                Cow::Owned(self.path_arena.get(entry.path_range)?.to_vec())
+            } else {
+                Cow::Borrowed(buf.get(entry.path_range)?)
+            };
+            entries.push(DircEntryRef {
+                offset: entry.offset,
+                stat: entry.stat,
+                mode: entry.mode,
+                oid: buf.get(entry.oid_range)?,
+                stage: entry.stage,
+                assume_valid: entry.assume_valid,
+                skip_worktree: entry.skip_worktree,
+                intent_to_add: entry.intent_to_add,
+                path,
+            });
+        }
+        let tree_extension = match self.tree_extension_range {
+            Some(range) => Some(buf.get(range)?),
             None => None,
         };
         Some(ParsedDirc {
@@ -352,10 +416,15 @@ impl ValidatedDirc {
         if buf.len() != self.body_end.checked_add(self.checksum.len())? {
             return None;
         }
+        let path_source = if self.version == 4 {
+            self.path_arena.as_slice()
+        } else {
+            buf
+        };
         let mut paths = BTreeSet::new();
         for entry in &self.entries {
             if entry.skip_worktree {
-                paths.insert(buf.get(entry.path_range.clone())?.to_vec());
+                paths.insert(path_source.get(entry.path_range.clone())?.to_vec());
             }
         }
         Some(paths.into_iter().collect())
@@ -378,7 +447,7 @@ pub(super) fn verify_dirc_checksum(format: ObjectFormat, buf: &[u8]) -> Option<&
     Some(checksum_slice)
 }
 
-/// Parses and validates a DIRC v2/v3 index buffer into an offset-backed
+/// Parses and validates a DIRC v2/v3/v4 index buffer into an offset-backed
 /// [`ValidatedDirc`] with its verified trailing checksum.
 pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<ValidatedDirc> {
     #[cfg(debug_assertions)]
@@ -393,7 +462,7 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
         return None;
     }
     let version = read_u32_be(buf, 4)?;
-    if version != 2 && version != 3 {
+    if version != 2 && version != 3 && version != 4 {
         return None;
     }
     let num_entries = usize::try_from(read_u32_be(buf, 8)?).ok()?;
@@ -403,6 +472,8 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
     let oid_and_fixed = 40usize.checked_add(oid_len)?;
     let mut pos = 12usize;
     let mut entries = Vec::with_capacity(num_entries.min(4096));
+    let mut path_arena = Vec::new();
+    let mut prev_v4_path_range = 0usize..0usize;
     let mut has_non_zero_stage = false;
     let mut has_assume_valid = false;
     let mut has_intent_to_add = false;
@@ -432,28 +503,42 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
             return None;
         }
         let flag_name_len = usize::from(flags & 0x0FFF);
-        let name_end = if flag_name_len < 0x0FFF {
-            let end = name_start.checked_add(flag_name_len)?;
-            if end >= body_end || buf.get(end) != Some(&0) {
+        let (path_range, next_pos) = if version == 4 {
+            let (range, next_pos) = v4::decode_v4_path(
+                buf,
+                name_start,
+                body_end,
+                flag_name_len,
+                &prev_v4_path_range,
+                &mut path_arena,
+            )?;
+            prev_v4_path_range = range.clone();
+            (range, next_pos)
+        } else {
+            let name_end = if flag_name_len < 0x0FFF {
+                let end = name_start.checked_add(flag_name_len)?;
+                if end >= body_end || buf.get(end) != Some(&0) {
+                    return None;
+                }
+                end
+            } else {
+                let tail = buf.get(name_start..body_end)?;
+                let rel = tail.iter().position(|&b| b == 0)?;
+                name_start.checked_add(rel)?
+            };
+            let path = buf.get(name_start..name_end)?;
+            if path.is_empty() || path.starts_with(b"/") {
                 return None;
             }
-            end
-        } else {
-            let tail = buf.get(name_start..body_end)?;
-            let rel = tail.iter().position(|&b| b == 0)?;
-            name_start.checked_add(rel)?
+            let raw_len = name_end.checked_sub(entry_start)?;
+            let padded_len = raw_len.checked_add(8).map(|n| n & !7)?;
+            let next_pos = entry_start.checked_add(padded_len)?;
+            let padding = buf.get(name_end..next_pos)?;
+            if next_pos > body_end || !padding.iter().all(|&b| b == 0) {
+                return None;
+            }
+            (name_start..name_end, next_pos)
         };
-        let path = buf.get(name_start..name_end)?;
-        if path.is_empty() || path.starts_with(b"/") {
-            return None;
-        }
-        let raw_len = name_end.checked_sub(entry_start)?;
-        let padded_len = raw_len.checked_add(8).map(|n| n & !7)?;
-        let next_pos = entry_start.checked_add(padded_len)?;
-        let padding = buf.get(name_end..next_pos)?;
-        if next_pos > body_end || !padding.iter().all(|&b| b == 0) {
-            return None;
-        }
 
         let stat = StatFields::read_from(buf, entry_start)?;
         let mode = read_u32_be(buf, entry_start.checked_add(24)?)?;
@@ -483,7 +568,7 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
             assume_valid,
             skip_worktree,
             intent_to_add,
-            path_range: name_start..name_end,
+            path_range,
         });
         pos = next_pos;
     }
@@ -521,9 +606,11 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
 
     Some(ValidatedDirc {
         format,
+        version,
         body_end,
         checksum: checksum_slice.to_vec(),
         entries,
+        path_arena,
         tree_extension_range,
         has_non_zero_stage,
         has_assume_valid,
@@ -531,8 +618,8 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
     })
 }
 
-/// Parses a DIRC v2/v3 buffer into an owned [`ValidatedDirc`] when the caller
-/// may or may not know `ObjectFormat`.
+/// Parses a DIRC v2/v3/v4 buffer into an owned [`ValidatedDirc`] when the
+/// caller may or may not know `ObjectFormat`.
 pub(super) fn parse_dirc_validated_auto(
     buf: &[u8],
     expected_format: Option<ObjectFormat>,
@@ -544,21 +631,24 @@ pub(super) fn parse_dirc_validated_auto(
         .or_else(|| parse_dirc_validated(ObjectFormat::Sha256, buf))
 }
 
-/// Parses and validates a DIRC v2/v3 index buffer for `format`, rejecting
-/// DIRC v4, split-index (`"link"`), bad checksums, and malformed layouts.
+/// Parses and validates a DIRC v2/v3/v4 index buffer for `format`, rejecting
+/// split-index (`"link"`), sparse-directory (`"sdir"` / mode `0o040000`),
+/// bad checksums, and malformed layouts.
 #[doc(hidden)]
 pub fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
-    parse_dirc_validated(format, buf)?.as_parsed(buf)
+    parse_dirc_validated(format, buf)?.into_parsed(buf)
 }
 
-/// Serializes `entries` into a valid DIRC v2/v3 index with trailing checksum
-/// and no `TREE` or `REUC` extensions, returning both the serialized bytes and
-/// the trailing DIRC checksum. Writes DIRC version 3 when any entry sets
+/// Serializes `entries` into a valid DIRC v2/v3/v4 index with trailing
+/// checksum and no `TREE` or `REUC` extensions, returning both the serialized
+/// bytes and the trailing DIRC checksum. Writes DIRC version 4 when
+/// `target_version == Some(4)`, DIRC version 3 when any entry sets
 /// `skip_worktree`, and DIRC version 2 otherwise. Entries are sorted in raw
 /// path byte order.
 pub(super) fn serialize_dirc_with_checksum(
     format: ObjectFormat,
     entries: &[DircEntry],
+    target_version: Option<u32>,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     #[cfg(debug_assertions)]
     record_dirc_serialize();
@@ -567,7 +657,9 @@ pub(super) fn serialize_dirc_with_checksum(
     let num_entries = u32::try_from(entries.len()).ok()?;
     let mut sorted: Vec<&DircEntry> = entries.iter().collect();
     sorted.sort_by(|left, right| left.path.cmp(&right.path));
-    let version: u32 = if sorted.iter().any(|entry| entry.skip_worktree) {
+    let version: u32 = if target_version == Some(4) {
+        4
+    } else if sorted.iter().any(|entry| entry.skip_worktree) {
         3
     } else {
         2
@@ -582,7 +674,7 @@ pub(super) fn serialize_dirc_with_checksum(
     out.extend_from_slice(&version.to_be_bytes());
     out.extend_from_slice(&num_entries.to_be_bytes());
 
-    let mut prev_path: Option<&[u8]> = None;
+    let mut prev_path: &[u8] = &[];
     for entry in sorted {
         if entry.oid.len() != oid_len
             || entry.path.is_empty()
@@ -591,10 +683,9 @@ pub(super) fn serialize_dirc_with_checksum(
         {
             return None;
         }
-        if prev_path.is_some_and(|prev| prev == entry.path.as_slice()) {
+        if !prev_path.is_empty() && prev_path == entry.path.as_slice() {
             return None;
         }
-        prev_path = Some(entry.path.as_slice());
 
         let entry_start = out.len();
         entry.stat.extend_into(&mut out, entry.mode);
@@ -607,11 +698,16 @@ pub(super) fn serialize_dirc_with_checksum(
         } else {
             out.extend_from_slice(&flags.to_be_bytes());
         }
-        out.extend_from_slice(&entry.path);
-        let raw_len = out.len().checked_sub(entry_start)?;
-        let rem = raw_len & 7;
-        let pad = 8usize.checked_sub(rem)?;
-        out.resize(out.len().checked_add(pad)?, 0);
+        if version == 4 {
+            v4::encode_v4_path(prev_path, &entry.path, &mut out)?;
+        } else {
+            out.extend_from_slice(&entry.path);
+            let raw_len = out.len().checked_sub(entry_start)?;
+            let rem = raw_len & 7;
+            let pad = 8usize.checked_sub(rem)?;
+            out.resize(out.len().checked_add(pad)?, 0);
+        }
+        prev_path = entry.path.as_slice();
     }
 
     let checksum = git_index_checksum(format, &out);
@@ -619,11 +715,12 @@ pub(super) fn serialize_dirc_with_checksum(
     Some((out, checksum))
 }
 
-/// Serializes `entries` into a valid DIRC v2 index with trailing checksum and
-/// no `TREE` or `REUC` extensions. Entries are sorted in raw path byte order.
+/// Serializes `entries` into a valid DIRC v2/v3 index with trailing checksum
+/// and no `TREE` or `REUC` extensions. Entries are sorted in raw path byte
+/// order.
 #[doc(hidden)]
 pub fn serialize_dirc(format: ObjectFormat, entries: &[DircEntry]) -> Option<Vec<u8>> {
-    serialize_dirc_with_checksum(format, entries).map(|(buf, _)| buf)
+    serialize_dirc_with_checksum(format, entries, None).map(|(buf, _)| buf)
 }
 
 /// Computes the staged root tree ID in process for a snapshot, or returns `None`

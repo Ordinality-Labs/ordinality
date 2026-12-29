@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
 use super::jwks_cache::{decode_chunked_body, load_root_store, parse_host_port};
 use super::oidc::OidcConfig;
+use super::saml::SamlConfig;
 use super::write_file;
 
 const ADMIN_CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -84,6 +85,19 @@ pub fn remote_configure_oidc(
 ) -> Result<(), String> {
     oidc.validate()?;
     let (status, resp) = send_admin_json(cfg, "PUT", "/v1/admin/oidc", Some(&oidc.to_json()))?;
+    if status != 200 {
+        return Err(format_remote_error(status, &resp));
+    }
+    Ok(())
+}
+
+/// Configures SAML 2.0 SP verification and RBAC bindings remotely via `PUT /v1/admin/saml`.
+pub fn remote_configure_saml(
+    cfg: &RemoteAdminClientConfig,
+    saml: &SamlConfig,
+) -> Result<(), String> {
+    saml.validate()?;
+    let (status, resp) = send_admin_json(cfg, "PUT", "/v1/admin/saml", Some(&saml.to_json()))?;
     if status != 200 {
         return Err(format_remote_error(status, &resp));
     }
