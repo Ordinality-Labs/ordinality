@@ -5,7 +5,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::*;
+use std::fs;
+
+use super::{finish_with_context, load_object, prepare, prepare_for_status};
 
 #[test]
 fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_exports() {

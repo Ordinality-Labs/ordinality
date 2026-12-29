@@ -448,7 +448,7 @@ impl<'a> TreeCache<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{EntryKind, FlatEntries, ObjectId, TreeAttrSummary};
     use crate::wc::state::Entry;
     use pqvcs_kernel::hash::HashAlgorithm;
 

@@ -303,12 +303,14 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
         "spannercg.project must be a non-empty string",
         "spannercg.status must be a non-empty string",
         "spannercg.commit_sha must be a non-empty string",
+        "spannercg.indexed_commit_sha must be a non-empty string",
     )
     if any(err.startswith(fatal_prefixes) for err in errors):
         return False
     return any(
         err.startswith("spannercg.status reports non-ready indexing state")
         or err.startswith("spannercg.commit_sha mismatch")
+        or err.startswith("spannercg.indexed_commit_sha mismatch")
         for err in errors
     )
 
@@ -464,6 +466,7 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
         "| --- | --- |",
         f"| Mode | `{telemetry.get('mode', 'unknown')}` |",
         f"| Commit SHA | `{telemetry.get('commit_sha', 'unknown')}` |",
+        f"| Indexed Commit SHA | `{telemetry.get('indexed_commit_sha') or 'n/a'}` |",
         f"| Published | `{telemetry.get('published', False)}` |",
         f"| SpannerCG Status | `{telemetry.get('spannercg_status', 'unknown')}` |",
         f"| SpannerCG Polling | `attempts={telemetry.get('spannercg_poll_attempts', 0)}, wait={telemetry.get('spannercg_wait_s', 0.0):.3f}s` |",
@@ -729,8 +732,10 @@ def normalize_spannercg_cli_status(
     if isinstance(quality.get("topUnresolvedRefs"), list):
         normalized["top_unresolved_refs"] = _normalize_top_unresolved_refs(quality.get("topUnresolvedRefs"))
     head_sha = freshness.get("headShaFull")
-    if isinstance(head_sha, str) and head_sha.strip():
-        normalized["indexed_commit_sha"] = head_sha.strip()
+    if isinstance(head_sha, str):
+        cleaned_sha = head_sha.strip()
+        normalized["commit_sha"] = cleaned_sha
+        normalized["indexed_commit_sha"] = cleaned_sha
     graph_db = identity.get("graphDatabase")
     if isinstance(graph_db, str) and graph_db.strip():
         normalized["graph_database"] = graph_db.strip()

@@ -2,7 +2,9 @@
 //! Task 5.7.
 
 use pqvcs_sign::display::escape;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop_assert, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig,
+};
 
 /// The reference unescaper, written from the rule in Requirement 10.3 and the
 /// design ("Showing untrusted text"), not from `display::escape`: `\\` is a

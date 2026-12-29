@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    blob, entry, git_hex, op_type, record, store, tree, EntryKind, ExportReport, GitId, ObjectId,
+    Scratch, Tree, View, MAIN_REF,
+};
 
 fn file_rev(s: &Scratch, tag: u8, bytes: &[u8], parent: Option<&ObjectId>) -> ObjectId {
     let repo = &s.fixture.repo;
