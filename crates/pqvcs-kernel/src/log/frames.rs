@@ -233,12 +233,14 @@ pub(super) struct Scan<T> {
 
 /// Reads every frame from `start_offset`, stopping at an unacknowledged tail.
 /// A frame is good when its CRC is valid and `decode` returns `Some`.
-fn scan_from<T>(
+/// Passes each frame's raw on-disk bytes (`u32 BE len || body || u32 BE CRC32C`)
+/// alongside its body slice to `decode`.
+fn scan_from_raw<T>(
     file: &File,
     file_len: u64,
     start_offset: u64,
     mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
     if start_offset > 0 && start_offset < file_len {
@@ -263,13 +265,14 @@ fn scan_from<T>(
         if size > remaining {
             break;
         }
-        let body_len = usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?;
-        let body_and_crc_len = body_len
-            .checked_add(4)
+        let total_len = usize::try_from(size).map_err(|_| KernelError::Corrupt { index })?;
+        scratch.resize(total_len, 0);
+        let (prefix_slot, body_and_crc) = scratch
+            .split_at_mut_checked(4)
             .ok_or(KernelError::Corrupt { index })?;
-        scratch.resize(body_and_crc_len, 0);
-        reader.read_exact(&mut scratch)?;
-        let (body, crc) = scratch
+        prefix_slot.copy_from_slice(&prefix);
+        reader.read_exact(body_and_crc)?;
+        let (body, crc) = body_and_crc
             .split_last_chunk::<4>()
             .ok_or(KernelError::Corrupt { index })?;
         let end = pos.saturating_add(size);
@@ -277,7 +280,11 @@ fn scan_from<T>(
         if !crc_ok && end == file_len {
             break;
         }
-        match crc_ok.then(|| decode(body)).flatten() {
+        let raw_frame = scratch.as_slice();
+        let body = raw_frame
+            .get(4..total_len.saturating_sub(4))
+            .ok_or(KernelError::Corrupt { index })?;
+        match crc_ok.then(|| decode(raw_frame, body)).flatten() {
             Some(decoded) => {
                 bodies.push(decoded);
                 frames.push(Frame { offset: pos, len });
@@ -520,7 +527,27 @@ pub(super) fn scan_checked_from<T>(
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from(file, file_len, start_offset, prefix_frames, decode)?;
+    scan_checked_from_raw(
+        file,
+        file_len,
+        rule,
+        start_offset,
+        prefix_frames,
+        &mut |_raw, body| decode(body),
+    )
+}
+
+/// Like [`scan_checked_from`], exposing each frame's raw on-disk bytes
+/// (`u32 BE len || body || u32 BE CRC32C`) alongside its body slice.
+pub(super) fn scan_checked_from_raw<T>(
+    file: &File,
+    file_len: u64,
+    rule: TailRule,
+    start_offset: u64,
+    prefix_frames: Vec<Frame>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
+) -> Result<Scan<T>, KernelError> {
+    let mut scanned = scan_from_raw(file, file_len, start_offset, prefix_frames, decode)?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -653,7 +680,8 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_verified, open_verified_chunked, read_from, read_verified, refresh_from,
+    open_from, open_verified, open_verified_chunked, open_verified_raw, read_from, read_verified,
+    refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every
