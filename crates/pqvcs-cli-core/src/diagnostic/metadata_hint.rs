@@ -31,3 +31,6 @@ pub(super) fn corrupt_local_metadata_hint(path: &Path) -> String {
     }
     "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata".to_owned()
 }
+
+#[cfg(test)]
+mod tests;

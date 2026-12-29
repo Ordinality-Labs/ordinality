@@ -198,11 +198,20 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         Ok(state) => state,
         Err(CliError::CorruptLocalMetadata { .. }) if args.force => {
             remove_state_force(&repo)?;
-            if !ctx.is_json() {
-                ctx.write_warning(
-                    "removed unreadable .ord/rebase-state; your current view and working copy were left unchanged — run 'ord status' to inspect working-copy files",
-                );
+            let warning = "removed unreadable .ord/rebase-state; your working copy was left unchanged — run 'ord status' to inspect working-copy files or 'ord undo' to review history";
+            if ctx.is_json() {
+                let out = json::success_stream("rebase", 256, |w| {
+                    w.object(|obj| {
+                        obj.field_str("schema", REBASE_JSON_SCHEMA);
+                        obj.field_bool("aborted", true);
+                        obj.field_bool("forced", true);
+                        obj.field_bool("working_copy_unchanged", true);
+                        obj.field_str("warning", warning);
+                    });
+                });
+                return write_stdout(ctx, &out);
             }
+            ctx.write_warning(warning);
             return write_stdout(ctx, "aborted interactive rebase\n");
         }
         Err(err) => return Err(err),

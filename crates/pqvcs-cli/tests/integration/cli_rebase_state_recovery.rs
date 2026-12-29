@@ -63,7 +63,7 @@ fn assert_rebase_state_hint(stderr: &str, label: &str) {
 
 #[test]
 fn corrupt_rebase_state_recovery_via_doctor_verify_repair_and_force_abort() {
-    let ord = OrdHarness::shared("corrupt-rebase-state-recovery");
+    let ord = OrdHarness::shared("corrupt-rebase-state-recovery-full");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save v1");

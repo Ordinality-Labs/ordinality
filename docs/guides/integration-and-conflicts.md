@@ -284,7 +284,7 @@ Arguments and flags:
 
 Formatter tools are configured via layered preferences (`ord config set`):
 
-- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder).
+- `fix.tool.<name>.command`: stdin-to-stdout formatter command line (supports optional `$path` placeholder; parsed without a shell—on Windows backslashes are literal so embed a literal double quote by wrapping the argument in single quotes instead of writing `\"`).
 - `fix.tool.<name>.patterns`: comma-separated repository-relative path globs (for example `**/*.rs`).
 - `fix.tool.<name>.enabled`: `true` or `false` (defaults to `true`).
 - `fix.default_revset`: default revset when neither `-s` nor `-r` is passed (defaults to `mutable() & ancestors(@)`).

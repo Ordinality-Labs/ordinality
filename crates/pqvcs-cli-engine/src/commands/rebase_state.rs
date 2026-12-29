@@ -300,3 +300,6 @@ pub fn remove_state_force(repo: &Repo) -> Result<(), CliError> {
     }
     crate::repo::flush_dir(repo.workspace_dir())
 }
+
+#[cfg(test)]
+mod tests;
