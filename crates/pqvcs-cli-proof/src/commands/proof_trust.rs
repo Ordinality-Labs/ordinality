@@ -48,7 +48,7 @@ impl TrustAnchorLoadError {
             | Self::NotRegular { detail, .. }
             | Self::NotDirectory { detail, .. }
             | Self::Malformed { detail, .. }
-            | Self::Refusal { detail, .. } => CliError::Proof(detail),
+            | Self::Refusal { detail, .. } => CliError::ProofProtect(detail),
         }
     }
 }
@@ -91,7 +91,9 @@ pub(crate) fn read_bounded_with_limit_message(
                 format!("{what} is not a regular file"),
             ),
         }),
-        Ok(BoundedFile::TooLarge) => Err(CliError::Proof(format!("{what} {too_large_detail}"))),
+        Ok(BoundedFile::TooLarge) => {
+            Err(CliError::ProofProtect(format!("{what} {too_large_detail}")))
+        }
         Err(source) => Err(CliError::Io {
             path: path.to_path_buf(),
             source,
@@ -320,7 +322,7 @@ fn collect_keys_typed(
 
 /// Loads required signer trust anchors for `ord proof protect`.
 ///
-/// Fails with [`CliError::Proof`] if neither `--trust-anchors` nor `--repo` was
+/// Fails with [`CliError::ProofProtect`] if neither `--trust-anchors` nor `--repo` was
 /// supplied or if the resolved trust store contains no keys.
 pub(crate) fn load_required_trust_anchors(
     trust_anchors: &[PathBuf],
@@ -328,20 +330,20 @@ pub(crate) fn load_required_trust_anchors(
     ctx: &RunContext,
 ) -> Result<ProofTrustAnchors, CliError> {
     if trust_anchors.is_empty() && repo.is_none() {
-        return Err(CliError::Proof(
+        return Err(CliError::ProofProtect(
             "trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>".to_owned(),
         ));
     }
     let keys = collect_keys_typed(trust_anchors, repo, ctx)
         .map_err(TrustAnchorLoadError::into_cli_error)?;
     if keys.is_empty() {
-        return Err(CliError::Proof(
+        return Err(CliError::ProofProtect(
             "trust anchors are empty; at least one trusted signer public key is required"
                 .to_owned(),
         ));
     }
     let anchors = ProofTrustAnchors::new(keys).map_err(|error| {
-        CliError::Proof(format!(
+        CliError::ProofProtect(format!(
             "trust anchors rejected: {} at {}",
             error.code_str(),
             error.field

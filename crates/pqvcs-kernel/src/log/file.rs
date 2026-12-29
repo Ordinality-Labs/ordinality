@@ -163,7 +163,7 @@ impl FileLogStorage {
     ///   log file is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
         let path = path.as_ref().to_path_buf();
-        let opened = frames::open(&path, TailRule::M1, |body| {
+        let opened = frames::open_parallel(&path, TailRule::M1, |body| {
             StoredEntry::decode_ref(body).ok().map(|_| ())
         })?;
         Ok((
@@ -238,7 +238,7 @@ impl FileLogStorage {
             end,
             bodies,
             report,
-        } = frames::open(&path, TailRule::M1, |body| StoredEntry::decode(body).ok())?;
+        } = frames::open_parallel(&path, TailRule::M1, |body| StoredEntry::decode(body).ok())?;
         Ok((
             Self {
                 path,

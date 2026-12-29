@@ -684,3 +684,104 @@ fn store_batch_pool_concurrent_and_nested_callers_no_deadlock() {
         .collect();
     assert_eq!(nested, expected);
 }
+
+#[test]
+fn get_batch_with_bytes_preserves_order_errors_and_ref_forwarding() {
+    use std::cell::Cell;
+
+    each_backend(|store, alg| {
+        assert!(store.get_batch_with_bytes(&[], 0).unwrap().is_empty());
+        assert!(store
+            .get_batch_with_bytes(&[], 256 << 10)
+            .unwrap()
+            .is_empty());
+
+        let objects: Vec<Vec<u8>> = (0..6)
+            .map(|i| {
+                Blob {
+                    content: vec![i as u8; 16 << 10],
+                }
+                .encode()
+                .unwrap()
+            })
+            .collect();
+        let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+        let ids = store.put_batch(&refs).unwrap();
+        let id_refs: Vec<&ObjectId> = ids.iter().collect();
+        let total_bytes: usize = objects.iter().map(Vec::len).sum();
+
+        assert_eq!(
+            store
+                .get_batch_with_bytes(&[&ids[0]], objects[0].len())
+                .unwrap(),
+            vec![objects[0].clone()]
+        );
+        assert_eq!(
+            store.get_batch_with_bytes(&id_refs, total_bytes).unwrap(),
+            objects
+        );
+        assert_eq!(store.get_batch_with_bytes(&id_refs, 0).unwrap(), objects);
+
+        let missing_first = random_id(alg);
+        let missing_second = random_id(alg);
+        let err = store
+            .get_batch_with_bytes(
+                &[&ids[0], &missing_first, &ids[1], &missing_second],
+                total_bytes,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, KernelError::NotFound(ref id) if *id == missing_first),
+            "expected first missing id {missing_first}, got {err:?}"
+        );
+    });
+
+    // Verify `impl<S: ObjectStore + ?Sized> ObjectStore for &S` forwards
+    // `get_batch_with_bytes` with the exact byte hint rather than falling back to `get_batch`.
+    struct HintRecordingStore {
+        inner: MemoryStore,
+        last_hint: Cell<Option<usize>>,
+    }
+
+    impl ObjectStore for HintRecordingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch_with_bytes(
+            &self,
+            ids: &[&ObjectId],
+            total_bytes: usize,
+        ) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.last_hint.set(Some(total_bytes));
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let recorder = HintRecordingStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        last_hint: Cell::new(None),
+    };
+    let a = Blob {
+        content: b"alpha".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let b = Blob {
+        content: b"beta".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let id_a = recorder.put(&a).unwrap();
+    let id_b = recorder.put(&b).unwrap();
+
+    let borrowed: &HintRecordingStore = &recorder;
+    let out = ObjectStore::get_batch_with_bytes(&borrowed, &[&id_a, &id_b], 128 << 10).unwrap();
+    assert_eq!(out, vec![a, b]);
+    assert_eq!(recorder.last_hint.get(), Some(128 << 10));
+}
