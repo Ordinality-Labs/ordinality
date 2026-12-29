@@ -414,6 +414,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
     use super::plan::plan_apply;
+    use crate::wc::portable::NameFolding;
     use crate::wc::state::FlatEntries;
     use crate::wc::tree::{EmptyDirs, TreeCache};
     use pqvcs_kernel_test_support::CountingStore;
@@ -514,6 +515,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
         view.default_working_copy(),
         &direct_patch,
         false,
+        NameFolding::default(),
         None,
     )
     .unwrap();
@@ -533,6 +535,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
         view.default_working_copy(),
         &direct_patch,
         false,
+        NameFolding::default(),
         Some(warm_trees.clone()),
     )
     .unwrap();
@@ -570,6 +573,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
         view.default_working_copy(),
         &three_way_patch,
         true,
+        NameFolding::default(),
         None,
     )
     .unwrap();
@@ -583,6 +587,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
         view.default_working_copy(),
         &three_way_patch,
         true,
+        NameFolding::default(),
         Some(warm_trees),
     )
     .unwrap();
@@ -731,3 +736,5 @@ fn diagnoses_hunk_and_delete_line_ending_mismatches_accurately() {
         None
     );
 }
+
+mod folding;
