@@ -31,9 +31,12 @@ disposable directory in about five minutes:
 
 ## Step 1: Initialize a colocated repository (`ord init`)
 
-Create a temporary directory and initialize Ordinality:
+Create a disposable key directory outside the repository, then create a
+temporary repository directory and initialize Ordinality:
 
 ```console
+$ export ORD_KEY_DIR=/tmp/ord-tutorial-keys
+$ mkdir -p "$ORD_KEY_DIR" && chmod 700 "$ORD_KEY_DIR"
 $ mkdir -p /tmp/ord-tutorial && cd /tmp/ord-tutorial
 $ ord init
 initialized ord repository at /tmp/ord-tutorial
@@ -43,9 +46,10 @@ initialized ord repository at /tmp/ord-tutorial
   tracked files: 0
 ```
 
-`ord init` creates `.ord/` alongside `.git/`, generates a local software device
-signing key, and adds `/.ord/` to `.git/info/exclude` so Git ignores internal
-Ordinality metadata.
+`ord init` creates `.ord/` alongside `.git/`, generates a disposable local
+software device signing key in `$ORD_KEY_DIR` (leaving your real device key
+store untouched), and adds `/.ord/` to `.git/info/exclude` so Git ignores
+internal Ordinality metadata.
 
 ---
 
@@ -177,6 +181,19 @@ offline at any time:
 
 ```console
 $ ord verify
+```
+
+---
+
+## Cleanup
+
+Remove the temporary tutorial repository and disposable key directory, and clear
+`ORD_KEY_DIR`:
+
+```console
+$ cd /
+$ rm -rf /tmp/ord-tutorial "$ORD_KEY_DIR"
+$ unset ORD_KEY_DIR
 ```
 
 ---

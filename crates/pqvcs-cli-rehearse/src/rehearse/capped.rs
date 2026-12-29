@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
 use crate::wc::overlay::ScanOverlayStore;
@@ -47,6 +47,19 @@ impl<'a> CappedStore<'a> {
     pub(crate) fn used_bytes(&self) -> u64 {
         self.used.get()
     }
+
+    fn record_written(&self, id: &ObjectId, len: usize) -> Result<(), KernelError> {
+        if self.seen.borrow_mut().insert(id.clone()) {
+            let len = u64::try_from(len).unwrap_or(u64::MAX);
+            let used = self.used.get().saturating_add(len);
+            self.used.set(used);
+            if used > self.cap {
+                self.hit.set(true);
+                return Err(KernelError::InvalidParams(CAP_MESSAGE));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ObjectStore for CappedStore<'_> {
@@ -55,23 +68,46 @@ impl ObjectStore for CappedStore<'_> {
             return Err(KernelError::InvalidParams(CAP_MESSAGE));
         }
         let id = self.inner.put(encoded)?;
-        if self.seen.borrow_mut().insert(id.clone()) {
-            let len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
-            let used = self.used.get().saturating_add(len);
-            self.used.set(used);
-            if used > self.cap {
-                self.hit.set(true);
-                return Err(KernelError::InvalidParams(CAP_MESSAGE));
-            }
-        }
+        self.record_written(&id, encoded.len())?;
         Ok(id)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if self.hit.get() {
+            return Err(KernelError::InvalidParams(CAP_MESSAGE));
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        for prepared in objects {
+            let len = prepared.as_bytes().len();
+            let id = self
+                .inner
+                .put_prepared_batch(vec![prepared])?
+                .into_iter()
+                .next()
+                .ok_or(KernelError::InvalidParams(
+                    "overlay returned empty batch result",
+                ))?;
+            self.record_written(&id, len)?;
+            ids.push(id);
+        }
+        Ok(ids)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         self.inner.get(id)
     }
 
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.inner.get_batch(ids)
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         self.inner.contains(id)
     }
 }
+
+#[cfg(test)]
+mod tests;
