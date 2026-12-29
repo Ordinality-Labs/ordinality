@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write as _};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -27,7 +27,7 @@ use super::metadata::{write_run_metadata, RunMetadata};
 use super::scope::{enforce_view_diff_scope, take_reported_scope_violation, uncovered_paths};
 use super::{current_view, resolve_run};
 use crate::commands::{self, BridgeContext, RunContext};
-use crate::error::CliError;
+use crate::error::{CliError, ScopeViolationDisposition};
 use crate::helpers::corrupt;
 use crate::json;
 #[cfg(test)]
@@ -764,11 +764,11 @@ pub(super) fn end_run_with_context(
                                 ) {
                                     Ok(true) => {
                                         if let CliError::AgentScopeViolation {
-                                            ref mut reverted,
+                                            ref mut disposition,
                                             ..
                                         } = scope_err
                                         {
-                                            *reverted = true;
+                                            *disposition = ScopeViolationDisposition::Reverted;
                                         }
                                     }
                                     Ok(false) => {
@@ -796,11 +796,26 @@ pub(super) fn end_run_with_context(
     };
 
     if child_failed
-        && let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
-            (&reported_scope_paths, &scope_violation)
+        && let (
+            Some(reported),
+            Some(CliError::AgentScopeViolation {
+                paths, disposition, ..
+            }),
+        ) = (&reported_scope_paths, &scope_violation)
     {
         let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
         if *reported == current_rejected {
+            if *disposition == ScopeViolationDisposition::Reverted {
+                let line = format!(
+                    "ord: automatically reverted out-of-scope path(s): {}",
+                    paths.join(", ")
+                );
+                if let Some(run_ctx) = ctx {
+                    let _ = writeln!(run_ctx.stderr_writer(), "{line}");
+                } else {
+                    pqvcs_cli_core::stderr::write_line(&line);
+                }
+            }
             scope_violation = None;
         }
     }
