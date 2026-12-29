@@ -64,6 +64,7 @@ mod common {
 }
 
 mod backend_batch_cache;
+mod backend_cli_color;
 mod backend_cli_json_quiet;
 mod backend_cli_keys;
 mod backend_cli_output;
