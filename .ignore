@@ -40,3 +40,30 @@ docs/m7/candidate-wire-table.md
 docs/m7/m8-wire-dossier.md
 scripts/file-size-ratchet-baseline.json
 scripts/wildcard-ratchet-baseline.json
+scripts/*-baseline.json
+
+# Exclude historical milestone archives while keeping active generator/reader scripts searchable.
+docs/m2/**
+docs/m3/**
+docs/m4/**
+!docs/m4/wire_table_data.py
+!docs/m4/gen_wire_table.py
+docs/m5/**
+docs/m6/**
+docs/m7/**
+docs/m8/**
+!docs/m8/independent_reader.py
+docs/m9/**
+!docs/m9/corpus_tool.py
+
+# Exclude static site binary media and icon assets while keeping HTML/CSS/JS sources searchable.
+site/**/*.jpg
+site/**/*.jpeg
+site/**/*.png
+site/**/*.gif
+site/**/*.webp
+site/**/*.ico
+site/**/*.pdf
+site/**/*.woff
+site/**/*.woff2
+site/ordinality-icon.svg

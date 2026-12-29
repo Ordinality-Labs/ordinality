@@ -627,21 +627,30 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Build and smoke-test self-hosted appliance image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build self-hosted appliance image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/appliance/Dockerfile
+          load: true
+          tags: |
+            ghcr.io/ordinality-labs/ordinality-appliance:${{ needs.resolve.outputs.tag }}
+            ghcr.io/ordinality-labs/ordinality-appliance:latest
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
+          cache-from: type=gha,scope=appliance-container
+
+      - name: Smoke-test self-hosted appliance image
         shell: bash
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
-          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker build \
-            -f deploy/appliance/Dockerfile \
-            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
-            --label "org.opencontainers.image.version=${TAG}" \
-            -t "${image}:${TAG}" \
-            -t "${image}:latest" \
-            .
           docker run --rm --entrypoint /usr/local/bin/pqvcs-appliance "${image}:${TAG}" --help
 
       - name: Export appliance image archive
