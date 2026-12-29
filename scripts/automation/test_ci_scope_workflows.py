@@ -764,6 +764,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "rust-toolchain.toml",
             "Cargo.lock",
             ".github/workflows/check.yml",
+            "scripts/build-appliance-binaries.sh",
             "crates/pqvcs-m8-production-service/src/lib.rs",
             "crates/pqvcs-hosted-service/src/main.rs",
             "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs",
@@ -829,7 +830,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
+            "uses: ./actions/cargo-registry-cache",
+            "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
+            "python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance",
+            "bash /src/scripts/build-appliance-binaries.sh",
+            "docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
@@ -839,6 +844,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "license.localEvaluationPilot=true",
             "ERR_LICENSE_MISSING",
             "--local-evaluation-pilot",
+            "actions/cache/save@",
         ):
             self.assertIn(snippet, appliance_body)
         for forbidden in (
