@@ -207,9 +207,9 @@ fn parse_dirc_rejects_sdir_extension_and_directory_mode_and_sparse_paths_falls_b
         "directory mode 0o040000 must be rejected"
     );
 
-    // 3. DIRC v4 index -> sparse_paths falls back to `git ls-files -z -t`.
+    // 3. DIRC v4 index -> sparse_paths runs in process with zero Git spawns.
     git_ok(&scratch, &["update-index", "--index-version", "4"]);
-    let log = scratch.root.join("git-v4-fallback.log");
+    let log = scratch.root.join("git-v4-in-process.log");
     let Some((_bin_dir, shim)) = logging_git(&log) else {
         return;
     };
@@ -222,10 +222,10 @@ fn parse_dirc_rejects_sdir_extension_and_directory_mode_and_sparse_paths_falls_b
     let _ = fs::remove_file(&log);
     let got = sparse_paths(&git, &test_config(true)).unwrap();
     assert_eq!(got, vec![b"b.txt".to_vec()]);
-    let invocations = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        invocations.contains("ls-files"),
-        "DIRC v4 must fall back to git ls-files, got:\n{invocations}"
+        !log.exists(),
+        "DIRC v4 sparse_paths must run in process without git ls-files, got:\n{}",
+        fs::read_to_string(&log).unwrap_or_default()
     );
 
     // 4. Split-index ("link") -> sparse_paths falls back to `git ls-files -z -t`.

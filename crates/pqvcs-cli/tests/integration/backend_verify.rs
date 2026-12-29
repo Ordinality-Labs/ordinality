@@ -701,7 +701,7 @@ fn verify_rejects_wrong_commit_origin_for_import_and_export() {
     let (position, reason) = bridge_verify_failure(&h);
     assert_eq!(position, 1);
     assert!(
-        reason.contains("has origin Exported instead of Observed"),
+        reason.contains("has origin exported instead of observed"),
         "{reason}"
     );
 
@@ -713,7 +713,7 @@ fn verify_rejects_wrong_commit_origin_for_import_and_export() {
     let (position, reason) = bridge_verify_failure(&h);
     assert_eq!(position, 1);
     assert!(
-        reason.contains("has origin Observed instead of Exported"),
+        reason.contains("has origin observed instead of exported"),
         "{reason}"
     );
 }

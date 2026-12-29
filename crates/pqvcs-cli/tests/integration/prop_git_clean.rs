@@ -345,6 +345,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         eol: eol.convert(),
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -535,7 +536,7 @@ fn compare_file(
     let (expected_id, expected_bytes) = match cleaned {
         Cleaned::Bytes(bytes) => {
             let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, &bytes);
-            (hex::encode(id.bytes()), Some(bytes))
+            (hex::encode(id.bytes()), Some(bytes.into_owned()))
         }
         Cleaned::AskGit => (hash_with_git(ord, &file.path, &file.bytes), None),
     };

@@ -1,12 +1,12 @@
-//! Targeted in-process stat refresh for DIRC v2/v3 Git index files.
+//! Targeted in-process stat refresh for DIRC v2/v3/v4 Git index files.
 //!
 //! After `git read-tree --reset`, entries unchanged since the previous index
 //! already carry valid stat metadata, while newly added or modified entries
-//! have zeroed stat fields. When the index uses DIRC v2/v3 without split-index,
-//! we verify plain/CRLF/text zeroed entries in process and verify only zeroed
-//! delegated entries (`filter`, `ident`, `working-tree-encoding`) with targeted
-//! `git hash-object` calls, recomputing the trailing index checksum instead of
-//! spawning a full-tree `git update-index -q --refresh`.
+//! have zeroed stat fields. When the index uses DIRC v2/v3/v4 without
+//! split-index, we verify plain/CRLF/text zeroed entries in process and verify
+//! only zeroed delegated entries (`filter`, `ident`, `working-tree-encoding`)
+//! with targeted `git hash-object` calls, recomputing the trailing index
+//! checksum instead of spawning a full-tree `git update-index -q --refresh`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -21,7 +21,12 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::export::VerifiedExportStat;
 #[cfg(unix)]
 use crate::git::worktree_resolver::SafeSymlink;
-use crate::git::worktree_resolver::{SafeOpen, SafeRead, WorktreeResolver};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use crate::git::worktree_resolver::{
+    take_regular_file_open_count, take_regular_file_stat_count,
+};
+use crate::git::worktree_resolver::{SafeOpen, SafeRead, SafeStat, WorktreeResolver};
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -125,11 +130,11 @@ pub fn refresh_dirc_entries(
     TargetedRefresh::Updated
 }
 
-/// Attempts to refresh zeroed stat entries in a DIRC v2/v3 index buffer in
-/// place. Returns [`TargetedRefresh::FallbackToGit`] whenever DIRC v4,
-/// split-index, malformed data, unreadable/missing tracked attribute files, or
-/// delegated Git filters (`filter`, `ident`, `working-tree-encoding`) apply to
-/// a zeroed path.
+/// Attempts to refresh zeroed stat entries in a DIRC v2/v3/v4 index buffer in
+/// place. Returns [`TargetedRefresh::FallbackToGit`] whenever split-index,
+/// malformed data, unreadable/missing tracked attribute files, or delegated
+/// Git filters (`filter`, `ident`, `working-tree-encoding`) apply to a zeroed
+/// path.
 #[doc(hidden)]
 pub fn refresh_zeroed_entries(
     git: &Git,
@@ -148,16 +153,16 @@ pub fn refresh_zeroed_entries(
     let mut has_case_collision = false;
     for entry in &parsed.entries {
         if cfg.ignorecase && !has_case_collision {
-            let folded = folded_index_key(entry.path);
+            let folded = folded_index_key(entry.path.as_ref());
             if let Some(&existing) = folded_paths.get(&folded) {
-                if existing != entry.path {
+                if existing != entry.path.as_ref() {
                     has_case_collision = true;
                 }
             } else {
-                folded_paths.insert(folded, entry.path);
+                folded_paths.insert(folded, entry.path.as_ref());
             }
         }
-        if let Some(dir) = tracked_gitattributes_dir(entry.path, cfg.ignorecase) {
+        if let Some(dir) = tracked_gitattributes_dir(entry.path.as_ref(), cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
         }
         if entry.stat.is_zeroed()
@@ -170,7 +175,7 @@ pub fn refresh_zeroed_entries(
                 slot: entry.offset,
                 mode: entry.mode,
                 oid: entry.oid,
-                path: entry.path,
+                path: entry.path.as_ref(),
             });
         }
     }
@@ -266,6 +271,39 @@ fn compute_zeroed_stat_updates(
                 let Some(path_attrs) = path_attrs.as_ref() else {
                     continue;
                 };
+                let matching_hint = export_hints
+                    .and_then(|hints| hints.get(entry.path))
+                    .filter(|hint| hint.mode == entry.mode && hint.oid.bytes() == entry.oid);
+                let asks_git = convert::asks_git(path_attrs);
+                if matching_hint.is_some() || asks_git {
+                    let SafeStat::Regular {
+                        mut stat,
+                        len,
+                        #[cfg(unix)]
+                        is_executable,
+                    } = resolver.stat_regular_file(entry.path)
+                    else {
+                        continue;
+                    };
+                    if len > MAX_IN_PROCESS_REFRESH_BYTES {
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    if is_executable != (entry.mode == 0o100755) {
+                        continue;
+                    }
+                    if let Some(hint) = matching_hint
+                        && stat == hint.stat
+                    {
+                        stat.smudge_if_racy(index_write_sec);
+                        updates.push((entry.slot, stat));
+                        continue;
+                    }
+                    if asks_git {
+                        delegated_candidates.push((entry, stat));
+                        continue;
+                    }
+                }
                 let SafeOpen::File(opened) = resolver.open_regular_file(entry.path) else {
                     continue;
                 };
@@ -284,20 +322,6 @@ fn compute_zeroed_stat_updates(
                 let Some(mut stat) = StatFields::from_metadata(meta) else {
                     continue;
                 };
-                if let Some(hint) = export_hints.and_then(|hints| hints.get(entry.path))
-                    && hint.mode == entry.mode
-                    && hint.oid.bytes() == entry.oid
-                    && stat == hint.stat
-                {
-                    stat.smudge_if_racy(index_write_sec);
-                    updates.push((entry.slot, stat));
-                    continue;
-                }
-                if convert::asks_git(path_attrs) {
-                    drop(opened);
-                    delegated_candidates.push((entry, stat));
-                    continue;
-                }
                 let SafeRead::Bytes(contents) = opened.read_bounded(MAX_IN_PROCESS_REFRESH_BYTES)
                 else {
                     continue;

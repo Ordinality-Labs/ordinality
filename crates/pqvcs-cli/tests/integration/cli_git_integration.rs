@@ -1,9 +1,11 @@
 //! Git bridge, Git property-based, and Git unit integration tests for `pqvcs-cli`.
 
+mod cli_bridge_config_repair;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
 mod cli_git_push;
+mod cli_git_remote_and_top_level;
 mod cli_git_reshape;
 mod cli_git_stale_gating;
 mod cli_git_status_log;

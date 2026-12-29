@@ -4,6 +4,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+CONVENTIONS_MD = ROOT / "docs" / "agent-context" / "conventions.md"
+CONTRIBUTING_MD = ROOT / "CONTRIBUTING.md"
 
 
 def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
@@ -230,7 +232,7 @@ class CheckStaticWorkersContractMixin:
             self.assertIn("scripts/ci-scope-graph.py --repo-root . --worker-plan", text)
             self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
-    def test_check_scripts_pin_ord_build_commit_for_clippy_invocations(self) -> None:
+    def test_check_scripts_do_not_inject_ord_build_commit_for_clippy_invocations(self) -> None:
         sh_lines = [
             line
             for line in CHECK_SH.read_text(encoding="utf-8").splitlines()
@@ -238,7 +240,8 @@ class CheckStaticWorkersContractMixin:
         ]
         self.assertEqual(len(sh_lines), 15, sh_lines)
         for line in sh_lines:
-            self.assertIn('ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}"', line)
+            self.assertNotIn("ORD_BUILD_COMMIT", line)
+            self.assertIn('env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy ', line)
 
         ps1_text = CHECK_PS1.read_text(encoding="utf-8")
         wrapper_block = _extract_block(
@@ -246,9 +249,8 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {",
             "    function Record-CargoJsonUnits(",
         )
-        self.assertIn("Test-Path Env:ORD_BUILD_COMMIT", wrapper_block)
-        self.assertIn('$env:ORD_BUILD_COMMIT = "static-check"', wrapper_block)
-        self.assertIn("Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue", wrapper_block)
+        self.assertNotIn("ORD_BUILD_COMMIT", wrapper_block)
+        self.assertIn('$env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""', wrapper_block)
 
     def test_local_full_modes_have_automation_and_static_guard_unit_test_parity(self) -> None:
         sh_text = CHECK_SH.read_text(encoding="utf-8")
@@ -285,6 +287,7 @@ class CheckStaticWorkersContractMixin:
             "    $ciStepOwner = @{",
             "    function Resolve-PythonCommand(",
         )
+        self.assertIn('FeatureParity = "static"', ps1_gating)
         self.assertIn('StaticGuardTests = "static"', ps1_gating)
         self.assertIn('$name -eq "StaticGuardTests"', ps1_gating)
 
@@ -296,6 +299,7 @@ class CheckStaticWorkersContractMixin:
         for token in (
             '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
+            '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):
             self.assertIn(token, ps1_pre_clippy)
 
@@ -309,9 +313,109 @@ class CheckStaticWorkersContractMixin:
             "Get-BoundedBgJobLimit",
             '"scripts/automation/run_tests.py", "-j", $automationJobs',
             'if (Test-StepEnabled "StaticGuardTests") {',
-            '"scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py"',
+            '"scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py"',
             "$env:ORD_WILDCARD_REEXPORTS_RECEIPT = $localStaticWildcardReceiptPath",
             "$env:ORD_PYTHON_IMPORTS_RECEIPT = $localStaticPythonImportsReceiptPath",
             '$env:PYTHONDONTWRITEBYTECODE = "1"',
         ):
             self.assertIn(token, ps1_local_static)
+
+        sh_local_guards = set(
+            re.findall(r'"\$python"\s+(scripts/[a-zA-Z0-9_-]+\.py)\b', sh_pre_clippy)
+        )
+        ps1_local_guards = set(
+            re.findall(
+                r'Exe\s*=\s*\$localPreClippyPython;\s*Args\s*=\s*@\(\s*"(scripts/[a-zA-Z0-9_-]+\.py)"',
+                ps1_pre_clippy,
+            )
+        )
+        self.assertTrue(sh_local_guards, "expected local Python static guard scripts in scripts/check.sh")
+        self.assertEqual(
+            sh_local_guards,
+            ps1_local_guards,
+            "scripts/check.sh and scripts/check.ps1 must run the exact same local Python static guard scripts",
+        )
+        self.assertIn("scripts/check-feature-parity.py", sh_local_guards)
+
+        sh_static_guard_line = next(
+            (
+                line
+                for line in sh_local_tail.splitlines()
+                if '"$local_tmp/static_guard_tests"' in line and "-m unittest" in line
+            ),
+            "",
+        )
+        sh_ci_static_block = _extract_block(
+            sh_text,
+            'if [[ -n "$ci_static" ]]; then',
+            'if [[ -n "$ci_lane" ]]; then',
+        )
+        sh_ci_static_guard_line = next(
+            (
+                line
+                for line in sh_ci_static_block.splitlines()
+                if '"$static_tmp/static_guard_tests"' in line and "-m unittest" in line
+            ),
+            "",
+        )
+        ps1_static_guard_line = next(
+            (
+                line
+                for line in ps1_local_static.splitlines()
+                if 'Key = "static_guard_tests"' in line
+            ),
+            "",
+        )
+        sh_static_guard_tests = set(
+            re.findall(r"\b(scripts/test_[a-zA-Z0-9_]+\.py)\b", sh_static_guard_line)
+        )
+        sh_ci_static_guard_tests = set(
+            re.findall(r"\b(scripts/test_[a-zA-Z0-9_]+\.py)\b", sh_ci_static_guard_line)
+        )
+        ps1_static_guard_tests = set(
+            re.findall(r'"(scripts/test_[a-zA-Z0-9_]+\.py)"', ps1_static_guard_line)
+        )
+        self.assertTrue(sh_static_guard_tests, "expected static guard unit test files in scripts/check.sh")
+        self.assertEqual(
+            sh_static_guard_tests,
+            sh_ci_static_guard_tests,
+            "scripts/check.sh local and --ci-static modes must run the exact same static guard unit tests",
+        )
+        self.assertEqual(
+            sh_static_guard_tests,
+            ps1_static_guard_tests,
+            "scripts/check.sh and scripts/check.ps1 must run the exact same static guard unit tests",
+        )
+        self.assertIn("scripts/test_check_feature_parity.py", sh_static_guard_tests)
+
+        # scripts/check_fmt.py is an internal parallel rustfmt wrapper documented as `cargo fmt --all -- --check`.
+        documented_guards = sorted(sh_local_guards - {"scripts/check_fmt.py"})
+        conventions_text = CONVENTIONS_MD.read_text(encoding="utf-8")
+        conventions_checks_block = _extract_block(
+            conventions_text,
+            "## Individual check commands",
+            "## CI parity and lane gating",
+        )
+        contributing_text = CONTRIBUTING_MD.read_text(encoding="utf-8")
+        contributing_checks_block = _extract_block(
+            contributing_text,
+            "### Individual guardrails",
+            "### Standalone `ord-tui` and VS Code extension checks",
+        )
+        for guard_script in documented_guards:
+            self.assertIn(
+                f"python3 {guard_script}",
+                conventions_checks_block,
+                f"docs/agent-context/conventions.md must document `{guard_script}`",
+            )
+            self.assertIn(
+                f"python3 {guard_script}",
+                contributing_checks_block,
+                f"CONTRIBUTING.md must document `{guard_script}`",
+            )
+        for test_script in sorted(sh_static_guard_tests):
+            self.assertIn(
+                test_script,
+                conventions_text,
+                f"docs/agent-context/conventions.md must document static guard unit test `{test_script}`",
+            )

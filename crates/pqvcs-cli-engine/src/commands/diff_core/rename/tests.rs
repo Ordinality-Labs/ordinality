@@ -1,19 +1,25 @@
 use std::cell::Cell;
 
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::object::{has_tag, Blob, Chunk, FileManifest};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 
-use super::{resolve_rename_source, DEFAULT_RENAME_THRESHOLD};
+use super::super::{
+    plan_tree_diffs, read_file_if_within_limit, DiffChangeKind, MAX_SIMILARITY_BLOB_BYTES,
+};
+use super::{match_rename_pairs, resolve_rename_source, DEFAULT_RENAME_THRESHOLD};
+use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 
 struct BlobCountingStore {
     inner: MemoryStore,
     blob_reads: Cell<usize>,
+    chunk_reads: Cell<usize>,
 }
 
 impl BlobCountingStore {
@@ -21,6 +27,7 @@ impl BlobCountingStore {
         Self {
             inner: MemoryStore::new(HashAlgorithm::Sha384),
             blob_reads: Cell::new(0),
+            chunk_reads: Cell::new(0),
         }
     }
 
@@ -29,6 +36,21 @@ impl BlobCountingStore {
             content: data.to_vec(),
         };
         self.inner.put(&blob.encode().unwrap()).unwrap()
+    }
+
+    fn put_file(&self, data: &[u8]) -> ObjectId {
+        store_file(
+            &self.inner,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    }
+
+    fn reset_counts(&self) {
+        self.blob_reads.set(0);
+        self.chunk_reads.set(0);
     }
 
     fn put_tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
@@ -53,8 +75,11 @@ impl ObjectStore for BlobCountingStore {
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         let bytes = self.inner.get(id)?;
-        if Blob::decode(&bytes).is_ok() {
+        if has_tag(&bytes, Blob::TAG) {
             self.blob_reads.set(self.blob_reads.get().saturating_add(1));
+        } else if has_tag(&bytes, Chunk::TAG) {
+            self.chunk_reads
+                .set(self.chunk_reads.get().saturating_add(1));
         }
         Ok(bytes)
     }
@@ -62,6 +87,30 @@ impl ObjectStore for BlobCountingStore {
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         self.inner.contains(id)
     }
+}
+
+fn make_text_payload(len: usize, seed: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut line_no: usize = 0;
+    while out.len() < len {
+        let line = format!("seed-{seed:02x}-line-{line_no:06}\n");
+        let remaining = len.saturating_sub(out.len());
+        let take = remaining.min(line.len());
+        if let Some(slice) = line.as_bytes().get(..take) {
+            out.extend_from_slice(slice);
+        }
+        line_no = line_no.saturating_add(1);
+    }
+    out
+}
+
+fn assert_is_chunked_manifest(store: &BlobCountingStore, id: &ObjectId) {
+    let encoded = store.inner.get(id).unwrap();
+    let manifest = FileManifest::decode(&encoded).expect("expected FileManifest");
+    assert!(
+        !manifest.chunks.is_empty(),
+        "expected manifest to reference at least one chunk"
+    );
 }
 
 #[test]
@@ -145,4 +194,344 @@ fn resolve_rename_source_fuzzy_match_respects_threshold_and_tie_breaks_determini
     )
     .unwrap();
     assert!(no_match.is_none());
+}
+
+#[test]
+fn read_file_if_within_limit_skips_chunks_above_limit_and_reads_at_limit() {
+    let store = BlobCountingStore::new();
+    let exact_data = make_text_payload(MAX_SIMILARITY_BLOB_BYTES, 1);
+    let oversized_data = make_text_payload(MAX_SIMILARITY_BLOB_BYTES.saturating_add(1), 2);
+    let exact_id = store.put_file(&exact_data);
+    let oversized_id = store.put_file(&oversized_data);
+    let small_id = store.put_blob(b"small blob\n");
+
+    assert_is_chunked_manifest(&store, &exact_id);
+    assert_is_chunked_manifest(&store, &oversized_id);
+
+    store.reset_counts();
+    let skipped = read_file_if_within_limit(&store, &oversized_id, MAX_SIMILARITY_BLOB_BYTES)
+        .expect("oversized manifest should return Ok(None)");
+    assert!(skipped.is_none());
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "oversized FileManifest must not fetch any Chunk objects"
+    );
+
+    store.reset_counts();
+    let exact_read = read_file_if_within_limit(&store, &exact_id, MAX_SIMILARITY_BLOB_BYTES)
+        .expect("1 MiB manifest should read")
+        .expect("1 MiB manifest should be within limit");
+    assert_eq!(exact_read, exact_data);
+    assert!(
+        store.chunk_reads.get() > 0,
+        "1 MiB FileManifest should read its chunks"
+    );
+
+    store.reset_counts();
+    let small_read = read_file_if_within_limit(&store, &small_id, MAX_SIMILARITY_BLOB_BYTES)
+        .expect("small blob should read")
+        .expect("small blob should be within limit");
+    assert_eq!(small_read, b"small blob\n");
+
+    // Error propagation: missing object and non-file object (Tree).
+    let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"does-not-exist");
+    assert!(read_file_if_within_limit(&store, &missing_id, MAX_SIMILARITY_BLOB_BYTES).is_err());
+
+    let tree_id = store.put_tree(&[(b"small.txt", EntryKind::File, &small_id)]);
+    assert!(read_file_if_within_limit(&store, &tree_id, MAX_SIMILARITY_BLOB_BYTES).is_err());
+}
+
+#[test]
+fn match_rename_pairs_skips_chunks_for_oversized_files_and_matches_exact_limit() {
+    let store = BlobCountingStore::new();
+    let oversized_a = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        10,
+    ));
+    let oversized_b = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        11,
+    ));
+    assert_is_chunked_manifest(&store, &oversized_a);
+    assert_is_chunked_manifest(&store, &oversized_b);
+
+    let deleted = vec![(
+        b"old_big.bin".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: oversized_a,
+        },
+    )];
+    let added = vec![(
+        b"new_big.bin".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: oversized_b,
+        },
+    )];
+    let mut matched_del = vec![false; deleted.len()];
+    let mut matched_add = vec![false; added.len()];
+
+    store.reset_counts();
+    let pairs = match_rename_pairs(
+        &store,
+        &deleted,
+        &added,
+        DEFAULT_RENAME_THRESHOLD,
+        &mut matched_del,
+        &mut matched_add,
+    )
+    .unwrap();
+    assert!(pairs.is_empty());
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "match_rename_pairs must fetch zero chunks for oversized files"
+    );
+
+    // Boundary: files of exact size MAX_SIMILARITY_BLOB_BYTES (1 MiB, chunked) still match.
+    let exact_old = make_text_payload(MAX_SIMILARITY_BLOB_BYTES, 20);
+    let mut exact_new = exact_old.clone();
+    if let Some(first) = exact_new.first_mut() {
+        *first = b'X';
+    }
+    let exact_old_id = store.put_file(&exact_old);
+    let exact_new_id = store.put_file(&exact_new);
+    assert_is_chunked_manifest(&store, &exact_old_id);
+    assert_is_chunked_manifest(&store, &exact_new_id);
+
+    let deleted_exact = vec![(
+        b"old_1m.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: exact_old_id,
+        },
+    )];
+    let added_exact = vec![(
+        b"new_1m.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: exact_new_id,
+        },
+    )];
+    let mut matched_del_exact = vec![false; deleted_exact.len()];
+    let mut matched_add_exact = vec![false; added_exact.len()];
+
+    let exact_pairs = match_rename_pairs(
+        &store,
+        &deleted_exact,
+        &added_exact,
+        DEFAULT_RENAME_THRESHOLD,
+        &mut matched_del_exact,
+        &mut matched_add_exact,
+    )
+    .unwrap();
+    assert_eq!(exact_pairs.len(), 1);
+    assert!(
+        exact_pairs
+            .first()
+            .is_some_and(|p| p.similarity >= DEFAULT_RENAME_THRESHOLD),
+        "1 MiB chunked file should still match fuzzy rename"
+    );
+}
+
+#[test]
+fn resolve_rename_source_skips_chunks_for_oversized_files_and_matches_exact_limit() {
+    let store = BlobCountingStore::new();
+    let oversized_del = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        30,
+    ));
+    let oversized_new = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        31,
+    ));
+    assert_is_chunked_manifest(&store, &oversized_del);
+    assert_is_chunked_manifest(&store, &oversized_new);
+
+    let small_old = store.put_blob(b"alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\n");
+    let small_new = store.put_blob(b"alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\nCHANGED\n");
+
+    let parent_tree = store.put_tree(&[
+        (b"big_old.bin", EntryKind::File, &oversized_del),
+        (b"small_old.txt", EntryKind::File, &small_old),
+    ]);
+    let child_tree = store.put_tree(&[
+        (b"big_new.bin", EntryKind::File, &oversized_new),
+        (b"small_new.txt", EntryKind::File, &small_new),
+    ]);
+
+    // Oversized new_entry exits before reading any chunks.
+    store.reset_counts();
+    let mut tree_cache = TreeCache::new(&store);
+    let oversized_match = resolve_rename_source(
+        &store,
+        &mut tree_cache,
+        &parent_tree,
+        &child_tree,
+        &Entry {
+            kind: EntryKind::File,
+            target: oversized_new,
+        },
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap();
+    assert!(oversized_match.is_none());
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "resolve_rename_source must fetch zero chunks for oversized new_entry"
+    );
+
+    // Small new_entry skips oversized deleted candidate without reading its chunks and matches small_old.
+    store.reset_counts();
+    let small_match = resolve_rename_source(
+        &store,
+        &mut tree_cache,
+        &parent_tree,
+        &child_tree,
+        &Entry {
+            kind: EntryKind::File,
+            target: small_new,
+        },
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("small rename should match");
+    assert_eq!(small_match.old_path, b"small_old.txt");
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "resolve_rename_source must fetch zero chunks for oversized deleted candidate"
+    );
+
+    // Exact 1 MiB chunked file still matches.
+    let exact_old_bytes = make_text_payload(MAX_SIMILARITY_BLOB_BYTES, 32);
+    let mut exact_new_bytes = exact_old_bytes.clone();
+    if let Some(first) = exact_new_bytes.first_mut() {
+        *first = b'Z';
+    }
+    let exact_old_id = store.put_file(&exact_old_bytes);
+    let exact_new_id = store.put_file(&exact_new_bytes);
+    assert_is_chunked_manifest(&store, &exact_old_id);
+    assert_is_chunked_manifest(&store, &exact_new_id);
+
+    let exact_parent = store.put_tree(&[(b"old_1m.txt", EntryKind::File, &exact_old_id)]);
+    let exact_child = store.put_tree(&[(b"new_1m.txt", EntryKind::File, &exact_new_id)]);
+    let exact_match = resolve_rename_source(
+        &store,
+        &mut tree_cache,
+        &exact_parent,
+        &exact_child,
+        &Entry {
+            kind: EntryKind::File,
+            target: exact_new_id,
+        },
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("1 MiB chunked file should still resolve rename source");
+    assert_eq!(exact_match.old_path, b"old_1m.txt");
+    assert!(exact_match.similarity >= DEFAULT_RENAME_THRESHOLD);
+}
+
+#[test]
+fn plan_tree_diffs_copy_detection_skips_chunks_for_oversized_files_and_matches_exact_limit() {
+    let store = BlobCountingStore::new();
+    let oversized_base = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        40,
+    ));
+    let oversized_add = store.put_file(&make_text_payload(
+        MAX_SIMILARITY_BLOB_BYTES.saturating_add(4096),
+        41,
+    ));
+    assert_is_chunked_manifest(&store, &oversized_base);
+    assert_is_chunked_manifest(&store, &oversized_add);
+
+    // Scenario A: replacing one oversized file with another under -M -c fetches zero chunks.
+    let from_replace = store.put_tree(&[(b"big_a.bin", EntryKind::File, &oversized_base)]);
+    let to_replace = store.put_tree(&[(b"big_b.bin", EntryKind::File, &oversized_add)]);
+    store.reset_counts();
+    let planned_replace = plan_tree_diffs(
+        &store,
+        Some(&from_replace),
+        &to_replace,
+        &[],
+        NameFolding::default(),
+        Some(DEFAULT_RENAME_THRESHOLD),
+        Some(DEFAULT_RENAME_THRESHOLD),
+    )
+    .unwrap();
+    assert_eq!(planned_replace.len(), 2);
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "plan_tree_diffs (-M -c) must fetch zero chunks for oversized replacement"
+    );
+
+    // Scenario B: adding a small file next to an unchanged oversized base file fetches zero chunks.
+    let small_add = store.put_blob(b"brand new small text file\n");
+    let from_unchanged =
+        store.put_tree(&[(b"unchanged_big.bin", EntryKind::File, &oversized_base)]);
+    let to_small_add = store.put_tree(&[
+        (b"unchanged_big.bin", EntryKind::File, &oversized_base),
+        (b"small_new.txt", EntryKind::File, &small_add),
+    ]);
+    store.reset_counts();
+    let planned_small = plan_tree_diffs(
+        &store,
+        Some(&from_unchanged),
+        &to_small_add,
+        &[],
+        NameFolding::default(),
+        None,
+        Some(DEFAULT_RENAME_THRESHOLD),
+    )
+    .unwrap();
+    assert_eq!(planned_small.len(), 1);
+    assert_eq!(
+        planned_small.first().map(|e| e.change),
+        Some(DiffChangeKind::Added)
+    );
+    assert_eq!(
+        store.chunk_reads.get(),
+        0,
+        "plan_tree_diffs (-c) must fetch zero chunks for unchanged oversized base files"
+    );
+
+    // Scenario C: fuzzy copy of an exact 1 MiB chunked file still detects DiffChangeKind::Copied.
+    let exact_base_bytes = make_text_payload(MAX_SIMILARITY_BLOB_BYTES, 42);
+    let mut exact_copy_bytes = exact_base_bytes.clone();
+    if let Some(first) = exact_copy_bytes.first_mut() {
+        *first = b'Q';
+    }
+    let exact_base_id = store.put_file(&exact_base_bytes);
+    let exact_copy_id = store.put_file(&exact_copy_bytes);
+    assert_is_chunked_manifest(&store, &exact_base_id);
+    assert_is_chunked_manifest(&store, &exact_copy_id);
+
+    let from_exact = store.put_tree(&[(b"base_1m.txt", EntryKind::File, &exact_base_id)]);
+    let to_exact = store.put_tree(&[
+        (b"base_1m.txt", EntryKind::File, &exact_base_id),
+        (b"copy_1m.txt", EntryKind::File, &exact_copy_id),
+    ]);
+    let planned_exact = plan_tree_diffs(
+        &store,
+        Some(&from_exact),
+        &to_exact,
+        &[],
+        NameFolding::default(),
+        None,
+        Some(DEFAULT_RENAME_THRESHOLD),
+    )
+    .unwrap();
+    assert_eq!(planned_exact.len(), 1);
+    let copied = planned_exact.first().expect("expected one planned entry");
+    assert_eq!(copied.change, DiffChangeKind::Copied);
+    assert_eq!(copied.old_path.as_deref(), Some(b"base_1m.txt".as_slice()));
+    assert!(copied
+        .similarity
+        .is_some_and(|s| s >= DEFAULT_RENAME_THRESHOLD));
 }

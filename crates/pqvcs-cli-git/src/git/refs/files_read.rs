@@ -9,16 +9,17 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::mapping::Mapping;
-use super::loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
+use super::loose_commit::{inspect_tag_object, object_is_commit, LazyPackStore, LooseTagTarget};
+use super::txn::{evict_folded_ref, find_folded_ref, fold_ref_key};
 use super::{
-    byte_lines, find_folded_ref, is_managed_ref_name, os_bytes, packed_refs, parse_git_id,
-    valid_ref_name, FastRead, GitState, LooseRefBudget, MAX_REF_FILE_BYTES,
+    byte_lines, is_managed_ref_name, os_bytes, packed_refs, parse_git_id, valid_ref_name, FastRead,
+    GitState, LooseRefBudget, MAX_REF_FILE_BYTES,
 };
 
 fn scan_loose_dir(
@@ -26,6 +27,7 @@ fn scan_loose_dir(
     prefix: &[u8],
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
@@ -123,15 +125,7 @@ fn scan_loose_dir(
                     return Ok(true);
                 };
                 if let Some(folded) = folded_keys.as_deref_mut() {
-                    let key = fold_key(&ref_name);
-                    if let Some(existing) = folded.remove(&key) {
-                        for old_name in existing {
-                            if old_name != ref_name {
-                                refs.remove(&old_name);
-                            }
-                        }
-                    }
-                    folded.insert(key, vec![ref_name.clone()]);
+                    evict_folded_ref(folding, folded, &ref_name, refs, None);
                 }
                 refs.insert(ref_name, id);
             } else {
@@ -261,10 +255,11 @@ fn is_verified_commit(
     id: &GitId,
     known_commits: &HashSet<GitId>,
     mapping: Option<&Mapping>,
+    packs: &mut LazyPackStore<'_>,
 ) -> bool {
     known_commits.contains(id)
         || mapping.is_some_and(|m| m.revision_for_git(id).is_some())
-        || loose_object_is_commit(git_dir, id)
+        || object_is_commit(git_dir, id, packs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,6 +268,7 @@ fn resolve_and_verify_tags(
     format: ObjectFormat,
     loose_tags: Vec<(Vec<u8>, GitId)>,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
@@ -302,16 +298,18 @@ fn resolve_and_verify_tags(
         }));
     }
 
+    let mut packs = LazyPackStore::new(git_dir, format);
+
     for (ref_name, id) in loose_tags {
         let (commit_id, raw_tag_oid) = if known_commits.contains(&id)
             || mapping.is_some_and(|m| m.revision_for_git(&id).is_some())
         {
             (id, None)
         } else {
-            match inspect_loose_tag_object(git_dir, format, &id) {
+            match inspect_tag_object(git_dir, format, &id, &mut packs) {
                 Some(LooseTagTarget::Commit) => (id, None),
                 Some(LooseTagTarget::PeeledCommit(peeled)) => {
-                    if !is_verified_commit(git_dir, &peeled, &known_commits, mapping) {
+                    if !is_verified_commit(git_dir, &peeled, &known_commits, mapping, &mut packs) {
                         return Ok(true);
                     }
                     (peeled, Some(id))
@@ -321,16 +319,7 @@ fn resolve_and_verify_tags(
         };
         known_commits.insert(commit_id.clone());
         if let Some(folded) = folded_keys.as_deref_mut() {
-            let key = fold_key(&ref_name);
-            if let Some(existing) = folded.remove(&key) {
-                for old_name in existing {
-                    if old_name != ref_name {
-                        refs.remove(&old_name);
-                        raw_tag_oids.remove(&old_name);
-                    }
-                }
-            }
-            folded.insert(key, vec![ref_name.clone()]);
+            evict_folded_ref(folding, folded, &ref_name, refs, Some(raw_tag_oids));
         }
         if let Some(raw_oid) = raw_tag_oid {
             raw_tag_oids.insert(ref_name.clone(), raw_oid);
@@ -347,7 +336,7 @@ fn resolve_and_verify_tags(
         ))
         .take_while(|(name, _)| name.starts_with(b"refs/tags/"))
     {
-        if !is_verified_commit(git_dir, id, &known_commits, mapping) {
+        if !is_verified_commit(git_dir, id, &known_commits, mapping, &mut packs) {
             return Ok(true);
         }
         known_commits.insert(id.clone());
@@ -359,7 +348,7 @@ fn parse_files_head(
     data: &[u8],
     format: ObjectFormat,
     refs: &BTreeMap<Vec<u8>, GitId>,
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> Option<HeadState> {
     let lines = byte_lines(data);
     if lines.len() != 1 {
@@ -372,8 +361,8 @@ fn parse_files_head(
         }
         if refs.contains_key(target) {
             Some(HeadState::Attached(target.to_vec()))
-        } else if ignorecase {
-            if let Some(canonical) = find_folded_ref(refs, target) {
+        } else if folding.any() {
+            if let Some(canonical) = find_folded_ref(refs, target, folding) {
                 Some(HeadState::Attached(canonical.clone()))
             } else {
                 Some(HeadState::Unborn(target.to_vec()))
@@ -391,7 +380,7 @@ pub(super) fn read_files_state_with_limits(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     max_packed_refs_bytes: u64,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
@@ -401,12 +390,13 @@ pub(super) fn read_files_state_with_limits(
     super::counters::record_files_state_scan();
 
     let mut loose_refs = BTreeMap::new();
-    let mut loose_folded = ignorecase.then(BTreeMap::new);
+    let mut loose_folded = folding.any().then(BTreeMap::new);
     if scan_loose_dir(
         &common_dir.join("refs").join("heads"),
         b"refs/heads",
         format,
         &mut loose_refs,
+        folding,
         loose_folded.as_mut(),
         budget,
     )? || scan_loose_dir(
@@ -414,6 +404,7 @@ pub(super) fn read_files_state_with_limits(
         b"refs/ord/parked",
         format,
         &mut loose_refs,
+        folding,
         loose_folded.as_mut(),
         budget,
     )? || scan_loose_dir(
@@ -421,6 +412,7 @@ pub(super) fn read_files_state_with_limits(
         b"refs/remotes",
         format,
         &mut loose_refs,
+        folding,
         loose_folded.as_mut(),
         budget,
     )? {
@@ -443,10 +435,12 @@ pub(super) fn read_files_state_with_limits(
         Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
         Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
     };
-    let mut folded_keys = if ignorecase {
+    let mut folded_keys = if folding.any() {
         let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
         for name in refs.keys() {
-            map.entry(fold_key(name)).or_default().push(name.clone());
+            map.entry(fold_ref_key(folding, name))
+                .or_default()
+                .push(name.clone());
         }
         Some(map)
     } else {
@@ -455,16 +449,13 @@ pub(super) fn read_files_state_with_limits(
 
     for (ref_name, id) in loose_refs {
         if let Some(folded) = folded_keys.as_mut() {
-            let key = fold_key(&ref_name);
-            if let Some(existing) = folded.remove(&key) {
-                for old_name in existing {
-                    if old_name != ref_name {
-                        refs.remove(&old_name);
-                        raw_tag_oids.remove(&old_name);
-                    }
-                }
-            }
-            folded.insert(key, vec![ref_name.clone()]);
+            evict_folded_ref(
+                folding,
+                folded,
+                &ref_name,
+                &mut refs,
+                Some(&mut raw_tag_oids),
+            );
         }
         refs.insert(ref_name, id);
     }
@@ -474,6 +465,7 @@ pub(super) fn read_files_state_with_limits(
         format,
         loose_tags,
         &mut refs,
+        folding,
         folded_keys.as_mut(),
         &mut raw_tag_oids,
         mapping,
@@ -496,7 +488,7 @@ pub(super) fn read_files_state_with_limits(
         }
         Err(e) => return Err(CliError::io(head_path.as_path(), e)),
     };
-    let Some(head) = parse_files_head(&head_data, format, &refs, ignorecase) else {
+    let Some(head) = parse_files_head(&head_data, format, &refs, folding) else {
         return Ok(FastRead::Fallback);
     };
     Ok(FastRead::State(GitState {

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
 use super::jwks_cache::{decode_chunked_body, load_root_store, parse_host_port};
 use super::oidc::OidcConfig;
+use super::saml::SamlConfig;
 use super::write_file;
 
 const ADMIN_CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +91,19 @@ pub fn remote_configure_oidc(
     Ok(())
 }
 
+/// Configures SAML 2.0 SP verification and RBAC bindings remotely via `PUT /v1/admin/saml`.
+pub fn remote_configure_saml(
+    cfg: &RemoteAdminClientConfig,
+    saml: &SamlConfig,
+) -> Result<(), String> {
+    saml.validate()?;
+    let (status, resp) = send_admin_json(cfg, "PUT", "/v1/admin/saml", Some(&saml.to_json()))?;
+    if status != 200 {
+        return Err(format_remote_error(status, &resp));
+    }
+    Ok(())
+}
+
 /// Revokes a user's mTLS credentials remotely via `POST /v1/admin/users/revoke`.
 pub fn remote_revoke_user(
     cfg: &RemoteAdminClientConfig,
@@ -123,12 +137,12 @@ pub fn remote_revoke_user(
     })
 }
 
-/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit`.
+/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit?format=jsonl`.
 pub fn remote_export_audit(
     cfg: &RemoteAdminClientConfig,
     output_path: Option<&Path>,
 ) -> Result<String, String> {
-    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit", None)?;
+    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit?format=jsonl", None)?;
     if status != 200 {
         return Err(format_remote_error(status, &resp));
     }
