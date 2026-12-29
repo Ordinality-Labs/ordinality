@@ -363,7 +363,14 @@ fn is_json_mode(cli: &Cli) -> bool {
 
 fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
     match command {
-        Command::Version(_) | Command::Completions(_) => StartupPrefsMode::None,
+        Command::Version(_)
+        | Command::Completions(_)
+        | Command::Config(
+            ConfigCommand::Get(_)
+            | ConfigCommand::Set(_)
+            | ConfigCommand::Unset(_)
+            | ConfigCommand::Path(_),
+        ) => StartupPrefsMode::None,
         Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
         _ => StartupPrefsMode::Repository,
     }

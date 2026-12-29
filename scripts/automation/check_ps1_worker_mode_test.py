@@ -96,6 +96,11 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("scripts/check-wildcard-reexports.py", text)
         self.assertIn('Args = (@("scripts/check-visibility-ratchet.py") + $existingArgs)', text)
         self.assertIn("static checks (skipped; no existing changed files)", text)
+        self.assertIn("RUN_CLIPPY=0", text)
+        self.assertIn("CLIPPY_FAULT=0", text)
+        self.assertIn("CLIPPY_NO_DEFAULT=0", text)
+        self.assertIn("CLIPPY_CRATE=", text)
+        self.assertIn("skipped; no compile-affecting Rust changes", text)
         self.assertIn("skipped; outside fault closure", text)
         self.assertIn("skipped; outside no_default closure", text)
 
@@ -359,3 +364,21 @@ class CheckPs1WorkerModeMixin:
         proc, _ = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0", skip_naming_guard="1")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("legacy naming guard (skipped; already verified by pre-push)", proc.stdout)
+
+        # 6. Runtime-only fixture skips all Clippy passes while still running targeted nextest.
+        proc, calls = run_worker("docs/m9/schemas/log-v1.schema.json\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("cargo clippy (skipped; no compile-affecting Rust changes)", proc.stdout)
+        self.assertIn("cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)", proc.stdout)
+        self.assertIn("cargo clippy (no default features) (skipped; no compile-affecting Rust changes)", proc.stdout)
+        self.assertIn("cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)", proc.stdout)
+        self.assertFalse(any(c and c[0] == "clippy" for c in calls), calls)
+        self.assertTrue(any(c[:2] == ["nextest", "run"] for c in calls), calls)
+
+        # 7. Compile-embedded fixture runs primary Clippy on pqvcs-server-hosted-lifecycle.
+        proc, calls = run_worker("docs/m4/operations-guide.md\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(
+            any(c and c[0] == "clippy" and "pqvcs-server-hosted-lifecycle" in c for c in calls),
+            calls,
+        )

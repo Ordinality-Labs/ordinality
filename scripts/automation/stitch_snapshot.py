@@ -553,7 +553,8 @@ def _compact_ord_cli(ord_cli: Any) -> Any:
 
 
 def build_snapshot(
-    repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
+    repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None,
+    spannercg_json: str | os.PathLike[str] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
     compact: bool = False, recent_commits: int | None = None, check_doc_drift: bool = True,
 ) -> dict[str, Any]:
@@ -588,6 +589,11 @@ def build_snapshot(
         )
         ord_cli = collect_ord_cli(root, ord_bin=ord_bin)
         import datetime
+        import json
+
+        if spannercg is None and spannercg_json is not None:
+            with open(os.fspath(spannercg_json), encoding="utf-8") as fh:
+                spannercg = json.load(fh)
 
         git = _assemble_git_state(status_proc, log_proc, log_args) if status_proc is not None else collect_git_state(repo_root, recent_commits=commit_limit)
         if isinstance(git, dict) and isinstance(git.get("recent_commits"), list):
@@ -632,9 +638,16 @@ def build_snapshot(
     return payload
 
 
+_SUPPORT_MODULE: Any = None
+
+
 def _import_support() -> Any:
+    global _SUPPORT_MODULE
+    if _SUPPORT_MODULE is not None:
+        return _SUPPORT_MODULE
     from scripts.automation import stitch_snapshot_support
-    return stitch_snapshot_support
+    _SUPPORT_MODULE = stitch_snapshot_support
+    return _SUPPORT_MODULE
 
 
 def _parse_yaml_scalar(raw: str) -> str:
@@ -659,9 +672,16 @@ def run_offline_check(repo_root: str | os.PathLike[str]) -> list[str]:
     )
 
 
+_WORKSPACE_MAP_MODULE: Any = None
+
+
 def _import_workspace_map() -> Any:
+    global _WORKSPACE_MAP_MODULE
+    if _WORKSPACE_MAP_MODULE is not None:
+        return _WORKSPACE_MAP_MODULE
     from scripts.automation import stitch_workspace_map
-    return stitch_workspace_map
+    _WORKSPACE_MAP_MODULE = stitch_workspace_map
+    return _WORKSPACE_MAP_MODULE
 
 
 def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
@@ -749,15 +769,9 @@ def main(argv: list[str] | None = None) -> int:
 
         return _import_workspace_map().run_workspace_map_cli(Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates)
     if args.command == "build":
-        spannercg_data = None
-        if args.spannercg_json is not None:
-            import json
-
-            with open(os.fspath(args.spannercg_json), encoding="utf-8") as fh:
-                spannercg_data = json.load(fh)
         try:
             payload = build_snapshot(
-                os.path.realpath(os.fspath(args.repo_root)), spannercg=spannercg_data, ord_bin=args.ord_bin,
+                os.path.realpath(os.fspath(args.repo_root)), spannercg_json=args.spannercg_json, ord_bin=args.ord_bin,
                 require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg, compact=args.compact, recent_commits=args.recent_commits,
             )
         except ValueError as exc:

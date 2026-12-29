@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import argparse
+    import threading
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
@@ -119,19 +119,72 @@ def _add_secret(
         secrets.append(cleaned)
 
 
+_SUPPORT_MODULE: Any = None
+
+
 def _import_support() -> Any:
+    global _SUPPORT_MODULE
+    if _SUPPORT_MODULE is not None:
+        return _SUPPORT_MODULE
     from scripts.automation import stitch_loop_sync_support
-    return stitch_loop_sync_support
+    _SUPPORT_MODULE = stitch_loop_sync_support
+    return _SUPPORT_MODULE
+
+
+def _is_commit_hex(value: str) -> bool:
+    return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _resolve_commit_sha_fast(repo_root: str) -> str | None:
+    git_entry = os.path.join(repo_root, ".git")
+    if os.path.isdir(git_entry):
+        git_dir = git_entry
+    elif os.path.isfile(git_entry):
+        try:
+            with open(git_entry, encoding="utf-8") as handle:
+                pointer = handle.read().strip()
+        except OSError:
+            return None
+        if not pointer.startswith("gitdir:"):
+            return None
+        raw_dir = pointer[7:].strip()
+        if not raw_dir:
+            return None
+        git_dir = raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_root, raw_dir)
+        if not os.path.isdir(git_dir):
+            return None
+    else:
+        return None
+    try:
+        with open(os.path.join(git_dir, "HEAD"), encoding="utf-8") as handle:
+            head_text = handle.read().strip()
+    except OSError:
+        return None
+    if head_text.startswith("ref:"):
+        ref_name = head_text[4:].strip()
+        if not ref_name or ".." in ref_name.split("/"):
+            return None
+        try:
+            with open(os.path.join(git_dir, *ref_name.split("/")), encoding="utf-8") as handle:
+                ref_val = handle.read().strip()
+        except OSError:
+            return None
+        return ref_val if _is_commit_hex(ref_val) else None
+    return head_text if _is_commit_hex(head_text) else None
 
 
 def resolve_commit_sha(repo_root: str | os.PathLike[str], explicit_sha: str | None = None) -> str:
     if explicit_sha and explicit_sha.strip():
         return explicit_sha.strip()
+    root = os.fspath(repo_root)
+    fast_sha = _resolve_commit_sha_fast(root)
+    if fast_sha is not None:
+        return fast_sha
     import subprocess
 
     proc = subprocess.run(
         ["git", "rev-parse", "HEAD"],
-        cwd=os.fspath(repo_root),
+        cwd=root,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -517,8 +570,8 @@ def run_sync(
 ) -> tuple[int, dict[str, Any]]:
     t_total_start = time.monotonic()
     secrets = collect_secret_values(env)
-    secrets_lock = threading.Lock()
-    retry_lock = threading.Lock()
+    secrets_lock: Any = None
+    retry_lock: Any = None
     mode = "dry-run" if dry_run else "update"
 
     explicit_sha = commit_sha.strip() if commit_sha and commit_sha.strip() else ""
@@ -548,7 +601,10 @@ def run_sync(
     }
 
     def record_retry() -> None:
-        with retry_lock:
+        if retry_lock is not None:
+            with retry_lock:
+                telemetry["http_retries"] += 1
+        else:
             telemetry["http_retries"] += 1
 
     try:
@@ -624,6 +680,10 @@ def run_sync(
         spannercg_data: dict[str, Any] | None = None
         payload: dict[str, Any] | None = None
         if spannercg_json is None:
+            import threading
+
+            secrets_lock = threading.Lock()
+            retry_lock = threading.Lock()
             cg_result: list[tuple[dict[str, Any], float]] = []
 
             def _cg_worker() -> None:
@@ -643,15 +703,17 @@ def run_sync(
             if cg_result:
                 spannercg_data, telemetry["spannercg_s"] = cg_result[0]
         else:
-            try:
-                spannercg_data, telemetry["spannercg_s"] = _fetch_cg_branch()
-            except BaseException as exc:
-                cg_error = exc
-            if cg_error is None:
+            if not os.path.isfile(os.fspath(spannercg_json)):
+                cg_error = SyncError(f"SpannerCG status file not found: {spannercg_json}")
+            else:
                 try:
                     payload, telemetry["snapshot_build_s"] = _build_local_branch()
                 except BaseException as exc:
                     build_error = exc
+                try:
+                    spannercg_data, telemetry["spannercg_s"] = _fetch_cg_branch()
+                except BaseException as exc:
+                    cg_error = exc
         telemetry["overlap_wall_s"] = round(time.monotonic() - t_overlap_start, 4)
         telemetry["spannercg_poll_attempts"] = int(poll_stats["attempts"])
         telemetry["spannercg_wait_s"] = float(poll_stats["wait_s"])

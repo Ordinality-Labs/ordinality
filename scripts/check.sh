@@ -1273,6 +1273,7 @@ fi
 if (( ${#worker_tests[@]} )); then
     worker_scoped=0
     worker_run_firewall=1
+    worker_run_clippy=1
     worker_clippy_fault=1
     worker_clippy_no_default=1
     worker_existing_files=()
@@ -1281,19 +1282,17 @@ if (( ${#worker_tests[@]} )); then
 
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
         if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
-            scope_fault=""
-            scope_no_default=""
-            worker_fail_closed=1
-            plan_clippy_no_default=1
+            scope_fault=""; scope_no_default=""; worker_fail_closed=1
+            plan_run_clippy=""; plan_clippy_fault=""; plan_clippy_no_default=""
             while IFS= read -r plan_line; do
                 case "$plan_line" in
                     fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
                     no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
-                    FAIL_CLOSED=0) worker_fail_closed=0 ;;
-                    FAIL_CLOSED=1) worker_fail_closed=1 ;;
-                    CLIPPY_NO_DEFAULT=0) plan_clippy_no_default=0 ;;
-                    CLIPPY_NO_DEFAULT=1) plan_clippy_no_default=1 ;;
-                    CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
+                    FAIL_CLOSED=0|FAIL_CLOSED=1) worker_fail_closed="${plan_line#FAIL_CLOSED=}" ;;
+                    RUN_CLIPPY=0|RUN_CLIPPY=1) plan_run_clippy="${plan_line#RUN_CLIPPY=}" ;;
+                    CLIPPY_FAULT=0|CLIPPY_FAULT=1) plan_clippy_fault="${plan_line#CLIPPY_FAULT=}" ;;
+                    CLIPPY_NO_DEFAULT=0|CLIPPY_NO_DEFAULT=1) plan_clippy_no_default="${plan_line#CLIPPY_NO_DEFAULT=}" ;;
+                    CLIPPY_CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CLIPPY_CRATE=}") ;;
                     EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
                     WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
                 esac
@@ -1301,17 +1300,11 @@ if (( ${#worker_tests[@]} )); then
 
             if [[ -n "$scope_fault" && -n "$scope_no_default" && "$worker_fail_closed" -eq 0 ]]; then
                 worker_scoped=1
-                if [[ "$scope_fault" == "true" ]]; then
-                    worker_clippy_fault=1
-                else
-                    worker_clippy_fault=0
-                fi
-                worker_clippy_no_default="$plan_clippy_no_default"
-                if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
-                    worker_run_firewall=0
-                else
-                    worker_run_firewall=1
-                fi
+                worker_run_clippy="${plan_run_clippy:-1}"
+                if [[ -n "$plan_clippy_fault" ]]; then worker_clippy_fault="$plan_clippy_fault"; elif [[ "$scope_fault" == "true" ]]; then worker_clippy_fault=1; else worker_clippy_fault=0; fi
+                worker_clippy_no_default="${plan_clippy_no_default:-1}"
+                if [[ "$worker_run_clippy" -eq 0 ]]; then worker_clippy_fault=0; worker_clippy_no_default=0; fi
+                if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then worker_run_firewall=0; else worker_run_firewall=1; fi
             fi
         fi
     fi
@@ -1402,26 +1395,33 @@ if (( ${#worker_tests[@]} )); then
     fi
 
     worker_fg_rc=0
-    if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
-        step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
+    if [[ "$worker_scoped" -eq 1 && "$worker_run_clippy" -eq 0 ]]; then
+        printf '\033[36m==> cargo clippy (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)\033[0m\n'
     else
-        step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
-    fi
-
-    if [[ "$worker_fg_rc" -eq 0 ]]; then
-        if [[ "$worker_clippy_fault" -eq 1 ]]; then
-            step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || worker_fg_rc=$?
+        if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
+            step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
         else
-            printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
+            step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
         fi
-    fi
 
-    if [[ "$worker_fg_rc" -eq 0 ]]; then
-        if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-            step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
-            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
-        else
-            printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+        if [[ "$worker_fg_rc" -eq 0 ]]; then
+            if [[ "$worker_clippy_fault" -eq 1 ]]; then
+                step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || worker_fg_rc=$?
+            else
+                printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
+            fi
+        fi
+
+        if [[ "$worker_fg_rc" -eq 0 ]]; then
+            if [[ "$worker_clippy_no_default" -eq 1 ]]; then
+                step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
+                [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
+            else
+                printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+            fi
         fi
     fi
 

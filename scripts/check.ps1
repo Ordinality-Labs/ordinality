@@ -1767,6 +1767,7 @@ try {
         $workspaceRoot = (Get-Location).Path
         $workerScoped = $false
         $workerRunFirewall = $true
+        $workerRunClippy = $true
         $workerClippyFault = $true
         $workerClippyNoDefault = $true
         $workerExistingFiles = [System.Collections.Generic.List[string]]::new()
@@ -1774,8 +1775,7 @@ try {
         $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
 
         if (-not [string]::IsNullOrEmpty($workerChangedFilesFile) -and (Test-Path -LiteralPath $workerChangedFilesFile -PathType Leaf)) {
-            $workerPlanOk = $false
-            $workerPlanLines = @()
+            $workerPlanOk = $false; $workerPlanLines = @()
             try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
                 $workerPlanLines = @(& {
@@ -1791,35 +1791,28 @@ try {
                 $scopeFault = ""
                 $scopeNoDefault = ""
                 $workerFailClosed = $true
-                $planClippyNoDefault = $true
+                $planRunClippy = $null
+                $planClippyFault = $null
+                $planClippyNoDefault = $null
                 foreach ($rawPlanLine in $workerPlanLines) {
                     $planLine = ([string]$rawPlanLine).TrimEnd("`r")
-                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
-                        $scopeFault = $planLine.Substring("fault=".Length)
-                    } elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") {
-                        $scopeNoDefault = $planLine.Substring("no_default=".Length)
-                    } elseif ($planLine -eq "FAIL_CLOSED=0") {
-                        $workerFailClosed = $false
-                    } elseif ($planLine -eq "FAIL_CLOSED=1") {
-                        $workerFailClosed = $true
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0") {
-                        $planClippyNoDefault = $false
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=1") {
-                        $planClippyNoDefault = $true
-                    } elseif ($planLine.StartsWith("CRATE=")) {
-                        $workerClippyPkgArgs.Add("-p")
-                        $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
-                    } elseif ($planLine.StartsWith("EXISTING=")) {
-                        $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
-                    } elseif ($planLine.StartsWith("WILDCARD=")) {
-                        $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
-                    }
+                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") { $scopeFault = $planLine.Substring(6) }
+                    elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") { $scopeNoDefault = $planLine.Substring(11) }
+                    elseif ($planLine -eq "FAIL_CLOSED=0" -or $planLine -eq "FAIL_CLOSED=1") { $workerFailClosed = ($planLine -eq "FAIL_CLOSED=1") }
+                    elseif ($planLine -eq "RUN_CLIPPY=0" -or $planLine -eq "RUN_CLIPPY=1") { $planRunClippy = ($planLine -eq "RUN_CLIPPY=1") }
+                    elseif ($planLine -eq "CLIPPY_FAULT=0" -or $planLine -eq "CLIPPY_FAULT=1") { $planClippyFault = ($planLine -eq "CLIPPY_FAULT=1") }
+                    elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0" -or $planLine -eq "CLIPPY_NO_DEFAULT=1") { $planClippyNoDefault = ($planLine -eq "CLIPPY_NO_DEFAULT=1") }
+                    elseif ($planLine.StartsWith("CLIPPY_CRATE=")) { $workerClippyPkgArgs.Add("-p"); $workerClippyPkgArgs.Add($planLine.Substring(13)) }
+                    elseif ($planLine.StartsWith("EXISTING=")) { $workerExistingFiles.Add($planLine.Substring(9)) }
+                    elseif ($planLine.StartsWith("WILDCARD=")) { $workerWildcardFiles.Add($planLine.Substring(9)) }
                 }
 
                 if ($scopeFault -ne "" -and $scopeNoDefault -ne "" -and -not $workerFailClosed) {
                     $workerScoped = $true
-                    $workerClippyFault = ($scopeFault -eq "true")
-                    $workerClippyNoDefault = $planClippyNoDefault
+                    $workerRunClippy = if ($null -ne $planRunClippy) { [bool]$planRunClippy } else { $true }
+                    $workerClippyFault = if ($null -ne $planClippyFault) { [bool]$planClippyFault } else { ($scopeFault -eq "true") }
+                    $workerClippyNoDefault = if ($null -ne $planClippyNoDefault) { [bool]$planClippyNoDefault } else { $true }
+                    if (-not $workerRunClippy) { $workerClippyFault = $false; $workerClippyNoDefault = $false }
                     $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }
             }
@@ -1983,31 +1976,38 @@ try {
         }
 
         $workerClippyExit = 0
-        if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
-            $clippyPkgArray = $workerClippyPkgArgs.ToArray()
-            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+        if ($workerScoped -and -not $workerRunClippy) {
+            Write-Host "==> cargo clippy (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
         } else {
-            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-        }
-
-        if ($workerClippyExit -eq 0) {
-            if ($workerClippyFault) {
-                Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
+            if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
+                $clippyPkgArray = $workerClippyPkgArgs.ToArray()
+                Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             } else {
-                Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
+                Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             }
-        }
 
-        if ($workerClippyExit -eq 0) {
-            if ($workerClippyNoDefault) {
-                Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
-                if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
-            } else {
-                Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
+            if ($workerClippyExit -eq 0) {
+                if ($workerClippyFault) {
+                    Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                    if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+                } else {
+                    Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
+                }
+            }
+
+            if ($workerClippyExit -eq 0) {
+                if ($workerClippyNoDefault) {
+                    Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                    if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+                    if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                } else {
+                    Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
+                }
             }
         }
 

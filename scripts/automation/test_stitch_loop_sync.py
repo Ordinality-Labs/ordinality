@@ -343,6 +343,7 @@ class StitchLoopSyncTest(unittest.TestCase):
             "subprocess",
             "typing",
             "json",
+            "threading",
             "random",
             "math",
         )
@@ -957,6 +958,39 @@ class StitchLoopSyncTest(unittest.TestCase):
             # Missing file inside repo root is rejected.
             with self.assertRaisesRegex(SYNC.SyncError, "not found"):
                 SYNC.load_spannercg_ignore_file(repo, {"SPANNERCG_IGNORE_FILE": ".does-not-exist"})
+
+    def test_live_repo_compact_cli_median_latency_under_80ms(self) -> None:
+        import statistics
+        import time
+
+        if os.name == "nt":
+            self.skipTest("Windows process creation latency exceeds POSIX 80 ms target")
+        with tempfile.TemporaryDirectory() as tmp:
+            cg_file = Path(tmp) / "spannercg.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+            cmd = [sys.executable, str(SCRIPT_PATH), "--dry-run", "--compact", "--allow-dirty", "--spannercg-json", str(cg_file)]
+            warm = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(warm.returncode, 0, warm.stderr)
+            samples_ms: list[float] = []
+            for _ in range(5):
+                t0 = time.perf_counter()
+                proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                samples_ms.append((time.perf_counter() - t0) * 1000.0)
+                self.assertEqual(proc.returncode, 0)
+        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE") else 80.0
+        self.assertLess(statistics.median(samples_ms), budget_ms, f"compact CLI sync median exceeded {budget_ms:.0f} ms (samples={samples_ms})")
+
+    def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_mini_git_repo(Path(tmp) / "repo")
+            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected .git/HEAD fast path")):
+                sha = SYNC.resolve_commit_sha(repo)
+            self.assertEqual(len(sha), 40)
+            subprocess.run(["git", "pack-refs", "--all"], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(SYNC.resolve_commit_sha(repo), sha)
+            subprocess.run(["git", "checkout", "--detach", sha], cwd=str(repo), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            with mock.patch.object(subprocess, "run", side_effect=AssertionError("expected detached HEAD fast path")):
+                self.assertEqual(SYNC.resolve_commit_sha(repo), sha)
 
 
 if __name__ == "__main__":
