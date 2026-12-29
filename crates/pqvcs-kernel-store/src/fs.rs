@@ -439,7 +439,8 @@ impl FsStore {
             .collect();
 
         // Publish the new consolidated v2 `.pack` and `.idx` durably before
-        // unlinking any superseded packfile.
+        // unlinking any superseded packfile, preserving caller-provided
+        // `reachable_ids` locality order (matching `pack_prepared_objects`).
         let pack = self.pack_prepared_objects(prepared, reachable_ids)?;
 
         let mut superseded_idxs: Vec<PathBuf> = Vec::new();
