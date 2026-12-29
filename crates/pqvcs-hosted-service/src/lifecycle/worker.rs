@@ -41,16 +41,17 @@ use crate::lifecycle_journal::{
 pub struct LifecycleWorker<S> {
     pub(crate) store: S,
     pub(crate) subject: Vec<u8>,
-    pub(crate) transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
-    pub(crate) operations_audit: Option<ControlPlaneAuditState>,
-    pub(crate) pending_context: Option<LifecycleTransactionContext>,
-    pub(crate) cached_service: Option<CachedArchiveState>,
-    pub(crate) cached_time: Option<CachedTimeHighWater>,
+    pub(crate) transaction_executor: RwLock<Option<Arc<dyn FencedOperationExecutor + Send + Sync>>>,
+    pub(crate) operations_audit: Mutex<Option<ControlPlaneAuditState>>,
+    pub(crate) pending_context: Mutex<Option<LifecycleTransactionContext>>,
+    pub(crate) cached_service: Mutex<Option<CachedArchiveState>>,
+    pub(crate) cached_time: Mutex<Option<CachedTimeHighWater>>,
     pub(crate) compaction_interval: u64,
     pub(crate) published_service: PublishedArchiveService,
     pub(crate) published_time: Arc<RwLock<Option<CachedTimeHighWater>>>,
     pub(crate) time_commit_lock: Arc<Mutex<()>>,
     pub(crate) published_audit_chains: Arc<RwLock<BTreeMap<[u8; 48], AuditChain>>>,
+    pub(crate) legacy_write_lock: Mutex<()>,
 }
 
 impl<S> LifecycleWorker<S>
@@ -65,16 +66,17 @@ where
         Self {
             store,
             subject: ARCHIVE_STATE_SUBJECT.to_vec(),
-            transaction_executor: None,
-            operations_audit: None,
-            pending_context: None,
-            cached_service: None,
-            cached_time: None,
+            transaction_executor: RwLock::new(None),
+            operations_audit: Mutex::new(None),
+            pending_context: Mutex::new(None),
+            cached_service: Mutex::new(None),
+            cached_time: Mutex::new(None),
             compaction_interval: DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
             published_service: Arc::new(RwLock::new(None)),
             published_time: Arc::new(RwLock::new(None)),
             time_commit_lock: Arc::new(Mutex::new(())),
             published_audit_chains: Arc::new(RwLock::new(BTreeMap::new())),
+            legacy_write_lock: Mutex::new(()),
         }
     }
 
@@ -114,10 +116,10 @@ where
         operations_audit: ControlPlaneOperationsAudit,
     ) -> Result<(), LifecycleError>
     where
-        T: FencedTransactionStore + HostedAuditReplay + Send + 'static,
-        C: TransactionCoverage + Send + 'static,
+        T: FencedTransactionStore + HostedAuditReplay + Send + Sync + 'static,
+        C: TransactionCoverage + Send + Sync + 'static,
     {
-        let mut coordinator = TransactionCoordinator::new(store, coverage);
+        let coordinator = TransactionCoordinator::new(store, coverage);
         let expected_revision = self
             .store
             .load(&self.subject)?
@@ -129,13 +131,21 @@ where
                     AuditReplayError::Store(e) => LifecycleError::Store(e),
                     AuditReplayError::Validation(msg) => malformed(msg),
                 })?;
-        self.transaction_executor = Some(Box::new(coordinator));
-        self.operations_audit = Some(ControlPlaneAuditState {
-            binding: operations_audit,
-            chains: replayed.chains,
-            last_audit_id: replayed.last_audit_id,
-            applied_revision: replayed.applied_revision,
-        });
+        *self
+            .transaction_executor
+            .write()
+            .map_err(|_| malformed("lifecycle executor lock poisoned"))? =
+            Some(Arc::new(coordinator));
+        *self
+            .operations_audit
+            .lock()
+            .map_err(|_| malformed("lifecycle audit lock poisoned"))? =
+            Some(ControlPlaneAuditState {
+                binding: operations_audit,
+                chains: replayed.chains,
+                last_audit_id: replayed.last_audit_id,
+                applied_revision: replayed.applied_revision,
+            });
         self.publish_audit_chains();
         Ok(())
     }
@@ -143,20 +153,18 @@ where
     /// Sets request-scoped actor, scope, and payload digest metadata for the
     /// next transactional lifecycle mutation.
     pub fn set_transaction_context(&mut self, context: LifecycleTransactionContext) {
-        self.pending_context = Some(context);
-    }
-
-    /// Clears any unconsumed transaction context after a dispatched request.
-    pub fn clear_transaction_context(&mut self) {
-        self.pending_context = None;
+        if let Ok(mut guard) = self.pending_context.lock() {
+            *guard = Some(context);
+        }
     }
 
     /// Returns a snapshot of the replayed/committed canonical lifecycle audit
     /// chains keyed by scope digest.
     pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
         self.operations_audit
-            .as_ref()
-            .map(|state| state.chains.clone())
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|state| state.chains.clone()))
             .unwrap_or_default()
     }
 
@@ -174,7 +182,11 @@ where
         encode: &dyn Fn(&T) -> Result<Vec<u8>, LifecycleError>,
         decode: &dyn Fn(&[u8]) -> Result<T, LifecycleError>,
     ) -> Result<HostOutcome<T>, LifecycleError> {
-        if self.transaction_executor.is_some() {
+        if self
+            .transaction_executor
+            .read()
+            .is_ok_and(|guard| guard.is_some())
+        {
             return self.mutation_transactional(
                 operation,
                 request_id,
@@ -224,15 +236,16 @@ where
         for _ in 0..MAX_COMMIT_ROUNDS {
             self.ensure_cached_service()?;
             let (outcome, deltas, revision, fence, legacy_snapshot) = {
-                let cached = self
+                let mut cached_guard = self
                     .cached_service
-                    .as_mut()
-                    .expect("cached service hydrated");
+                    .lock()
+                    .map_err(|_| malformed("lifecycle cache lock poisoned"))?;
+                let cached = cached_guard.as_mut().expect("cached service hydrated");
                 cached.service.clear_pending_deltas();
                 let outcome = match work(&mut cached.service, &mut self.store) {
                     Ok(outcome) => outcome,
                     Err(err) => {
-                        self.cached_service = None;
+                        *cached_guard = None;
                         return Err(err);
                     }
                 };
@@ -253,14 +266,15 @@ where
                     ));
             if changed {
                 let after = {
-                    let cached = self
+                    let mut cached_guard = self
                         .cached_service
-                        .as_ref()
-                        .expect("cached service hydrated");
+                        .lock()
+                        .map_err(|_| malformed("lifecycle cache lock poisoned"))?;
+                    let cached = cached_guard.as_ref().expect("cached service hydrated");
                     match cached.service.encode_state_snapshot() {
                         Ok(bytes) => bytes,
                         Err(err) => {
-                            self.cached_service = None;
+                            *cached_guard = None;
                             return Err(LifecycleError::from(err));
                         }
                     }
@@ -277,7 +291,9 @@ where
                     &[],
                 ) {
                     Ok(committed) => {
-                        if let Some(cached) = self.cached_service.as_mut() {
+                        if let Ok(mut guard) = self.cached_service.lock()
+                            && let Some(cached) = guard.as_mut()
+                        {
                             cached.revision = committed.revision;
                             cached.fence = committed.fence;
                             cached.entry_count = committed.revision;
@@ -289,11 +305,15 @@ where
                         StorageFailure::GenerationMismatch { .. }
                         | StorageFailure::FenceMismatch { .. },
                     ) => {
-                        self.cached_service = None;
+                        if let Ok(mut guard) = self.cached_service.lock() {
+                            *guard = None;
+                        }
                         continue;
                     }
                     Err(error) => {
-                        self.cached_service = None;
+                        if let Ok(mut guard) = self.cached_service.lock() {
+                            *guard = None;
+                        }
                         return Err(LifecycleError::Store(error));
                     }
                 }
@@ -576,10 +596,11 @@ where
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
         self.ensure_cached_service()?;
-        let cached = self
+        let cached_guard = self
             .cached_service
-            .as_ref()
-            .expect("cached service hydrated");
+            .lock()
+            .map_err(|_| malformed("lifecycle cache lock poisoned"))?;
+        let cached = cached_guard.as_ref().expect("cached service hydrated");
         Ok(cached.service.download_export(
             caller,
             scope,
