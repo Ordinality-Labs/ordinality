@@ -315,6 +315,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/repro-record.ps1": ("test_preview_release",),
     "scripts/render-homebrew-formula.py": ("test_release_distribution",),
     "scripts/render_homebrew_formula.py": ("test_release_distribution",),
+    "scripts/update-third-party-notice.py": ("test_update_third_party_notice",),
+    "scripts/update_third_party_notice.py": ("test_update_third_party_notice",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
