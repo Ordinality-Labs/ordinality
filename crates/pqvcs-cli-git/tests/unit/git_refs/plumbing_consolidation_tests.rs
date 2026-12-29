@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    commit_file, find_git, git_ok, git_version_at_least, init_repo, read_head_link, read_state,
+    ref_exists, ref_get, test_config, transaction, HeadLink, HeadState, HeadUpdate, ObjectFormat,
+    RefError, RefStorage, RefUpdate,
+};
+#[cfg(unix)]
+use super::{
+    fs, init_scratch, output_text, read_files_head_link, read_state_fallback, Git, Path, PathBuf,
+    Scratch,
+};
 
 #[cfg(unix)]
 fn logging_git_wrapper(

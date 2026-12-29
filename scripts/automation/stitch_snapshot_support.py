@@ -138,14 +138,15 @@ def validate_spannercg_block(
             errors.append(
                 f"spannercg.status reports non-ready indexing state {status!r}; expected a ready state such as 'ready'"
             )
-    if expected_commit_sha and "commit_sha" in spannercg and spannercg["commit_sha"] is not None:
-        actual_sha = spannercg["commit_sha"]
-        if not isinstance(actual_sha, str) or not actual_sha.strip():
-            errors.append("spannercg.commit_sha must be a non-empty string when present")
-        elif actual_sha.strip().lower() != expected_commit_sha.strip().lower():
-            errors.append(
-                f"spannercg.commit_sha mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
-            )
+    for sha_field in ("commit_sha", "indexed_commit_sha"):
+        if sha_field in spannercg:
+            actual_sha = spannercg[sha_field]
+            if not isinstance(actual_sha, str) or not actual_sha.strip():
+                errors.append(f"spannercg.{sha_field} must be a non-empty string when present")
+            elif expected_commit_sha and actual_sha.strip().lower() != expected_commit_sha.strip().lower():
+                errors.append(
+                    f"spannercg.{sha_field} mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
+                )
     stats = spannercg.get("stats")
     sources = (spannercg, stats) if isinstance(stats, dict) else (spannercg,)
     has_metric = any(
@@ -174,6 +175,24 @@ def validate_spannercg_block(
         errors.append(
             "spannercg.references_resolved_pct must be a number greater than 0 and at most 100"
         )
+    for pct_field in ("compiler_verified_pct", "scip_coverage_pct"):
+        if pct_field in spannercg and spannercg[pct_field] is not None:
+            pct_val = spannercg[pct_field]
+            if not (
+                isinstance(pct_val, (int, float))
+                and not isinstance(pct_val, bool)
+                and math.isfinite(pct_val)
+                and 0 <= pct_val <= 100
+            ):
+                errors.append(f"spannercg.{pct_field} must be a number between 0 and 100 when present")
+    if "unresolved_refs" in spannercg and spannercg["unresolved_refs"] is not None:
+        unres = spannercg["unresolved_refs"]
+        if not (isinstance(unres, int) and not isinstance(unres, bool) and unres >= 0):
+            errors.append("spannercg.unresolved_refs must be a non-negative integer when present")
+    if "top_unresolved_refs" in spannercg and spannercg["top_unresolved_refs"] is not None:
+        top_unres = spannercg["top_unresolved_refs"]
+        if not isinstance(top_unres, list):
+            errors.append("spannercg.top_unresolved_refs must be a list when present")
     return errors
 
 

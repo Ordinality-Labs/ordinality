@@ -18,7 +18,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::record::SignedRecord;
 use pqvcs_kernel::{ArtifactError, SigError};
-use proptest::prelude::*;
+use proptest::prelude::{prop_assert_eq, prop_assert_ne, proptest, ProptestConfig};
 use strategies::{artifact_bytes, claims, exportable_key, hash_algorithm, secret_key_alg};
 
 /// `file` with its signature replaced.

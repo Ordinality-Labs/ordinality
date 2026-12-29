@@ -16,6 +16,7 @@ from unittest import mock
 
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation import stitch_snapshot
+from scripts.automation.stitch_loop_sync_scip_test import StitchLoopSyncScipTest  # noqa: F401
 from scripts.automation.test_stitch_loop_sync import (
     ROOT,
     SCRIPT_PATH,
@@ -455,58 +456,133 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
 
 
     def test_spannercg_cli_status_json_is_normalized_and_accepted_by_dry_run(self) -> None:
-        cli_payload = {
-            "scope": "repo",
-            "version": "0.1.19",
-            "repo": {
-                "identity": {
-                    "repoId": "Ordinality-Labs/ordinality",
-                    "graphDatabase": "cg-ordinality-labs-ordinality",
+        def make_cli_payload(head_sha: str, ref_pct: float = 57.4) -> dict[str, object]:
+            return {
+                "scope": "repo",
+                "version": "0.1.19",
+                "repo": {
+                    "identity": {
+                        "repoId": "Ordinality-Labs/ordinality",
+                        "graphDatabase": "cg-ordinality-labs-ordinality",
+                    },
+                    "freshness": {
+                        "headShaShort": head_sha[:8],
+                        "headShaFull": head_sha,
+                    },
+                    "scale": {
+                        "files": 1751,
+                        "nodes": 67827,
+                        "edges": 359513,
+                    },
+                    "quality": {
+                        "refResolutionPct": ref_pct,
+                    },
+                    "status": "healthy",
                 },
-                "freshness": {
-                    "headShaShort": "fcd78a2f",
-                    "headShaFull": "fcd78a2f58eaee07e418b93142dafd5efbb3913e",
-                },
-                "scale": {
-                    "files": 1751,
-                    "nodes": 67827,
-                    "edges": 359513,
-                },
-                "quality": {
-                    "refResolutionPct": 57.4,
-                },
-                "status": "healthy",
-            },
-        }
+            }
+
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             mini_repo = _init_mini_git_repo(tmp_path / "repo")
-            cg_file = tmp_path / "spannercg-cli.json"
-            cg_file.write_text(json.dumps(cli_payload), encoding="utf-8")
+            head_sha = SYNC.resolve_commit_sha(mini_repo)
+            env = {
+                "SPANNERCG_PROJECT": "ordinality-spannercg",
+                "SPANNERCG_INSTANCE": "spannercg-free",
+                "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
+            }
+
+            # Matching HEAD SHA is normalized with both commit_sha and indexed_commit_sha and accepted.
+            fresh_file = tmp_path / "spannercg-cli-fresh.json"
+            fresh_file.write_text(json.dumps(make_cli_payload(head_sha, 96.8)), encoding="utf-8")
+            snapshot_file = tmp_path / "snapshot.json"
             telemetry_file = tmp_path / "telemetry.json"
-            rc, telemetry = SYNC.run_sync(
-                repo_root=mini_repo,
-                env={
-                    "SPANNERCG_PROJECT": "ordinality-spannercg",
-                    "SPANNERCG_INSTANCE": "spannercg-free",
-                    "SPANNERCG_REPO_ID": "Ordinality-Labs/ordinality",
-                },
-                dry_run=True,
-                compact=True,
-                spannercg_json=cg_file,
-                telemetry_out=telemetry_file,
-                skip_doc_drift_check=True,
-            )
+            summary_file = tmp_path / "summary.md"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc, telemetry = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=fresh_file,
+                    snapshot_out=snapshot_file,
+                    telemetry_out=telemetry_file,
+                    step_summary=summary_file,
+                    skip_doc_drift_check=True,
+                )
             self.assertEqual(rc, 0, telemetry)
             self.assertEqual(telemetry["status"], "ok")
             self.assertEqual(telemetry["spannercg_status"], "healthy")
-            self.assertEqual(telemetry["references_resolved_pct"], 57.4)
+            self.assertEqual(telemetry["references_resolved_pct"], 96.8)
+            self.assertEqual(telemetry["indexed_commit_sha"], head_sha)
+            snap_cg = json.loads(snapshot_file.read_text(encoding="utf-8"))["spannercg"]
+            self.assertEqual(snap_cg["commit_sha"], head_sha)
+            self.assertEqual(snap_cg["indexed_commit_sha"], head_sha)
+            summary_md = summary_file.read_text(encoding="utf-8")
+            self.assertIn("Indexed Commit SHA", summary_md)
+            self.assertIn(head_sha, summary_md)
+
+            # Stale HEAD SHA is rejected and --wait-for-index-seconds is guarded in file mode.
+            stale_sha = "fcd78a2f58eaee07e418b93142dafd5efbb3913e"
+            stale_file = tmp_path / "spannercg-cli-stale.json"
+            stale_file.write_text(json.dumps(make_cli_payload(stale_sha, 57.4)), encoding="utf-8")
+            stderr_stale = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(stderr_stale):
+                rc_stale, tel_stale = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=stale_file,
+                    wait_for_index_seconds=120.0,
+                    skip_doc_drift_check=True,
+                )
+            self.assertEqual(rc_stale, 1)
+            self.assertEqual(tel_stale["status"], "error")
+            self.assertEqual(tel_stale["indexed_commit_sha"], stale_sha)
+            self.assertIn("commit_sha mismatch", tel_stale["error"])
+            self.assertIn("indexed_commit_sha mismatch", tel_stale["error"])
+            self.assertNotIn("did not become ready within", tel_stale["error"])
+            self.assertNotIn("0 attempts", tel_stale["error"])
+            self.assertIn("--wait-for-index-seconds is ignored in --spannercg-json file mode", stderr_stale.getvalue())
+
+            # Blank headShaFull is also rejected.
+            blank_file = tmp_path / "spannercg-cli-blank.json"
+            blank_file.write_text(json.dumps(make_cli_payload("   ", 57.4)), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc_blank, tel_blank = SYNC.run_sync(
+                    repo_root=mini_repo,
+                    env=env,
+                    dry_run=True,
+                    compact=True,
+                    spannercg_json=blank_file,
+                    skip_doc_drift_check=True,
+                )
+            self.assertEqual(rc_blank, 1)
+            self.assertIn("commit_sha must be a non-empty string", tel_blank["error"])
 
     def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
         wf_text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
         self.assertIn("google-github-actions/auth@", wf_text)
+        self.assertIn("actions/cache@", wf_text)
         self.assertIn("@google-cloud/spannercg@", wf_text)
         self.assertIn('status_source="cli"', wf_text)
+        self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
+        self.assertIn("vars.GCP_WIF_SERVICE_ACCOUNT", wf_text)
+        self.assertIn("sync --no-local-state", wf_text)
+        self.assertIn("trap cleanup EXIT", wf_text)
+        self.assertIn("spannercg.json", wf_text)
+        self.assertIn("SPANNER_DISABLE_BUILTIN_METRICS: 'true'", wf_text)
+        self.assertIn("steps.spannercg_cli_cache.outputs.cache-hit != 'true'", wf_text)
+        self.assertIn("~/.cache/spannercg-cli/node_modules/.bin/spannercg", wf_text)
+        self.assertNotIn("npx --yes @google-cloud/spannercg@", wf_text)
+        install_pos = wf_text.find("Install SpannerCG CLI")
+        index_pos = wf_text.find("Incrementally index repository in SpannerCG")
+        status_pos = wf_text.find("Query SpannerCG status via CLI")
+        self.assertNotEqual(install_pos, -1)
+        self.assertNotEqual(index_pos, -1)
+        self.assertNotEqual(status_pos, -1)
+        self.assertLess(install_pos, index_pos)
+        self.assertLess(index_pos, status_pos)
 
     def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
