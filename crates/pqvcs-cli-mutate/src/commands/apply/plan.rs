@@ -48,6 +48,7 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_apply(
     repo: Option<&Repo>,
     store: &dyn ObjectStore,
