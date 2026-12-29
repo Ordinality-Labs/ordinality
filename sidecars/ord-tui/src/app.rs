@@ -11,11 +11,11 @@ use crate::client::{ClientError, OrdClient};
 use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
+    ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry, StatusData, VerifyData,
 };
 use crate::worker::{RequestId, RequestKind, WorkerHandle};
 
-/// Debounce window for selection-triggered fetches in `Tab::Blame` and `Tab::Agents`.
+/// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, and `Tab::Agents`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// Top-level navigation tabs in `ord-tui`.
@@ -100,7 +100,7 @@ impl Tab {
 
     /// Returns `true` if this tab renders a left/right split view.
     pub const fn is_split(self) -> bool {
-        !matches!(self, Self::Evolog | Self::Conflicts)
+        !matches!(self, Self::Evolog)
     }
 
     /// Returns `true` if this tab has a filterable list pane.
@@ -190,6 +190,8 @@ pub struct App {
 
     pub conflicts: ResolveListData,
     pub conflict_selected: usize,
+    pub conflict_preview: Option<ResolveShowEntry>,
+    pub conflict_scroll: u16,
 
     pub agents: AgentListData,
     pub agent_selected: usize,
@@ -209,6 +211,7 @@ pub struct App {
     pub(crate) in_flight: HashSet<RequestId>,
     pub(crate) latest_tab_req: [Option<RequestId>; 8],
     pub(crate) latest_blame_req: Option<RequestId>,
+    pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
@@ -220,6 +223,7 @@ pub struct App {
     pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
+    pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
 }
 
@@ -282,6 +286,8 @@ impl App {
             evolog_selected: 0,
             conflicts: ResolveListData::default(),
             conflict_selected: 0,
+            conflict_preview: None,
+            conflict_scroll: 0,
             agents: AgentListData::default(),
             agent_selected: 0,
             agent_detail: None,
@@ -298,6 +304,7 @@ impl App {
             in_flight: HashSet::new(),
             latest_tab_req: [None; 8],
             latest_blame_req: None,
+            latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
@@ -309,6 +316,7 @@ impl App {
             spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_blame_debounce: None,
+            pending_conflict_debounce: None,
             pending_agent_debounce: None,
         }
     }
@@ -317,6 +325,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
             || self.pending_blame_debounce.is_some()
+            || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
     }
 
@@ -325,6 +334,14 @@ impl App {
         self.pending_blame_debounce.is_some()
             || self
                 .latest_blame_req
+                .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a `Tab::Conflicts` preview fetch is pending or in flight.
+    pub fn is_conflict_preview_loading(&self) -> bool {
+        self.pending_conflict_debounce.is_some()
+            || self
+                .latest_conflict_preview_req
                 .is_some_and(|id| self.in_flight.contains(&id))
     }
 
@@ -362,6 +379,7 @@ impl App {
     /// Terminates and reaps all active background child processes cleanly.
     pub fn shutdown(&mut self) {
         self.pending_blame_debounce = None;
+        self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
         self.worker.shutdown();
     }
