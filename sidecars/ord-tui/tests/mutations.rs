@@ -675,8 +675,8 @@ fn oplog_tab_filters_previews_and_restores_operation_with_dry_run_confirm_and_ca
     fs::write(repo.join("file.txt"), "base line\nsecond version\n").expect("write v2");
     app.client.save("second commit", false).expect("save v2");
 
-    // Open Tab::Oplog via key '9'
-    send_key(&mut app, KeyCode::Char('9'));
+    // Open Tab::Oplog via key '0'
+    send_key(&mut app, KeyCode::Char('0'));
     assert_eq!(app.active_tab, Tab::Oplog);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(

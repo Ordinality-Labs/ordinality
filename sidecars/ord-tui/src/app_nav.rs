@@ -195,6 +195,7 @@ impl App {
             Tab::Conflicts => self.filtered_conflict_indices().len(),
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
+            Tab::PullRequests => self.filtered_pr_indices().len(),
             Tab::Oplog => self.filtered_oplog_indices().len(),
         }
     }
@@ -239,6 +240,11 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
+            Tab::PullRequests => {
+                if self.pr_selected > max_idx {
+                    self.pr_selected = max_idx;
+                }
+            }
             Tab::Oplog => {
                 if self.oplog_selected > max_idx {
                     self.oplog_selected = max_idx;
@@ -261,6 +267,7 @@ impl App {
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
+            Tab::PullRequests => self.pr_scroll = 0,
             Tab::Oplog => {
                 self.oplog_scroll = 0;
                 self.schedule_oplog_detail_debounce();
@@ -283,6 +290,7 @@ impl App {
             (Tab::Agents, PaneFocus::Right) => Some(&mut self.agent_scroll),
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
+            (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
             (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
             _ => None,
         }
@@ -299,6 +307,7 @@ impl App {
                 PaneFocus::Left => Some(&mut self.proof_scroll),
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
+            Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Oplog => Some(&mut self.oplog_scroll),
             Tab::Evolog | Tab::Conflicts => None,
         }
@@ -447,6 +456,13 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
+            Tab::PullRequests => {
+                let next = step_index(self.pr_selected);
+                if next != self.pr_selected {
+                    self.pr_selected = next;
+                    self.pr_scroll = 0;
+                }
+            }
             Tab::Oplog => {
                 let next = step_index(self.oplog_selected);
                 if next != self.oplog_selected {
@@ -590,6 +606,7 @@ impl App {
                 }
             }
             Tab::Agents => self.request_selected_agent_detail(),
+            Tab::PullRequests => self.request_selected_pr_details(),
             Tab::Oplog => self.preview_op_restore_selected(),
             _ => {}
         }

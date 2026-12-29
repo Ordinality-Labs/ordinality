@@ -52,7 +52,7 @@ def make_synced_repo_data() -> dict:
     return {
         "default_branch": "main",
         "description": storefront_sync.DESIRED_DESCRIPTION,
-        "homepage": storefront_sync.DEFAULT_WALKTHROUGH_URL,
+        "homepage": storefront_sync.DEFAULT_HOMEPAGE_URL,
         "has_pages": True,
         "has_discussions": True,
         "delete_branch_on_merge": True,
@@ -88,11 +88,35 @@ class StorefrontSyncSettingsTests(unittest.TestCase):
         self.assertEqual(plan.repo_patch, {})
         self.assertFalse(plan.pending_homepage_after_pages)
 
-    def test_plan_defers_homepage_until_pages_http_200_confirmed(self) -> None:
+    def test_plan_sets_ordinality_dev_homepage_without_overwriting_with_pages_url(self) -> None:
+        def fake_homepage_checker(url: str) -> tuple[bool, str]:
+            if url.rstrip("/") == "https://ordinality.dev":
+                return True, "HTTP 200"
+            return False, "HTTP 404"
+
         plan = storefront_sync.plan_storefront_settings(
             make_drifted_repo_data(),
             None,
             walkthrough_url=storefront_sync.DEFAULT_WALKTHROUGH_URL,
+            walkthrough_checker=lambda url: (False, "HTTP 404"),
+            homepage_checker=fake_homepage_checker,
+        )
+        self.assertEqual(plan.enable_pages_method, "POST")
+        self.assertTrue(plan.dispatch_pages_workflow)
+        self.assertFalse(plan.pending_homepage_after_pages)
+        self.assertEqual(plan.desired_homepage, storefront_sync.DEFAULT_HOMEPAGE_URL)
+        self.assertTrue(plan.desired_homepage_live_before)
+        self.assertEqual(plan.topics_to_set, storefront_sync.DESIRED_TOPICS)
+        self.assertEqual(plan.repo_patch.get("homepage"), storefront_sync.DEFAULT_HOMEPAGE_URL)
+        self.assertTrue(plan.repo_patch.get("has_discussions"))
+        self.assertTrue(plan.repo_patch.get("delete_branch_on_merge"))
+
+    def test_plan_defers_homepage_when_explicitly_targeting_walkthrough_url(self) -> None:
+        plan = storefront_sync.plan_storefront_settings(
+            make_drifted_repo_data(),
+            None,
+            walkthrough_url=storefront_sync.DEFAULT_WALKTHROUGH_URL,
+            desired_homepage=storefront_sync.DEFAULT_WALKTHROUGH_URL,
             walkthrough_checker=lambda url: (False, "HTTP 404"),
             homepage_checker=lambda url: (False, "HTTP 404"),
         )
@@ -100,7 +124,6 @@ class StorefrontSyncSettingsTests(unittest.TestCase):
         self.assertTrue(plan.dispatch_pages_workflow)
         self.assertTrue(plan.pending_homepage_after_pages)
         self.assertEqual(plan.topics_to_set, storefront_sync.DESIRED_TOPICS)
-        # Must NOT plan setting homepage to walkthrough_url before HTTP 200!
         self.assertNotEqual(
             plan.repo_patch.get("homepage"),
             storefront_sync.DEFAULT_WALKTHROUGH_URL,
@@ -109,13 +132,18 @@ class StorefrontSyncSettingsTests(unittest.TestCase):
         self.assertTrue(plan.repo_patch.get("has_discussions"))
         self.assertTrue(plan.repo_patch.get("delete_branch_on_merge"))
 
-    def test_apply_storefront_settings_enables_pages_waits_for_200_then_sets_homepage(self) -> None:
+    def test_apply_storefront_settings_enables_pages_and_sets_ordinality_dev_homepage(self) -> None:
+        def fake_homepage_checker(url: str) -> tuple[bool, str]:
+            if url.rstrip("/") == "https://ordinality.dev":
+                return True, "HTTP 200"
+            return False, "HTTP 404"
+
         plan = storefront_sync.plan_storefront_settings(
             make_drifted_repo_data(),
             None,
             walkthrough_url=storefront_sync.DEFAULT_WALKTHROUGH_URL,
             walkthrough_checker=lambda url: (False, "HTTP 404"),
-            homepage_checker=lambda url: (False, "HTTP 404"),
+            homepage_checker=fake_homepage_checker,
         )
         calls: list[tuple[str, str, dict | None]] = []
 
@@ -159,11 +187,11 @@ class StorefrontSyncSettingsTests(unittest.TestCase):
         )
         patch_payload = calls[-1][2]
         assert isinstance(patch_payload, dict)
-        self.assertEqual(patch_payload["homepage"], storefront_sync.DEFAULT_WALKTHROUGH_URL)
+        self.assertEqual(patch_payload["homepage"], storefront_sync.DEFAULT_HOMEPAGE_URL)
         self.assertTrue(patch_payload["has_discussions"])
         self.assertTrue(patch_payload["delete_branch_on_merge"])
 
-    def test_apply_refuses_to_set_homepage_when_pages_never_returns_200(self) -> None:
+    def test_apply_refuses_to_set_homepage_when_target_never_returns_200(self) -> None:
         plan = storefront_sync.plan_storefront_settings(
             make_drifted_repo_data(),
             None,
@@ -425,7 +453,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
         self.assertEqual(rc, 0, stderr_buf.getvalue())
         self.assertEqual(write_calls, [])
         self.assertIn("dry-run", stdout_buf.getvalue())
-        self.assertIn("only after HTTP 200 probe succeeds", stdout_buf.getvalue())
+        self.assertIn("Homepage target: `https://ordinality.dev/`", stdout_buf.getvalue())
 
     def test_storefront_sync_workflow_is_dispatch_only_read_only_top_level_and_environment_gated(
         self,

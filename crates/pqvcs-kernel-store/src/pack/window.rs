@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::delta::DeltaIndex;
+use super::delta::{DeltaIndex, PREFILTER_MIN_ANCHOR_HITS};
 use super::{
     COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, MAX_DELTA_CHAIN_DEPTH,
     OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
@@ -22,6 +22,8 @@ pub(super) const DELTA_WINDOW_SIZE: usize = 16;
 pub(super) const MAX_WINDOW_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum single object size eligible for delta encoding / window retention (2 MiB).
 pub(super) const MAX_DELTA_OBJECT_LEN: usize = 2 * 1024 * 1024;
+/// Maximum number of top-scoring window candidates passed to full delta encoding.
+const DELTA_ENCODE_SHORTLIST: usize = 2;
 /// Maximum canonical domain tag prefix bytes inspected when bucketing objects.
 const MAX_TAG_PREFIX_LEN: usize = 64;
 
@@ -146,14 +148,17 @@ impl DeltaWindow {
         if best_non_delta_len <= OFS_DELTA_HEADER_LEN {
             return None;
         }
-        // Raw delta must beat `best_non_delta_len` after adding the 8-byte base_rel_offset.
-        // We also allow larger raw deltas that might beat `best_non_delta_len` once
-        // compressed, capped at `target.len()`.
-        let max_raw_delta = target.len().min(best_non_delta_len.saturating_mul(3));
+        // Allow raw deltas up to 1.25x `best_non_delta_len` (capped at `target.len()`)
+        // so compressible literal runs can still win after deferred compression while
+        // low-similarity candidates abort early.
+        let max_raw_delta = target
+            .len()
+            .min(best_non_delta_len.saturating_add(best_non_delta_len.checked_div(4).unwrap_or(0)));
         let payload_start = domain_payload_start(target);
-        let mut best: Option<(SelectedDelta, usize)> = None;
 
-        // Iterate newest-to-oldest deterministically so recent bases win ties.
+        // Score eligible bucket candidates newest-to-oldest, then encode only the
+        // top-scoring shortlist (stable sort preserves newest-to-oldest tie-breaking).
+        let mut scored: Vec<(usize, u64, &WindowEntry)> = Vec::with_capacity(bucket.entries.len());
         for cand in bucket.entries.iter().rev() {
             if cand.depth >= MAX_DELTA_CHAIN_DEPTH {
                 continue;
@@ -170,60 +175,77 @@ impl DeltaWindow {
             {
                 continue;
             }
-            let current_limit = best.as_ref().map_or(max_raw_delta, |(_, best_encoded)| {
-                best_encoded.saturating_mul(3).min(max_raw_delta)
+            let score = cand
+                .index
+                .anchor_match_count(&cand.raw, target, payload_start);
+            if score < PREFILTER_MIN_ANCHOR_HITS {
+                continue;
+            }
+            scored.push((score, rel_offset, cand));
+        }
+
+        if scored.is_empty() {
+            return None;
+        }
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+        scored.truncate(DELTA_ENCODE_SHORTLIST);
+
+        let mut best_raw: Option<(u64, usize, Vec<u8>)> = None;
+        for &(_, rel_offset, cand) in &scored {
+            let current_limit = best_raw.as_ref().map_or(max_raw_delta, |(_, _, prev)| {
+                prev.len().saturating_sub(1).min(max_raw_delta)
             });
+            if current_limit == 0 {
+                break;
+            }
             let Some(delta) = cand
                 .index
-                .encode(&cand.raw, target, current_limit, payload_start)
+                .encode_prefiltered(&cand.raw, target, current_limit)
             else {
                 continue;
             };
-            let raw_delta_len = delta.len();
-            let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(raw_delta_len);
-            let (comp, body, effective_len) = match delta_codec {
-                DeltaCodec::Lz4 if raw_delta_len >= 32 => {
-                    let compressed = lz4_flex::block::compress(&delta);
-                    let lz4_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
-                    if lz4_stored < raw_stored {
-                        (COMP_OFS_DELTA_LZ4, compressed, lz4_stored)
-                    } else {
-                        (COMP_OFS_DELTA_RAW, delta, raw_stored)
-                    }
-                }
-                DeltaCodec::Zstd if raw_delta_len >= 24 => {
-                    if let Ok(compressed) = zstd_codec::compress_pack(&delta) {
-                        let zstd_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
-                        if zstd_stored < raw_stored {
-                            (COMP_OFS_DELTA_ZSTD, compressed, zstd_stored)
-                        } else {
-                            (COMP_OFS_DELTA_RAW, delta, raw_stored)
-                        }
-                    } else {
-                        (COMP_OFS_DELTA_RAW, delta, raw_stored)
-                    }
-                }
-                _ => (COMP_OFS_DELTA_RAW, delta, raw_stored),
-            };
-            if effective_len < best_non_delta_len
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, prev_len)| effective_len < *prev_len)
-            {
-                best = Some((
-                    SelectedDelta {
-                        rel_offset,
-                        depth: cand.depth.saturating_add(1),
-                        comp,
-                        raw_delta_len,
-                        body,
-                    },
-                    effective_len,
-                ));
-            }
+            best_raw = Some((rel_offset, cand.depth.saturating_add(1), delta));
         }
 
-        best.map(|(selected, _)| selected)
+        let (rel_offset, depth, delta) = best_raw?;
+        let raw_delta_len = delta.len();
+        let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(raw_delta_len);
+        let (comp, body, effective_len) = match delta_codec {
+            DeltaCodec::Lz4 if raw_delta_len >= 32 => {
+                let compressed = lz4_flex::block::compress(&delta);
+                let lz4_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
+                if lz4_stored < raw_stored {
+                    (COMP_OFS_DELTA_LZ4, compressed, lz4_stored)
+                } else {
+                    (COMP_OFS_DELTA_RAW, delta, raw_stored)
+                }
+            }
+            DeltaCodec::Zstd if raw_delta_len >= 24 => {
+                if let Ok(compressed) = zstd_codec::compress_pack(&delta) {
+                    let zstd_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
+                    if zstd_stored < raw_stored {
+                        (COMP_OFS_DELTA_ZSTD, compressed, zstd_stored)
+                    } else {
+                        (COMP_OFS_DELTA_RAW, delta, raw_stored)
+                    }
+                } else {
+                    (COMP_OFS_DELTA_RAW, delta, raw_stored)
+                }
+            }
+            _ => (COMP_OFS_DELTA_RAW, delta, raw_stored),
+        };
+
+        if effective_len < best_non_delta_len {
+            Some(SelectedDelta {
+                rel_offset,
+                depth,
+                comp,
+                raw_delta_len,
+                body,
+            })
+        } else {
+            None
+        }
     }
 
     pub(super) fn insert(&mut self, key: WindowKey, offset: u64, depth: usize, raw: Vec<u8>) {
