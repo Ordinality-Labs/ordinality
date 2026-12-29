@@ -124,6 +124,7 @@ capture_state_pair_parity() {
         printf 'extra b\n' > "$dir/repo-b/extra.txt"
         mkdir -p "$dir/repo-a/.ord"
         printf 'ignored\n' > "$dir/repo-a/.ord/state"
+        git -C "$dir/repo-a" update-ref refs/ord/internal HEAD
 
         # Nested repository inside repo-a to exercise overlapping-path fallback.
         local nested="$dir/repo-a/nested-repo"
@@ -153,6 +154,13 @@ capture_state_pair_parity() {
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/pair-a-$mode" "$dir/repo-b" "$dir/pair-b-$mode" || exit 1
             cmp -s "$dir/single-a-$mode" "$dir/pair-a-$mode" || exit 1
             cmp -s "$dir/single-b-$mode" "$dir/pair-b-$mode" || exit 1
+            [ ! -e "$dir/pair-a-$mode.tmp.refs" ] && [ ! -e "$dir/pair-a-$mode.tmp.ls" ] || exit 1
+            [ ! -e "$dir/pair-a-$mode.pair.find" ] && [ ! -e "$dir/pair-a-$mode.pair.sha" ] || exit 1
+
+            # Non-exclude for-each-ref fallback parity
+            E2E_GIT_FOR_EACH_REF_EXCLUDE=0 E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/noexcl-a-$mode" "$dir/repo-b" "$dir/noexcl-b-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/noexcl-a-$mode" || exit 1
+            cmp -s "$dir/single-b-$mode" "$dir/noexcl-b-$mode" || exit 1
 
             # Trailing-slash fallback
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a/" "$dir/slash-a-$mode" "$dir/repo-b/" "$dir/slash-b-$mode" || exit 1
@@ -168,6 +176,14 @@ capture_state_pair_parity() {
             cmp -s "$dir/single-a-$mode" "$dir/same-a-$mode" || exit 1
             cmp -s "$dir/single-a-$mode" "$dir/same-b-$mode" || exit 1
         done
+
+        # Failing git ls-files must return non-zero without leaking temp files.
+        local non_git="$dir/not-a-repo"
+        mkdir -p "$non_git"
+        ! e2e_capture_state_pair "$dir/repo-a" "$dir/fail-a" "$non_git" "$dir/fail-b" || exit 1
+        [ ! -e "$dir/fail-a.tmp.refs" ] && [ ! -e "$dir/fail-a.tmp.ls" ] || exit 1
+        [ ! -e "$dir/fail-b.tmp.refs" ] && [ ! -e "$dir/fail-b.tmp.ls" ] || exit 1
+        [ ! -e "$dir/fail-a.pair.find" ] && [ ! -e "$dir/fail-a.pair.sha" ] || exit 1
     )
 }
 check 'e2e_capture_state_pair and trailing-slash e2e_file_manifest match single-repo output in both find modes' capture_state_pair_parity
@@ -214,6 +230,22 @@ capture_config_hooks_modes_and_pair_parity() {
         printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_nested/.git/config"
         printf '#!/bin/sh\necho nested\n' > "$repo_nested/.git/hooks/pre-push"
 
+        # 5. Nested hook subdirectories and symlinked hooks to exercise non-flat fallback
+        local repo_sub="$dir/repo-sub-hooks"
+        mkdir -p "$repo_sub/.git/hooks/sub/deep" "$repo_sub/.git/hooks/empty-sub"
+        printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_sub/.git/config"
+        printf '#!/bin/sh\necho top\n' > "$repo_sub/.git/hooks/pre-commit"
+        printf '#!/bin/sh\necho sub\n' > "$repo_sub/.git/hooks/sub/nested-hook"
+        chmod +x "$repo_sub/.git/hooks/sub/nested-hook" 2>/dev/null || true
+        printf '#!/bin/sh\necho deep\n' > "$repo_sub/.git/hooks/sub/deep/hook-2"
+
+        local repo_symlink="$dir/repo-symlink-hooks"
+        mkdir -p "$repo_symlink/.git/hooks"
+        printf '[core]\n\trepositoryformatversion = 0\n' > "$repo_symlink/.git/config"
+        printf '#!/bin/sh\necho real\n' > "$repo_symlink/.git/hooks/pre-commit"
+        ln -s pre-commit "$repo_symlink/.git/hooks/link-hook" 2>/dev/null || true
+        ln -s missing-target "$repo_symlink/.git/hooks/dangling-link" 2>/dev/null || true
+
         ref_hooks() {
             local repo="$1" out="$2"
             (
@@ -243,6 +275,8 @@ capture_config_hooks_modes_and_pair_parity() {
         ref_hooks "$repo_hidden" "$dir/ref-hidden" || exit 1
         ref_hooks "$repo_missing" "$dir/ref-missing" || exit 1
         ref_hooks "$repo_nested" "$dir/ref-nested" || exit 1
+        ref_hooks "$repo_sub" "$dir/ref-sub" || exit 1
+        ref_hooks "$repo_symlink" "$dir/ref-symlink" || exit 1
 
         local mode
         for mode in 1 0; do
@@ -251,22 +285,41 @@ capture_config_hooks_modes_and_pair_parity() {
                 [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ] || continue
             fi
 
-            # Single-repo parity in both find modes (including trailing slash)
+            # Single-repo parity in both find modes (including trailing slash, nested dirs, symlinks)
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_a" "$dir/s-a-$mode" || exit 1
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_a/" "$dir/s-aslash-$mode" || exit 1
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_hidden" "$dir/s-hidden-$mode" || exit 1
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_empty" "$dir/s-empty-$mode" || exit 1
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_missing" "$dir/s-missing-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_sub" "$dir/s-sub-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks "$repo_symlink" "$dir/s-sym-$mode" || exit 1
             cmp -s "$dir/ref-a" "$dir/s-a-$mode" || exit 1
             cmp -s "$dir/ref-a" "$dir/s-aslash-$mode" || exit 1
             cmp -s "$dir/ref-hidden" "$dir/s-hidden-$mode" || exit 1
             cmp -s "$dir/ref-empty" "$dir/s-empty-$mode" || exit 1
             cmp -s "$dir/ref-missing" "$dir/s-missing-$mode" || exit 1
+            cmp -s "$dir/ref-sub" "$dir/s-sub-$mode" || exit 1
+            cmp -s "$dir/ref-symlink" "$dir/s-sym-$mode" || exit 1
 
-            # Paired disjoint full repos
+            # Paired disjoint full repos (flat glob fast path)
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/p-a-$mode" "$repo_b" "$dir/p-b-$mode" || exit 1
             cmp -s "$dir/ref-a" "$dir/p-a-$mode" || exit 1
             cmp -s "$dir/ref-b" "$dir/p-b-$mode" || exit 1
+            [ ! -e "$dir/p-a-$mode.pair.stat" ] && [ ! -e "$dir/p-a-$mode.pair.sha" ] && [ ! -e "$dir/p-a-$mode.pair.find" ] || exit 1
+
+            # Paired nested hook subdirectories and symlinked hooks (non-flat fallback)
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_sub" "$dir/psub-a-$mode" "$repo_symlink" "$dir/psub-b-$mode" || exit 1
+            cmp -s "$dir/ref-sub" "$dir/psub-a-$mode" || exit 1
+            cmp -s "$dir/ref-symlink" "$dir/psub-b-$mode" || exit 1
+            [ ! -e "$dir/psub-a-$mode.pair.stat" ] && [ ! -e "$dir/psub-a-$mode.pair.sha" ] && [ ! -e "$dir/psub-a-$mode.pair.find" ] || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/pfs-a-$mode" "$repo_sub" "$dir/pfs-b-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/pfs-a-$mode" || exit 1
+            cmp -s "$dir/ref-sub" "$dir/pfs-b-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_a" "$dir/pfy-a-$mode" "$repo_symlink" "$dir/pfy-b-$mode" || exit 1
+            cmp -s "$dir/ref-a" "$dir/pfy-a-$mode" || exit 1
+            cmp -s "$dir/ref-symlink" "$dir/pfy-b-$mode" || exit 1
 
             # Paired mixed states: hidden vs empty, empty vs missing
             E2E_FIND_HAS_PRINTF="$mode" e2e_capture_config_hooks_pair "$repo_hidden" "$dir/pm-h-$mode" "$repo_empty" "$dir/pm-e-$mode" || exit 1
