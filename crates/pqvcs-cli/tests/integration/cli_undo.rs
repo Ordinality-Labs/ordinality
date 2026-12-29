@@ -957,7 +957,12 @@ fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
     assert!(undo_color.contains("\x1b["));
     assert_eq!(
         strip_ansi(&undo_color),
-        format!("undid sha384:{prefix} (snapshot)\n2 paths changed: 1 written, 1 removed\n")
+        format!(
+            "undid sha384:{prefix} (snapshot)\n\
+             written a.txt\n\
+             removed b.txt\n\
+             2 paths changed: 1 written, 1 removed\n"
+        )
     );
 
     let redo_dry_plain =
@@ -974,6 +979,11 @@ fn undo_and_redo_emit_color_aware_feedback_matching_plain_output() {
     assert!(redo_color.contains("\x1b["));
     assert_eq!(
         strip_ansi(&redo_color),
-        format!("redid sha384:{prefix} (snapshot)\n2 paths changed: 2 written, 0 removed\n")
+        format!(
+            "redid sha384:{prefix} (snapshot)\n\
+             written a.txt\n\
+             written b.txt\n\
+             2 paths changed: 2 written, 0 removed\n"
+        )
     );
 }

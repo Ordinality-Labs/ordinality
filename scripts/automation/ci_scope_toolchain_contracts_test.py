@@ -17,6 +17,8 @@ class CiScopeToolchainContractsMixin:
             "linux_build",
             "linux_static",
             "linux_secondary",
+            "linux_ord_tui",
+            "linux_vscode_extension",
             "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
@@ -50,9 +52,87 @@ class CiScopeToolchainContractsMixin:
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
-                if job_name in ("linux_build", "windows_build", "windows_pr_core_build", "macos_build"):
+                if job_name in (
+                    "linux_build",
+                    "linux_secondary",
+                    "linux_ord_tui",
+                    "linux_vscode_extension",
+                    "windows_build",
+                    "windows_e5",
+                    "windows_pr_core_build",
+                    "windows_secondary_fault_build",
+                    "windows_secondary_no_default_build",
+                    "macos_build",
+                    "macos_secondary",
+                ):
                     self.assertIn("CARGO_PROFILE_DEV_STRIP: symbols", env_lines)
                     self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", env_lines)
+
+    def test_secondary_jobs_version_target_cache_keys_for_symbol_stripping(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        awslc_expr = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
+        toolchain_expr = "${{ hashFiles('rust-toolchain.toml') }}"
+        expected_state_seg = f"-{awslc_expr}-strip1-{toolchain_expr}"
+        expected_fallback_seg = f"-awslc1-strip1-{toolchain_expr}"
+
+        for job_name in (
+            "linux_secondary",
+            "windows_secondary_fault_build",
+            "windows_secondary_no_default_build",
+            "macos_secondary",
+        ):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                restore_match = re.search(
+                    r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(restore_match, f"missing Restore target cache step in {job_name}")
+                assert restore_match is not None
+                restore_body = restore_match.group(1)
+
+                primary_match = re.search(
+                    r"^\s+key:\s*(rust-target-.+?)\s*$",
+                    restore_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(primary_match, f"missing rust-target-* primary key in {job_name}")
+                assert primary_match is not None
+                self.assertIn(expected_state_seg, primary_match.group(1))
+
+                restore_keys = re.findall(
+                    r"^\s{12}(rust-target-.+?)\s*$",
+                    restore_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertEqual(len(restore_keys), 6, f"{job_name} must define 6 restore-keys")
+                for rk in restore_keys[:3]:
+                    self.assertIn(expected_state_seg, rk)
+                for rk in restore_keys[3:]:
+                    self.assertIn(expected_fallback_seg, rk)
+
+                if job_name in (
+                    "windows_secondary_fault_build",
+                    "windows_secondary_no_default_build",
+                ):
+                    prefix_match = re.search(
+                        r"^\s+CACHE_KEY_PREFIX:\s*(rust-target-.+?)\s*$",
+                        job_body,
+                        flags=re.MULTILINE,
+                    )
+                    self.assertIsNotNone(prefix_match, f"missing CACHE_KEY_PREFIX in {job_name}")
+                    assert prefix_match is not None
+                    self.assertIn(expected_state_seg, prefix_match.group(1))
+                    self.assertEqual(prefix_match.group(1), restore_keys[0])
 
     def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -83,7 +163,21 @@ class CiScopeToolchainContractsMixin:
                         job_body,
                     )
                     self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
-                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 2)
+                    self.assertNotIn("actions/cache@", job_body)
+                    self.assertIn(
+                        "      - name: Restore ord binary cache (standalone binary replay)\n"
+                        "        id: ord_cache\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'\n"
+                        "        uses: actions/cache/restore@",
+                        job_body,
+                    )
+                    self.assertIn(
+                        "      - name: Save ord binary cache (standalone binary replay)\n"
+                        "        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+                        "        uses: actions/cache/save@",
+                        job_body,
+                    )
                     self.assertIn(
                         "      - name: Restore AWS-LC static prefix cache\n"
                         "        id: aws_lc_cache\n"

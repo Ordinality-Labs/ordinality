@@ -982,7 +982,7 @@ mod f2_transactional_lifecycle {
     }
 
     impl HostedAuditReplay for SharedTxLifecycleStore {
-        fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
             assert_eq!(subject, ARCHIVE_STATE_SUBJECT);
             Ok(self.inner.lock().unwrap().audit_rows.clone())
         }
@@ -990,7 +990,7 @@ mod f2_transactional_lifecycle {
 
     impl FencedTransactionStore for SharedTxLifecycleStore {
         fn resolve_operation(
-            &mut self,
+            &self,
             operation: &[u8],
             request_id: &[u8],
         ) -> Result<FencedResolution, StorageFailure> {
@@ -1012,7 +1012,7 @@ mod f2_transactional_lifecycle {
         }
 
         fn reserve_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             commit: &CommitInput,
         ) -> Result<(), StorageFailure> {
@@ -1041,7 +1041,7 @@ mod f2_transactional_lifecycle {
         }
 
         fn abort_pending_operation(
-            &mut self,
+            &self,
             operation: &[u8],
             request_id: &[u8],
             reservation_fence: u64,
@@ -1057,7 +1057,7 @@ mod f2_transactional_lifecycle {
         }
 
         fn write_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -1065,7 +1065,7 @@ mod f2_transactional_lifecycle {
         }
 
         fn delete_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             generation: u64,
             fence: FenceToken,
@@ -1074,7 +1074,7 @@ mod f2_transactional_lifecycle {
         }
 
         fn commit_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             _objects: &[ImmutableObject],
             commit: &CommitInput,
@@ -1176,7 +1176,7 @@ mod f2_transactional_lifecycle {
     }
 
     impl TransactionCoverage for ToggleCoverage {
-        fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+        fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
             self.checks.fetch_add(1, Ordering::SeqCst);
             Ok(self.allow.load(Ordering::SeqCst))
         }

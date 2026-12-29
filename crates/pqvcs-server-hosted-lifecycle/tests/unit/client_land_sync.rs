@@ -301,7 +301,7 @@ fn apply_verified_fetch_batches_writes_syncs_and_rereads_once() {
     assert!(fs.sync_dirs_calls[0].contains(paths.objects()));
     let sha384_dir = StoragePath::parse(b".ord/remotes/origin/objects/sha384").unwrap();
     assert!(fs.sync_dirs_calls[0].contains(&sha384_dir));
-    // Each small object is read in one chunk + one EOF read (<=2 read_at calls, i.e., one read_object pass).
+    // Each small object is read in a single bounded read call (stop_on_short_read = true).
     let object_paths: Vec<StoragePath> = fs
         .objects
         .keys()
@@ -310,7 +310,7 @@ fn apply_verified_fetch_batches_writes_syncs_and_rereads_once() {
         .collect();
     assert_eq!(object_paths.len(), 2);
     for path in &object_paths {
-        assert_eq!(fs.read_calls.get(path).copied().unwrap_or(0), 2);
+        assert_eq!(fs.read_calls.get(path).copied().unwrap_or(0), 1);
     }
 
     // Re-apply with all objects existing: still 1 batch, 1 sync_dirs, 1 read_object pass per object.
@@ -324,7 +324,7 @@ fn apply_verified_fetch_batches_writes_syncs_and_rereads_once() {
     assert_eq!(fs.create_batch_calls, 1);
     assert_eq!(fs.sync_dirs_calls.len(), 1);
     for path in &object_paths {
-        assert_eq!(fs.read_calls.get(path).copied().unwrap_or(0), 2);
+        assert_eq!(fs.read_calls.get(path).copied().unwrap_or(0), 1);
     }
 
     // Mismatched outcomes.len() fails closed before cursor publication.
