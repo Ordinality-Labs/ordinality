@@ -165,12 +165,37 @@ fn format_remote_error(status: u16, resp: &Value) -> String {
     }
 }
 
-fn send_admin_json(
-    cfg: &RemoteAdminClientConfig,
-    method: &str,
-    route: &str,
-    body: Option<&Value>,
-) -> Result<(u16, Value), String> {
+struct ValidatedAdminRequest<'a> {
+    authority: &'a str,
+    host: &'a str,
+    port: u16,
+    full_path: String,
+    auth_token: Option<&'a str>,
+}
+
+fn has_ctrl_or_ws(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f) || s.chars().any(char::is_whitespace)
+}
+
+fn validate_admin_request<'a>(
+    cfg: &'a RemoteAdminClientConfig,
+    method: &'a str,
+    route: &'a str,
+) -> Result<ValidatedAdminRequest<'a>, String> {
+    if method.is_empty() || has_ctrl_or_ws(method) {
+        return Err(
+            "admin HTTP method contains invalid whitespace or control characters".to_owned(),
+        );
+    }
+    if route.is_empty()
+        || !route.starts_with('/')
+        || has_ctrl_or_ws(route)
+        || route.contains('?')
+        || route.contains('#')
+    {
+        return Err("admin HTTP route is malformed".to_owned());
+    }
+
     let trimmed = cfg.admin_endpoint.trim().trim_end_matches('/');
     let rest = trimmed
         .strip_prefix("https://")
@@ -179,8 +204,66 @@ fn send_admin_json(
         Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
         None => (rest, ""),
     };
+    if authority.is_empty() {
+        return Err("--admin-endpoint authority must not be empty".to_owned());
+    }
+    if authority.contains('@') {
+        return Err("--admin-endpoint must not contain userinfo (`@`)".to_owned());
+    }
+    if has_ctrl_or_ws(authority) {
+        return Err(
+            "--admin-endpoint authority contains invalid whitespace or control characters"
+                .to_owned(),
+        );
+    }
+    if authority.contains('?') || authority.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
+    }
     let (host, port) = parse_host_port(authority)?;
-    let full_path = format!("{base_path}{route}");
+    if host.is_empty() {
+        return Err("--admin-endpoint host must not be empty".to_owned());
+    }
+    if has_ctrl_or_ws(base_path) {
+        return Err(
+            "--admin-endpoint path contains invalid whitespace or control characters".to_owned(),
+        );
+    }
+    if base_path.contains('?') || base_path.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
+    }
+
+    let auth_token = match cfg.admin_token.as_deref().map(str::trim) {
+        Some(tok) if !tok.is_empty() => {
+            if has_ctrl_or_ws(tok) {
+                return Err(
+                    "admin token contains invalid whitespace or control characters".to_owned(),
+                );
+            }
+            Some(tok)
+        }
+        _ => None,
+    };
+
+    Ok(ValidatedAdminRequest {
+        authority,
+        host,
+        port,
+        full_path: format!("{base_path}{route}"),
+        auth_token,
+    })
+}
+
+fn send_admin_json(
+    cfg: &RemoteAdminClientConfig,
+    method: &str,
+    route: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let validated = validate_admin_request(cfg, method, route)?;
+    let authority = validated.authority;
+    let host = validated.host;
+    let port = validated.port;
+    let full_path = validated.full_path;
 
     let ca_str = cfg
         .ca_cert_file
@@ -257,11 +340,8 @@ fn send_admin_json(
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
-    if let Some(token) = &cfg.admin_token {
-        let trimmed_tok = token.trim();
-        if !trimmed_tok.is_empty() {
-            req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
-        }
+    if let Some(trimmed_tok) = validated.auth_token {
+        req.push_str(&format!("Authorization: Bearer {trimmed_tok}\r\n"));
     }
     req.push_str("\r\n");
 
