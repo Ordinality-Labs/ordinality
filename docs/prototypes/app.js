@@ -2651,19 +2651,13 @@
               '</span>' +
               '</div>' +
               '<ul class="dry-run-files" aria-label="Planned file operations">' +
-              undoCfg.files
-                .map(function (f) {
-                  return (
-                    '<li><span class="dry-run-op' +
-                    (f.keep ? ' dry-run-op-keep' : '') +
-                    '">' +
-                    escapeHtml(f.op) +
-                    '</span><span>' +
-                    escapeHtml(f.label) +
-                    '</span></li>'
-                  );
-                })
-                .join('') +
+              (window.OrdActionLogControls
+                ? window.OrdActionLogControls.renderDryRunFilesHtml({
+                    undoCfg: undoCfg, state: state, escapeHtml: escapeHtml, activeAction: getSelectedActionLogEntry()
+                  })
+                : undoCfg.files.map(function (f) {
+                    return '<li><span class="dry-run-op' + (f.keep ? ' dry-run-op-keep' : '') + '">' + escapeHtml(f.op) + '</span><span>' + escapeHtml(f.label) + '</span></li>';
+                  }).join('')) +
               '</ul>' +
               '<div class="dry-run-controls">' +
               '<button class="btn-confirm" id="confirm-undo-btn" type="button"' +
@@ -2828,6 +2822,7 @@
           btn.setAttribute('aria-pressed', String(idx === state.actionLogFileIndex));
           btn.addEventListener('click', function () {
             state.actionLogFileIndex = idx;
+            renderActionLogStream();
             renderActionLogInspector();
           });
           diffFileSwitcher.appendChild(btn);
@@ -2839,12 +2834,14 @@
     var diffFilename = panel.querySelector('#diff-filename');
     var diffStats = panel.querySelector('#diff-stats');
     var diffLines = panel.querySelector('#diff-lines');
+    var changedBtn = document.getElementById('al-diff-changed-only-btn');
+    if (changedBtn) { changedBtn.setAttribute('aria-pressed', String(Boolean(state.actionLogChangedOnly))); changedBtn.classList.toggle('is-active', Boolean(state.actionLogChangedOnly)); }
     if (diffFilename && activeFile) diffFilename.textContent = activeFile.path;
     if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
     if (diffLines && activeFile) {
       diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
       diffLines.innerHTML = '';
-      activeFile.lines.forEach(function (line) {
+      (state.actionLogChangedOnly ? activeFile.lines.filter(function (l) { return l.kind !== 'ctx'; }) : activeFile.lines).forEach(function (line) {
         var row = document.createElement('div');
         row.className = 'diff-line diff-line-' + line.kind;
 
@@ -2908,6 +2905,7 @@
     setText('summary-pcc-hash', pccHashText);
     applySigStatusStyle('summary-sig-status');
     setText('summary-verified-at', action.proof.verifiedAt);
+    if (window.OrdActionLogControls) window.OrdActionLogControls.syncVerifiedBanner(sigVerdict, sigStatusText);
     setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
     setText('proof-pcc-hash', pccHashText);
     applySigStatusStyle('proof-sig-status');
@@ -4084,6 +4082,7 @@
       if (actionCardsEl) {
         actionCardsEl.addEventListener('click', function (event) {
           var target = event.target;
+          if (window.OrdActionLogControls && window.OrdActionLogControls.handleDryRunClick(target, { state: state, getActionLogUndo: getActionLogUndo, getSelectedActionLogEntry: getSelectedActionLogEntry, findActionLogEntryById: findActionLogEntryById, syncSharedRevisionContext: syncSharedRevisionContext, renderActionLog: renderActionLog, renderConflictResolver: renderConflictResolver, renderAll: function () { renderActionLog(); renderConflictResolver(); renderGitBridge(); renderOfflineProofs(); }, switchView: switchView, announceStatus: announceStatus })) return;
           if (target.closest('#preview-undo-btn')) {
             var undoCfg = getActionLogUndo();
             if (undoCfg) syncSharedRevisionContext(undoCfg.targetRevId, {});
@@ -4154,6 +4153,7 @@
         });
       }
 
+      if (window.OrdActionLogControls) window.OrdActionLogControls.bindInspectorUtilities({ state: state, getSelectedActionLogEntry: getSelectedActionLogEntry, renderActionLogInspector: renderActionLogInspector, copyValueText: copyValueText, appendCliLog: appendCliLog, announceStatus: announceStatus });
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {

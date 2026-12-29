@@ -437,5 +437,84 @@
     return { executeCommand: executeCommand };
   }
 
-  global.OrdPrWorkbenchCli = { create: create };
+  function bindOutputToolbar(ctx) {
+    var filterQuery = '';
+    var expanded = false;
+
+    function render() {
+      var pre = document.getElementById('pr-cli-output-pre');
+      var statusEl = document.getElementById('pr-cli-output-status');
+      var strip = document.getElementById('pr-output-strip');
+      var expandBtn = document.getElementById('pr-cli-output-expand-btn');
+      if (strip) strip.classList.toggle('is-expanded', expanded);
+      if (expandBtn) {
+        expandBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        expandBtn.textContent = expanded ? 'Collapse' : 'Expand';
+      }
+      if (!pre) return;
+      var raw = String(ctx.getLastOutput() || '');
+      var q = String(filterQuery || '').trim().toLowerCase();
+      if (!q) {
+        pre.textContent = raw;
+        if (statusEl && statusEl.dataset.sticky !== 'copy') statusEl.textContent = '';
+        return;
+      }
+      var allLines = raw.split('\n');
+      var matched = allLines.filter(function (ln) { return ln.toLowerCase().indexOf(q) !== -1; });
+      pre.textContent = matched.length ? matched.join('\n') : 'No matching lines for "' + filterQuery.trim() + '".';
+      if (statusEl) {
+        statusEl.dataset.sticky = 'filter';
+        statusEl.textContent = matched.length + '/' + allLines.length + ' lines';
+      }
+    }
+
+    var filterInput = document.getElementById('pr-cli-output-filter');
+    if (filterInput) {
+      filterInput.addEventListener('input', function (e) {
+        filterQuery = e.target.value || '';
+        render();
+        var q = filterQuery.trim();
+        ctx.announce(q ? 'Filtered PR CLI output for "' + q + '".' : 'Cleared PR CLI output filter.');
+      });
+    }
+    var copyBtn = document.getElementById('pr-cli-output-copy-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', function () {
+        var pre = document.getElementById('pr-cli-output-pre');
+        var text = (pre && pre.textContent) || ctx.getLastOutput() || '';
+        var statusEl = document.getElementById('pr-cli-output-status');
+        var finish = function () {
+          if (statusEl) {
+            statusEl.dataset.sticky = 'copy';
+            statusEl.textContent = 'Copied output';
+          }
+          ctx.announce('Copied PR CLI output to clipboard.');
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(text).then(finish, finish);
+        } else {
+          finish();
+        }
+      });
+    }
+    var expandBtn = document.getElementById('pr-cli-output-expand-btn');
+    if (expandBtn) {
+      expandBtn.addEventListener('click', function () {
+        expanded = !expanded;
+        render();
+        ctx.announce(expanded ? 'Expanded PR CLI output panel.' : 'Collapsed PR CLI output panel.');
+      });
+    }
+
+    return {
+      render: render,
+      onNewOutput: function () {
+        var statusEl = document.getElementById('pr-cli-output-status');
+        if (statusEl) statusEl.dataset.sticky = '';
+        render();
+      }
+    };
+  }
+
+  global.OrdPrWorkbenchCli = { create: create, bindOutputToolbar: bindOutputToolbar };
 })(window);
