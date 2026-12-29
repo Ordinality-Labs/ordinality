@@ -39,10 +39,9 @@ use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of_target_cached, load_change_cached,
     resolve_single, rev_prefix, topo_sort_cached,
 };
-use super::mergetool;
 use super::rebase::replay_revision;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
-use super::RunContext;
+use super::{mergetool, prepare_before_snapshot_allowing_rebase, RunContext};
 
 /// Which side of a conflict to inspect or apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -662,7 +661,7 @@ fn apply_resolution(
     };
 
     // Run recovery, dead-run cleanup, and Git import before inspecting conflicts.
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let mut bridge = prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, &signer)?;
 
     let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
     if !pre_target.is_wc && matches!(mode, ResolutionMode::MarkResolved { .. }) {
@@ -887,7 +886,8 @@ fn apply_tool_workflow(
             paths_for_repo(&repo, ctx.work_dir(), raw_paths)?
         };
 
-        let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &verified)?;
+        let mut bridge =
+            prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
@@ -1103,7 +1103,7 @@ fn commit_tool_resolution(
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::from_verified(&repo, key_store.clone(), SystemClock.now())?
         .with_notice(ctx.stderr_writer());
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let mut bridge = prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?
