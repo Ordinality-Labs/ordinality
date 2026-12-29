@@ -3,6 +3,7 @@
 use std::io::ErrorKind;
 
 use crate::display::escape_controls;
+use crate::error::ScopeViolationDisposition;
 
 pub(super) fn format_agent_scope_summary(
     paths: &[String],
@@ -27,18 +28,26 @@ pub(super) fn format_agent_scope_summary(
     format!("path(s) out of delegation scope: {rejected} ({details})")
 }
 
-pub(super) fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
-    if reverted {
-        return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
-    }
-    match paths.first() {
-        Some(first) if paths.len() == 1 => {
-            format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
+pub(super) fn format_agent_scope_hint(
+    paths: &[String],
+    disposition: ScopeViolationDisposition,
+) -> String {
+    match disposition {
+        ScopeViolationDisposition::Reverted => {
+            "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned()
         }
-        Some(first) => format!(
-            "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-        ),
-        None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
+        ScopeViolationDisposition::PendingRevert => {
+            "ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection".to_owned()
+        }
+        ScopeViolationDisposition::Kept => match paths.first() {
+            Some(first) if paths.len() == 1 => {
+                format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
+            }
+            Some(first) => format!(
+                "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
+            ),
+            None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
+        },
     }
 }
 
