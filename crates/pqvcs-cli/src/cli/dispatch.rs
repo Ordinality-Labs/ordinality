@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 mod nested;
+mod nested_extract;
 mod nested_shallow;
 mod stage_one;
 mod timeout;
@@ -41,6 +42,7 @@ use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::bundle::BundleCommand;
 use crate::commands::cherry_pick::CherryPickArgs;
 use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
@@ -128,6 +130,7 @@ pub(super) enum TopCommand {
     Doctor,
     Config,
     Proof,
+    Bundle,
     Version,
     Agent,
     Hosted,
@@ -147,7 +150,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 54] = [
+    pub(super) const ALL: [Self; 55] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -187,6 +190,7 @@ impl TopCommand {
         Self::Doctor,
         Self::Config,
         Self::Proof,
+        Self::Bundle,
         Self::Version,
         Self::Agent,
         Self::Hosted,
@@ -245,6 +249,7 @@ impl TopCommand {
             "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
+            "bundle" => Some(Self::Bundle),
             "version" => Some(Self::Version),
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
@@ -305,6 +310,7 @@ impl TopCommand {
             Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
+            Self::Bundle => "bundle",
             Self::Version => "version",
             Self::Agent => "agent",
             Self::Hosted => "hosted",
@@ -339,6 +345,7 @@ impl TopCommand {
                 | Self::Shelve
                 | Self::Config
                 | Self::Proof
+                | Self::Bundle
                 | Self::Hosted
                 | Self::Git
                 | Self::Sparse
@@ -421,6 +428,7 @@ impl TopCommand {
             }
             Self::Config => "Inspect or update repository configuration in `.ord/config`",
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
+            Self::Bundle => "Create, verify, or import signed offline history bundles",
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
             Self::Hosted => HOSTED_ABOUT,
@@ -544,6 +552,7 @@ fn build_top_subcommand(
             | TopCommand::Op
             | TopCommand::Config
             | TopCommand::Proof
+            | TopCommand::Bundle
             | TopCommand::Hosted
             | TopCommand::Git
             | TopCommand::Sparse
@@ -693,6 +702,7 @@ fn extract_top_command(
         TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bundle => Command::Bundle(BundleCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),
         TopCommand::Agent => Command::Agent(AgentArgs::from_arg_matches(sub_matches)?),
         TopCommand::Hosted => {

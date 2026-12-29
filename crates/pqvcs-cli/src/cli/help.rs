@@ -96,6 +96,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         commands: &[
             "agent",
             "proof",
+            "bundle",
             "verify",
             "provenance",
             "who",
