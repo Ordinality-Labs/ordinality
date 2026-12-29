@@ -294,6 +294,16 @@ class RequiredChecksContractTest(unittest.TestCase):
                 restore_entries[0],
                 f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
             )
+            if job_id.startswith("windows_"):
+                expected_linker_hash = "steps.windows_linker.outputs.rustflags_hash"
+            else:
+                expected_linker_hash = None
+            if expected_linker_hash is not None:
+                self.assertIn(
+                    expected_linker_hash,
+                    restore_entries[0],
+                    f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must include {expected_linker_hash}: {restore_entries[0]}",
+                )
 
             job_text = "\n".join(job_block)
             for key_value in primary_keys:
@@ -313,6 +323,12 @@ class RequiredChecksContractTest(unittest.TestCase):
                         key_value,
                         f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
                     )
+                    if expected_linker_hash is not None:
+                        self.assertIn(
+                            expected_linker_hash,
+                            key_value,
+                            f"{CHECK_WORKFLOW.name} job {job_id!r} must include {expected_linker_hash} in its primary key: {key_value}",
+                        )
                     if job_id in {
                         "linux_secondary",
                         "windows_secondary_fault_build",
@@ -370,6 +386,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertEqual(len(bench_keys), 1)
         self.assertIn(pruner_hash, bench_keys[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_keys[0])
         bench_restores = [
             match.group("value")
             for line in bench_block
@@ -377,6 +394,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         ]
         self.assertTrue(bench_restores)
         self.assertIn(pruner_hash, bench_restores[0])
+        self.assertNotIn("steps.linux_linker.outputs.rustflags_hash", bench_restores[0])
 
     def test_parsers_detect_filters_and_branch_styles(self) -> None:
         block_list_workflow = (

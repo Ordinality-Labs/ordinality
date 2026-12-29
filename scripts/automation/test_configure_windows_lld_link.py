@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import shutil
@@ -21,6 +22,15 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
     def test_action_contract_and_workflow_wiring(self) -> None:
         action_text = ACTION_FILE.read_text(encoding="utf-8")
 
+        self.assertIn(
+            "outputs:\n  rustflags_hash:\n",
+            action_text,
+            "configure-windows-lld-link must expose rustflags_hash output",
+        )
+        self.assertIn(
+            "value: ${{ steps.configure.outputs.rustflags_hash }}",
+            action_text,
+        )
         self.assertIn("runs:\n  using: composite\n  steps:\n", action_text)
         steps = re.split(r"(?=^    - name: )", action_text, flags=re.MULTILINE)
         self.assertEqual(
@@ -29,6 +39,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             "expected a single pwsh step in configure-windows-lld-link",
         )
         step_body = steps[1]
+        self.assertIn("id: configure", step_body)
         self.assertIn("shell: pwsh", step_body)
 
         # Verify discovery order: PATH lld-link.exe -> sysroot gcc-ld/lld-link.exe -> sysroot rust-lld.exe.
@@ -54,6 +65,11 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         self.assertIn("PSNativeCommandUseErrorActionPreference = $false", step_body)
         self.assertIn("$global:LASTEXITCODE = 0", step_body)
         self.assertIn("GITHUB_ENV", step_body)
+        self.assertIn("GITHUB_OUTPUT", step_body)
+        self.assertIn("rustflags_hash=", step_body)
+        self.assertIn("[System.Security.Cryptography.SHA256]::Create()", step_body)
+        for mode_token in ("'default'", "'preset'", "'lld-link'", "'rust-lld'"):
+            self.assertIn(mode_token, step_body)
 
         # Verify check.yml wires all three Windows jobs through the composite action
         # right after Restore packed Cargo registry cache and before Restore target cache.
@@ -81,11 +97,13 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 rust_cache_idx = job_body.find("      - name: Restore packed Cargo registry cache\n")
                 action_call = (
                     "      - name: Configure lld-link\n"
+                    "        id: windows_linker\n"
                     "        if: needs.windows_build.result != 'success'\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
                     if job_name == "windows_e5"
                     else (
                         "      - name: Configure lld-link\n"
+                        "        id: windows_linker\n"
                         "        uses: ./actions/configure-windows-lld-link\n"
                     )
                 )
@@ -108,6 +126,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         toolchain_idx = sidecar_body.find("      - name: Setup pinned Rust toolchain\n")
         action_call = (
             "      - name: Configure lld-link\n"
+            "        id: windows_linker\n"
             "        uses: ./actions/configure-windows-lld-link\n"
         )
         configure_idx = sidecar_body.find(action_call)
@@ -153,6 +172,11 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 )
                 wrapper.chmod(0o755)
 
+        def expected_hash(linker_mode: str, rustflags: str) -> str:
+            normalized = " ".join(rustflags.split())
+            payload = f"linker={linker_mode}\nrustflags={normalized}".encode("utf-8")
+            return hashlib.sha256(payload).hexdigest()[:12]
+
         def run_case(
             case_root: Path,
             *,
@@ -162,7 +186,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             with_gcc_ld: bool = False,
             with_rust_lld: bool = False,
             extra_env: dict[str, str] | None = None,
-        ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path]:
+        ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], dict[str, str], Path]:
             bin_dir = case_root / "bin"
             bin_dir.mkdir(parents=True, exist_ok=True)
             sysroot = case_root / "sysroot"
@@ -186,9 +210,12 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
 
             github_env = case_root / "github.env"
             github_env.write_text("", encoding="utf-8")
+            github_output = case_root / "github.output"
+            github_output.write_text("", encoding="utf-8")
             env = {
                 "PATH": str(bin_dir),
                 "GITHUB_ENV": str(github_env),
+                "GITHUB_OUTPUT": str(github_output),
             }
             for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE"):
                 if key in os.environ:
@@ -206,13 +233,14 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 text=True,
             )
             parsed_env = parse_kv(github_env.read_text(encoding="utf-8"))
-            return proc, parsed_env, sysroot_bin
+            parsed_output = parse_kv(github_output.read_text(encoding="utf-8"))
+            return proc, parsed_env, parsed_output, sysroot_bin
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
 
             # 1. PATH lld-link.exe wins over sysroot candidates.
-            proc, env_out, _ = run_case(
+            proc, env_out, out_path_first, _ = run_case(
                 tmp_root / "path_first",
                 with_path_lld=True,
                 with_gcc_ld=True,
@@ -223,9 +251,10 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 Path(env_out["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"]).resolve(),
                 (tmp_root / "path_first" / "bin" / "lld-link.exe").resolve(),
             )
+            self.assertEqual(out_path_first.get("rustflags_hash"), expected_hash("lld-link", ""))
 
             # 2. gcc-ld/lld-link.exe wins over rust-lld.exe when PATH lacks lld-link.exe.
-            proc, env_out, sysroot_bin = run_case(
+            proc, env_out, out_gcc_ld, sysroot_bin = run_case(
                 tmp_root / "gcc_ld_wins",
                 with_path_lld=False,
                 with_gcc_ld=True,
@@ -236,9 +265,11 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 Path(env_out["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"]).resolve(),
                 (sysroot_bin / "gcc-ld" / "lld-link.exe").resolve(),
             )
+            # Hash depends on normalized linker mode, not raw host executable path.
+            self.assertEqual(out_gcc_ld.get("rustflags_hash"), out_path_first.get("rustflags_hash"))
 
             # 3. rust-lld.exe is used when gcc-ld/lld-link.exe is absent.
-            proc, env_out, sysroot_bin = run_case(
+            proc, env_out, out_rust_lld, sysroot_bin = run_case(
                 tmp_root / "rust_lld_fallback",
                 with_path_lld=False,
                 with_gcc_ld=False,
@@ -249,6 +280,8 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 Path(env_out["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"]).resolve(),
                 (sysroot_bin / "rust-lld.exe").resolve(),
             )
+            self.assertEqual(out_rust_lld.get("rustflags_hash"), expected_hash("rust-lld", ""))
+            self.assertNotEqual(out_rust_lld.get("rustflags_hash"), out_gcc_ld.get("rustflags_hash"))
 
             # 4. Missing rustc, failing rustc, and empty sysroot all succeed without setting linker.
             for name, kwargs in (
@@ -257,12 +290,15 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 ("empty_sysroot", {"with_rustc": True}),
             ):
                 with self.subTest(fallback_case=name):
-                    proc, env_out, _ = run_case(tmp_root / name, **kwargs)
+                    proc, env_out, out_default, _ = run_case(tmp_root / name, **kwargs)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", env_out)
+                    self.assertEqual(out_default.get("rustflags_hash"), expected_hash("default", ""))
+                    self.assertNotEqual(out_default.get("rustflags_hash"), out_gcc_ld.get("rustflags_hash"))
+                    self.assertNotEqual(out_default.get("rustflags_hash"), out_rust_lld.get("rustflags_hash"))
 
             # 5. Pre-set linker is preserved.
-            proc, env_out, _ = run_case(
+            proc, env_out, out_preset, _ = run_case(
                 tmp_root / "preset_linker",
                 with_path_lld=True,
                 with_gcc_ld=True,
@@ -270,9 +306,11 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", env_out)
+            self.assertEqual(out_preset.get("rustflags_hash"), expected_hash("preset", ""))
+            self.assertNotEqual(out_preset.get("rustflags_hash"), out_gcc_ld.get("rustflags_hash"))
 
             # 6. CARGO_PROFILE_DEV_DEBUG=0 appends /DEBUG:NONE and /OPT:NO{REF,ICF} without clobbering pre-set flags.
-            proc, env_out, _ = run_case(
+            proc, env_out, out_debug_empty, _ = run_case(
                 tmp_root / "debug_none_empty",
                 with_gcc_ld=True,
                 extra_env={"CARGO_PROFILE_DEV_DEBUG": "0"},
@@ -282,8 +320,16 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
                 "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
             )
+            self.assertEqual(
+                out_debug_empty.get("rustflags_hash"),
+                expected_hash(
+                    "lld-link",
+                    "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
+                ),
+            )
+            self.assertNotEqual(out_debug_empty.get("rustflags_hash"), out_gcc_ld.get("rustflags_hash"))
 
-            proc, env_out, _ = run_case(
+            proc, env_out, out_debug_append, _ = run_case(
                 tmp_root / "debug_none_append",
                 with_gcc_ld=True,
                 extra_env={
@@ -296,8 +342,16 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
                 "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
             )
+            self.assertEqual(
+                out_debug_append.get("rustflags_hash"),
+                expected_hash(
+                    "lld-link",
+                    "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
+                ),
+            )
+            self.assertNotEqual(out_debug_append.get("rustflags_hash"), out_debug_empty.get("rustflags_hash"))
 
-            proc, env_out, _ = run_case(
+            proc, env_out, out_debug_preserve, _ = run_case(
                 tmp_root / "debug_none_preserve_existing",
                 with_gcc_ld=True,
                 extra_env={
@@ -307,6 +361,10 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", env_out)
+            self.assertEqual(
+                out_debug_preserve.get("rustflags_hash"),
+                expected_hash("lld-link", "-C link-arg=/DEBUG:FULL"),
+            )
 
             # Pre-set /OPT: flag is preserved without adding /OPT:NOREF or /OPT:NOICF.
             for case_name, existing_opt in (
@@ -314,7 +372,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 ("opt_preserve_lower", "-C link-arg=/opt:icf"),
             ):
                 with self.subTest(opt_case=case_name):
-                    proc, env_out, _ = run_case(
+                    proc, env_out, out_opt, _ = run_case(
                         tmp_root / case_name,
                         with_gcc_ld=True,
                         extra_env={
@@ -327,6 +385,10 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                         env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
                         f"{existing_opt} -C link-arg=/DEBUG:NONE",
                     )
+                    self.assertEqual(
+                        out_opt.get("rustflags_hash"),
+                        expected_hash("lld-link", f"{existing_opt} -C link-arg=/DEBUG:NONE"),
+                    )
 
             # 7. CARGO_PROFILE_TEST_DEBUG=0 also appends /DEBUG:NONE and /OPT:NO{REF,ICF} even when DEV_DEBUG is non-zero or unset.
             for case_name, extra in (
@@ -337,7 +399,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 ),
             ):
                 with self.subTest(test_debug_case=case_name):
-                    proc, env_out, _ = run_case(
+                    proc, env_out, out_test_debug, _ = run_case(
                         tmp_root / case_name,
                         with_gcc_ld=True,
                         extra_env=extra,
@@ -347,7 +409,10 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                         env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
                         "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
                     )
-
+                    self.assertEqual(
+                        out_test_debug.get("rustflags_hash"),
+                        out_debug_empty.get("rustflags_hash"),
+                    )
 
 if __name__ == "__main__":
     unittest.main()

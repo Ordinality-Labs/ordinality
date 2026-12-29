@@ -22,6 +22,9 @@ try:
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
+    from scripts.automation.workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
+    )
 except ModuleNotFoundError:
     from harness_helpers import (
         extract_indented_block,
@@ -40,6 +43,9 @@ except ModuleNotFoundError:
         assert_target_cache_encodes_aws_lc_prefix_state,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
+    )
+    from workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -863,6 +869,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
+
+    def test_target_cache_keys_encode_linker_rustflags_hash(self) -> None:
+        assert_target_cache_encodes_linker_rustflags_hash(self)
 
     def test_sentry_sidecar_jobs_use_packed_registry_aws_lc_sccache_and_main_saves(
         self,
