@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from scripts.automation.ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
 except ModuleNotFoundError:
-    from ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git, is_repo_root_subscript
 
 
 class CiScopeAutomationRunnerTest(CiScopeTestBase):
@@ -378,15 +378,6 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             return set(cached)
         tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
         root_names: set[str] = {"ROOT"}
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Subscript)
-                and "Path(__file__).resolve().parents[2]" in ast.unparse(node.value)
-            ):
-                root_names.add(node.targets[0].id)
 
         def eval_root_div(
             node: ast.AST,
@@ -404,16 +395,21 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     rights = loop_vars[node.right.id]
                 else:
                     return None
-                return [
-                    f"{prefix}/{part}" if prefix else part
-                    for prefix in left
-                    for part in rights
-                ]
+                return [f"{prefix}/{part}" if prefix else part for prefix in left for part in rights]
             return None
 
         discovered: set[str] = set()
 
         def visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and is_repo_root_subscript(node.value)
+            ):
+                root_names.add(node.targets[0].id)
+                return
+
             if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
                 if isinstance(node.iter, (ast.Tuple, ast.List, ast.Set)) and all(
                     isinstance(elt, ast.Constant) and isinstance(elt.value, str)
@@ -421,9 +417,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ):
                     next_vars = dict(loop_vars)
                     next_vars[node.target.id] = [
-                        elt.value
-                        for elt in node.iter.elts
-                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                        elt.value for elt in node.iter.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
                     ]
                     for child in node.body:
                         visit(child, next_vars)
@@ -458,9 +452,10 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     referenced.add(rel_path)
 
         self.assertTrue(referenced, "expected scripts/automation tests to reference repo files")
-        for rel_path in sorted(referenced):
+        sorted_refs = sorted(referenced)
+        results = self.run_classify_stdin_batch([f"{p}\n" for p in sorted_refs], mode="check")
+        for rel_path, out in zip(sorted_refs, results):
             with self.subTest(referenced_path=rel_path):
-                out = self.run_classify_stdin(f"{rel_path}\n", mode="check")
                 self.assertEqual(
                     out["automation"],
                     "true",

@@ -188,6 +188,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph_cache.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_helper.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_fixture_patterns.py": CI_SCOPE_MODULES,
     "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),

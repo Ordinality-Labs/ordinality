@@ -662,19 +662,70 @@ build_json_array() {
     printf ']'
 }
 
-build_json_raw_array() {
-    local first=true
-    local item
-    printf '['
-    for item in "$@"; do
-        if [[ "$first" == true ]]; then
-            first=false
-        else
-            printf ','
+_helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
+_json_esc() {
+    _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"
+    _esc_out="${_esc_out//$'\r'/}"; _esc_out="${_esc_out//$'\t'/\\t}"; _esc_out="${_esc_out//$'\n'/\\n}"
+}
+_helper_close() {
+    [[ "$_helper_state" == "1" ]] || return 0
+    exec 7>&- 2>/dev/null || true
+    [[ "$_helper_out_fd" == "8" ]] && exec 8<&- 2>/dev/null || true
+    [[ -n "$_helper_pid" ]] && { wait "$_helper_pid" 2>/dev/null || true; _helper_pid=""; }
+    [[ -n "$_helper_dir" ]] && { rm -rf "$_helper_dir" 2>/dev/null || true; _helper_dir=""; }
+    _helper_state=0
+}
+_helper_start() {
+    [[ "$_helper_state" == "1" ]] && return 0
+    [[ "$_helper_state" == "2" ]] && return 1
+    if [[ -n "${CI_SCOPE_HELPER_ADDR:-}" ]]; then
+        local _h_host="${CI_SCOPE_HELPER_ADDR%:*}" _h_port="${CI_SCOPE_HELPER_ADDR##*:}"
+        if [[ -n "$_h_host" && "$_h_port" =~ ^[0-9]+$ ]] && { exec 7<>"/dev/tcp/${_h_host}/${_h_port}"; } 2>/dev/null; then
+            _helper_in_fd=7; _helper_out_fd=7; _helper_state=1; trap _helper_close EXIT; return 0
         fi
-        printf '%s' "$item"
+        _helper_state=2; return 1
+    fi
+    local _h_script="${script_dir}/ci-scope-graph.py"
+    [[ -n "$py_bin" && -f "$_h_script" ]] || { _helper_state=2; return 1; }
+    _helper_dir="$(mktemp -d 2>/dev/null || true)"
+    if [[ -z "$_helper_dir" ]] || ! mkfifo "$_helper_dir/in" "$_helper_dir/out" 2>/dev/null; then
+        [[ -n "$_helper_dir" ]] && rm -rf "$_helper_dir" 2>/dev/null || true
+        _helper_dir=""; _helper_state=2; return 1
+    fi
+    "$py_bin" "$_h_script" --serve-json <"$_helper_dir/in" >"$_helper_dir/out" 2>/dev/null &
+    _helper_pid=$!
+    if { exec 7>"$_helper_dir/in" 8<"$_helper_dir/out"; } 2>/dev/null; then
+        _helper_in_fd=7; _helper_out_fd=8; _helper_state=1; trap _helper_close EXIT; return 0
+    fi
+    _helper_close; _helper_state=2; return 1
+}
+_parse_helper_json() {
+    local raw="${1%$'\r'}" body key val rest ok_val=""
+    _helper_kv=""
+    [[ "$raw" == "{"*"}" ]] || return 1
+    body="${raw:1:${#raw}-2}"
+    while [[ -n "$body" ]]; do
+        if [[ "$body" =~ ^\"([a-z0-9_]+)\":\"([A-Za-z0-9_,]*)\"(,(.*))?$ ]] || [[ "$body" =~ ^\"([a-z0-9_]+)\":(true|false)(,(.*))?$ ]]; then
+            key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
+            [[ -n "${BASH_REMATCH[3]}" && -z "$rest" ]] && return 1
+            if [[ "$key" == "ok" ]]; then ok_val="$val"; else _helper_kv+="${key}=${val}"$'\n'; fi
+            body="$rest"
+        else
+            return 1
+        fi
     done
-    printf ']'
+    [[ "$ok_val" == "true" ]]
+}
+_helper_call() {
+    local req="$1" resp=""
+    _helper_start || return 1
+    if [[ -n "${CI_SCOPE_HELPER_TOKEN:-}" ]]; then
+        _json_esc "$CI_SCOPE_HELPER_TOKEN"; req="${req%\}},\"token\":\"${_esc_out}\"}"
+    fi
+    if ! printf '%s\n' "$req" >&"$_helper_in_fd" 2>/dev/null || ! IFS= read -r resp <&"$_helper_out_fd"; then
+        _helper_close; _helper_state=2; return 1
+    fi
+    _parse_helper_json "$resp"
 }
 
 set_fail_closed_scope_defaults
@@ -771,14 +822,16 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         set_fail_closed_scope_defaults
     else
         classify_input="$changed"
-        if [[ "$mode" == "check" && "$can_diff" == true && -n "$py_bin" && -f "${script_dir}/ci_scope_workflow_diff.py" ]] && printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
-            if wf_out="$("$py_bin" "${script_dir}/ci_scope_workflow_diff.py" --repo-root "$PWD" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --event-name "${EVENT_NAME:-}" 2>/dev/null)"; then
+        if [[ "$mode" == "check" && "$can_diff" == true ]] && printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+            _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
+            _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
+            if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
                 wf_fail_closed=true
                 while IFS='=' read -r k v; do
-                    v="${v%$'\r'}"
+                    [[ -z "$k" ]] && continue
                     if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
                     elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "force_${k}" '%s' true; fi
-                done <<< "$wf_out"
+                done <<< "$_helper_kv"
                 if [[ "$wf_fail_closed" == "false" ]]; then
                     check_workflow_scoped=true
                     classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
@@ -813,10 +866,7 @@ gha_linux_rust="$linux_rust"
 gha_windows_rust="$windows_rust"
 gha_macos_rust="$macos_rust"
 if [[ "$mode" == "check" && "$deps" == "true" ]]; then
-    gha_rust=true
-    gha_linux_rust=true
-    gha_windows_rust=true
-    gha_macos_rust=true
+    gha_rust=true; gha_linux_rust=true; gha_windows_rust=true; gha_macos_rust=true
 fi
 
 if [[ "$mode" == "check" ]]; then
@@ -828,14 +878,14 @@ if [[ "$mode" == "check" ]]; then
     else
         automation_modules="all"
         if [[ "$can_scope_secondary" == true && "$force_automation" != true && -n "$changed" ]]; then
-            automation_runner="${script_dir}/automation/run_tests.py"
-            if [[ -n "$py_bin" && -f "$automation_runner" ]]; then
-                if parsed_auto="$(printf '%s\n' "$changed" | "$py_bin" "$automation_runner" --paths-stdin --print-modules 2>/dev/null)"; then
-                    parsed_auto="${parsed_auto%$'\r'}"
-                    parsed_auto="${parsed_auto%%$'\n'*}"
-                    if [[ -n "$parsed_auto" && "$parsed_auto" =~ ^[A-Za-z0-9_,]+$ && ${#parsed_auto} -le 4096 ]]; then
-                        automation_modules="$parsed_auto"
-                    fi
+            _json_esc "$changed"; _j_paths="$_esc_out"
+            if _helper_call "{\"op\":\"automation_modules\",\"paths_text\":\"${_j_paths}\"}"; then
+                parsed_auto=""
+                while IFS='=' read -r k v; do
+                    [[ "$k" == "automation_modules" ]] && parsed_auto="$v"
+                done <<< "$_helper_kv"
+                if [[ -n "$parsed_auto" && "$parsed_auto" =~ ^[A-Za-z0-9_,]+$ && ${#parsed_auto} -le 4096 ]]; then
+                    automation_modules="$parsed_auto"
                 fi
             fi
         fi
@@ -846,48 +896,30 @@ if [[ "$mode" == "check" ]]; then
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
-        if [[ "$can_scope_secondary" == true ]]; then
-            graph_helper="${script_dir}/ci-scope-graph.py"
-            if [[ -n "$py_bin" && -f "$graph_helper" && -f "$PWD/Cargo.toml" ]]; then
-                graph_args=(--repo-root "$PWD")
-                [[ "$check_workflow_scoped" == true ]] && graph_args+=(--check-workflow-scoped)
-                if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" "${graph_args[@]}" 2>/dev/null)"; then
-                    parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
-                    parsed_sign_action=""; parsed_verify_proof_action=""
-                    parsed_ord_tui=""; parsed_vscode_extension=""
-                    parsed_appliance_container=""
-                    while IFS='=' read -r k v; do
-                        v="${v%$'\r'}"
-                        case "$k" in
-                            fault) parsed_fault="$v" ;;
-                            no_default) parsed_no_default="$v" ;;
-                            e5) parsed_e5="$v" ;;
-                            doctest) parsed_doctest="$v" ;;
-                            sign_action) parsed_sign_action="$v" ;;
-                            verify_proof_action) parsed_verify_proof_action="$v" ;;
-                            ord_tui) parsed_ord_tui="$v" ;;
-                            vscode_extension) parsed_vscode_extension="$v" ;;
-                            appliance_container) parsed_appliance_container="$v" ;;
-                        esac
-                    done <<< "$graph_out"
-                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
-                          ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
-                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
-                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
-                          ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
-                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
-                          ( "$parsed_ord_tui" == "true" || "$parsed_ord_tui" == "false" ) &&
-                          ( "$parsed_vscode_extension" == "true" || "$parsed_vscode_extension" == "false" ) &&
-                          ( "$parsed_appliance_container" == "true" || "$parsed_appliance_container" == "false" ) ]]; then
-                        fault="$parsed_fault"; no_default="$parsed_no_default"
-                        e5="$parsed_e5"; doctest="$parsed_doctest"
-                        [[ "$parsed_sign_action" == "true" ]] && sign_action=true
-                        [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
-                        [[ "$parsed_ord_tui" == "true" ]] && ord_tui=true
-                        [[ "$parsed_vscode_extension" == "true" ]] && vscode_extension=true
-                        [[ "$parsed_appliance_container" == "true" ]] && appliance_container=true
-                        graph_scoped=true
-                    fi
+        if [[ "$can_scope_secondary" == true && -f "$PWD/Cargo.toml" ]]; then
+            _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$changed"; _j_paths="$_esc_out"
+            _json_esc "${CI_SCOPE_GRAPH_CACHE_FILE:-}"; _j_cache="$_esc_out"
+            _j_scoped=false; [[ "$check_workflow_scoped" == true ]] && _j_scoped=true
+            if _helper_call "{\"op\":\"graph_scope\",\"repo_root\":\"${_j_root}\",\"paths_text\":\"${_j_paths}\",\"check_workflow_scoped\":${_j_scoped},\"graph_cache_file\":\"${_j_cache}\"}"; then
+                _g_keys="fault no_default e5 doctest sign_action verify_proof_action ord_tui vscode_extension appliance_container"
+                for _gk in $_g_keys; do printf -v "parsed_${_gk}" ''; done
+                while IFS='=' read -r k v; do
+                    case "$k" in
+                        fault|no_default|e5|doctest|sign_action|verify_proof_action|ord_tui|vscode_extension|appliance_container)
+                            printf -v "parsed_${k}" '%s' "$v" ;;
+                    esac
+                done <<< "$_helper_kv"
+                _g_ok=true
+                for _gk in $_g_keys; do
+                    _gv="parsed_${_gk}"
+                    [[ "${!_gv}" == "true" || "${!_gv}" == "false" ]] || { _g_ok=false; break; }
+                done
+                if [[ "$_g_ok" == true ]]; then
+                    fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
+                    for _gk in sign_action verify_proof_action ord_tui vscode_extension appliance_container; do
+                        _gv="parsed_${_gk}"; [[ "${!_gv}" == "true" ]] && printf -v "$_gk" '%s' true
+                    done
+                    graph_scoped=true
                 fi
             fi
         fi
@@ -947,50 +979,9 @@ if [[ "$mode" == "check" ]]; then
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust linux_rust_static=$linux_rust_static cli_smoke=$cli_smoke windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
-cat <<EOF >> "$GITHUB_OUTPUT"
-rust=$gha_rust
-linux_rust=$gha_linux_rust
-linux_rust_static=$linux_rust_static
-cli_smoke=$cli_smoke
-windows_rust=$gha_windows_rust
-macos_rust=$gha_macos_rust
-macos_specific=$macos_specific
-rust_workspace=$rust_workspace
-static_scripts=$static_scripts
-conformance_static=$conformance_static
-docs_static=$docs_static
-prototype_browser=$prototype_browser
-binary_replay=$binary_replay
-actions=$actions
-automation=$automation
-m8_lab=$m8_lab
-cache_pruning=$cache_pruning
-sign_action=$sign_action
-verify_proof_action=$verify_proof_action
-action_cold=$action_cold
-sentry_sidecar=$sentry_sidecar
-ord_tui=$ord_tui
-vscode_extension=$vscode_extension
-pulumi=$pulumi
-appliance_container=$appliance_container
-tier=$tier
-affected_crates=$affected_crates
-EOF
+printf 'rust=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\nactions=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+    "$gha_rust" "$gha_linux_rust" "$linux_rust_static" "$cli_smoke" "$gha_windows_rust" "$gha_macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$actions" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates" >> "$GITHUB_OUTPUT"
 if [[ "$mode" == "check" ]]; then
-    cat <<EOF >> "$GITHUB_OUTPUT"
-automation_modules=$automation_modules
-fault=$fault
-no_default=$no_default
-linux_fault=$linux_fault
-linux_no_default=$linux_no_default
-windows_fault=$windows_fault
-windows_no_default=$windows_no_default
-macos_fault=$macos_fault
-macos_no_default=$macos_no_default
-e5=$e5
-doctest=$doctest
-linux_secondary_lanes=$linux_secondary_lanes
-macos_secondary_lanes=$macos_secondary_lanes
-windows_secondary_lanes=$windows_secondary_lanes
-EOF
+    printf 'automation_modules=%s\nfault=%s\nno_default=%s\nlinux_fault=%s\nlinux_no_default=%s\nwindows_fault=%s\nwindows_no_default=%s\nmacos_fault=%s\nmacos_no_default=%s\ne5=%s\ndoctest=%s\nlinux_secondary_lanes=%s\nmacos_secondary_lanes=%s\nwindows_secondary_lanes=%s\n' \
+        "$automation_modules" "$fault" "$no_default" "$linux_fault" "$linux_no_default" "$windows_fault" "$windows_no_default" "$macos_fault" "$macos_no_default" "$e5" "$doctest" "$linux_secondary_lanes" "$macos_secondary_lanes" "$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 fi

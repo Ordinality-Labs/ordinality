@@ -339,9 +339,8 @@ class CiScopeWorkerPlanMixin:
 
     def test_local_rust_flags_parity_with_non_secondary_ci_configs(self) -> None:
         graph = self._ci_scope_graph
-        tracked_non_crate = [
-            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
-        ]
+        tracked_scopes = self.get_tracked_non_crate_check_scopes()
+        tracked_non_crate = list(tracked_scopes)
         self.assertGreater(len(tracked_non_crate), 0)
 
         expected_ci_only_paths = sorted(
@@ -353,8 +352,7 @@ class CiScopeWorkerPlanMixin:
         self.assertEqual(len(expected_ci_only_paths), 20)
 
         actual_local_rust_false_ci_paths: list[str] = []
-        for path in tracked_non_crate:
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+        for path, scoped in tracked_scopes.items():
             if scoped["rust"] == "true" and scoped["local_rust"] == "false":
                 self.assertEqual(scoped["local_rust_workspace"], "false", path)
                 actual_local_rust_false_ci_paths.append(path)

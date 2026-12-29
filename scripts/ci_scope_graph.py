@@ -909,7 +909,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lane-cache-hash", default="", help="Print a SHA-256 content hash over the specified secondary lane's transitive crate dependency closure.")
     parser.add_argument("--worker-plan", action="store_true", help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).")
     parser.add_argument("--check-workflow-scoped", action="store_true", help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.")
+    parser.add_argument("--serve-json", action="store_true", help="Serve JSON-line workflow_diff, automation_modules, and graph_scope requests over stdio.")
+    parser.add_argument("--serve-tcp", default="", help="Serve JSON-line requests over a localhost TCP address (HOST:PORT).")
+    parser.add_argument("--auth-token", default="", help="Optional authentication token required for JSON-line helper requests.")
     args = parser.parse_args(argv)
+    if args.serve_json or args.serve_tcp:
+        try:
+            from scripts import ci_scope_helper as _helper_mod
+        except ModuleNotFoundError:
+            import ci_scope_helper as _helper_mod
+        if args.serve_tcp:
+            return _helper_mod.serve_tcp(args.serve_tcp, auth_token=args.auth_token)
+        return _helper_mod.serve_stdio(auth_token=args.auth_token)
     repo_root = Path(args.repo_root)
     if args.lane_cache_hash:
         print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))

@@ -33,16 +33,8 @@ class CiScopeWorkflowContractsTest(
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
-    _tracked_non_crate_check_scopes_cache: dict[str, dict[str, str]] | None = None
-
     def _get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
-        cls = type(self)
-        if cls._tracked_non_crate_check_scopes_cache is None:
-            tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
-            cls._tracked_non_crate_check_scopes_cache = {
-                p: self.run_classify_stdin(f"{p}\n", mode="check", include_metadata=True) for p in tracked
-            }
-        return cls._tracked_non_crate_check_scopes_cache
+        return self.get_tracked_non_crate_check_scopes()
 
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
