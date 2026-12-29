@@ -27,10 +27,19 @@ mod accept_poll;
 mod framing;
 #[cfg(test)]
 mod hello_v2_tests;
+mod session;
 pub mod tls;
 
+#[cfg(test)]
 pub(crate) use crate::accept_poll::serve_accept_loop;
 pub use crate::accept_poll::CancellationToken;
+pub(crate) use crate::accept_poll::{
+    serve_accept_loop_with_reactor, ParkedSession, WorkItem, WorkerOutcome,
+};
+pub(crate) use crate::session::{
+    configure_plain_socket, drive_plain_work_item, serve_framed_session, ExchangeStepOutcome,
+    FramedSessionState,
+};
 
 use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -81,6 +90,8 @@ pub const DEFAULT_SERVER_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_SERVER_MAX_REQUESTS: usize = 256;
 /// Default maximum total lifetime of one persistent server connection.
 pub const DEFAULT_SERVER_MAX_LIFETIME: Duration = Duration::from_secs(60);
+/// Default maximum number of idle keep-alive connections parked in the server reactor.
+pub(crate) const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
 /// Default maximum number of idle connections retained per client pool.
 pub const DEFAULT_CLIENT_MAX_IDLE: usize = 8;
 /// Default client-side idle TTL for pooled connections (shorter than server idle timeout).
@@ -980,6 +991,7 @@ pub struct ServiceListener<H> {
     challenges: Arc<Mutex<ChallengeTable>>,
     redeemed_nonces: Arc<Mutex<NonceTable>>,
     keep_alive: KeepAliveConfig,
+    max_idle_connections: usize,
     accepted_connections: Arc<AtomicUsize>,
 }
 
@@ -1006,12 +1018,18 @@ impl<H: ServiceHandler> ServiceListener<H> {
             challenges: Arc::new(Mutex::new(ChallengeTable::new())),
             redeemed_nonces: Arc::new(Mutex::new(NonceTable::new())),
             keep_alive: KeepAliveConfig::default(),
+            max_idle_connections: DEFAULT_SERVER_MAX_IDLE_CONNECTIONS,
             accepted_connections: Arc::new(AtomicUsize::new(0)),
         })
     }
     /// Overrides the server-side keep-alive bounds for persistent connections.
     pub fn with_keep_alive(mut self, keep_alive: KeepAliveConfig) -> Self {
         self.keep_alive = keep_alive;
+        self
+    }
+    /// Overrides the maximum number of idle keep-alive connections parked in the reactor.
+    pub fn with_max_idle_connections(mut self, max_idle_connections: usize) -> Self {
+        self.max_idle_connections = max_idle_connections;
         self
     }
     /// Number of TCP connections accepted by this listener.
@@ -1053,23 +1071,25 @@ impl<H: ServiceHandler> ServiceListener<H> {
         let challenges = Arc::clone(&self.challenges);
         let redeemed_nonces = Arc::clone(&self.redeemed_nonces);
         let keep_alive = self.keep_alive;
+        let max_idle_connections = self.max_idle_connections;
         let accepted_connections = Arc::clone(&self.accepted_connections);
-        serve_accept_loop(
+        serve_accept_loop_with_reactor(
             &self.listener,
             cancel,
             worker_count,
             queue_capacity,
-            move |mut stream, worker_cancel| {
-                accepted_connections.fetch_add(1, Ordering::SeqCst);
-                let _ = Self::serve_stream_with_cancel(
-                    &mut stream,
+            max_idle_connections,
+            move |work, worker_cancel| {
+                drive_plain_work_item(
+                    work,
+                    &accepted_connections,
                     &config,
                     handler.as_ref(),
                     &challenges,
                     &redeemed_nonces,
                     keep_alive,
                     worker_cancel,
-                );
+                )
             },
         )
     }
@@ -1083,14 +1103,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         keep_alive: KeepAliveConfig,
         cancel: &CancellationToken,
     ) -> Result<(), TransportError> {
-        stream.set_nonblocking(false).map_err(io_error)?;
-        let _ = stream.set_nodelay(true);
-        stream
-            .set_read_timeout(Some(IO_POLL_INTERVAL))
-            .map_err(io_error)?;
-        stream
-            .set_write_timeout(Some(IO_POLL_INTERVAL))
-            .map_err(io_error)?;
+        configure_plain_socket(stream)?;
         serve_framed_session(
             stream,
             tls::PeerConfigSource::Static(config),
@@ -1118,193 +1131,184 @@ fn send_error<S: Write>(
     Err(error)
 }
 
+/// Executes a single framed request/response exchange on an established stream.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
+pub(crate) fn serve_framed_request_step<S: Read + Write, H: ServiceHandler>(
     stream: &mut S,
-    config_source: tls::PeerConfigSource<'_>,
+    state: &mut FramedSessionState,
+    config_source: &tls::PeerConfigSource<'_>,
     handler: &H,
     challenge_table: &Mutex<ChallengeTable>,
     nonce_table: &Mutex<NonceTable>,
     expected_peer: Option<(&str, PeerRole)>,
-    keep_alive: KeepAliveConfig,
     cancel: &CancellationToken,
-) -> Result<(), TransportError> {
-    let connection_started = Instant::now();
-    let max_requests = keep_alive.max_requests.max(1);
-    let mut served_requests = 0usize;
+) -> Result<ExchangeStepOutcome, TransportError> {
+    let hello = if state.served_requests() == 0 {
+        read_frame(stream, Deadline::after(Duration::from_secs(5)), cancel)?
+    } else {
+        match read_resumed_keep_alive_frame(stream, cancel)? {
+            KeepAliveFrame::Frame(frame) => frame,
+            KeepAliveFrame::WouldBlock => return Ok(ExchangeStepOutcome::WouldBlock),
+            KeepAliveFrame::Closed => return Ok(ExchangeStepOutcome::Closed),
+        }
+    };
 
-    loop {
-        let hello = if served_requests == 0 {
-            read_frame(stream, Deadline::after(Duration::from_secs(5)), cancel)?
-        } else {
-            if served_requests >= max_requests || cancel.is_cancelled() {
-                return Ok(());
-            }
-            let Some(remaining_lifetime) = keep_alive
-                .max_lifetime
-                .checked_sub(connection_started.elapsed())
-            else {
-                return Ok(());
-            };
-            let wait_budget = keep_alive.idle_timeout.min(remaining_lifetime);
-            if wait_budget.is_zero() {
-                return Ok(());
-            }
-            match read_next_keep_alive_frame(stream, Deadline::after(wait_budget), cancel)? {
-                Some(frame) => frame,
-                None => return Ok(()),
-            }
-        };
-
-        let (identity, hello_scope, request_descriptor) = decode_hello(&hello)?;
-        let active_config = match config_source.resolve() {
-            Ok(active) => active,
-            Err(error) => return send_error(stream, error, cancel),
-        };
-        let config = active_config.config();
-        let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
-            return send_error(stream, TransportError::AuthenticationFailed, cancel);
-        };
-        if let Some((expected_identity, expected_role)) = expected_peer
-            && (identity != expected_identity || peer.role != expected_role)
-        {
-            return send_error(stream, TransportError::AuthenticationFailed, cancel);
-        }
-        if !peer.scopes.is_empty() && !peer.scopes.contains(&hello_scope) {
-            return send_error(stream, TransportError::ScopeDenied, cancel);
-        }
-        let session = random_id()?;
-        let token = random_id()?;
-        let now = now_ms();
-        let lifetime_ms = u64::try_from(config.challenge_lifetime.as_millis())
-            .map_err(|_| TransportError::MalformedFrame("challengeLifetime"))?;
-        let expires_ms = now
-            .checked_add(lifetime_ms)
-            .ok_or(TransportError::MalformedFrame("challengeLifetime"))?;
-        let challenge = ChallengeState {
-            expires_ms,
-            identity: identity.clone(),
-            descriptor: request_descriptor,
-            session,
-        };
-        {
-            let mut challenges = challenge_table
-                .lock()
-                .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
-            challenges.insert(token, challenge, now)?;
-        }
-        write_frame(
-            stream,
-            &encode_challenge(&config.service_identity, token, session, expires_ms)?,
-            Deadline::after(Duration::from_secs(5)),
-            cancel,
-        )?;
-        let frame = read_frame(stream, Deadline::after(Duration::from_secs(30)), cancel)?;
-        let (request, request_bytes, token, nonce, signature) = decode_auth_frame(&frame)?;
-
-        // Look up the challenge under a brief in-memory lock with no I/O or crypto.
-        let lookup_result = {
-            let state = challenge_table
-                .lock()
-                .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
-            match state.get(&token) {
-                Some(challenge)
-                    if challenge.expires_ms > now_ms()
-                        && challenge.identity == identity
-                        && challenge.descriptor == request_descriptor =>
-                {
-                    Ok((challenge.descriptor, challenge.session))
-                }
-                _ => Err(TransportError::StaleChallenge),
-            }
-        };
-        let (challenge_descriptor, challenge_session) = match lookup_result {
-            Ok(values) => values,
-            Err(error) => return send_error(stream, error, cancel),
-        };
-
-        // Perform request hashing, HMAC verification, and scope checks outside all locks.
-        if descriptor_from_bytes(request_bytes) != challenge_descriptor {
-            return send_error(stream, TransportError::AuthenticationFailed, cancel);
-        }
-        let expected =
-            sign_auth_request(&peer.secret, request_bytes, token, nonce, challenge_session);
-        if !constant_time_eq(signature, &expected) {
-            return send_error(stream, TransportError::AuthenticationFailed, cancel);
-        }
-        if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
-            return send_error(stream, TransportError::ScopeDenied, cancel);
-        }
-        if request.scope != hello_scope {
-            return send_error(stream, TransportError::AuthenticationFailed, cancel);
-        }
-
-        // Re-verify single-use challenge state and record the redeemed nonce in a
-        // short, in-memory critical section with no socket I/O.
-        let redeem_result = {
-            let mut state = challenge_table
-                .lock()
-                .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
-            let now = now_ms();
-            let valid_expires_ms = match state.get(&token) {
-                Some(challenge)
-                    if challenge.expires_ms > now
-                        && challenge.identity == identity
-                        && challenge.descriptor == request_descriptor
-                        && challenge.session == challenge_session =>
-                {
-                    Some(challenge.expires_ms)
-                }
-                _ => None,
-            };
-            match valid_expires_ms {
-                None => Err(TransportError::StaleChallenge),
-                Some(expires_ms) => {
-                    let mut nonces = nonce_table
-                        .lock()
-                        .map_err(|_| TransportError::Rejected("nonce lock poisoned".into()))?;
-                    let nonce_key = (identity.clone(), nonce);
-                    match nonces.redeem(nonce_key, expires_ms, now) {
-                        Ok(()) => {
-                            state.remove(&token);
-                            Ok(())
-                        }
-                        Err(error) => Err(error),
-                    }
-                }
-            }
-        };
-        if let Err(error) = redeem_result {
-            return send_error(stream, error, cancel);
-        }
-
-        if let Err(error) = config_source.verify_active() {
-            return send_error(stream, error, cancel);
-        }
-        let handled = {
-            let _peer_guard = PeerIdentityGuard::enter(identity.clone());
-            handler.handle_authenticated(peer.role, &identity, request)
-        };
-        let response = match handled {
-            Ok(response) => response,
-            Err(error) => return send_error(stream, error, cancel),
-        };
-        let response_bytes = response.encode()?;
-        let signature = sign_auth_response(
-            &peer.secret,
-            &response_bytes,
-            token,
-            challenge_session,
-            request_descriptor,
-        )?;
-        write_frame(
-            stream,
-            &encode_auth_response(&response_bytes, token, challenge_session, &signature)?,
-            Deadline::after(Duration::from_secs(30)),
-            cancel,
-        )?;
-        served_requests = served_requests.saturating_add(1);
+    let (identity, hello_scope, request_descriptor) = decode_hello(&hello)?;
+    let active_config = match config_source.resolve() {
+        Ok(active) => active,
+        Err(error) => return send_error_step(stream, error, cancel),
+    };
+    let config = active_config.config();
+    let Some(peer) = active_config.peer(&identity) else {
+        return send_error_step(stream, TransportError::AuthenticationFailed, cancel);
+    };
+    if let Some((expected_identity, expected_role)) = expected_peer
+        && (identity != expected_identity || peer.role != expected_role)
+    {
+        return send_error_step(stream, TransportError::AuthenticationFailed, cancel);
     }
+    if !peer.scopes.is_empty() && !peer.scopes.contains(&hello_scope) {
+        return send_error_step(stream, TransportError::ScopeDenied, cancel);
+    }
+    let session = random_id()?;
+    let token = random_id()?;
+    let now = now_ms();
+    let lifetime_ms = u64::try_from(config.challenge_lifetime.as_millis())
+        .map_err(|_| TransportError::MalformedFrame("challengeLifetime"))?;
+    let expires_ms = now
+        .checked_add(lifetime_ms)
+        .ok_or(TransportError::MalformedFrame("challengeLifetime"))?;
+    let challenge = ChallengeState {
+        expires_ms,
+        identity: identity.clone(),
+        descriptor: request_descriptor,
+        session,
+    };
+    {
+        let mut challenges = challenge_table
+            .lock()
+            .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
+        challenges.insert(token, challenge, now)?;
+    }
+    write_frame(
+        stream,
+        &encode_challenge(&config.service_identity, token, session, expires_ms)?,
+        Deadline::after(Duration::from_secs(5)),
+        cancel,
+    )?;
+    let frame = read_frame(stream, Deadline::after(Duration::from_secs(30)), cancel)?;
+    let (request, request_bytes, token, nonce, signature) = decode_auth_frame(&frame)?;
+
+    // Look up the challenge under a brief in-memory lock with no I/O or crypto.
+    let lookup_result = {
+        let state = challenge_table
+            .lock()
+            .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
+        match state.get(&token) {
+            Some(challenge)
+                if challenge.expires_ms > now_ms()
+                    && challenge.identity == identity
+                    && challenge.descriptor == request_descriptor =>
+            {
+                Ok((challenge.descriptor, challenge.session))
+            }
+            _ => Err(TransportError::StaleChallenge),
+        }
+    };
+    let (challenge_descriptor, challenge_session) = match lookup_result {
+        Ok(values) => values,
+        Err(error) => return send_error_step(stream, error, cancel),
+    };
+
+    // Perform request hashing, HMAC verification, and scope checks outside all locks.
+    if descriptor_from_bytes(request_bytes) != challenge_descriptor {
+        return send_error_step(stream, TransportError::AuthenticationFailed, cancel);
+    }
+    let expected = sign_auth_request(&peer.secret, request_bytes, token, nonce, challenge_session);
+    if !constant_time_eq(signature, &expected) {
+        return send_error_step(stream, TransportError::AuthenticationFailed, cancel);
+    }
+    if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
+        return send_error_step(stream, TransportError::ScopeDenied, cancel);
+    }
+    if request.scope != hello_scope {
+        return send_error_step(stream, TransportError::AuthenticationFailed, cancel);
+    }
+
+    // Re-verify single-use challenge state and record the redeemed nonce in a
+    // short, in-memory critical section with no socket I/O.
+    let redeem_result = {
+        let mut state = challenge_table
+            .lock()
+            .map_err(|_| TransportError::Rejected("challenge lock poisoned".into()))?;
+        let now = now_ms();
+        let valid_expires_ms = match state.get(&token) {
+            Some(challenge)
+                if challenge.expires_ms > now
+                    && challenge.identity == identity
+                    && challenge.descriptor == request_descriptor
+                    && challenge.session == challenge_session =>
+            {
+                Some(challenge.expires_ms)
+            }
+            _ => None,
+        };
+        match valid_expires_ms {
+            None => Err(TransportError::StaleChallenge),
+            Some(expires_ms) => {
+                let mut nonces = nonce_table
+                    .lock()
+                    .map_err(|_| TransportError::Rejected("nonce lock poisoned".into()))?;
+                let nonce_key = (identity.clone(), nonce);
+                match nonces.redeem(nonce_key, expires_ms, now) {
+                    Ok(()) => {
+                        state.remove(&token);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        }
+    };
+    if let Err(error) = redeem_result {
+        return send_error_step(stream, error, cancel);
+    }
+
+    if let Err(error) = config_source.verify_active() {
+        return send_error_step(stream, error, cancel);
+    }
+    let handled = {
+        let _peer_guard = PeerIdentityGuard::enter(identity.clone());
+        handler.handle_authenticated(peer.role, &identity, request)
+    };
+    let response = match handled {
+        Ok(response) => response,
+        Err(error) => return send_error_step(stream, error, cancel),
+    };
+    let response_bytes = response.encode()?;
+    let signature = sign_auth_response(
+        &peer.secret,
+        &response_bytes,
+        token,
+        challenge_session,
+        request_descriptor,
+    )?;
+    write_frame(
+        stream,
+        &encode_auth_response(&response_bytes, token, challenge_session, &signature)?,
+        Deadline::after(Duration::from_secs(30)),
+        cancel,
+    )?;
+    state.record_served();
+    Ok(ExchangeStepOutcome::Served)
+}
+
+fn send_error_step<S: Write>(
+    stream: &mut S,
+    error: TransportError,
+    cancel: &CancellationToken,
+) -> Result<ExchangeStepOutcome, TransportError> {
+    send_error(stream, error, cancel).map(|()| ExchangeStepOutcome::Closed)
 }
 
 /// A client-side authenticated transport.
@@ -1560,7 +1564,7 @@ pub(crate) fn client_framed_exchange_retryable<S: Read + Write>(
 }
 
 /// Operator transport contract.
-pub trait OperatorTransport {
+pub trait OperatorTransport: Sync {
     /// Exchanges an operator request with the operator role enforced.
     fn exchange_operator(
         &self,
@@ -1923,65 +1927,55 @@ fn read_frame_classified<S: Read>(
     Ok(body)
 }
 
-/// Waits for the next keep-alive request frame between requests.
-/// Returns `Ok(None)` without recording an error if the peer closes cleanly,
-/// the idle/lifetime deadline elapses, or `cancel` fires before any byte of
-/// the next frame arrives.
-fn read_next_keep_alive_frame<S: Read>(
+enum KeepAliveFrame {
+    Frame(Vec<u8>),
+    WouldBlock,
+    Closed,
+}
+
+/// Reads the next keep-alive request frame from a resumed (readable) stream.
+/// Returns `Ok(KeepAliveFrame::Closed)` without recording an error if the peer
+/// closes cleanly or `cancel` fires before any byte of the next frame arrives,
+/// and `Ok(KeepAliveFrame::WouldBlock)` if no request byte is ready yet.
+fn read_resumed_keep_alive_frame<S: Read>(
     stream: &mut S,
-    idle_deadline: Deadline,
     cancel: &CancellationToken,
-) -> Result<Option<Vec<u8>>, TransportError> {
+) -> Result<KeepAliveFrame, TransportError> {
     let mut len = [0u8; 4];
     let mut offset = 0;
-    while offset < len.len() {
+    loop {
         if cancel.is_cancelled() {
-            if offset == 0 {
-                return Ok(None);
-            }
-            return Err(TransportError::Cancelled);
+            return Ok(KeepAliveFrame::Closed);
         }
-        let active_deadline = if offset == 0 {
-            if idle_deadline.remaining().is_err() {
-                return Ok(None);
-            }
-            idle_deadline
-        } else {
-            Deadline::after(Duration::from_secs(5))
-        };
-        let _ = active_deadline;
         match stream.read(&mut len[offset..]) {
-            Ok(0) => {
-                if offset == 0 {
-                    return Ok(None);
-                }
-                return Err(TransportError::Io(
-                    std::io::Error::from(std::io::ErrorKind::UnexpectedEof).to_string(),
-                ));
-            }
+            Ok(0) => return Ok(KeepAliveFrame::Closed),
             Ok(read) => {
                 offset += read;
-                if offset < len.len() {
-                    read_exact_until_classified(
-                        stream,
-                        &mut len[offset..],
-                        Deadline::after(Duration::from_secs(5)),
-                        cancel,
-                    )
-                    .map_err(|err| err.error)?;
-                    break;
-                }
+                break;
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) => {}
-            Err(error) if offset == 0 && is_stale_close_kind(error.kind()) => {
-                return Ok(None);
+                ) =>
+            {
+                return Ok(KeepAliveFrame::WouldBlock);
+            }
+            Err(error) if is_stale_close_kind(error.kind()) => {
+                return Ok(KeepAliveFrame::Closed);
             }
             Err(error) => return Err(io_error(error)),
         }
+    }
+    if offset < len.len() {
+        read_exact_until_classified(
+            stream,
+            &mut len[offset..],
+            Deadline::after(Duration::from_secs(5)),
+            cancel,
+        )
+        .map_err(|err| err.error)?;
     }
     let size =
         usize::try_from(u32::from_be_bytes(len)).map_err(|_| TransportError::FrameTooLarge)?;
@@ -1996,7 +1990,7 @@ fn read_next_keep_alive_frame<S: Read>(
         cancel,
     )
     .map_err(|err| err.error)?;
-    Ok(Some(body))
+    Ok(KeepAliveFrame::Frame(body))
 }
 
 fn read_exact_until_classified<S: Read>(

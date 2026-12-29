@@ -202,7 +202,7 @@ fn at18_duplicate_retry_is_exactly_idempotent_not_a_fresh_head() {
     );
     assert_eq!(
         fs.operation_count(),
-        operation_count_before + 2,
+        operation_count_before + 1,
         "exact retry re-reads the immutable subtree sidecar but writes nothing"
     );
     assert!(paths()

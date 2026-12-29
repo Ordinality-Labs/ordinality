@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_test_support::OrdHarness;
-use pqvcs_kernel::store::LooseObjectStats;
+use pqvcs_kernel_store::LooseObjectStats;
 
 fn assert_ok(out: &std::process::Output, context: &str) {
     assert!(
@@ -148,4 +148,135 @@ fn gc_resets_loose_counter_so_subsequent_saves_stay_accurate() {
     }
 
     assert_ok(&ord.run_in_process(["verify"]), "verify");
+}
+
+#[test]
+fn bulk_save_streams_directly_to_packfile_and_honors_ord_auto_pack_override() {
+    use std::ffi::OsStr;
+
+    let packed_ord = OrdHarness::shared("direct-pack-bulk-save");
+    assert_ok(
+        &packed_ord.run_in_process(["init", "--no-git"]),
+        "init packed",
+    );
+
+    let src = packed_ord.work().join("bulk");
+    fs::create_dir_all(&src).unwrap();
+    for i in 0..300usize {
+        fs::write(
+            src.join(format!("file_{i:04}.txt")),
+            format!("direct-to-pack bulk payload line {i:04}\n").repeat(8),
+        )
+        .unwrap();
+    }
+
+    let out = packed_ord.run_in_process(["save", "-m", "bulk initial save"]);
+    assert_ok(&out, "bulk save");
+    assert_eq!(
+        count_pack_idx_files(&packed_ord.work()),
+        1,
+        "expected bulk save to publish one packfile directly"
+    );
+    {
+        let repo = Repo::open(&packed_ord.work(), LockMode::Read).unwrap();
+        let loose_count = repo.store().list_loose_objects().unwrap().len();
+        assert!(
+            loose_count < 16,
+            "expected bulk objects packed directly without loose copies, got {loose_count} loose"
+        );
+    }
+    assert_ok(&packed_ord.run_in_process(["verify"]), "verify packed bulk");
+
+    // ORD_AUTO_PACK=0 forces loose staging even for a 300-file bulk save.
+    let loose_ord = OrdHarness::shared("direct-pack-bulk-save-disabled");
+    assert_ok(
+        &loose_ord.run_in_process(["init", "--no-git"]),
+        "init loose",
+    );
+    let src2 = loose_ord.work().join("bulk");
+    fs::create_dir_all(&src2).unwrap();
+    for i in 0..300usize {
+        fs::write(
+            src2.join(format!("file_{i:04}.txt")),
+            format!("loose bulk payload line {i:04}\n").repeat(8),
+        )
+        .unwrap();
+    }
+    let out_loose = loose_ord.run_in_process_with_env(
+        &loose_ord.work(),
+        ["save", "-m", "bulk loose save"],
+        &[("ORD_AUTO_PACK", Some(OsStr::new("0")))],
+    );
+    assert_ok(&out_loose, "bulk save with ORD_AUTO_PACK=0");
+    assert_eq!(
+        count_pack_idx_files(&loose_ord.work()),
+        0,
+        "ORD_AUTO_PACK=0 must disable direct-to-pack batching"
+    );
+    {
+        let repo = Repo::open(&loose_ord.work(), LockMode::Read).unwrap();
+        assert!(repo.store().list_loose_objects().unwrap().len() >= 300);
+    }
+}
+
+#[test]
+fn bulk_agent_save_preserves_warrant_loose_while_packing_bulk_objects() {
+    let ord = OrdHarness::shared("direct-pack-agent-preserve-loose");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+
+    let src = ord.work().join("bulk");
+    fs::create_dir_all(&src).unwrap();
+    for i in 0..300usize {
+        fs::write(
+            src.join(format!("file_{i:04}.txt")),
+            format!("agent bulk payload {i:04}\n").repeat(4),
+        )
+        .unwrap();
+    }
+
+    let ord_bin = pqvcs_cli_test_support::binary();
+    let out = ord.run([
+        "agent",
+        "--name",
+        "bot",
+        "--",
+        ord_bin.to_str().unwrap(),
+        "save",
+        "--json",
+        "-m",
+        "agent bulk save",
+    ]);
+    assert_ok(&out, "agent bulk save");
+
+    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    let marker = "\"proof_path\":\"";
+    let start = stdout_text
+        .find(marker)
+        .expect("expected proof_path in agent save JSON")
+        + marker.len();
+    let end = start
+        + stdout_text[start..]
+            .find('"')
+            .expect("expected closing quote for proof_path");
+    let proof_path_unescaped = stdout_text[start..end].replace("\\\\", "\\");
+    let proof_path = Path::new(&proof_path_unescaped);
+    assert!(
+        proof_path.is_file(),
+        "warrant loose file at {} must remain intact on disk",
+        proof_path.display()
+    );
+    assert_eq!(
+        count_pack_idx_files(&ord.work()),
+        1,
+        "expected bulk agent save to pack bulk objects into one packfile"
+    );
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let loose_count = repo.store().list_loose_objects().unwrap().len();
+        assert!(
+            (1..16).contains(&loose_count),
+            "expected warrant loose + init objects only, got {loose_count}"
+        );
+    }
+    assert_ok(&ord.run_in_process(["verify"]), "verify agent bulk save");
 }
