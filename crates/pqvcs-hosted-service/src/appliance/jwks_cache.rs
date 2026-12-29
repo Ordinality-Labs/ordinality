@@ -1,10 +1,11 @@
 //! Cached TLS 1.3 HTTPS JWKS discovery with TTL and rate-limited `kid`-miss
 //! refresh for enterprise OIDC providers (Okta, Entra ID, Auth0, Keycloak).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -29,13 +30,158 @@ const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TLS_CACHE_ENTRIES: usize = 64;
 
-type JwksCacheKey = (String, Option<String>);
+type JwksCacheKey = (String, Option<String>, Option<PathBuf>);
 
 #[derive(Debug, Clone)]
 struct JwksCacheEntry {
     keys: Vec<JwkKey>,
     fetched_at_secs: u64,
     last_attempt_secs: u64,
+}
+
+/// Environment variable listing comma-separated private JWKS hosts explicitly
+/// allowlisted by the appliance host operator for internal enterprise IdPs.
+const ALLOWED_PRIVATE_JWKS_HOSTS_ENV: &str = "PQVCS_JWKS_ALLOWED_PRIVATE_HOSTS";
+
+thread_local! {
+    static SCOPED_ALLOWED_PRIVATE_JWKS_HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with an explicit host-side allowlist of private JWKS hosts on the
+/// current thread (used by `OidcExchangeServer` worker threads for operator
+/// `--jwks-allow-private-host` flags and isolated local tests).
+pub fn with_allowed_private_jwks_hosts<S, R>(hosts: &[S], f: impl FnOnce() -> R) -> R
+where
+    S: AsRef<str>,
+{
+    let normalized: Vec<String> = hosts
+        .iter()
+        .filter_map(|h| normalize_host_token(h.as_ref()))
+        .collect();
+    struct ResetGuard(Vec<String>);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            SCOPED_ALLOWED_PRIVATE_JWKS_HOSTS.with(|cell| {
+                *cell.borrow_mut() = std::mem::take(&mut self.0);
+            });
+        }
+    }
+    let previous = SCOPED_ALLOWED_PRIVATE_JWKS_HOSTS
+        .with(|cell| std::mem::replace(&mut *cell.borrow_mut(), normalized));
+    let _guard = ResetGuard(previous);
+    f()
+}
+
+fn normalize_host_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let no_trailing_dots = unbracketed.trim_end_matches('.');
+    if no_trailing_dots.is_empty() {
+        return None;
+    }
+    Some(no_trailing_dots.to_ascii_lowercase())
+}
+
+fn is_private_jwks_host_allowed(host: &str) -> bool {
+    let Some(normalized) = normalize_host_token(host) else {
+        return false;
+    };
+    let in_scoped = SCOPED_ALLOWED_PRIVATE_JWKS_HOSTS
+        .with(|cell| cell.borrow().iter().any(|allowed| allowed == &normalized));
+    if in_scoped {
+        return true;
+    }
+    if let Ok(env_val) = std::env::var(ALLOWED_PRIVATE_JWKS_HOSTS_ENV) {
+        return env_val
+            .split(',')
+            .filter_map(normalize_host_token)
+            .any(|allowed| allowed == normalized);
+    }
+    false
+}
+
+/// Returns `true` if `ip` is a non-public IPv4 address (loopback, private,
+/// link-local, unspecified, broadcast, multicast, CGNAT, documentation,
+/// benchmarking, protocol-assignment, or reserved).
+fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0) // IETF protocol assignments
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18) // Benchmarking 198.18.0.0/15
+        || octets[0] >= 240 // Reserved 240.0.0.0/4
+}
+
+/// Returns `true` if `ip` is a non-public IPv6 address (loopback, unspecified,
+/// multicast, unique-local `fc00::/7`, link-local `fe80::/10`, deprecated
+/// site-local `fec0::/10`, documentation `2001:db8::/32`, IPv4-compatible
+/// `::a.b.c.d`, or IPv4-mapped / NAT64 wrapping a blocked IPv4 address).
+fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_non_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    if segs[0..6] == [0; 6] {
+        // Covers ::, ::1, and deprecated IPv4-compatible ::a.b.c.d
+        return true;
+    }
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4] {
+        // NAT64 well-known prefix 64:ff9b::/96
+        let v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        return is_non_public_ipv4(v4);
+    }
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (segs[0] & 0xfe00) == 0xfc00 // Unique-local fc00::/7
+        || (segs[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+        || (segs[0] & 0xffc0) == 0xfec0 // Deprecated site-local fec0::/10
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // Documentation 2001:db8::/32
+}
+
+/// Shared IP classification helper returning `true` for any non-public IP address.
+pub(super) fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        IpAddr::V6(v6) => is_non_public_ipv6(v6),
+    }
+}
+
+/// Validates all resolved socket addresses for `host`, failing closed if any
+/// address is non-public (unless `host` is explicitly host-side allowlisted).
+pub(super) fn validate_resolved_jwks_addrs(host: &str, addrs: &[SocketAddr]) -> Result<(), String> {
+    if addrs.is_empty() {
+        return Err(format!("no address resolved for JWKS host {host}"));
+    }
+    if is_private_jwks_host_allowed(host) {
+        return Ok(());
+    }
+    for addr in addrs {
+        if is_non_public_ip(addr.ip()) {
+            return Err(format!(
+                "OIDC jwks_uri host `{host}` resolved to a non-public IP address"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -126,7 +272,9 @@ fn global_cache() -> &'static Mutex<JwksCacheStore> {
     CACHE.get_or_init(|| Mutex::new(JwksCacheStore::default()))
 }
 
-/// Validates a configured `jwks_uri` (requires `https://`, no credentials or control chars).
+/// Validates a configured `jwks_uri` (requires `https://`, no credentials or
+/// control chars, and blocks `localhost`, `*.localhost`, `*.local`, and
+/// non-public literal IP addresses unless explicitly host-side allowlisted).
 pub(super) fn validate_jwks_uri(uri: &str) -> Result<(), String> {
     let trimmed = uri.trim();
     let rest = trimmed
@@ -143,7 +291,36 @@ pub(super) fn validate_jwks_uri(uri: &str) -> Result<(), String> {
     {
         return Err("OIDC jwks_uri is malformed".to_owned());
     }
-    let _ = parse_host_port(authority)?;
+    let (host, _port) = parse_host_port(authority)?;
+    if host.contains('%') {
+        return Err("OIDC jwks_uri host must not contain IPv6 zone identifiers".to_owned());
+    }
+    let normalized =
+        normalize_host_token(host).ok_or_else(|| "OIDC jwks_uri host is empty".to_owned())?;
+    if is_private_jwks_host_allowed(&normalized) {
+        return Ok(());
+    }
+    if normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+    {
+        return Err(format!(
+            "OIDC jwks_uri host `{host}` is a blocked local hostname"
+        ));
+    }
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        if is_non_public_ip(ip) {
+            return Err(format!(
+                "OIDC jwks_uri host `{host}` is a blocked non-public IP address"
+            ));
+        }
+        return Ok(());
+    }
+    if !normalized.contains('.') {
+        return Err(format!(
+            "OIDC jwks_uri host `{host}` must be a public DNS name or public IP address"
+        ));
+    }
     Ok(())
 }
 
@@ -164,10 +341,15 @@ enum GetOrFetchPlan {
 pub(super) fn get_or_fetch_jwks(
     jwks_uri: &str,
     ca_cert_file: Option<&str>,
+    trusted_ca_root: Option<&Path>,
     ttl_secs: u64,
     now_secs: u64,
 ) -> Result<(Vec<JwkKey>, bool), String> {
-    let cache_key: JwksCacheKey = (jwks_uri.to_owned(), ca_cert_file.map(ToOwned::to_owned));
+    let cache_key: JwksCacheKey = (
+        jwks_uri.to_owned(),
+        ca_cert_file.map(ToOwned::to_owned),
+        trusted_ca_root.map(Path::to_path_buf),
+    );
     let plan = {
         let mut guard = global_cache()
             .lock()
@@ -230,7 +412,7 @@ pub(super) fn get_or_fetch_jwks(
         },
         GetOrFetchPlan::Lead { flight, stale } => {
             let in_flight_guard = InFlightGuard::new(cache_key.clone(), Arc::clone(&flight));
-            let fetch_res = fetch_jwks_tls13(jwks_uri, ca_cert_file);
+            let fetch_res = fetch_jwks_tls13(jwks_uri, ca_cert_file, trusted_ca_root);
             {
                 let mut guard = global_cache().lock().unwrap_or_else(|e| e.into_inner());
                 match &fetch_res {
@@ -287,9 +469,14 @@ enum RefreshPlan {
 pub(super) fn refresh_jwks_on_kid_miss(
     jwks_uri: &str,
     ca_cert_file: Option<&str>,
+    trusted_ca_root: Option<&Path>,
     now_secs: u64,
 ) -> Result<Option<Vec<JwkKey>>, String> {
-    let cache_key: JwksCacheKey = (jwks_uri.to_owned(), ca_cert_file.map(ToOwned::to_owned));
+    let cache_key: JwksCacheKey = (
+        jwks_uri.to_owned(),
+        ca_cert_file.map(ToOwned::to_owned),
+        trusted_ca_root.map(Path::to_path_buf),
+    );
     let plan = {
         let mut guard = global_cache()
             .lock()
@@ -327,7 +514,7 @@ pub(super) fn refresh_jwks_on_kid_miss(
         RefreshPlan::Wait(flight) => flight.wait().map(Some),
         RefreshPlan::Lead(flight) => {
             let in_flight_guard = InFlightGuard::new(cache_key.clone(), Arc::clone(&flight));
-            let fetch_res = fetch_jwks_tls13(jwks_uri, ca_cert_file);
+            let fetch_res = fetch_jwks_tls13(jwks_uri, ca_cert_file, trusted_ca_root);
             {
                 let mut guard = global_cache().lock().unwrap_or_else(|e| e.into_inner());
                 if let Ok(keys) = &fetch_res {
@@ -355,7 +542,11 @@ pub(super) fn refresh_jwks_on_kid_miss(
     }
 }
 
-fn fetch_jwks_tls13(jwks_uri: &str, ca_cert_file: Option<&str>) -> Result<Vec<JwkKey>, String> {
+fn fetch_jwks_tls13(
+    jwks_uri: &str,
+    ca_cert_file: Option<&str>,
+    trusted_ca_root: Option<&Path>,
+) -> Result<Vec<JwkKey>, String> {
     validate_jwks_uri(jwks_uri)?;
     let rest = jwks_uri
         .trim()
@@ -366,15 +557,13 @@ fn fetch_jwks_tls13(jwks_uri: &str, ca_cert_file: Option<&str>) -> Result<Vec<Jw
         None => (rest, "/"),
     };
     let (host, port) = parse_host_port(authority)?;
-    let addrs: Vec<_> = format!("{host}:{port}")
+    let addrs: Vec<SocketAddr> = format!("{host}:{port}")
         .to_socket_addrs()
         .map_err(|err| format!("resolve JWKS host {host}:{port}: {err}"))?
         .collect();
-    if addrs.is_empty() {
-        return Err(format!("no address resolved for JWKS host {host}:{port}"));
-    }
+    validate_resolved_jwks_addrs(host, &addrs)?;
 
-    let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
+    let tls_cfg = load_confined_tls13_client_config(ca_cert_file, trusted_ca_root)?;
     let server_name = ServerName::try_from(host.to_owned())
         .map_err(|_| format!("invalid TLS server name `{host}`"))?;
 
@@ -548,6 +737,46 @@ pub(super) fn parse_host_port(authority: &str) -> Result<(&str, u16), String> {
         Ok((host, port))
     } else {
         Ok((authority, 443))
+    }
+}
+
+/// Confined wrapper around [`load_cached_tls13_client_config`] for JWKS fetches
+/// that canonicalizes `trusted_root` and the candidate `ca_cert_file` path and
+/// verifies `starts_with` and regular-file status before reading from disk.
+fn load_confined_tls13_client_config(
+    ca_cert_file: Option<&str>,
+    trusted_root: Option<&Path>,
+) -> Result<Arc<ClientConfig>, String> {
+    match (ca_cert_file, trusted_root) {
+        (Some(raw_path), Some(root_dir)) => {
+            if raw_path.contains('\0') {
+                return Err("JWKS CA certificate path contains NUL byte".to_owned());
+            }
+            let canonical_root = fs::canonicalize(root_dir)
+                .map_err(|err| format!("canonicalize trusted appliance dir: {err}"))?;
+            let path = Path::new(raw_path);
+            let candidate = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                canonical_root.join(path)
+            };
+            let canonical_candidate = fs::canonicalize(&candidate)
+                .map_err(|err| format!("canonicalize JWKS CA cert path: {err}"))?;
+            if !canonical_candidate.starts_with(&canonical_root) {
+                return Err(
+                    "JWKS CA certificate path is outside the trusted appliance directory"
+                        .to_owned(),
+                );
+            }
+            if !canonical_candidate.is_file() {
+                return Err("JWKS CA certificate path is not a regular file".to_owned());
+            }
+            let canonical_str = canonical_candidate
+                .to_str()
+                .ok_or_else(|| "JWKS CA certificate path is not valid UTF-8".to_owned())?;
+            load_cached_tls13_client_config(Some(canonical_str))
+        }
+        (ca_file, _) => load_cached_tls13_client_config(ca_file),
     }
 }
 
