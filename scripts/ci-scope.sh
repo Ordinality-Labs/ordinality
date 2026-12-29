@@ -242,6 +242,7 @@ classify_paths() {
                 *)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
             esac
+            case "$path" in crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs) macos_specific=true ;; esac
         fi
         case "$path" in
             sidecars/sentry-telemetry/Cargo.toml|sidecars/sentry-telemetry/Cargo.lock|sidecars/ord-tui/Cargo.toml|sidecars/ord-tui/Cargo.lock|sidecars/ord-mcp/Cargo.toml|sidecars/ord-mcp/Cargo.lock) ;;
