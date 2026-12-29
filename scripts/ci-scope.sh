@@ -173,7 +173,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            *.md|book.toml|docs/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py)
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|docs/prototypes/prototype_audit.py)
                 docs_static=true
                 ;;
         esac
