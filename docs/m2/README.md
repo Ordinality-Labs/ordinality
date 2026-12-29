@@ -1120,22 +1120,6 @@ Binary-searches revision history across linear and merge-containing DAGs to isol
 
 When a culprit is isolated, `ord bisect` reports its `Revision`, `Change_ID`, description, offline-verified signer `Key_ID`, and coding-agent `Run_ID` (with a ready-to-run `ord undo --run <prefix>` hint when an agent run introduced the regression). While a bisect session is active, mutating commands (`save`, `rebase`, `merge`, `restore`, `undo`) refuse until you run `ord bisect reset`. All subcommands support `--json` in the `ordinality.cli.v1` envelope with payload schema `pqvcs/bisect/v1`.
 
-### `ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n | --dry-run] [--force] [--json]`
-
-Runs configured stdin-to-stdout formatters across matching regular files in mutable revisions, rebases non-targeted descendants, updates the working copy, and syncs colocated Git refs in one atomic signed rebase operation (reversible with one `ord undo`). Without `-n` / `--dry-run`, `ord fix` opens the repository with an exclusive write lock and snapshots the working copy first; with `-n` / `--dry-run`, it opens under a shared read lock and modifies no repository or working-copy state.
-
-Flags:
-
-- `-s <revset>` / `--source <revset>`: format the specified revision(s) and their mutable descendants (repeatable; mutually exclusive with `-r`/`--revset`).
-- `-r <revset>` / `--revset <revset>`: format the exact revision(s) matched by `<revset>` without expanding descendants (repeatable; mutually exclusive with `-s`/`--source`).
-- `--include-unchanged-files`: format all matching regular files in each target revision's tree instead of only files changed relative to each revision's parent(s).
-- `--tool <name>`: run only the named configured formatter tool(s) (repeatable).
-- `-n` / `--dry-run`: preview planned formatting changes under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
-- `--force`: allow fixing while a colocated Git operation is in progress.
-- `--json`: emit the `ordinality.cli.v1` JSON envelope (`"command":"fix"`) with `data.schema` set to `"pqvcs/fix/v1"` and fields `dry_run`, `noop`, `op_id`, `tools_used`, `cache_hits`, `tool_invocations`, `formatted_file_count`, `rewritten_count`, `error_count`, `rewritten_revisions`, `errors`, and `conflicts`.
-
-Formatter tools are configured via layered preferences (`ord config set`): `fix.default_revset` (default `mutable() & ancestors(@)` when neither `-s` nor `-r` is passed), `fix.tool.<name>.command` (stdin-to-stdout command line with optional `$path` placeholder), `fix.tool.<name>.patterns` (comma-separated repository-relative path globs), and `fix.tool.<name>.enabled` (`true` or `false`, default `true`). Revisions matching `immutable()` are refused before mutating any state; symlinks, binary or non-UTF-8 files, and conflicted tree entries are skipped safely; identical file blobs across a stack invoke each matching formatter once via in-memory content-addressed caching; and a non-zero formatter exit leaves that file unchanged while reporting stderr.
-
 ## What `verify` proves
 
 `ord verify` checks that:
