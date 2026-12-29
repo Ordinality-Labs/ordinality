@@ -15,7 +15,9 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 
 use super::iam_types::{RegisterRepoOptions, RegisteredRepository, RevokeUserResult};
-use super::jwks_cache::{decode_chunked_body, load_root_store, parse_host_port};
+use super::jwks_cache::{
+    decode_chunked_body, load_cached_root_store, load_cached_tls13_client_config, parse_host_port,
+};
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
 use super::write_file;
@@ -137,12 +139,12 @@ pub fn remote_revoke_user(
     })
 }
 
-/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit`.
+/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit?format=jsonl`.
 pub fn remote_export_audit(
     cfg: &RemoteAdminClientConfig,
     output_path: Option<&Path>,
 ) -> Result<String, String> {
-    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit", None)?;
+    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit?format=jsonl", None)?;
     if status != 200 {
         return Err(format_remote_error(status, &resp));
     }
@@ -186,22 +188,22 @@ fn send_admin_json(
         .ca_cert_file
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    let roots = load_root_store(ca_str.as_deref())?;
-    let builder = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
-        .with_root_certificates(roots);
-
     let tls_cfg = if let Some(cred_path) = &cfg.operator_credentials_file {
+        let roots = load_cached_root_store(ca_str.as_deref())?;
         let (cert_der, key_der) = load_client_cert_and_key(cred_path)?;
-        builder
-            .with_client_auth_cert(
-                vec![CertificateDer::from(cert_der)],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
-            )
-            .map_err(|err| format!("configure operator mTLS client cert: {err}"))?
+        Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .map_err(|err| format!("configure TLS 1.3 for admin client: {err}"))?
+                .with_root_certificates(roots)
+                .with_client_auth_cert(
+                    vec![CertificateDer::from(cert_der)],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
+                )
+                .map_err(|err| format!("configure operator mTLS client cert: {err}"))?,
+        )
     } else {
-        builder.with_no_client_auth()
+        load_cached_tls13_client_config(ca_str.as_deref())?
     };
 
     let sni_host = cfg
@@ -238,7 +240,7 @@ fn send_admin_json(
     let _ = stream.set_read_timeout(Some(ADMIN_CLIENT_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ADMIN_CLIENT_TIMEOUT));
 
-    let conn = ClientConnection::new(Arc::new(tls_cfg), server_name)
+    let conn = ClientConnection::new(tls_cfg, server_name)
         .map_err(|err| format!("init TLS 1.3 admin client: {err}"))?;
     let mut tls = StreamOwned::new(conn, stream);
 
