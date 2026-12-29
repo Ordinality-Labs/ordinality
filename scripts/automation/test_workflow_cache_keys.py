@@ -13,6 +13,7 @@ try:
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
         assert_action_deps_cache_contract,
+        assert_download_artifact_merge_multiple_requires_pattern,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
@@ -35,6 +36,7 @@ except ModuleNotFoundError:
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
         assert_action_deps_cache_contract,
+        assert_download_artifact_merge_multiple_requires_pattern,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
@@ -968,6 +970,14 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
         assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
+
+    def test_download_artifact_merge_multiple_requires_pattern(self) -> None:
+        assert_download_artifact_merge_multiple_requires_pattern(
+            self,
+            iter_workflow_and_action_files,
+            extract_steps,
+            strip_yaml_scalar,
+        )
 
 
 if __name__ == "__main__":

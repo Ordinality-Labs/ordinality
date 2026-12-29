@@ -8,8 +8,8 @@
 //! back cleanly to `git cat-file`.
 
 mod delta_cache;
+mod index;
 
-use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -22,18 +22,14 @@ use super::zlib::{
 };
 use super::CAT_FILE_OBJECT_LIMIT;
 use delta_cache::{DeltaBaseCache, TypeCache};
+use index::read_be_u32;
+#[doc(hidden)]
+pub use index::PackIndex;
 
-/// Pack index v2 magic bytes (`\xfftOc`).
-const IDX_V2_MAGIC: [u8; 4] = [0xff, 0x74, 0x4f, 0x63];
-/// Pack index v2 header + 256-entry fanout table size in bytes.
-const IDX_HEADER_AND_FANOUT_LEN: usize = 8 + 256 * 4;
 /// Packfile v2 magic bytes (`PACK`).
 const PACK_MAGIC: [u8; 4] = *b"PACK";
 /// Packfile v2 header length (`PACK` + version u32 + object count u32).
 const PACK_HEADER_LEN: u64 = 12;
-
-/// Maximum `.idx` file size loaded into memory (64 MiB).
-const MAX_PACK_IDX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum compressed payload bytes read for a single packfile object.
 const MAX_PACK_INFLATE_COMPRESSED_BYTES: usize = MAX_LOOSE_INFLATE_COMPRESSED_BYTES as usize;
@@ -69,6 +65,12 @@ pub struct PackReadStats {
     pub pack_seeks: usize,
     /// Number of `read_up_to` calls issued while reading pack entries.
     pub pack_reads: usize,
+    /// Total bytes read from `.idx` files during open, on-demand lookup, and promotion.
+    pub idx_bytes_read: usize,
+    /// Number of `File::seek` calls issued on `.idx` files.
+    pub idx_seeks: usize,
+    /// Number of file-backed `.idx` indexes promoted into memory.
+    pub idx_promotions: usize,
 }
 
 #[cfg(debug_assertions)]
@@ -77,6 +79,9 @@ std::thread_local! {
     static PACK_ENTRY_INFLATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PACK_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IDX_BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IDX_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IDX_PROMOTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(debug_assertions)]
@@ -99,6 +104,21 @@ fn record_pack_read() {
     PACK_READS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
+#[cfg(debug_assertions)]
+pub(super) fn record_idx_bytes_read(bytes: usize) {
+    IDX_BYTES_READ.with(|c| c.set(c.get().saturating_add(bytes)));
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn record_idx_seek() {
+    IDX_SEEKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn record_idx_promotion() {
+    IDX_PROMOTIONS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
 /// Resets and returns the [`PackReadStats`] recorded on the current thread.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -108,133 +128,9 @@ pub fn take_pack_read_stats() -> PackReadStats {
         entry_inflations: PACK_ENTRY_INFLATIONS.with(|c| c.replace(0)),
         pack_seeks: PACK_SEEKS.with(|c| c.replace(0)),
         pack_reads: PACK_READS.with(|c| c.replace(0)),
-    }
-}
-
-/// Parsed Git pack index v2 (`.idx`) supporting SHA-1 and SHA-256 with 32-bit
-/// and 64-bit packfile offsets.
-#[derive(Debug)]
-#[doc(hidden)]
-pub struct PackIndex {
-    format: ObjectFormat,
-    data: Vec<u8>,
-    object_count: usize,
-    oids_offset: usize,
-    offsets32_offset: usize,
-    offsets64_offset: usize,
-    offsets64_count: usize,
-}
-
-impl PackIndex {
-    /// Parses a pack index v2 byte slice for the given [`ObjectFormat`].
-    pub fn parse(data: Vec<u8>, format: ObjectFormat) -> Option<Self> {
-        let hash_len = format.digest_len();
-        if data.len() < IDX_HEADER_AND_FANOUT_LEN {
-            return None;
-        }
-        if data.get(0..4) != Some(&IDX_V2_MAGIC) {
-            return None;
-        }
-        let version = read_be_u32(&data, 4)?;
-        if version != 2 {
-            return None;
-        }
-
-        // Validate that the 256-entry fanout table is monotonically non-decreasing.
-        let mut prev = 0u32;
-        for i in 0..256usize {
-            let offset = 8usize.checked_add(i.checked_mul(4)?)?;
-            let val = read_be_u32(&data, offset)?;
-            if val < prev {
-                return None;
-            }
-            prev = val;
-        }
-        let object_count = usize::try_from(prev).ok()?;
-
-        let oids_offset = IDX_HEADER_AND_FANOUT_LEN;
-        let oids_len = object_count.checked_mul(hash_len)?;
-        let crc_offset = oids_offset.checked_add(oids_len)?;
-        let crc_len = object_count.checked_mul(4)?;
-        let offsets32_offset = crc_offset.checked_add(crc_len)?;
-        let offsets32_len = object_count.checked_mul(4)?;
-        let offsets64_offset = offsets32_offset.checked_add(offsets32_len)?;
-        let trailer_len = hash_len.checked_mul(2)?;
-        let min_len = offsets64_offset.checked_add(trailer_len)?;
-        if data.len() < min_len {
-            return None;
-        }
-        let large_bytes = data.len().checked_sub(min_len)?;
-        if large_bytes.checked_rem(8)? != 0 {
-            return None;
-        }
-        let offsets64_count = large_bytes.checked_div(8)?;
-
-        Some(Self {
-            format,
-            data,
-            object_count,
-            oids_offset,
-            offsets32_offset,
-            offsets64_offset,
-            offsets64_count,
-        })
-    }
-
-    /// Looks up `id` via fanout-bounded binary search and returns its byte
-    /// offset in the corresponding `.pack` file, resolving 64-bit offsets when
-    /// the MSB of the 32-bit offset entry is set.
-    pub fn find_offset(&self, id: &GitId) -> Option<u64> {
-        if id.format() != self.format || self.object_count == 0 {
-            return None;
-        }
-        let target = id.bytes();
-        let hash_len = self.format.digest_len();
-        let first_byte = usize::from(*target.first()?);
-
-        let lo = if first_byte == 0 {
-            0usize
-        } else {
-            let fanout_pos = 8usize.checked_add(first_byte.checked_sub(1)?.checked_mul(4)?)?;
-            usize::try_from(read_be_u32(&self.data, fanout_pos)?).ok()?
-        };
-        let hi_pos = 8usize.checked_add(first_byte.checked_mul(4)?)?;
-        let hi = usize::try_from(read_be_u32(&self.data, hi_pos)?).ok()?;
-        if lo > hi || hi > self.object_count {
-            return None;
-        }
-
-        let mut left = lo;
-        let mut right = hi;
-        while left < right {
-            let mid = left.checked_add(right.checked_sub(left)?.checked_div(2)?)?;
-            let oid_start = self.oids_offset.checked_add(mid.checked_mul(hash_len)?)?;
-            let oid_end = oid_start.checked_add(hash_len)?;
-            let candidate = self.data.get(oid_start..oid_end)?;
-            match candidate.cmp(target) {
-                Ordering::Less => left = mid.checked_add(1)?,
-                Ordering::Greater => right = mid,
-                Ordering::Equal => return self.offset_at(mid),
-            }
-        }
-        None
-    }
-
-    fn offset_at(&self, index: usize) -> Option<u64> {
-        let pos = self.offsets32_offset.checked_add(index.checked_mul(4)?)?;
-        let raw = read_be_u32(&self.data, pos)?;
-        if (raw & 0x8000_0000) == 0 {
-            Some(u64::from(raw))
-        } else {
-            let large_idx = usize::try_from(raw & 0x7fff_ffff).ok()?;
-            if large_idx >= self.offsets64_count {
-                return None;
-            }
-            let pos64 = self
-                .offsets64_offset
-                .checked_add(large_idx.checked_mul(8)?)?;
-            read_be_u64(&self.data, pos64)
-        }
+        idx_bytes_read: IDX_BYTES_READ.with(|c| c.replace(0)),
+        idx_seeks: IDX_SEEKS.with(|c| c.replace(0)),
+        idx_promotions: IDX_PROMOTIONS.with(|c| c.replace(0)),
     }
 }
 
@@ -378,12 +274,7 @@ impl PackStore {
 
         let mut packs = Vec::with_capacity(idx_paths.len());
         for idx_path in idx_paths {
-            let meta = fs::metadata(&idx_path).ok()?;
-            if !meta.is_file() || meta.len() > MAX_PACK_IDX_BYTES {
-                return None;
-            }
-            let bytes = fs::read(&idx_path).ok()?;
-            let index = PackIndex::parse(bytes, format)?;
+            let index = PackIndex::open(&idx_path, format)?;
             let pack_path = idx_path.with_extension("pack");
             packs.push(PackEntry {
                 index,
@@ -431,11 +322,11 @@ impl PackStore {
         self.delta_cache.total_bytes()
     }
 
-    fn locate(&self, id: &GitId) -> Option<(usize, u64)> {
+    fn locate(&mut self, id: &GitId) -> Option<(usize, u64)> {
         if id.format() != self.format {
             return None;
         }
-        for (pack_idx, pack) in self.packs.iter().enumerate() {
+        for (pack_idx, pack) in self.packs.iter_mut().enumerate() {
             if let Some(offset) = pack.index.find_offset(id) {
                 return Some((pack_idx, offset));
             }
@@ -923,18 +814,6 @@ fn read_delta_varint(data: &[u8], pos: &mut usize) -> Option<usize> {
         }
         shift = shift.checked_add(7)?;
     }
-}
-
-fn read_be_u32(data: &[u8], offset: usize) -> Option<u32> {
-    let end = offset.checked_add(4)?;
-    let bytes: [u8; 4] = data.get(offset..end)?.try_into().ok()?;
-    Some(u32::from_be_bytes(bytes))
-}
-
-fn read_be_u64(data: &[u8], offset: usize) -> Option<u64> {
-    let end = offset.checked_add(8)?;
-    let bytes: [u8; 8] = data.get(offset..end)?.try_into().ok()?;
-    Some(u64::from_be_bytes(bytes))
 }
 
 fn read_up_to(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
