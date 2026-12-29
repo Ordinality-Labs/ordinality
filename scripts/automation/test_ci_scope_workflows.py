@@ -534,7 +534,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         linux_build_body = self._extract_check_workflow_job_body(workflow_text, "linux_build")
         self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
         self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
-        self.assertNotIn("scripts/site_try_smoke.py", linux_build_body)
         self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
         upload_ord_match = re.search(
             r"      - name: Upload Linux ord binary\n(.*?)(?=      - |\Z)",
@@ -587,7 +586,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
-        self.assertIn('python3 scripts/site_try_smoke.py --ord "$ORD_BIN"', cli_smoke_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

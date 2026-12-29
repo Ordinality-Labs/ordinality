@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from scripts import site_try_smoke
 ROOT = Path(__file__).resolve().parent.parent.parent
 TRY_HTML = ROOT / "site" / "try.html"
 DOCS_HTML = ROOT / "site" / "docs.html"
+CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
 
 class SiteTrySmokeTests(unittest.TestCase):
@@ -56,6 +58,25 @@ class SiteTrySmokeTests(unittest.TestCase):
         assert isinstance(data, dict)
         self.assertIs(data["accepted"], True)
         self.assertEqual(data["code"], "OK")
+
+    def test_check_workflow_wires_site_try_smoke_into_linux_cli_smoke(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def extract_job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing {job_name} job in {CHECK_WORKFLOW}")
+            assert match is not None
+            return match.group(1)
+
+        linux_build_body = extract_job_body("linux_build")
+        self.assertNotIn("scripts/site_try_smoke.py", linux_build_body)
+
+        cli_smoke_body = extract_job_body("linux_cli_smoke")
+        self.assertIn('python3 scripts/site_try_smoke.py --ord "$ORD_BIN"', cli_smoke_body)
 
 
 if __name__ == "__main__":
