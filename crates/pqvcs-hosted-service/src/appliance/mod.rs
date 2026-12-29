@@ -13,6 +13,8 @@ mod iam_types;
 mod jwks_cache;
 mod oidc;
 mod oidc_server;
+#[cfg(test)]
+mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
@@ -21,6 +23,7 @@ mod scim_api;
 mod scim_discovery;
 mod scim_groups;
 mod siem_forwarder;
+mod siem_transport;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
@@ -34,6 +37,8 @@ pub use iam::{
 };
 pub(crate) use iam_license::count_active_oidc_seats;
 pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
+#[doc(hidden)]
+pub use jwks_cache::{tls_root_store_load_count, tls_root_store_load_count_for_path};
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,

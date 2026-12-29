@@ -71,13 +71,13 @@ impl BoundedReadOptions {
     }
 }
 
-/// Successful output of [`read_bounded_object`].
-#[doc(hidden)]
+/// Successful output of `read_bounded_object`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundedReadOutput {
+pub(crate) struct BoundedReadOutput {
     /// Bytes read from the object.
     pub bytes: Vec<u8>,
     /// Effective chunk size in bytes after any `BoundsExceeded` halving retry.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub effective_chunk_bytes: usize,
 }
 
@@ -145,8 +145,7 @@ pub(super) fn read_object_bounded_default<S: StorageFs + ?Sized>(
 /// Reads an object (or bounded prefix/tail) from `storage` using chunked
 /// [`StorageFs::read_at`] calls configured by `options`, writing directly into
 /// the returned output buffer without a separate scratch copy.
-#[doc(hidden)]
-pub fn read_bounded_object<S: StorageFs + ?Sized>(
+pub(crate) fn read_bounded_object<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     options: BoundedReadOptions,
@@ -430,8 +429,8 @@ pub fn verify_bounded_object_equals<S: StorageFs + ?Sized>(
 /// Reads an object (or bounded prefix/tail) from `storage` using chunked
 /// [`StorageFs::read_at`] calls configured by `options`, reusing `scratch` as
 /// the per-chunk read buffer across calls.
-#[doc(hidden)]
-pub fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
+#[cfg(test)]
+pub(crate) fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     options: BoundedReadOptions,

@@ -1,181 +1,308 @@
 import * as path from "node:path";
 import type * as vscode from "vscode";
-import { OrdClient } from "./ordClient";
-import { WorkspaceManager } from "./workspaceManager";
+import type { ResolveConflictAction } from "./recoveryCommands";
+
+export type ConflictBlockKind = "undo-run" | "merge" | "rebase" | "multi";
 
 export interface ConflictBlock {
-  startLine: number;
-  endLine: number;
-  hasBase: boolean;
+  readonly kind: ConflictBlockKind;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly sidesCount?: number;
 }
 
-const CONFLICT_START_RE = /^<{7}(?:\s|$)/;
-const CONFLICT_BASE_RE = /^\|{7}(?:\s|$)/;
-const CONFLICT_SEP_RE = /^={7}(?:\s|$)/;
-const CONFLICT_END_RE = /^>{7}(?:\s|$)/;
+interface Diff3MarkerSpec {
+  readonly kind: "undo-run" | "merge" | "rebase";
+  readonly current: string;
+  readonly base: string;
+  readonly other: string;
+  readonly end: string;
+}
 
-/**
- * Scans document lines for standard 2-way or diff3 conflict marker blocks.
- */
-export function findConflictBlocks(lines: readonly string[]): ConflictBlock[] {
-  const blocks: ConflictBlock[] = [];
-  let startLine = -1;
-  let sawSeparator = false;
-  let hasBase = false;
+const DIFF3_MARKER_SPECS: readonly Diff3MarkerSpec[] = [
+  {
+    kind: "undo-run",
+    current: "<<<<<<< current",
+    base: "||||||| after agent run",
+    other: "=======",
+    end: ">>>>>>> before agent run",
+  },
+  {
+    kind: "merge",
+    current: "<<<<<<< ours",
+    base: "||||||| base",
+    other: "=======",
+    end: ">>>>>>> theirs",
+  },
+  {
+    kind: "rebase",
+    current: "<<<<<<< ours (destination)",
+    base: "||||||| base",
+    other: "=======",
+    end: ">>>>>>> theirs (rebased)",
+  },
+];
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (startLine === -1) {
-      if (CONFLICT_START_RE.test(line)) {
-        startLine = i;
-        sawSeparator = false;
-        hasBase = false;
-      }
-      continue;
+const STACKED_MULTI_OPEN_RE = /^<<<<<<< conflict \(([1-9]\d*) sides\)$/;
+const STACKED_MULTI_END = ">>>>>>> conflict ends";
+
+type OpenCandidate =
+  | {
+      readonly kind: "diff3";
+      readonly spec: Diff3MarkerSpec;
+      readonly startLine: number;
+      seenOther: boolean;
     }
-    if (CONFLICT_BASE_RE.test(line)) {
-      hasBase = true;
-    } else if (CONFLICT_SEP_RE.test(line)) {
-      sawSeparator = true;
-    } else if (CONFLICT_END_RE.test(line) && sawSeparator) {
-      blocks.push({ startLine, endLine: i, hasBase });
-      startLine = -1;
-      sawSeparator = false;
-      hasBase = false;
-    } else if (CONFLICT_START_RE.test(line)) {
-      startLine = i;
-      sawSeparator = false;
-      hasBase = false;
+  | {
+      readonly kind: "multi";
+      readonly startLine: number;
+      readonly sidesCount: number;
+    };
+
+function matchOpeningLine(line: string, lineIndex: number): OpenCandidate | undefined {
+  for (const spec of DIFF3_MARKER_SPECS) {
+    if (line === spec.current) {
+      return {
+        kind: "diff3",
+        spec,
+        startLine: lineIndex,
+        seenOther: false,
+      };
     }
   }
+  const multiMatch = STACKED_MULTI_OPEN_RE.exec(line);
+  if (multiMatch) {
+    return {
+      kind: "multi",
+      startLine: lineIndex,
+      sidesCount: Number.parseInt(multiMatch[1], 10),
+    };
+  }
+  return undefined;
+}
+
+export function findConflictBlocksFromLines(lines: readonly string[]): ConflictBlock[] {
+  const blocks: ConflictBlock[] = [];
+  let current: OpenCandidate | undefined;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+
+    const maybeOpen = matchOpeningLine(line, i);
+    if (maybeOpen) {
+      // Fail closed on any previous unclosed marker block and start tracking the new one.
+      current = maybeOpen;
+      continue;
+    }
+
+    if (!current) {
+      continue;
+    }
+
+    if (current.kind === "diff3") {
+      if (line === current.spec.other) {
+        current.seenOther = true;
+      } else if (line === current.spec.end) {
+        if (current.seenOther) {
+          blocks.push({
+            kind: current.spec.kind,
+            startLine: current.startLine,
+            endLine: i,
+          });
+        }
+        current = undefined;
+      }
+    } else if (line === STACKED_MULTI_END) {
+      blocks.push({
+        kind: "multi",
+        startLine: current.startLine,
+        endLine: i,
+        sidesCount: current.sidesCount,
+      });
+      current = undefined;
+    }
+  }
+
   return blocks;
 }
 
-export class OrdinalityConflictCodeLensProvider
-  implements vscode.CodeLensProvider
+export function findConflictBlocks(text: string): ConflictBlock[] {
+  if (!text) {
+    return [];
+  }
+  return findConflictBlocksFromLines(text.split(/\r?\n/));
+}
+
+function getDocumentLines(document: vscode.TextDocument): string[] {
+  if (
+    typeof document.lineCount === "number" &&
+    typeof document.lineAt === "function"
+  ) {
+    const lines: string[] = [];
+    for (let i = 0; i < document.lineCount; i++) {
+      lines.push(document.lineAt(i).text);
+    }
+    return lines;
+  }
+  if (typeof document.getText === "function") {
+    const text = document.getText();
+    return text ? text.split(/\r?\n/) : [];
+  }
+  return [];
+}
+
+function toPosixRepoRelative(repoRoot: string, fsPath: string): string | undefined {
+  const rel = path.relative(repoRoot, fsPath);
+  if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return undefined;
+  }
+  return rel.split(path.sep).join("/");
+}
+
+function createRange(vscodeApi: typeof vscode, line: number): vscode.Range {
+  if (typeof vscodeApi.Range === "function") {
+    return new vscodeApi.Range(line, 0, line, 0);
+  }
+  return {
+    start: { line, character: 0 },
+    end: { line, character: 0 },
+  } as unknown as vscode.Range;
+}
+
+function createCodeLens(
+  vscodeApi: typeof vscode,
+  range: vscode.Range,
+  command: vscode.Command
+): vscode.CodeLens {
+  if (typeof vscodeApi.CodeLens === "function") {
+    return new vscodeApi.CodeLens(range, command);
+  }
+  return {
+    range,
+    command,
+    isResolved: true,
+  } as vscode.CodeLens;
+}
+
+export class ConflictCodeLensProvider
+  implements vscode.CodeLensProvider, vscode.Disposable
 {
   private readonly vscodeApi: typeof vscode;
-  private readonly getRepoRootForUri: (uri: vscode.Uri) => string | undefined;
+  private readonly getRepoRootForUri: (uri?: vscode.Uri) => string | undefined;
+  private readonly emitter: vscode.EventEmitter<void>;
+  public readonly onDidChangeCodeLenses: vscode.Event<void>;
 
   constructor(
     vscodeApi: typeof vscode,
-    getRepoRootForUri: (uri: vscode.Uri) => string | undefined
+    getRepoRootForUri: (uri?: vscode.Uri) => string | undefined
   ) {
     this.vscodeApi = vscodeApi;
     this.getRepoRootForUri = getRepoRootForUri;
+    this.emitter = new vscodeApi.EventEmitter<void>();
+    this.onDidChangeCodeLenses = this.emitter.event;
   }
 
-  public provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
-    if (document.uri.scheme !== "file" || !document.uri.fsPath) {
+  public refresh(): void {
+    this.emitter.fire();
+  }
+
+  public provideCodeLenses(
+    document: vscode.TextDocument,
+    token?: vscode.CancellationToken
+  ): vscode.CodeLens[] {
+    if (token?.isCancellationRequested) {
       return [];
     }
+    if (!this.vscodeApi.workspace.isTrusted) {
+      return [];
+    }
+    if (!document?.uri || document.uri.scheme !== "file" || !document.uri.fsPath) {
+      return [];
+    }
+
     const repoRoot = this.getRepoRootForUri(document.uri);
     if (!repoRoot) {
       return [];
     }
-    const relPath = path
-      .relative(repoRoot, document.uri.fsPath)
-      .split(path.sep)
-      .join("/");
-    if (!relPath || relPath.startsWith("..") || path.isAbsolute(relPath)) {
+
+    const relPath = toPosixRepoRelative(repoRoot, document.uri.fsPath);
+    if (!relPath) {
       return [];
     }
 
-    const lines: string[] = [];
-    for (let i = 0; i < document.lineCount; i += 1) {
-      lines.push(document.lineAt(i).text);
-    }
-    const blocks = findConflictBlocks(lines);
+    const blocks = findConflictBlocksFromLines(getDocumentLines(document));
     if (blocks.length === 0) {
       return [];
     }
 
+    const fsPath = document.uri.fsPath;
     const lenses: vscode.CodeLens[] = [];
+
     for (const block of blocks) {
-      const range = new this.vscodeApi.Range(
-        block.startLine,
-        0,
-        block.startLine,
-        0
-      );
+      const range = createRange(this.vscodeApi, block.startLine);
+
       lenses.push(
-        new this.vscodeApi.CodeLens(range, {
-          title: "Accept Current (Ours)",
-          command: "ordinality.resolveConflictSide",
-          arguments: [repoRoot, relPath, "current"],
-        }),
-        new this.vscodeApi.CodeLens(range, {
-          title: "Accept Other (Theirs)",
-          command: "ordinality.resolveConflictSide",
-          arguments: [repoRoot, relPath, "other"],
-        }),
-        new this.vscodeApi.CodeLens(range, {
-          title: "Accept Base",
-          command: "ordinality.resolveConflictSide",
-          arguments: [repoRoot, relPath, "base"],
-        }),
-        new this.vscodeApi.CodeLens(range, {
+        createCodeLens(this.vscodeApi, range, {
           title: "Open 3-Way Merge",
           command: "ordinality.openConflictMerge",
-          arguments: [document.uri.fsPath, relPath, repoRoot],
-        }),
-        new this.vscodeApi.CodeLens(range, {
+          arguments: [fsPath, relPath, repoRoot],
+        })
+      );
+
+      if (block.kind === "undo-run") {
+        const sides: Array<{ title: string; action: ResolveConflictAction }> = [
+          { title: "Take Current", action: "current" },
+          { title: "Take Before", action: "before" },
+          { title: "Take After", action: "after" },
+        ];
+        for (const side of sides) {
+          lenses.push(
+            createCodeLens(this.vscodeApi, range, {
+              title: side.title,
+              command: "ordinality.resolveConflict",
+              arguments: [fsPath, relPath, repoRoot, side.action],
+            })
+          );
+        }
+      } else if (block.kind === "merge" || block.kind === "rebase") {
+        const sides: Array<{ title: string; action: ResolveConflictAction }> = [
+          { title: "Take Ours", action: "ours" },
+          { title: "Take Theirs", action: "theirs" },
+          { title: "Take Base", action: "base" },
+        ];
+        for (const side of sides) {
+          lenses.push(
+            createCodeLens(this.vscodeApi, range, {
+              title: side.title,
+              command: "ordinality.resolveConflict",
+              arguments: [fsPath, relPath, repoRoot, side.action],
+            })
+          );
+        }
+      } else {
+        lenses.push(
+          createCodeLens(this.vscodeApi, range, {
+            title: "Resolve Conflict",
+            command: "ordinality.resolveConflict",
+            arguments: [fsPath, relPath, repoRoot],
+          })
+        );
+      }
+
+      lenses.push(
+        createCodeLens(this.vscodeApi, range, {
           title: "Mark Resolved",
           command: "ordinality.markConflictResolved",
-          arguments: [document.uri.fsPath, relPath, repoRoot],
+          arguments: [fsPath, relPath, repoRoot],
         })
       );
     }
+
     return lenses;
   }
-}
 
-export interface ConflictCodeLensDeps {
-  vscodeApi: typeof vscode;
-  workspaceManager: WorkspaceManager;
-  getClient: (repoRoot?: string) => OrdClient | undefined;
-  refreshAll: (repoRoot?: string) => void;
-  showError: (err: unknown) => void;
-}
-
-export function registerConflictCodeLens(
-  deps: ConflictCodeLensDeps
-): vscode.Disposable[] {
-  const { vscodeApi, workspaceManager, getClient, refreshAll, showError } = deps;
-  const provider = new OrdinalityConflictCodeLensProvider(vscodeApi, (uri) =>
-    workspaceManager.getRepoRootForUri(uri)
-  );
-  const disposables: vscode.Disposable[] = [];
-
-  if (typeof vscodeApi.languages?.registerCodeLensProvider === "function") {
-    disposables.push(
-      vscodeApi.languages.registerCodeLensProvider({ scheme: "file" }, provider)
-    );
+  public dispose(): void {
+    this.emitter.dispose();
   }
-
-  disposables.push(
-    vscodeApi.commands.registerCommand(
-      "ordinality.resolveConflictSide",
-      async (repoRoot?: string, relPath?: string, side?: string) => {
-        if (!repoRoot || !relPath || !side) {
-          return;
-        }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
-        try {
-          const applied = await client.resolveTake(side, [relPath]);
-          refreshAll(repoRoot);
-          void vscodeApi.window.showInformationMessage(
-            `Resolved '${relPath}' using side '${side}' (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
-          );
-        } catch (err) {
-          showError(err);
-        }
-      }
-    )
-  );
-
-  return disposables;
 }

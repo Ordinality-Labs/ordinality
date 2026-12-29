@@ -7,10 +7,6 @@ import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
 
-import {
-  OrdinalityConflictCodeLensProvider,
-  findConflictBlocks,
-} from "../src/conflictCodeLens";
 import { OrdClient } from "../src/ordClient";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
@@ -42,71 +38,6 @@ function makeTempRepo(prefix: string): {
   return { base, repoDir, keyDir, env, runOrd };
 }
 
-test("findConflictBlocks and OrdinalityConflictCodeLensProvider emit inline actions", () => {
-  const lines = [
-    "line 1",
-    "<<<<<<< current",
-    "ours",
-    "||||||| base",
-    "base",
-    "=======",
-    "theirs",
-    ">>>>>>> other",
-    "line 9",
-  ];
-  const blocks = findConflictBlocks(lines);
-  assert.equal(blocks.length, 1);
-  assert.equal(blocks[0].startLine, 1);
-  assert.equal(blocks[0].endLine, 7);
-  assert.equal(blocks[0].hasBase, true);
-
-  class FakeRange {
-    constructor(
-      public startLine: number,
-      public startChar: number,
-      public endLine: number,
-      public endChar: number
-    ) {}
-  }
-  class FakeCodeLens {
-    constructor(
-      public range: FakeRange,
-      public command?: { title: string; command: string; arguments?: unknown[] }
-    ) {}
-  }
-
-  const repoRoot = path.join(os.tmpdir(), "fake-repo");
-  const filePath = path.join(repoRoot, "src", "conflict.ts");
-  const provider = new OrdinalityConflictCodeLensProvider(
-    { Range: FakeRange, CodeLens: FakeCodeLens } as unknown as typeof vscode,
-    () => repoRoot
-  );
-  const fakeDoc = {
-    uri: { scheme: "file", fsPath: filePath },
-    lineCount: lines.length,
-    lineAt: (idx: number) => ({ text: lines[idx] }),
-  } as unknown as vscode.TextDocument;
-
-  const lenses = provider.provideCodeLenses(fakeDoc);
-  assert.equal(lenses.length, 5);
-  assert.deepEqual(
-    lenses.map((l) => l.command?.title),
-    [
-      "Accept Current (Ours)",
-      "Accept Other (Theirs)",
-      "Accept Base",
-      "Open 3-Way Merge",
-      "Mark Resolved",
-    ]
-  );
-  assert.equal(lenses[0].command?.command, "ordinality.resolveConflictSide");
-  assert.deepEqual(lenses[0].command?.arguments, [
-    repoRoot,
-    "src/conflict.ts",
-    "current",
-  ]);
-});
-
 test("package.json contributes Git sync, history/clean, and agent commands", () => {
   const pkgPath = path.resolve(__dirname, "..", "..", "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
@@ -129,7 +60,6 @@ test("package.json contributes Git sync, history/clean, and agent commands", () 
     "ordinality.agentReview",
     "ordinality.agentCheckpoint",
     "ordinality.agentRollback",
-    "ordinality.resolveConflictSide",
   ]) {
     assert.ok(cmdIds.has(expected), `missing command ${expected} in package.json`);
   }

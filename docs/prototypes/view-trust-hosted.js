@@ -248,6 +248,30 @@
           if (el.hasAttribute('data-key-revoke')) return 'revoke:' + el.getAttribute('data-key-revoke');
           if (el.hasAttribute('data-select-key-btn')) return 'select:' + el.getAttribute('data-select-key-btn');
           return null;
+        },
+        resolveFallback: function (container, snapshot) {
+          var key = snapshot && snapshot.key ? String(snapshot.key) : '';
+          if (key.indexOf('rotate:') === 0) {
+            return [
+              container.querySelector('[data-key-rotate]'),
+              container.querySelector('[data-select-key-btn][aria-pressed="true"]'),
+              container.querySelector('button')
+            ];
+          }
+          if (key.indexOf('revoke:') === 0) {
+            var shortId = key.slice('revoke:'.length).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            return [
+              container.querySelector('[data-key-export="' + shortId + '"]'),
+              container.querySelector('[data-key-label="' + shortId + '"]'),
+              container.querySelector('[data-select-key-btn="' + shortId + '"]'),
+              container.querySelector('[data-select-key-btn][aria-pressed="true"]'),
+              container.querySelector('button')
+            ];
+          }
+          return [
+            container.querySelector('[data-select-key-btn][aria-pressed="true"]'),
+            container.querySelector('button')
+          ];
         }
       });
 
@@ -722,12 +746,14 @@
       }, {
         getKey: function (el) {
           if (!el || !el.getAttribute) return null;
-          return (
-            el.id ||
-            el.getAttribute('data-hosted-ret-step') ||
-            el.getAttribute('data-hosted-exp-step') ||
-            el.getAttribute('data-copy-reveal')
-          );
+          if (el.id) return 'id:' + el.id;
+          var retStep = el.getAttribute('data-hosted-ret-step');
+          if (retStep !== null) return 'hosted-ret-step:' + retStep;
+          var expStep = el.getAttribute('data-hosted-exp-step');
+          if (expStep !== null) return 'hosted-exp-step:' + expStep;
+          var copyReveal = el.getAttribute('data-copy-reveal');
+          if (copyReveal !== null) return 'copy-reveal:' + copyReveal;
+          return null;
         }
       });
 

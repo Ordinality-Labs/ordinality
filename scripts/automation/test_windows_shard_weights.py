@@ -78,6 +78,48 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             "Extracted crate pqvcs-cli-git must have calibrated test weights",
         )
 
+        self.assertNotIn("pqvcs-kernel::integration::prop_store", module_weights)
+        self.assertFalse(
+            any(
+                key.startswith(
+                    (
+                        "pqvcs-kernel::integration::prop_store::",
+                        "pqvcs-kernel::unit_core::store_fs::",
+                        "pqvcs-kernel::unit_core::store_pack_cache::",
+                    )
+                )
+                for key in test_weights
+            ),
+            "Moved pqvcs-kernel storage tests must not remain orphaned under pqvcs-kernel",
+        )
+        self.assertTrue(
+            any(key.startswith("pqvcs-kernel-store::") for key in module_weights),
+            "Extracted crate pqvcs-kernel-store must have calibrated module weights",
+        )
+        self.assertTrue(
+            any(key.startswith("pqvcs-kernel-store::") for key in test_weights),
+            "Extracted crate pqvcs-kernel-store must have calibrated test weights",
+        )
+        self.assertIn(
+            "pqvcs-kernel-store::integration::prop_store::prop_6_store_round_trip_and_idempotence",
+            test_weights,
+        )
+
+        bench_prefix = "pqvcs-bench::integration::harness_integration"
+        if bench_prefix in module_weights:
+            self.assertLess(
+                module_weights[bench_prefix],
+                30.0,
+                f"{bench_prefix} must not retain phantom >30s weight",
+            )
+        for key, secs in test_weights.items():
+            if key.startswith(f"{bench_prefix}::"):
+                self.assertLess(
+                    secs,
+                    30.0,
+                    f"{key} must not retain phantom >30s weight",
+                )
+
         for section in ("module_weights_secs", "test_weights_secs"):
             entries = data.get(section)
             self.assertIsInstance(entries, dict)
@@ -414,6 +456,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "schedule:",
             "cron: '37 6 * * *'",
             "workflow_dispatch:",
+            "default: '3'",
+            "MAX_RUNS: ${{ inputs.max_runs || '3' }}",
             'select(.conclusion == "success" or .conclusion == "failure")',
             "^windows-shard-junit-[1-8]$",
             "windows-shard-junit-*",
@@ -425,6 +469,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
+        self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"

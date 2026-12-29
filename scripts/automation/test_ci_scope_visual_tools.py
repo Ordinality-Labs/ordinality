@@ -370,6 +370,13 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         linux_build = extract_job_body(text, "linux_build")
         self.assertIn("name: linux-ord-binary", linux_build)
         self.assertIn("path: target/debug/ord", linux_build)
+        self.assertIn("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", linux_build)
+        self.assertIn("lookup-only: true", linux_build)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_replay_key.outputs.hash }}", linux_build)
+        self.assertIn(
+            "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_replay_lookup.outputs.cache-hit != 'true'",
+            linux_build,
+        )
 
         for job_name, scope_key in (
             ("linux_ord_tui", "ord_tui"),
@@ -384,7 +391,15 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 self.assertIn("needs.scope.outputs.linux_rust != 'true'", body)
                 self.assertIn("name: linux-ord-binary", body)
                 self.assertIn("path: target/debug", body)
+                self.assertIn("id: ord_cache_key", body)
+                self.assertIn("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli", body)
                 self.assertIn("id: ord_cache", body)
+                self.assertNotIn("uses: actions/cache@", body)
+                self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", body)
+                self.assertIn(
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                    body,
+                )
                 self.assertIn("path: target/debug/ord", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
                 self.assertIn("uses: ./actions/setup-ci-tools", body)

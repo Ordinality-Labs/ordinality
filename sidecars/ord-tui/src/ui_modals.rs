@@ -249,7 +249,9 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
     frame.render_widget(Clear, area);
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
-        Line::from("  1..9,0 / [ / ]         : Switch tabs (9:PRs opt-in forge, 0:OpLog)"),
+        Line::from(""),
+        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:OpLog)"),
+        Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),

@@ -301,10 +301,6 @@
         "icon": "$(debug-step-back)"
       },
       {
-        "command": "ordinality.resolveConflictSide",
-        "title": "Ordinality: Resolve Conflict Side"
-      },
-      {
         "command": "ordinality.prRefresh",
         "title": "Ordinality: Refresh Pull Requests & Stack",
         "icon": "$(refresh)"
@@ -360,10 +356,6 @@
         },
         {
           "command": "ordinality.openRevisionFileDiff",
-          "when": "false"
-        },
-        {
-          "command": "ordinality.resolveConflictSide",
           "when": "false"
         }
       ],
@@ -623,7 +615,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

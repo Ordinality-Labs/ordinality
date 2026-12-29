@@ -53,6 +53,10 @@ pub(crate) fn execute_request(
             client.conflicts_cancellable(handle),
             WorkerPayload::Conflicts,
         ),
+        RequestKind::ConflictShow { path } => map_cancelled(
+            client.resolve_show_cancellable(path, handle),
+            WorkerPayload::ConflictShow,
+        ),
         RequestKind::Agents => {
             map_cancelled(client.agent_list_cancellable(handle), WorkerPayload::Agents)
         }
@@ -119,6 +123,10 @@ pub(crate) fn execute_request(
         RequestKind::OpShow { op_id } => map_cancelled(
             client.op_show_cancellable(op_id, handle),
             WorkerPayload::OpShow,
+        ),
+        RequestKind::Workspaces => map_cancelled(
+            client.workspace_list_status_cancellable(handle),
+            WorkerPayload::Workspaces,
         ),
         RequestKind::GitFetch { prune } => map_cancelled(
             client.git_fetch_cancellable(*prune, handle),

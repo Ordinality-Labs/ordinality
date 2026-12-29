@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{
     begin, checkout, fault, marker_path, resume_report, retry_pending_report, CheckoutReport,
@@ -29,7 +29,31 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::{self as common, join, Rng, TestDir};
+
+struct FixtureTemplate {
+    _dir: TestDir,
+    root: PathBuf,
+    device: &'static Signer,
+}
+
+impl FixtureTemplate {
+    fn new(name: &str, device: &'static Signer) -> Self {
+        let dir = TestDir::new(name);
+        let root = dir.path().to_path_buf();
+        {
+            let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+            let (mut idx, _) = OpIndex::open(&repo).unwrap();
+            init(&repo, &mut idx, device);
+        }
+        Self {
+            _dir: dir,
+            root,
+            device,
+        }
+    }
+}
 
 struct Fixture<'a> {
     _dir: TestDir,
@@ -38,15 +62,16 @@ struct Fixture<'a> {
     device: &'a Signer,
 }
 
-fn fixture(device: &Signer) -> Fixture<'_> {
+fn fixture<'a>(template: &'a FixtureTemplate) -> Fixture<'a> {
     let dir = TestDir::new("checkout-safety");
-    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    copy_dir_linking_objects(&template.root, dir.path());
+    let repo = Repo::open(dir.path(), LockMode::Write).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     Fixture {
         _dir: dir,
         repo,
         idx,
-        device,
+        device: template.device,
     }
 }
 
@@ -131,23 +156,28 @@ fn write_working(root: &Path, path: &[u8], bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
-fn init(f: &mut Fixture<'_>) {
-    let store = f.repo.store();
-    let tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree,
-        description: vec![],
-        time: 0,
-    };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
+fn init(repo: &Repo, idx: &mut OpIndex, device: &Signer) {
+    let (rev, view) = repo
+        .with_store_batch(|batch| {
+            let tree = batch.put(&Tree::empty().encode()?)?;
+            let change = Change {
+                id: ChangeId::random()?,
+                parents: vec![],
+                predecessors: vec![],
+                tree,
+                description: vec![],
+                time: 0,
+            };
+            let rev = batch.put(&change.encode()?)?;
+            let view = View::new(rev.clone(), vec![])?;
+            batch.put(&view.encode()?)?;
+            Ok((rev, view))
+        })
+        .unwrap();
     record(
-        &f.repo,
-        &mut f.idx,
-        f.device,
+        repo,
+        idx,
+        device,
         op_type::INIT,
         &view,
         std::slice::from_ref(&rev),
@@ -195,8 +225,7 @@ fn begin_restore(f: &Fixture<'_>, to: &ObjectId) -> Result<ObjectId, CliError> {
 }
 
 fn record_restore_after_begin(f: &mut Fixture<'_>, to: &ObjectId) {
-    let store = f.repo.store();
-    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],
@@ -205,8 +234,15 @@ fn record_restore_after_begin(f: &mut Fixture<'_>, to: &ObjectId) {
         description: vec![],
         time: 0,
     };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let v = View::new(rev.clone(), vec![]).unwrap();
+    let (rev, v) = f
+        .repo
+        .with_store_batch(|batch| {
+            let rev = batch.put(&change.encode()?)?;
+            let v = View::new(rev.clone(), vec![])?;
+            batch.put(&v.encode()?)?;
+            Ok((rev, v))
+        })
+        .unwrap();
     record(
         &f.repo,
         &mut f.idx,
@@ -454,10 +490,9 @@ fn hold_closed(_path: &Path) -> Option<fs::File> {
     None
 }
 
-fn run_case(case: u64, device: &Signer) {
+fn run_case(case: u64, template: &FixtureTemplate) {
     let mut rng = Rng::new(case);
-    let mut f = fixture(device);
-    init(&mut f);
+    let mut f = fixture(template);
     let root = f.repo.root().to_path_buf();
     let (crash, pending_mode) = crash_and_pending(case);
     let force_rescue = matches!(crash, CrashKind::RescueRecorded);
@@ -777,11 +812,12 @@ fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
         return;
     }
     let device = shared_signer();
+    let template = FixtureTemplate::new("checkout-safety-template", device);
     common::run_parallel(
         &cases,
         |case| format!("checkout safety case seed {case} failed"),
         |&case| {
-            run_case(case, device);
+            run_case(case, &template);
             Ok(())
         },
     )

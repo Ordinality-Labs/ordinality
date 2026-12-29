@@ -109,18 +109,18 @@ fn op_log_tab_renders_9_tabs_at_80_cols_and_supports_dry_run_restore() {
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(10)));
 
-    // Switch to Tab::OpLog with '0'
-    app.handle_key(key(KeyCode::Char('0')));
+    // Switch to Tab::OpLog with '-'
+    app.handle_key(key(KeyCode::Char('-')));
     assert_eq!(app.active_tab, Tab::OpLog);
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     assert!(!app.op_log.operations.is_empty());
     assert!(app.op_detail.is_some());
 
-    // Verify all 10 compact tab titles fit on an 80x24 terminal.
+    // Verify all 11 compact tab titles fit on an 80x24 terminal.
     let screen = render_to_string(&app, 80, 24);
     for compact in [
         "1:Status", "2:Log", "3:Diff", "4:Blame", "5:Evo", "6:Conf", "7:Agents", "8:Proof",
-        "9:PRs", "0:Op",
+        "9:PRs", "0:Ws", "-:Op",
     ] {
         assert!(
             screen.contains(compact),

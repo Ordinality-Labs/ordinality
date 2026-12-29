@@ -1,27 +1,20 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
-import type * as ExtensionModule from "../src/extension";
 import { createMockOrdScript } from "./scmWorkflowsHarness";
-
-type ModuleLoader = (
-  request: string,
-  parent: NodeJS.Module | undefined,
-  isMain: boolean
-) => unknown;
-
-const moduleApi = Module as unknown as { _load: ModuleLoader };
-
-interface MockUri {
-  scheme: string;
-  path: string;
-  fsPath: string;
-  query: string;
-}
+import {
+  createMockUriApi,
+  MockEventEmitter,
+  MockRelativePattern,
+  MockThemeIcon,
+  MockTreeItem,
+  TreeItemCollapsibleState,
+  withMockedVscode,
+  type MockUri,
+} from "./vscodeTestHelpers";
 
 interface MockWatcher {
   pattern: unknown;
@@ -76,79 +69,18 @@ function createScopedRefreshHarness({
   > = [];
   const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
 
-  class EventEmitter<T = unknown> {
-    private _listeners: Array<(data: T) => void> = [];
-    readonly event = (listener: (data: T) => void) => {
-      this._listeners.push(listener);
-      return {
-        dispose: () => {
-          const idx = this._listeners.indexOf(listener);
-          if (idx >= 0) {
-            this._listeners.splice(idx, 1);
-          }
-        },
-      };
-    };
-    fire(data: T) {
-      for (const listener of [...this._listeners]) {
-        listener(data);
-      }
-    }
-    dispose() {
-      this._listeners.length = 0;
-    }
-  }
-
-  class TreeItem {
-    label: string;
-    collapsibleState: number;
-    constructor(label: string, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    id: string;
-    constructor(id: string) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    base: unknown;
-    pattern: string;
-    constructor(base: unknown, pattern: string) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
-
   const workspaceFolders = folders.map((f) => ({
     name: path.basename(f),
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
 
   const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    ThemeIcon,
-    RelativePattern,
-    Uri: {
-      file: (fsPath: string): MockUri => ({
-        scheme: "file",
-        path: fsPath,
-        fsPath,
-        query: "",
-      }),
-      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
+    EventEmitter: MockEventEmitter,
+    TreeItem: MockTreeItem,
+    TreeItemCollapsibleState,
+    ThemeIcon: MockThemeIcon,
+    RelativePattern: MockRelativePattern,
+    Uri: createMockUriApi(),
     scm: {
       createSourceControl: (
         id: string,
@@ -201,9 +133,9 @@ function createScopedRefreshHarness({
         return { dispose() {} };
       },
       createFileSystemWatcher: (pattern: unknown) => {
-        const onChange = new EventEmitter<MockUri>();
-        const onCreate = new EventEmitter<MockUri>();
-        const onDelete = new EventEmitter<MockUri>();
+        const onChange = new MockEventEmitter<MockUri>();
+        const onCreate = new MockEventEmitter<MockUri>();
+        const onDelete = new MockEventEmitter<MockUri>();
         const watcher: MockWatcher = {
           pattern,
           disposed: false,
@@ -288,48 +220,6 @@ function createScopedRefreshHarness({
       nextQuickPickResponses.push(...vals);
     },
   };
-}
-
-function clearModuleCache(): void {
-  for (const modPath of [
-    require.resolve("../src/extension"),
-    require.resolve("../src/recoveryCommands"),
-    require.resolve("../src/scmCommands"),
-    require.resolve("../src/providers"),
-    require.resolve("../src/scmProvider"),
-    require.resolve("../src/workspaceManager"),
-    require.resolve("../src/watcherFilter"),
-  ]) {
-    delete require.cache[modPath];
-  }
-}
-
-function withMockedVscode<T>(
-  vscodeMock: unknown,
-  fn: (ext: typeof ExtensionModule) => T | Promise<T>
-): Promise<T> {
-  const originalLoad = moduleApi._load;
-  clearModuleCache();
-  moduleApi._load = function patchedLoad(
-    this: unknown,
-    request: string,
-    parent: NodeJS.Module | undefined,
-    isMain: boolean
-  ) {
-    if (request === "vscode") {
-      return vscodeMock;
-    }
-    return originalLoad.call(this, request, parent, isMain);
-  };
-  return Promise.resolve()
-    .then(() => {
-      const ext = require("../src/extension") as typeof ExtensionModule;
-      return fn(ext);
-    })
-    .finally(() => {
-      moduleApi._load = originalLoad;
-      clearModuleCache();
-    });
 }
 
 function readLoggedCommands(logFile: string): string[][] {
@@ -426,7 +316,7 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       ],
     });
 
-    await withMockedVscode(harness.vscodeMock, async (ext) => {
+    await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
@@ -784,7 +674,7 @@ process.exit(1);
       executablePath: scriptPath,
     });
 
-    await withMockedVscode(harness.vscodeMock, async (ext) => {
+    await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
       const context = {
         subscriptions: [] as Array<{ dispose?: () => void }>,
       };
