@@ -413,34 +413,41 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
     assert_ne!(refreshed_entry.stat, StatFields::default());
 
     // Same-inode hard link whose sibling name differs only by ASCII case must
-    // still verify exact casing without false rejection on Unix.
+    // still verify exact casing without false rejection on case-sensitive Unix.
     #[cfg(unix)]
-    {
-        fs::hard_link(
-            scratch.work.join("Sub/Item.txt"),
-            scratch.work.join("Sub/iTEM.TXT"),
-        )
-        .unwrap();
-        let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-        let outcome = refresh_zeroed_entries(
-            &git,
-            &cfg,
-            &mut buf,
-            SystemTime::now() + Duration::from_secs(5),
-        );
-        assert_eq!(
-            outcome,
-            TargetedRefresh::Updated,
-            "same-inode case-flipped hard link must fall through to exact verification"
-        );
-        let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
-        let hardlink_entry = parsed
-            .entries
-            .iter()
-            .find(|e| e.path.as_ref() == b"Sub/Item.txt")
-            .unwrap();
-        assert_ne!(hardlink_entry.stat, StatFields::default());
-        fs::remove_file(scratch.work.join("Sub/iTEM.TXT")).unwrap();
+    match fs::hard_link(
+        scratch.work.join("Sub/Item.txt"),
+        scratch.work.join("Sub/iTEM.TXT"),
+    ) {
+        Ok(()) => {
+            let mut buf = prepare_zeroed_index(&scratch, &first, &second);
+            let outcome = refresh_zeroed_entries(
+                &git,
+                &cfg,
+                &mut buf,
+                SystemTime::now() + Duration::from_secs(5),
+            );
+            assert_eq!(
+                outcome,
+                TargetedRefresh::Updated,
+                "same-inode case-flipped hard link must fall through to exact verification"
+            );
+            let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
+            let hardlink_entry = parsed
+                .entries
+                .iter()
+                .find(|e| e.path.as_ref() == b"Sub/Item.txt")
+                .unwrap();
+            assert_ne!(hardlink_entry.stat, StatFields::default());
+            fs::remove_file(scratch.work.join("Sub/iTEM.TXT")).unwrap();
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Case-insensitive Unix filesystems (such as macOS APFS) cannot hold
+            // distinct directory entries differing only by ASCII case.
+        }
+        Err(err) => {
+            panic!("unexpected error creating case-flipped hard link: {err}");
+        }
     }
 
     let non_zero_stat = StatFields {
