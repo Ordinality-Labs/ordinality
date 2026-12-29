@@ -140,7 +140,7 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
                 return Ok(None);
             };
             let view = adapter.view(&target, number)?;
-            let checks = adapter.checks(&target, number)?;
+            let checks = adapter.checks(&target, number, false)?;
             let reviews = adapter.reviews(&target, number)?;
             Ok(Some((view, checks, reviews)))
         })?;
