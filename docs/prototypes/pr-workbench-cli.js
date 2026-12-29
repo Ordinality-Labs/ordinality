@@ -483,18 +483,14 @@
         var pre = document.getElementById('pr-cli-output-pre');
         var text = (pre && pre.textContent) || ctx.getLastOutput() || '';
         var statusEl = document.getElementById('pr-cli-output-status');
-        var finish = function () {
-          if (statusEl) {
-            statusEl.dataset.sticky = 'copy';
-            statusEl.textContent = 'Copied output';
-          }
-          ctx.announce('Copied PR CLI output to clipboard.');
-        };
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(text).then(finish, finish);
-        } else {
-          finish();
+          navigator.clipboard.writeText(text).catch(function () {});
         }
+        if (statusEl) {
+          statusEl.dataset.sticky = 'copy';
+          statusEl.textContent = 'Copied output';
+        }
+        ctx.announce('Copied PR CLI output to clipboard.');
       });
     }
     var expandBtn = document.getElementById('pr-cli-output-expand-btn');
