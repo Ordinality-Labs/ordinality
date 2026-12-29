@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::keys::{delegation_path, device_signer, Signer, SignerProvider};
@@ -33,7 +33,29 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
+use super::git::RepoTemplate;
 use super::{join, key_store, shared_keys, OrdHarness};
+
+static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+fn hist_template(hash: HashAlgorithm, profile: Profile) -> &'static RepoTemplate {
+    let slot = match (hash, profile) {
+        (HashAlgorithm::Sha384, Profile::Default) => 0,
+        (HashAlgorithm::Sha384, Profile::Strict) => 1,
+        (HashAlgorithm::Sha512, Profile::Default) => 2,
+        (HashAlgorithm::Sha512, Profile::Strict) => 3,
+    };
+    HIST_TEMPLATES[slot].get_or_init(|| {
+        RepoTemplate::new("hist-template", |ord| {
+            Repo::init(&ord.work(), hash, profile).unwrap();
+        })
+    })
+}
 
 static CACHED_DEFAULT_SIGNER: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
@@ -154,7 +176,9 @@ impl Hist {
         profile: Profile,
         device: HistSigner,
     ) -> Self {
-        let repo = Repo::init(root, hash, profile).unwrap();
+        let template = hist_template(hash, profile);
+        copy_dir_linking_objects(&template.ord().work().join(".ord"), &root.join(".ord"));
+        let repo = Repo::open(root, LockMode::Write).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         Self {
             root: root.to_path_buf(),
@@ -234,8 +258,12 @@ impl Hist {
         self.repo = None;
     }
 
+    fn put_in(store: &impl ObjectStore, obj: &impl Canonical) -> ObjectId {
+        store.put(&obj.encode().unwrap()).unwrap()
+    }
+
     pub fn put(&self, obj: &impl Canonical) -> ObjectId {
-        self.repo().store().put(&obj.encode().unwrap()).unwrap()
+        Self::put_in(self.repo().store(), obj)
     }
 
     /// Writes bytes of an unknown kind straight into the store, as a later
@@ -262,17 +290,19 @@ impl Hist {
         })
     }
 
-    /// Stores a Tree of `items` and everything it names.
-    pub fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    fn tree_in(&self, store: &impl ObjectStore, items: &[(Vec<u8>, Item)]) -> ObjectId {
         let mut entries = Vec::new();
         for (name, item) in items {
             let (kind, target) = match item {
-                Item::File(c) => (EntryKind::File, self.blob(c)),
+                Item::File(c) => (
+                    EntryKind::File,
+                    Self::put_in(store, &Blob { content: c.clone() }),
+                ),
                 Item::Large(chunks) => {
                     let ids = chunks
                         .iter()
                         .map(|c| {
-                            let id = self.put(&Chunk { content: c.clone() });
+                            let id = Self::put_in(store, &Chunk { content: c.clone() });
                             (id, c.len() as u64)
                         })
                         .collect::<Vec<_>>();
@@ -283,7 +313,7 @@ impl Hist {
                         total_length: total,
                         chunks: ids,
                     };
-                    (EntryKind::Executable, self.put(&manifest))
+                    (EntryKind::Executable, Self::put_in(store, &manifest))
                 }
                 Item::Manifest {
                     total_length,
@@ -295,23 +325,25 @@ impl Hist {
                         total_length: *total_length,
                         chunks: chunks.clone(),
                     };
-                    (EntryKind::Executable, self.put(&manifest))
+                    (EntryKind::Executable, Self::put_in(store, &manifest))
                 }
                 Item::Dir(files) => {
                     let sub = files
                         .iter()
                         .map(|(n, c)| (n.clone(), Item::File(c.clone())))
                         .collect::<Vec<_>>();
-                    (EntryKind::Directory, self.tree(&sub))
+                    (EntryKind::Directory, self.tree_in(store, &sub))
                 }
                 Item::Conflict(a, b) => {
+                    let current = Self::put_in(store, &Blob { content: a.clone() });
+                    let other = Self::put_in(store, &Blob { content: b.clone() });
                     let c = Conflict {
                         origin: ConflictOrigin::UndoRun,
                         base: ConflictSide::absent(),
-                        current: ConflictSide::entry(EntryKind::File, self.blob(a)),
-                        other: ConflictSide::entry(EntryKind::File, self.blob(b)),
+                        current: ConflictSide::entry(EntryKind::File, current),
+                        other: ConflictSide::entry(EntryKind::File, other),
                     };
-                    (EntryKind::Conflict, self.put(&c))
+                    (EntryKind::Conflict, Self::put_in(store, &c))
                 }
                 Item::Unknown(c) => (EntryKind::File, self.put_unknown(c)),
                 Item::Target(target) => (EntryKind::File, target.clone()),
@@ -322,7 +354,14 @@ impl Hist {
                 target,
             });
         }
-        self.put(&Tree::new(entries).unwrap())
+        Self::put_in(store, &Tree::new(entries).unwrap())
+    }
+
+    /// Stores a Tree of `items` and everything it names.
+    pub fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+        self.repo()
+            .with_store_batch(|batch| Ok(self.tree_in(batch, items)))
+            .unwrap()
     }
 
     pub fn get<T: Canonical>(&self, id: &ObjectId) -> T {
@@ -363,15 +402,23 @@ impl Hist {
     /// The init Operation, as `ord init` records it: a Change with no
     /// parents, the empty Tree and an empty description.
     pub fn init(&mut self) -> ObjectId {
-        let tree = self.tree(&[]);
-        let rev = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(batch, &[]);
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                ))
+            })
+            .unwrap();
         let view = View::new(rev.clone(), vec![]).unwrap();
         self.record(None, op_type::INIT, &view, &[rev], None)
             .unwrap()
@@ -399,19 +446,31 @@ impl Hist {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
         let tree = current.tree.clone();
-        let described = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            description: message.as_bytes().to_vec(),
-            ..current
-        });
-        let next = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![described.clone()],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let (described, next) = self
+            .repo()
+            .with_store_batch(|batch| {
+                let described = Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        description: message.as_bytes().to_vec(),
+                        ..current
+                    },
+                );
+                let next = Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![described.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                );
+                Ok((described, next))
+            })
+            .unwrap();
         let mut branches = view.branches().to_vec();
         branches.retain(|(name, _)| name.as_slice() != b"main");
         branches.push((b"main".to_vec(), described.clone()));
@@ -424,12 +483,21 @@ impl Hist {
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let rev = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            tree: self.tree(items),
-            time: SystemClock.now(),
-            ..current
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(batch, items);
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        tree,
+                        time: SystemClock.now(),
+                        ..current
+                    },
+                ))
+            })
+            .unwrap();
         (Self::with_wc(&view, rev.clone()), rev)
     }
 
@@ -453,19 +521,31 @@ impl Hist {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
         let tree = current.tree.clone();
-        let described = self.put(&Change {
-            predecessors: vec![view.working_copy.clone()],
-            description: message.to_vec(),
-            ..current
-        });
-        let next = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![described.clone()],
-            predecessors: vec![],
-            tree,
-            description: vec![],
-            time: 0,
-        });
+        let (described, next) = self
+            .repo()
+            .with_store_batch(|batch| {
+                let described = Self::put_in(
+                    batch,
+                    &Change {
+                        predecessors: vec![view.working_copy.clone()],
+                        description: message.to_vec(),
+                        ..current
+                    },
+                );
+                let next = Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![described.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: vec![],
+                        time: 0,
+                    },
+                );
+                Ok((described, next))
+            })
+            .unwrap();
         let view = View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
         self.record(None, op_type::SAVE, &view, &[described, next], None)
             .unwrap()
@@ -494,15 +574,26 @@ impl Hist {
     /// A rescue: the View unchanged and a Rescue_Revision of `content`.
     pub fn rescue(&mut self, content: &[u8]) -> ObjectId {
         let view = self.view();
-        let tree = self.tree(&[(b"rescued".to_vec(), Item::File(content.to_vec()))]);
-        let rev = self.put(&Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
-            predecessors: vec![],
-            tree,
-            description: b"rescued".to_vec(),
-            time: 0,
-        });
+        let rev = self
+            .repo()
+            .with_store_batch(|batch| {
+                let tree = self.tree_in(
+                    batch,
+                    &[(b"rescued".to_vec(), Item::File(content.to_vec()))],
+                );
+                Ok(Self::put_in(
+                    batch,
+                    &Change {
+                        id: ChangeId::random().unwrap(),
+                        parents: vec![view.working_copy.clone()],
+                        predecessors: vec![],
+                        tree,
+                        description: b"rescued".to_vec(),
+                        time: 0,
+                    },
+                ))
+            })
+            .unwrap();
         self.record(None, op_type::RESCUE, &view, &[rev], None)
             .unwrap()
     }
