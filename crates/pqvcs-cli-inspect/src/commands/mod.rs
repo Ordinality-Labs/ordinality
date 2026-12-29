@@ -18,6 +18,8 @@ pub mod op;
 pub(crate) mod op_restore;
 pub mod orphan;
 pub mod provenance;
+pub(crate) mod provenance_output;
+pub(crate) mod provenance_trust;
 pub mod range_diff;
 pub(crate) mod rev_order;
 pub mod show;
