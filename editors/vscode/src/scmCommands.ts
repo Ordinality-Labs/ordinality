@@ -16,7 +16,7 @@ export interface ScmCommandsDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
   getActiveRoot: () => string | undefined;
-  refreshAll: () => void;
+  refreshAll: (repoRoot?: string) => void;
   inlineBlame: InlineBlameController;
 }
 
@@ -197,7 +197,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
             const pushed = await client.stashPush(
               message.trim() ? { message: message.trim() } : undefined
             );
-            refreshAll();
+            refreshAll(repoRoot);
             void vscode.window.showInformationMessage(
               `Stashed working copy${pushed.change_id ? ` (${pushed.change_id.slice(0, 8)})` : ""}${pushed.message ? `: ${pushed.message}` : ""}.`
             );
@@ -231,7 +231,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
                 return;
               }
               await client.stashDrop(chosen.selector);
-              refreshAll();
+              refreshAll(repoRoot);
               void vscode.window.showInformationMessage(`Dropped ${preview.label}.`);
               return;
             }
@@ -239,7 +239,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
               followUp.op === "pop"
                 ? await client.stashPop(chosen.selector)
                 : await client.stashApply(chosen.selector);
-            refreshAll();
+            refreshAll(repoRoot);
             void vscode.window.showInformationMessage(
               `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
             );
@@ -269,7 +269,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
               return;
             }
             await client.stashDrop(chosen.selector);
-            refreshAll();
+            refreshAll(repoRoot);
             void vscode.window.showInformationMessage(`Dropped ${preview.label}.`);
             return;
           }
@@ -278,7 +278,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
             action.action === "pop"
               ? await client.stashPop(chosen.selector)
               : await client.stashApply(chosen.selector);
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
           );
@@ -322,7 +322,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
             return;
           }
           const applied = await client.abandon([revision.trim()]);
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`
           );
@@ -392,7 +392,7 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         }
         try {
           await client.resolveMarkResolved([resolved.relPath]);
-          refreshAll();
+          refreshAll(resolved.repoRoot);
           void vscode.window.showInformationMessage(
             `Marked '${resolved.relPath}' as resolved.`
           );

@@ -21,7 +21,7 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{FsStore, FsStoreBatch};
+use pqvcs_kernel_store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;

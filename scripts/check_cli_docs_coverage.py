@@ -75,8 +75,11 @@ COMMAND_HEADING_RE = re.compile(
 
 # Matches #[command(..., name = "custom-name", ...)]
 COMMAND_NAME_ATTR_RE = re.compile(r'#\[command\([^]]*\bname\s*=\s*"([^"]+)"')
-# Matches #[command(..., hide = true, ...)]
-COMMAND_HIDE_ATTR_RE = re.compile(r"#\[command\([^]]*\bhide\s*=\s*true\b")
+# Matches #[command(..., hide = true, ...)] and default-build
+# #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
+COMMAND_HIDE_ATTR_RE = re.compile(
+    r'#\[(?:command|cfg_attr\([^]]*not\s*\(\s*feature\s*=\s*"hosted-client"\s*\)[^]]*,\s*command)\([^]]*\bhide\s*=\s*true\b'
+)
 # Matches #[command(..., subcommand, ...)]
 COMMAND_SUBCOMMAND_ATTR_RE = re.compile(r"#\[command\([^]]*\bsubcommand\b")
 
