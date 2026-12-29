@@ -578,6 +578,9 @@ pub enum CliError {
         /// Deterministic non-zero exit status.
         exit_code: u8,
     },
+    /// A signed history bundle operation (`ord bundle`) failed.
+    #[error("bundle error: {0}")]
+    Bundle(String),
 }
 
 impl CliError {
@@ -718,6 +721,7 @@ impl CliError {
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
             Self::ForgeExit { .. } => "forge_exit",
+            Self::Bundle(_) => "bundle_error",
         }
     }
 }
