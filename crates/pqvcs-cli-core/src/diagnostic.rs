@@ -17,7 +17,7 @@ use pqvcs_keystore::KeyStoreError;
 
 use crate::diag::closest_match;
 use crate::display::{escape, escape_controls, shell_quote};
-use crate::error::{CliError, InvalidPathReason, ScopeViolationDisposition};
+use crate::error::{CliError, InvalidPathReason};
 use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
@@ -927,49 +927,6 @@ fn untrusted_signer_hint(key_ids: &[String]) -> String {
     }
 }
 
-fn format_agent_scope_summary(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    format!("path(s) out of delegation scope: {rejected} ({details})")
-}
-
-fn format_agent_scope_hint(paths: &[String], disposition: ScopeViolationDisposition) -> String {
-    match disposition {
-        ScopeViolationDisposition::Reverted => {
-            "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned()
-        }
-        ScopeViolationDisposition::PendingRevert => {
-            "ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection".to_owned()
-        }
-        ScopeViolationDisposition::Kept => match paths.first() {
-            Some(first) if paths.len() == 1 => {
-                format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
-            }
-            Some(first) => format!(
-                "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-            ),
-            None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
-        },
-    }
-}
-
 fn format_io_summary(source: &std::io::Error) -> String {
     escape_controls(&source.to_string())
 }
@@ -991,6 +948,8 @@ fn io_recovery_hint(source: &std::io::Error) -> &'static str {
     }
 }
 
+mod agent_scope;
+use agent_scope::{format_agent_scope_hint, format_agent_scope_summary};
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
