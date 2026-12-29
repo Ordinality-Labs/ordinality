@@ -35,6 +35,11 @@ except ModuleNotFoundError:
         extract_ord_commands_from_text,
     )
 
+try:
+    from docs.prototypes.test_prototype_site_audit import PrototypeSiteAuditTest  # noqa: F401
+except ModuleNotFoundError:
+    from test_prototype_site_audit import PrototypeSiteAuditTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
+
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
 
