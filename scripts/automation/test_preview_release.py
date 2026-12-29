@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -58,7 +59,7 @@ def build_mock_preview_archive(
         bin_path = pkg_dir / binary_name
         bin_path.write_bytes(payload)
         bin_path.chmod(0o755)
-        with tarfile.open(archive_path, "w:gz") as tf:
+        with tarfile.open(archive_path, "w:gz", compresslevel=1) as tf:
             tf.add(pkg_dir, arcname=pkg_name)
 
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
@@ -85,7 +86,7 @@ def build_mock_unified_preview_archive(
         bin_path.write_bytes(payload)
         bin_path.chmod(0o755)
         if ext == "tar.gz":
-            with tarfile.open(archive_path, "w:gz") as tf:
+            with tarfile.open(archive_path, "w:gz", compresslevel=1) as tf:
                 tf.add(bin_path, arcname=f"{binary_name}{exe_ext}")
         else:
             with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -108,6 +109,111 @@ def parse_github_output(path: Path) -> dict[str, str]:
 
 
 class FetchPreviewBinaryTests(unittest.TestCase):
+    _stack: contextlib.ExitStack
+    base_url: str
+    sign_v1_archive_name: str
+    failing_gh_bin: Path
+    no_gh_bin: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._stack = contextlib.ExitStack()
+        root = Path(cls._stack.enter_context(tempfile.TemporaryDirectory()))
+        server_root = root / "server"
+        server_root.mkdir()
+
+        preview_sign_v1 = server_root / "preview-sign-v1"
+        preview_sign_v1.mkdir()
+        cls.sign_v1_archive_name, _ = build_mock_preview_archive(
+            preview_sign_v1, "v0.1.0-preview.1", "pqvcs-sign"
+        )
+
+        preview_ord_v1 = server_root / "preview-ord-v1"
+        preview_ord_v1.mkdir()
+        ord_v1_archive_name, _ = build_mock_preview_archive(
+            preview_ord_v1, "v0.1.0-preview.1", "ord"
+        )
+
+        preview_ord_v1_bad_sha = server_root / "preview-ord-v1-bad-sha"
+        preview_ord_v1_bad_sha.mkdir()
+        (preview_ord_v1_bad_sha / ord_v1_archive_name).symlink_to(
+            preview_ord_v1 / ord_v1_archive_name
+        )
+        (preview_ord_v1_bad_sha / "SHA256SUMS.txt").write_text(
+            f"{'0' * 64}  {ord_v1_archive_name}\n", encoding="utf-8"
+        )
+
+        preview_ord_v1_missing_sha = server_root / "preview-ord-v1-missing-sha"
+        preview_ord_v1_missing_sha.mkdir()
+        (preview_ord_v1_missing_sha / ord_v1_archive_name).symlink_to(
+            preview_ord_v1 / ord_v1_archive_name
+        )
+        (preview_ord_v1_missing_sha / "SHA256SUMS.txt").write_text(
+            f"{'a' * 64}  unrelated-file.tar.gz\n", encoding="utf-8"
+        )
+
+        preview_sign_v3 = server_root / "preview-sign-v3"
+        preview_sign_v3.mkdir()
+        build_mock_preview_archive(preview_sign_v3, "v0.1.0-preview.3", "pqvcs-sign")
+
+        (server_root / "empty").mkdir()
+
+        unified_root = server_root / "unified"
+        for target, ext, exe_ext in (
+            ("x86_64-unknown-linux-gnu", "tar.gz", ""),
+            ("aarch64-unknown-linux-gnu", "tar.gz", ""),
+            ("aarch64-apple-darwin", "tar.gz", ""),
+            ("x86_64-apple-darwin", "tar.gz", ""),
+            ("x86_64-pc-windows-msvc", "zip", ".exe"),
+            ("aarch64-pc-windows-msvc", "zip", ".exe"),
+        ):
+            target_dir = unified_root / target
+            target_dir.mkdir(parents=True)
+            build_mock_unified_preview_archive(
+                target_dir,
+                "v0.1.0-preview.2",
+                "ord",
+                target=target,
+                ext=ext,
+                exe_ext=exe_ext,
+            )
+
+        cls.failing_gh_bin = root / "failing-gh-bin"
+        cls.failing_gh_bin.mkdir()
+        failing_gh = cls.failing_gh_bin / "gh"
+        failing_gh.write_text(
+            "#!/bin/sh\necho 'mock attestation verification error' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        failing_gh.chmod(0o755)
+
+        cls.no_gh_bin = root / "no-gh-bin"
+        cls.no_gh_bin.mkdir()
+        for tool in (
+            "awk",
+            "bash",
+            "curl",
+            "dirname",
+            "env",
+            "install",
+            "mkdir",
+            "mktemp",
+            "rm",
+            "sha256sum",
+            "shasum",
+            "tar",
+            "uname",
+        ):
+            resolved = shutil.which(tool)
+            if resolved:
+                (cls.no_gh_bin / tool).symlink_to(resolved)
+
+        cls.base_url = cls._stack.enter_context(serve_directory(server_root))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._stack.close()
+
     def run_fetch(
         self,
         binary: str,
@@ -143,25 +249,20 @@ class FetchPreviewBinaryTests(unittest.TestCase):
     def test_downloads_verifies_and_installs_matching_preview_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            build_mock_preview_archive(server_dir, "v0.1.0-preview.1", "pqvcs-sign")
-
-            with serve_directory(server_dir) as base_url:
-                dest = tmp_path / "dest"
-                gh_output = tmp_path / "gh.out"
-                gh_output.write_text("", encoding="utf-8")
-                proc = self.run_fetch(
-                    "pqvcs-sign",
-                    dest,
-                    gh_output,
-                    {
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "INPUT_VERIFY_ATTESTATION": "false",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
+            dest = tmp_path / "dest"
+            gh_output = tmp_path / "gh.out"
+            gh_output.write_text("", encoding="utf-8")
+            proc = self.run_fetch(
+                "pqvcs-sign",
+                dest,
+                gh_output,
+                {
+                    "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/preview-sign-v1",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "INPUT_VERIFY_ATTESTATION": "false",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
 
             self.assertEqual(proc.returncode, 0, proc.stderr)
             outputs = parse_github_output(gh_output)
@@ -174,30 +275,20 @@ class FetchPreviewBinaryTests(unittest.TestCase):
     def test_fails_closed_on_checksum_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            archive_name, _ = build_mock_preview_archive(
-                server_dir, "v0.1.0-preview.1", "ord"
+            dest = tmp_path / "dest"
+            gh_output = tmp_path / "gh.out"
+            gh_output.write_text("", encoding="utf-8")
+            proc = self.run_fetch(
+                "ord",
+                dest,
+                gh_output,
+                {
+                    "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/preview-ord-v1-bad-sha",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "INPUT_VERIFY_ATTESTATION": "false",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
             )
-            (server_dir / "SHA256SUMS.txt").write_text(
-                f"{'0' * 64}  {archive_name}\n", encoding="utf-8"
-            )
-
-            with serve_directory(server_dir) as base_url:
-                dest = tmp_path / "dest"
-                gh_output = tmp_path / "gh.out"
-                gh_output.write_text("", encoding="utf-8")
-                proc = self.run_fetch(
-                    "ord",
-                    dest,
-                    gh_output,
-                    {
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "INPUT_VERIFY_ATTESTATION": "false",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
 
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("SHA-256 checksum mismatch", proc.stderr)
@@ -206,28 +297,20 @@ class FetchPreviewBinaryTests(unittest.TestCase):
     def test_fails_closed_when_archive_missing_from_sha256sums(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            build_mock_preview_archive(server_dir, "v0.1.0-preview.1", "ord")
-            (server_dir / "SHA256SUMS.txt").write_text(
-                f"{'a' * 64}  unrelated-file.tar.gz\n", encoding="utf-8"
+            dest = tmp_path / "dest"
+            gh_output = tmp_path / "gh.out"
+            gh_output.write_text("", encoding="utf-8")
+            proc = self.run_fetch(
+                "ord",
+                dest,
+                gh_output,
+                {
+                    "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/preview-ord-v1-missing-sha",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "INPUT_VERIFY_ATTESTATION": "false",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
             )
-
-            with serve_directory(server_dir) as base_url:
-                dest = tmp_path / "dest"
-                gh_output = tmp_path / "gh.out"
-                gh_output.write_text("", encoding="utf-8")
-                proc = self.run_fetch(
-                    "ord",
-                    dest,
-                    gh_output,
-                    {
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "INPUT_VERIFY_ATTESTATION": "false",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
 
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("does not contain a valid SHA-256 entry", proc.stderr)
@@ -235,122 +318,99 @@ class FetchPreviewBinaryTests(unittest.TestCase):
 
     def test_downloads_verifies_and_installs_unified_preview_binary_across_targets(self) -> None:
         cases = (
-            ("Linux", "X64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
-            ("Linux", "ARM64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
-            ("macOS", "ARM64", "aarch64-apple-darwin", "tar.gz", ""),
-            ("macOS", "X64", "x86_64-apple-darwin", "tar.gz", ""),
-            ("Windows", "X64", "x86_64-pc-windows-msvc", "zip", ".exe"),
-            ("Windows", "ARM64", "aarch64-pc-windows-msvc", "zip", ".exe"),
+            ("Linux", "X64", "x86_64-unknown-linux-gnu", ""),
+            ("Linux", "ARM64", "aarch64-unknown-linux-gnu", ""),
+            ("macOS", "ARM64", "aarch64-apple-darwin", ""),
+            ("macOS", "X64", "x86_64-apple-darwin", ""),
+            ("Windows", "X64", "x86_64-pc-windows-msvc", ".exe"),
+            ("Windows", "ARM64", "aarch64-pc-windows-msvc", ".exe"),
         )
         with tempfile.TemporaryDirectory() as root_tmp:
             root_path = Path(root_tmp)
-            server_root = root_path / "server"
-            server_root.mkdir()
-            with serve_directory(server_root) as base_url:
-                for runner_os, runner_arch, target, ext, exe_ext in cases:
-                    with self.subTest(target=target):
-                        target_dir = server_root / target
-                        target_dir.mkdir()
-                        build_mock_unified_preview_archive(
-                            target_dir,
-                            "v0.1.0-preview.2",
-                            "ord",
-                            target=target,
-                            ext=ext,
-                            exe_ext=exe_ext,
-                        )
+            for runner_os, runner_arch, target, exe_ext in cases:
+                with self.subTest(target=target):
+                    work_dir = root_path / f"work-{target}"
+                    work_dir.mkdir()
+                    dest = work_dir / "dest"
+                    gh_output = work_dir / "gh.out"
+                    gh_output.write_text("", encoding="utf-8")
+                    proc = self.run_fetch(
+                        "ord",
+                        dest,
+                        gh_output,
+                        {
+                            "RUNNER_OS": runner_os,
+                            "RUNNER_ARCH": runner_arch,
+                            "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/unified/{target}",
+                            "INPUT_VERSION": "v0.1.0-preview.2",
+                            "INPUT_VERIFY_ATTESTATION": "false",
+                            "RUNNER_TEMP": str(work_dir),
+                        },
+                    )
 
-                        work_dir = root_path / f"work-{target}"
-                        work_dir.mkdir()
-                        dest = work_dir / "dest"
-                        gh_output = work_dir / "gh.out"
-                        gh_output.write_text("", encoding="utf-8")
-                        proc = self.run_fetch(
-                            "ord",
-                            dest,
-                            gh_output,
-                            {
-                                "RUNNER_OS": runner_os,
-                                "RUNNER_ARCH": runner_arch,
-                                "ORDINALITY_RELEASE_BASE_URL": f"{base_url}/{target}",
-                                "INPUT_VERSION": "v0.1.0-preview.2",
-                                "INPUT_VERIFY_ATTESTATION": "false",
-                                "RUNNER_TEMP": str(work_dir),
-                            },
-                        )
-
-                        self.assertEqual(proc.returncode, 0, proc.stderr)
-                        outputs = parse_github_output(gh_output)
-                        self.assertEqual(outputs["used-binary"], "true")
-                        self.assertEqual(outputs["release-tag"], "v0.1.0-preview.2")
-                        installed = Path(outputs["bin"])
-                        self.assertTrue(installed.is_file())
-                        self.assertEqual(installed.name, f"ord{exe_ext}")
-                        self.assertTrue(bool(installed.stat().st_mode & stat.S_IXUSR))
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    outputs = parse_github_output(gh_output)
+                    self.assertEqual(outputs["used-binary"], "true")
+                    self.assertEqual(outputs["release-tag"], "v0.1.0-preview.2")
+                    installed = Path(outputs["bin"])
+                    self.assertTrue(installed.is_file())
+                    self.assertEqual(installed.name, f"ord{exe_ext}")
+                    self.assertTrue(bool(installed.stat().st_mode & stat.S_IXUSR))
 
     def test_falls_back_cleanly_on_404_build_from_source_and_unsupported_os(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            empty_dir = tmp_path / "empty"
-            empty_dir.mkdir()
-            with serve_directory(empty_dir) as base_url:
-                # 1. HTTP 404 fallback
-                gh_404 = tmp_path / "gh_404.out"
-                gh_404.write_text("", encoding="utf-8")
-                proc_404 = self.run_fetch(
-                    "ord",
-                    tmp_path / "dest404",
-                    gh_404,
-                    {
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_404.returncode, 0, proc_404.stderr)
-                self.assertEqual(parse_github_output(gh_404)["used-binary"], "false")
+            # 1. HTTP 404 fallback
+            gh_404 = tmp_path / "gh_404.out"
+            gh_404.write_text("", encoding="utf-8")
+            proc_404 = self.run_fetch(
+                "ord",
+                tmp_path / "dest404",
+                gh_404,
+                {
+                    "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/empty",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
+            self.assertEqual(proc_404.returncode, 0, proc_404.stderr)
+            self.assertEqual(parse_github_output(gh_404)["used-binary"], "false")
 
-                # 2. Explicit build-from-source=true fallback
-                gh_src = tmp_path / "gh_src.out"
-                gh_src.write_text("", encoding="utf-8")
-                proc_src = self.run_fetch(
-                    "pqvcs-sign",
-                    tmp_path / "destsrc",
-                    gh_src,
-                    {
-                        "INPUT_BUILD_FROM_SOURCE": "true",
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_src.returncode, 0, proc_src.stderr)
-                self.assertEqual(parse_github_output(gh_src)["used-binary"], "false")
+            # 2. Explicit build-from-source=true fallback
+            gh_src = tmp_path / "gh_src.out"
+            gh_src.write_text("", encoding="utf-8")
+            proc_src = self.run_fetch(
+                "pqvcs-sign",
+                tmp_path / "destsrc",
+                gh_src,
+                {
+                    "INPUT_BUILD_FROM_SOURCE": "true",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
+            self.assertEqual(proc_src.returncode, 0, proc_src.stderr)
+            self.assertEqual(parse_github_output(gh_src)["used-binary"], "false")
 
-                # 3. Unsupported OS fallback
-                gh_bsd = tmp_path / "gh_bsd.out"
-                gh_bsd.write_text("", encoding="utf-8")
-                proc_bsd = self.run_fetch(
-                    "ord",
-                    tmp_path / "destbsd",
-                    gh_bsd,
-                    {
-                        "RUNNER_OS": "FreeBSD",
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_bsd.returncode, 0, proc_bsd.stderr)
-                self.assertEqual(parse_github_output(gh_bsd)["used-binary"], "false")
+            # 3. Unsupported OS fallback
+            gh_bsd = tmp_path / "gh_bsd.out"
+            gh_bsd.write_text("", encoding="utf-8")
+            proc_bsd = self.run_fetch(
+                "ord",
+                tmp_path / "destbsd",
+                gh_bsd,
+                {
+                    "RUNNER_OS": "FreeBSD",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
+            self.assertEqual(proc_bsd.returncode, 0, proc_bsd.stderr)
+            self.assertEqual(parse_github_output(gh_bsd)["used-binary"], "false")
 
     def test_enforces_attestation_verification_by_default_and_isolates_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            archive_name, _ = build_mock_preview_archive(
-                server_dir, "v0.1.0-preview.1", "pqvcs-sign"
-            )
-
             fake_bin = tmp_path / "fake-bin"
             fake_bin.mkdir()
             gh_log = tmp_path / "gh.log"
@@ -368,25 +428,24 @@ exit 0
             )
             fake_gh.chmod(0o755)
 
-            with serve_directory(server_dir) as base_url:
-                dest = tmp_path / "dest"
-                gh_output = tmp_path / "gh.out"
-                gh_output.write_text("", encoding="utf-8")
-                proc = self.run_fetch(
-                    "pqvcs-sign",
-                    dest,
-                    gh_output,
-                    {
-                        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "GH_TOKEN": "mock-gh-token",
-                        "INPUT_KEY": "secret-key-1",
-                        "PQVCS_SIGNING_KEY": "secret-key-2",
-                        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret-3",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
+            dest = tmp_path / "dest"
+            gh_output = tmp_path / "gh.out"
+            gh_output.write_text("", encoding="utf-8")
+            proc = self.run_fetch(
+                "pqvcs-sign",
+                dest,
+                gh_output,
+                {
+                    "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/preview-sign-v1",
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "GH_TOKEN": "mock-gh-token",
+                    "INPUT_KEY": "secret-key-1",
+                    "PQVCS_SIGNING_KEY": "secret-key-2",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret-3",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
 
             self.assertEqual(proc.returncode, 0, proc.stderr)
             outputs = parse_github_output(gh_output)
@@ -394,8 +453,8 @@ exit 0
             self.assertTrue(Path(outputs["bin"]).is_file())
 
             log_text = gh_log.read_text(encoding="utf-8")
-            self.assertIn(f"attestation verify ", log_text)
-            self.assertIn(archive_name, log_text)
+            self.assertIn("attestation verify ", log_text)
+            self.assertIn(self.sign_v1_archive_name, log_text)
             self.assertIn("--repo Ordinality-Labs/ordinality", log_text)
             self.assertIn("INPUT_KEY=UNSET", log_text)
             self.assertIn("PQVCS_SIGNING_KEY=UNSET", log_text)
@@ -405,131 +464,93 @@ exit 0
     def test_fails_closed_on_attestation_error_missing_gh_and_invalid_flag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            build_mock_preview_archive(server_dir, "v0.1.0-preview.1", "ord")
+            ord_url = f"{self.base_url}/preview-ord-v1"
 
-            fake_bin = tmp_path / "fake-bin"
-            fake_bin.mkdir()
-            fake_gh = fake_bin / "gh"
-            fake_gh.write_text(
-                "#!/bin/sh\necho 'mock attestation verification error' >&2\nexit 1\n",
-                encoding="utf-8",
+            # 1. gh attestation verify returns non-zero -> fails closed.
+            dest_fail = tmp_path / "dest-fail"
+            gh_out_fail = tmp_path / "gh-fail.out"
+            gh_out_fail.write_text("", encoding="utf-8")
+            proc_fail = self.run_fetch(
+                "ord",
+                dest_fail,
+                gh_out_fail,
+                {
+                    "PATH": f"{self.failing_gh_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "ORDINALITY_RELEASE_BASE_URL": ord_url,
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
             )
-            fake_gh.chmod(0o755)
+            self.assertEqual(proc_fail.returncode, 1)
+            self.assertIn("attestation verification failed", proc_fail.stderr)
+            self.assertFalse((dest_fail / "ord").exists())
+            self.assertEqual(parse_github_output(gh_out_fail), {})
 
-            no_gh_bin = tmp_path / "no-gh-bin"
-            no_gh_bin.mkdir()
-            for tool in (
-                "awk",
-                "bash",
-                "curl",
-                "dirname",
-                "env",
-                "install",
-                "mkdir",
-                "mktemp",
-                "rm",
-                "sha256sum",
-                "shasum",
-                "tar",
-                "uname",
-            ):
-                resolved = shutil.which(tool)
-                if resolved:
-                    (no_gh_bin / tool).symlink_to(resolved)
+            # 2. gh CLI missing when attestation verification is enabled -> fails closed.
+            dest_no_gh = tmp_path / "dest-no-gh"
+            gh_out_no_gh = tmp_path / "gh-no-gh.out"
+            gh_out_no_gh.write_text("", encoding="utf-8")
+            proc_no_gh = self.run_fetch(
+                "ord",
+                dest_no_gh,
+                gh_out_no_gh,
+                {
+                    "PATH": str(self.no_gh_bin),
+                    "ORDINALITY_RELEASE_BASE_URL": ord_url,
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
+            self.assertEqual(proc_no_gh.returncode, 1)
+            self.assertIn("gh CLI is required", proc_no_gh.stderr)
+            self.assertFalse((dest_no_gh / "ord").exists())
+            self.assertEqual(parse_github_output(gh_out_no_gh), {})
 
-            with serve_directory(server_dir) as base_url:
-                # 1. gh attestation verify returns non-zero -> fails closed.
-                dest_fail = tmp_path / "dest-fail"
-                gh_out_fail = tmp_path / "gh-fail.out"
-                gh_out_fail.write_text("", encoding="utf-8")
-                proc_fail = self.run_fetch(
-                    "ord",
-                    dest_fail,
-                    gh_out_fail,
-                    {
-                        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_fail.returncode, 1)
-                self.assertIn("attestation verification failed", proc_fail.stderr)
-                self.assertFalse((dest_fail / "ord").exists())
-                self.assertEqual(parse_github_output(gh_out_fail), {})
-
-                # 2. gh CLI missing when attestation verification is enabled -> fails closed.
-                dest_no_gh = tmp_path / "dest-no-gh"
-                gh_out_no_gh = tmp_path / "gh-no-gh.out"
-                gh_out_no_gh.write_text("", encoding="utf-8")
-                proc_no_gh = self.run_fetch(
-                    "ord",
-                    dest_no_gh,
-                    gh_out_no_gh,
-                    {
-                        "PATH": str(no_gh_bin),
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_no_gh.returncode, 1)
-                self.assertIn("gh CLI is required", proc_no_gh.stderr)
-                self.assertFalse((dest_no_gh / "ord").exists())
-                self.assertEqual(parse_github_output(gh_out_no_gh), {})
-
-                # 3. Invalid INPUT_VERIFY_ATTESTATION value -> fails closed.
-                dest_invalid = tmp_path / "dest-invalid"
-                gh_out_invalid = tmp_path / "gh-invalid.out"
-                gh_out_invalid.write_text("", encoding="utf-8")
-                proc_invalid = self.run_fetch(
-                    "ord",
-                    dest_invalid,
-                    gh_out_invalid,
-                    {
-                        "INPUT_VERIFY_ATTESTATION": "maybe",
-                        "ORDINALITY_RELEASE_BASE_URL": base_url,
-                        "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
-                        "RUNNER_TEMP": str(tmp_path),
-                    },
-                )
-                self.assertEqual(proc_invalid.returncode, 1)
-                self.assertIn("verify-attestation must be true or false", proc_invalid.stderr)
-                self.assertFalse((dest_invalid / "ord").exists())
-                self.assertEqual(parse_github_output(gh_out_invalid), {})
+            # 3. Invalid INPUT_VERIFY_ATTESTATION value -> fails closed.
+            dest_invalid = tmp_path / "dest-invalid"
+            gh_out_invalid = tmp_path / "gh-invalid.out"
+            gh_out_invalid.write_text("", encoding="utf-8")
+            proc_invalid = self.run_fetch(
+                "ord",
+                dest_invalid,
+                gh_out_invalid,
+                {
+                    "INPUT_VERIFY_ATTESTATION": "maybe",
+                    "ORDINALITY_RELEASE_BASE_URL": ord_url,
+                    "ORDINALITY_RELEASE_TAG": "v0.1.0-preview.1",
+                    "RUNNER_TEMP": str(tmp_path),
+                },
+            )
+            self.assertEqual(proc_invalid.returncode, 1)
+            self.assertIn("verify-attestation must be true or false", proc_invalid.stderr)
+            self.assertFalse((dest_invalid / "ord").exists())
+            self.assertEqual(parse_github_output(gh_out_invalid), {})
 
     def test_explicit_preview_version_resolves_from_non_tag_action_ref(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            server_dir = tmp_path / "server"
-            server_dir.mkdir()
-            build_mock_preview_archive(server_dir, "v0.1.0-preview.3", "pqvcs-sign")
-
-            with serve_directory(server_dir) as base_url:
-                for env_key in ("ORDINALITY_RELEASE_TAG", "INPUT_VERSION"):
-                    with self.subTest(env_key=env_key):
-                        dest = tmp_path / f"dest-{env_key}"
-                        gh_output = tmp_path / f"gh-{env_key}.out"
-                        gh_output.write_text("", encoding="utf-8")
-                        proc = self.run_fetch(
-                            "pqvcs-sign",
-                            dest,
-                            gh_output,
-                            {
-                                "GITHUB_ACTION_REF": "main",
-                                "ORDINALITY_RELEASE_BASE_URL": base_url,
-                                env_key: "v0.1.0-preview.3",
-                                "INPUT_VERIFY_ATTESTATION": "false",
-                                "RUNNER_TEMP": str(tmp_path),
-                            },
-                        )
-                        self.assertEqual(proc.returncode, 0, proc.stderr)
-                        outputs = parse_github_output(gh_output)
-                        self.assertEqual(outputs["used-binary"], "true")
-                        self.assertEqual(outputs["release-tag"], "v0.1.0-preview.3")
-                        self.assertTrue(Path(outputs["bin"]).is_file())
+            for env_key in ("ORDINALITY_RELEASE_TAG", "INPUT_VERSION"):
+                with self.subTest(env_key=env_key):
+                    dest = tmp_path / f"dest-{env_key}"
+                    gh_output = tmp_path / f"gh-{env_key}.out"
+                    gh_output.write_text("", encoding="utf-8")
+                    proc = self.run_fetch(
+                        "pqvcs-sign",
+                        dest,
+                        gh_output,
+                        {
+                            "GITHUB_ACTION_REF": "main",
+                            "ORDINALITY_RELEASE_BASE_URL": f"{self.base_url}/preview-sign-v3",
+                            env_key: "v0.1.0-preview.3",
+                            "INPUT_VERIFY_ATTESTATION": "false",
+                            "RUNNER_TEMP": str(tmp_path),
+                        },
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    outputs = parse_github_output(gh_output)
+                    self.assertEqual(outputs["used-binary"], "true")
+                    self.assertEqual(outputs["release-tag"], "v0.1.0-preview.3")
+                    self.assertTrue(Path(outputs["bin"]).is_file())
 
 
 class PreviewReleaseContractTests(unittest.TestCase):
@@ -730,11 +751,14 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("needs: [scope]", sign_cold_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_cold_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_cold_body)
+        self.assertIn('pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"', sign_cold_body)
         self.assertIn('rm -rf "$stage" "$RUNNER_TEMP/pqvcs-sign-target"', sign_cold_body)
         self.assertLess(
             sign_cold_body.index("id: sign_source"),
             sign_cold_body.index("id: sign_binary"),
         )
+        self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", verify_cold_body)
+        self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', verify_cold_body)
 
         linux_body = extract_workflow_job_body(text, "linux")
         self.assertIn("linux_sign_action_cold", linux_body)

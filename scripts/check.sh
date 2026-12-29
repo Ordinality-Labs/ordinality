@@ -571,12 +571,12 @@ run_after_bg_step() {
 }
 
 flush_bg_step() {
-    local name="$1" prefix="$2" rc=1
+    local name="$1" prefix="$2" rc=1 line=""
     printf '\033[36m==> %s\033[0m\n' "$name"
-    [[ -f "${prefix}.log" ]] && cat "${prefix}.log"
-    [[ -f "${prefix}.rc" ]] && rc="$(cat "${prefix}.rc")"
+    if [[ -s "${prefix}.log" ]]; then while IFS= read -r line; do printf '%s\n' "$line"; done < "${prefix}.log"
+        if [[ -n "$line" ]]; then printf '%s' "$line"; fi; fi
+    if [[ -f "${prefix}.rc" ]]; then IFS= read -r rc < "${prefix}.rc" || true; [[ "$rc" =~ ^[0-9]+$ ]] || rc=1; fi
     if [[ "$rc" -ne 0 ]]; then printf '\033[31mFAILED: %s\033[0m\n' "$name"; return "$rc"; fi
-    return 0
 }
 
 run_cargo_deny() {
@@ -907,8 +907,8 @@ if [[ -n "$ci_build" ]]; then
     load_ci_archive_target_args
     if [[ -n "$active_units_file" ]]; then
         mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
-        step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
-    else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
+        step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+    else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi

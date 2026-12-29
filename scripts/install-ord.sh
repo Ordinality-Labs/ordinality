@@ -134,7 +134,17 @@ if [ -n "$source_bin" ] && [ "$from_source" -eq 1 ]; then
     usage_error "--bin and --from-source cannot be used together"
 fi
 
-root="$(cd "$(dirname "$0")/.." && pwd -P)"
+script_dir="$0"
+case "$script_dir" in
+    */*)
+        script_dir="${script_dir%/*}"
+        script_dir="${script_dir:-/}"
+        ;;
+    *)
+        script_dir="."
+        ;;
+esac
+root="$(cd "$script_dir/.." && pwd -P)"
 download_stage=""
 cleanup_download_stage() {
     if [ -n "$download_stage" ]; then
@@ -146,8 +156,21 @@ trap cleanup_download_stage EXIT
 resolve_file() {
     local path="$1" dir base
     [ -e "$path" ] || return 1
-    dir="$(cd "$(dirname "$path")" 2>/dev/null && pwd -P)" || return 1
-    base="$(basename "$path")"
+    while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do
+        path="${path%/}"
+    done
+    case "$path" in
+        */*)
+            dir="${path%/*}"
+            dir="${dir:-/}"
+            base="${path##*/}"
+            ;;
+        *)
+            dir="."
+            base="$path"
+            ;;
+    esac
+    dir="$(cd "$dir" 2>/dev/null && pwd -P)" || return 1
     printf '%s/%s\n' "$dir" "$base"
 }
 
@@ -402,7 +425,8 @@ fi
 source_bin="$(resolve_file "$source_bin")" || fail "could not resolve ord binary: $source_bin"
 
 if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
-    sibling_dir="$(dirname "$source_bin")"
+    sibling_dir="${source_bin%/*}"
+    sibling_dir="${sibling_dir:-/}"
     if [ -x "$sibling_dir/pqvcs-sign" ]; then
         source_sign_bin="$sibling_dir/pqvcs-sign"
     elif [ -x "$sibling_dir/pqvcs-sign.exe" ]; then
@@ -418,7 +442,8 @@ if [ "$with_sign" -eq 1 ]; then
 fi
 
 if [ "$with_tui" -eq 1 ] && [ -z "$source_tui_bin" ]; then
-    sibling_dir="$(dirname "$source_bin")"
+    sibling_dir="${source_bin%/*}"
+    sibling_dir="${sibling_dir:-/}"
     if [ -x "$sibling_dir/ord-tui" ]; then
         source_tui_bin="$sibling_dir/ord-tui"
     elif [ -x "$sibling_dir/ord-tui.exe" ]; then
@@ -499,7 +524,7 @@ if [ "$with_tui" -eq 1 ]; then
     binary_is_ord_tui "$source_tui_bin" || fail "the selected binary does not identify as Ordinality's ord-tui: $source_tui_bin"
 fi
 
-case "$(basename "$source_bin")" in
+case "${source_bin##*/}" in
     *.exe) exe_ext=".exe" ;;
     *) exe_ext="" ;;
 esac
@@ -507,7 +532,7 @@ ord_target_name="ord$exe_ext"
 alias_target_name="ordinality$exe_ext"
 sign_target=""
 if [ "$with_sign" -eq 1 ]; then
-    case "$(basename "$source_sign_bin")" in
+    case "${source_sign_bin##*/}" in
         *.exe) sign_exe_ext=".exe" ;;
         *) sign_exe_ext="" ;;
     esac
@@ -515,7 +540,7 @@ if [ "$with_sign" -eq 1 ]; then
 fi
 tui_target=""
 if [ "$with_tui" -eq 1 ]; then
-    case "$(basename "$source_tui_bin")" in
+    case "${source_tui_bin##*/}" in
         *.exe) tui_exe_ext=".exe" ;;
         *) tui_exe_ext="" ;;
     esac
@@ -588,7 +613,7 @@ check_target() {
 
 write_target() {
     local src="$1" target="$2" kind="$3" name tmp replace
-    name="$(basename "$target")"
+    name="${target##*/}"
     tmp="$prefix/.${name}.new.$$"
     replace=0
     if [ -e "$target" ] || [ -L "$target" ]; then
@@ -598,10 +623,15 @@ write_target() {
         fi
         replace=1
     fi
-    rm -f "$tmp" 2>/dev/null || true
-    if ! (set -C; cat "$src" > "$tmp") 2>/dev/null; then
+    if [ -e "$tmp" ] || [ -L "$tmp" ]; then
+        rm -f "$tmp" 2>/dev/null || true
+    fi
+    set -C
+    if ! cat "$src" > "$tmp" 2>/dev/null; then
+        set +C
         fail "could not create temporary install file: $tmp"
     fi
+    set +C
     chmod 755 "$tmp" || {
         rm -f "$tmp" 2>/dev/null || true
         fail "could not mark temporary install file executable: $tmp"
@@ -647,77 +677,169 @@ if [ "$with_tui" -eq 1 ]; then
 fi
 
 resolve_share_dir() {
+    local parent
     if [ "$prefix_explicit" -eq 0 ]; then
         printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
-    elif [ "$(basename "$prefix")" = "bin" ]; then
-        printf '%s/share\n' "$(dirname "$prefix")"
+    elif [ "${prefix##*/}" = "bin" ]; then
+        parent="${prefix%/*}"
+        printf '%s/share\n' "$parent"
     else
         printf '%s/share\n' "$prefix"
     fi
 }
 
-install_asset_file() {
-    local src="$1" dst="$2" dst_dir dst_name tmp replace
-    [ -f "$src" ] || return 0
-    dst_dir="$(dirname "$dst")"
-    dst_name="$(basename "$dst")"
-    mkdir -p "$dst_dir" || fail "could not create asset directory: $dst_dir"
-    replace=0
-    if [ -e "$dst" ] || [ -L "$dst" ]; then
-        if cmp -s "$src" "$dst" 2>/dev/null; then
-            return 0
+install_asset_batch() {
+    local i=0 src dst dst_dir dst_name tmp replace
+    local batch_srcs=() batch_dsts=() batch_tmps=() batch_replaces=()
+    local stale_tmps=() created_tmps=() cleanup_tmps=()
+
+    while [ "$#" -ge 2 ]; do
+        src="$1"
+        dst="$2"
+        shift 2
+        [ -f "$src" ] || continue
+        replace=0
+        if [ -e "$dst" ] || [ -L "$dst" ]; then
+            if cmp -s "$src" "$dst" 2>/dev/null; then
+                continue
+            fi
+            if [ "$upgrade" -eq 0 ]; then
+                printf 'install-ord: skipping existing asset (pass --upgrade to replace): %s\n' "$dst" >&2
+                continue
+            fi
+            replace=1
         fi
-        if [ "$upgrade" -eq 0 ]; then
+        dst_dir="${dst%/*}"
+        dst_dir="${dst_dir:-/}"
+        dst_name="${dst##*/}"
+        tmp="$dst_dir/.${dst_name}.new.$$"
+        if [ -e "$tmp" ] || [ -L "$tmp" ]; then
+            stale_tmps+=("$tmp")
+        fi
+        batch_srcs+=("$src")
+        batch_dsts+=("$dst")
+        batch_tmps+=("$tmp")
+        batch_replaces+=("$replace")
+    done
+
+    if [ "${#batch_tmps[@]}" -eq 0 ]; then
+        return 0
+    fi
+
+    if [ "${#stale_tmps[@]}" -gt 0 ]; then
+        rm -f "${stale_tmps[@]}" 2>/dev/null || true
+    fi
+
+    set -C
+    i=0
+    while [ "$i" -lt "${#batch_srcs[@]}" ]; do
+        src="${batch_srcs[$i]}"
+        tmp="${batch_tmps[$i]}"
+        if ! cat "$src" > "$tmp" 2>/dev/null; then
+            set +C
+            if [ "${#created_tmps[@]}" -gt 0 ]; then
+                rm -f "${created_tmps[@]}" 2>/dev/null || true
+            fi
+            fail "could not create temporary asset file: $tmp"
+        fi
+        created_tmps+=("$tmp")
+        i=$((i + 1))
+    done
+    set +C
+
+    if ! chmod 644 "${batch_tmps[@]}"; then
+        rm -f "${batch_tmps[@]}" 2>/dev/null || true
+        fail "could not set permissions on asset file: ${batch_tmps[0]}"
+    fi
+
+    i=0
+    while [ "$i" -lt "${#batch_tmps[@]}" ]; do
+        tmp="${batch_tmps[$i]}"
+        dst="${batch_dsts[$i]}"
+        replace="${batch_replaces[$i]}"
+        if [ "$replace" -eq 1 ]; then
+            if ! mv -f "$tmp" "$dst"; then
+                while [ "$i" -lt "${#batch_tmps[@]}" ]; do
+                    cleanup_tmps+=("${batch_tmps[$i]}")
+                    i=$((i + 1))
+                done
+                if [ "${#cleanup_tmps[@]}" -gt 0 ]; then
+                    rm -f "${cleanup_tmps[@]}" 2>/dev/null || true
+                fi
+                fail "could not replace asset file: $dst"
+            fi
+        elif ln "$tmp" "$dst" 2>/dev/null; then
+            cleanup_tmps+=("$tmp")
+        else
+            cleanup_tmps+=("$tmp")
             printf 'install-ord: skipping existing asset (pass --upgrade to replace): %s\n' "$dst" >&2
-            return 0
         fi
-        replace=1
-    fi
-    tmp="$dst_dir/.${dst_name}.new.$$"
-    rm -f "$tmp" 2>/dev/null || true
-    if ! (set -C; cat "$src" > "$tmp") 2>/dev/null; then
-        fail "could not create temporary asset file: $tmp"
-    fi
-    chmod 644 "$tmp" || {
-        rm -f "$tmp" 2>/dev/null || true
-        fail "could not set permissions on asset file: $tmp"
-    }
-    if [ "$replace" -eq 1 ]; then
-        mv -f "$tmp" "$dst" || {
-            rm -f "$tmp" 2>/dev/null || true
-            fail "could not replace asset file: $dst"
-        }
-    elif ln "$tmp" "$dst" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null || true
-    else
-        rm -f "$tmp" 2>/dev/null || true
-        printf 'install-ord: skipping existing asset (pass --upgrade to replace): %s\n' "$dst" >&2
+        i=$((i + 1))
+    done
+
+    if [ "${#cleanup_tmps[@]}" -gt 0 ]; then
+        rm -f "${cleanup_tmps[@]}" 2>/dev/null || true
     fi
 }
 
 install_bundled_assets_for_name() {
     local assets_root="$1" cmd_name="$2" share_dir="$3"
     local comp_dir="$assets_root/completions" man_src="$assets_root/share/man/man1"
+    local man_dst="$share_dir/man/man1"
     local page
+    local missing_dirs=() pairs=()
+
     if [ -d "$comp_dir" ]; then
-        install_asset_file "$comp_dir/${cmd_name}.bash" "$share_dir/bash-completion/completions/${cmd_name}"
-        install_asset_file "$comp_dir/_${cmd_name}" "$share_dir/zsh/site-functions/_${cmd_name}"
-        install_asset_file "$comp_dir/${cmd_name}.fish" "$share_dir/fish/vendor_completions.d/${cmd_name}.fish"
-        install_asset_file "$comp_dir/_${cmd_name}.ps1" "$share_dir/powershell/completions/_${cmd_name}.ps1"
+        if [ -f "$comp_dir/${cmd_name}.bash" ]; then
+            [ -d "$share_dir/bash-completion/completions" ] || missing_dirs+=("$share_dir/bash-completion/completions")
+            pairs+=("$comp_dir/${cmd_name}.bash" "$share_dir/bash-completion/completions/${cmd_name}")
+        fi
+        if [ -f "$comp_dir/_${cmd_name}" ]; then
+            [ -d "$share_dir/zsh/site-functions" ] || missing_dirs+=("$share_dir/zsh/site-functions")
+            pairs+=("$comp_dir/_${cmd_name}" "$share_dir/zsh/site-functions/_${cmd_name}")
+        fi
+        if [ -f "$comp_dir/${cmd_name}.fish" ]; then
+            [ -d "$share_dir/fish/vendor_completions.d" ] || missing_dirs+=("$share_dir/fish/vendor_completions.d")
+            pairs+=("$comp_dir/${cmd_name}.fish" "$share_dir/fish/vendor_completions.d/${cmd_name}.fish")
+        fi
+        if [ -f "$comp_dir/_${cmd_name}.ps1" ]; then
+            [ -d "$share_dir/powershell/completions" ] || missing_dirs+=("$share_dir/powershell/completions")
+            pairs+=("$comp_dir/_${cmd_name}.ps1" "$share_dir/powershell/completions/_${cmd_name}.ps1")
+        fi
     fi
+
     if [ -d "$man_src" ]; then
-        install_asset_file "$man_src/${cmd_name}.1" "$share_dir/man/man1/${cmd_name}.1"
+        local has_man=0
+        if [ -f "$man_src/${cmd_name}.1" ]; then
+            has_man=1
+            pairs+=("$man_src/${cmd_name}.1" "$man_dst/${cmd_name}.1")
+        fi
         shopt -s nullglob
         for page in "$man_src/${cmd_name}-"*.1; do
-            install_asset_file "$page" "$share_dir/man/man1/$(basename "$page")"
+            if [ -f "$page" ]; then
+                has_man=1
+                pairs+=("$page" "$man_dst/${page##*/}")
+            fi
         done
         shopt -u nullglob
+        if [ "$has_man" -eq 1 ] && [ ! -d "$man_dst" ]; then
+            missing_dirs+=("$man_dst")
+        fi
+    fi
+
+    if [ "${#missing_dirs[@]}" -gt 0 ]; then
+        mkdir -p "${missing_dirs[@]}" || fail "could not create asset directory: ${missing_dirs[0]}"
+    fi
+
+    if [ "${#pairs[@]}" -gt 0 ]; then
+        install_asset_batch "${pairs[@]}"
     fi
 }
 
 if [ "$no_assets" -eq 0 ]; then
     share_dir="$(resolve_share_dir)"
-    ord_assets_dir="$(dirname "$source_bin")"
+    ord_assets_dir="${source_bin%/*}"
+    ord_assets_dir="${ord_assets_dir:-/}"
     if [ -d "$ord_assets_dir/completions" ] || [ -d "$ord_assets_dir/share/man/man1" ]; then
         if [ "$alias_only" -eq 0 ]; then
             install_bundled_assets_for_name "$ord_assets_dir" "ord" "$share_dir"
@@ -725,7 +847,8 @@ if [ "$no_assets" -eq 0 ]; then
         install_bundled_assets_for_name "$ord_assets_dir" "ordinality" "$share_dir"
     fi
     if [ "$with_sign" -eq 1 ]; then
-        sign_assets_dir="$(dirname "$source_sign_bin")"
+        sign_assets_dir="${source_sign_bin%/*}"
+        sign_assets_dir="${sign_assets_dir:-/}"
         if [ -d "$sign_assets_dir/completions" ] || [ -d "$sign_assets_dir/share/man/man1" ]; then
             install_bundled_assets_for_name "$sign_assets_dir" "pqvcs-sign" "$share_dir"
         fi
