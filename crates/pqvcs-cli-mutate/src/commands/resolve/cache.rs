@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_cli_wc::wc::resolution_cache::{CachedResolution, ResolutionCache};
+use pqvcs_cli_wc::wc::resolution_cache::{CachedEntryInfo, CachedResolution, ResolutionCache};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{EntryKind, MultiConflict, Tree};
@@ -14,6 +14,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
+use crate::term::{format_timestamp, Presentation, Style};
 use crate::wc::file_kind::ConflictSideKinds;
 use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -73,11 +74,57 @@ pub(super) fn record_entries_best_effort(repo: &Repo, entries: &[PendingCacheEnt
     }
 }
 
+/// Formats `--cache-list` human-readable output with styled keys, timestamps,
+/// escaped paths, and kind badges.
+pub(super) fn format_cache_list(
+    entries: &[CachedEntryInfo],
+    presentation: Presentation,
+    now_ms: u64,
+) -> String {
+    let style = presentation.style();
+    if entries.is_empty() {
+        return format!("{}\n", style.dim("no cached resolutions"));
+    }
+
+    let mut out = String::new();
+    for item in entries {
+        let key_short: String = item.key.chars().take(12).collect();
+        let ts = format_timestamp(item.created_at, presentation.time, now_ms);
+        let path_part = match item.path_hint.as_deref() {
+            Some(path) => format!(" {}", style.path(&escape(path))),
+            None => String::new(),
+        };
+        let kind_badge = style.dim(&format!("[{}]", item.resolution.kind_label()));
+        let target_part = match item.resolution.target() {
+            Some(target) => format!(" -> {}", target.render()),
+            None => String::new(),
+        };
+        out.push_str(&format!(
+            "{} {}{path_part} {kind_badge}{target_part}\n",
+            style.revision_id_unique(&key_short),
+            style.timestamp(&ts),
+        ));
+    }
+    out
+}
+
+/// Formats `--cache-clear` human-readable output.
+pub(super) fn format_cache_clear(removed: usize, style: Style) -> String {
+    if removed == 0 {
+        format!("{}\n", style.dim("resolution cache is already empty"))
+    } else if removed == 1 {
+        format!("{} 1 cached resolution\n", style.ok("cleared"))
+    } else {
+        format!("{} {removed} cached resolutions\n", style.ok("cleared"))
+    }
+}
+
 /// Lists all valid entries in `.ord/resolution-cache/`.
 pub(super) fn list_cache(ctx: &RunContext, as_json: bool) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let cache = ResolutionCache::open(repo.dir());
-    let entries = cache.list(SystemClock.now());
+    let now = SystemClock.now();
+    let entries = cache.list(now);
 
     if as_json {
         let out = json::success_stream(
@@ -113,26 +160,8 @@ pub(super) fn list_cache(ctx: &RunContext, as_json: bool) -> Result<(), CliError
         return write_stdout(ctx, &out);
     }
 
-    if entries.is_empty() {
-        return write_stdout(ctx, "no cached resolutions\n");
-    }
-
-    let mut out = String::new();
-    for item in &entries {
-        let key_short: String = item.key.chars().take(12).collect();
-        let path_part = match item.path_hint.as_deref() {
-            Some(path) => format!(" {}", escape(path)),
-            None => String::new(),
-        };
-        let target_part = match item.resolution.target() {
-            Some(target) => format!(" -> {}", target.render()),
-            None => String::new(),
-        };
-        out.push_str(&format!(
-            "{key_short}{path_part} [{}]{target_part}\n",
-            item.resolution.kind_label(),
-        ));
-    }
+    let presentation = ctx.presentation();
+    let out = format_cache_list(&entries, presentation, now);
     write_stdout(ctx, &out)
 }
 
@@ -153,13 +182,8 @@ pub(super) fn clear_cache(ctx: &RunContext, as_json: bool) -> Result<(), CliErro
         return write_stdout(ctx, &out);
     }
 
-    let text = if removed == 0 {
-        "resolution cache is already empty\n".to_owned()
-    } else if removed == 1 {
-        "cleared 1 cached resolution\n".to_owned()
-    } else {
-        format!("cleared {removed} cached resolutions\n")
-    };
+    let style = ctx.presentation().style();
+    let text = format_cache_clear(removed, style);
     write_stdout(ctx, &text)
 }
 
