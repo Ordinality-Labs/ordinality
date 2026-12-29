@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    normalize_revision_patch, pair_revisions, render, ChangeId, FileDiff, MatchMethod, RawPair,
+};
 
 fn cid(byte: u8) -> ChangeId {
     ChangeId([byte; ChangeId::LEN])

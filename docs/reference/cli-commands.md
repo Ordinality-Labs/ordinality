@@ -40,7 +40,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord branch` | Create, list, move, rename, track/untrack, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `rename`, `track`, `untrack`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch (or `-` for the previous branch) or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
 | `ord stash` | Save, list, inspect, reapply, drop, or clear uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`; supports named stashes, `-p`/`--patch`, and pathspecs). |
-| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
+| `ord tag` | Create, list, inspect, verify, or delete lightweight, annotated, and signed tags synced with colocated Git `refs/tags/*` (`list`, `set`, `show`, `verify`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
 | `ord apply` | Apply unified diff patches to the working copy. |
@@ -82,7 +82,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`). |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect, review, compare, promote, and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, `promote`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
 | `ord bundle` | Export, offline-verify, and import self-contained signed history bundles (`.ordb`) across air-gapped repositories (`create`, `verify`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |

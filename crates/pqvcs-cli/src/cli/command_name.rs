@@ -106,6 +106,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",
+            Some(AgentCommand::Compare(_)) => "agent compare",
+            Some(AgentCommand::Promote(_)) => "agent promote",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {
@@ -215,6 +217,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
             TagCommand::Set(_) => "tag set",
+            TagCommand::Show { .. } => "tag show",
+            TagCommand::Verify { .. } => "tag verify",
             TagCommand::Delete(_) => "tag delete",
         },
         Command::Key(cmd) => match cmd {

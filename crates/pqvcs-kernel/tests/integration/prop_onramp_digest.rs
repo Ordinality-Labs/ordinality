@@ -6,7 +6,9 @@ use crate::strategies;
 use std::io::{self, Read};
 
 use pqvcs_kernel::hash::HashAlgorithm;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert_eq, prop_oneof, proptest, ProptestConfig, Strategy,
+};
 use reference::hash::digest_by_name;
 
 /// Returns `data` in reads whose sizes cycle through `sizes`, with an

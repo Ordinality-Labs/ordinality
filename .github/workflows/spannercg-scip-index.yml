@@ -1,0 +1,251 @@
+name: SpannerCG SCIP Index
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: SpannerCG publish mode (index rebuilds full graph with SCIP; sync updates delta)
+        required: true
+        default: index
+        type: choice
+        options:
+          - index
+          - sync
+
+permissions:
+  contents: read
+
+jobs:
+  scip_index:
+    name: Build and Publish SCIP Indexes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: spannercg-scip-index-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 5
+
+      - name: Check SpannerCG WIF credentials
+        id: gate
+        if: github.repository == 'Ordinality-Labs/ordinality'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
+          HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
+          HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          if [[ "$HAS_WIF_PROVIDER" != "true" ]]; then
+            missing+=("GCP_WIF_PROVIDER")
+          fi
+          if [[ "$HAS_WIF_INDEX_SA" != "true" ]]; then
+            missing+=("GCP_WIF_INDEX_SERVICE_ACCOUNT")
+          fi
+
+          if (( ${#missing[@]} == 0 )); then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            missing_csv=$(IFS=', '; echo "${missing[*]}")
+            fail_closed="false"
+            if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+              fail_closed="true"
+            elif [[ "$EVENT_NAME" == "push" && "$ENFORCE_PUSH" == "true" ]]; then
+              fail_closed="true"
+            fi
+            if [[ "$fail_closed" == "true" ]]; then
+              echo "::error::SpannerCG SCIP indexing failed closed (event: ${EVENT_NAME}); missing required configuration: ${missing_csv}."
+              {
+                echo "## SpannerCG SCIP Index (FAILED — Missing Credentials)"
+                echo ""
+                echo "- **Event:** \`${EVENT_NAME}\`"
+                echo "- **Missing configuration:**"
+                for var_name in "${missing[@]}"; do
+                  echo "  - \`${var_name}\`"
+                done
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "::warning::SpannerCG SCIP indexing skipped; missing required configuration: ${missing_csv}."
+            {
+              echo "## SpannerCG SCIP Index (SKIPPED)"
+              echo ""
+              echo "- **Event:** \`${EVENT_NAME}\`"
+              echo "- **Missing configuration:**"
+              for var_name in "${missing[@]}"; do
+                echo "  - \`${var_name}\`"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Authenticate to Google Cloud via keyless WIF
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
+
+      - name: Set up pinned Rust toolchain
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        uses: ./actions/setup-rust-toolchain
+
+      - name: Cache Cargo registry
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        uses: ./actions/cargo-registry-cache
+
+      - name: Install rust-analyzer component for SCIP generation
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup component add rust-analyzer
+          rust-analyzer --version
+
+      - name: Set up Node.js for SCIP indexers and SpannerCG CLI
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Generate Rust SCIP indexes (root workspace and standalone sidecars)
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          mkdir -p "$scip_dir"
+
+          rust-analyzer scip . --output "${scip_dir}/rust-root.scip"
+          rust-analyzer scip sidecars/ord-mcp --output "${scip_dir}/rust-ord-mcp.scip"
+          rust-analyzer scip sidecars/ord-tui --output "${scip_dir}/rust-ord-tui.scip"
+          rust-analyzer scip sidecars/sentry-telemetry --output "${scip_dir}/rust-sentry-telemetry.scip"
+
+      - name: Generate Python SCIP index (scripts/)
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          mkdir -p "$scip_dir"
+
+          npx --yes @sourcegraph/scip-python@0.6.8 index \
+            --project-name ordinality-scripts \
+            --target-only scripts \
+            --output "${scip_dir}/python-scripts.scip"
+
+      - name: Generate TypeScript SCIP index (editors/vscode/)
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          mkdir -p "$scip_dir"
+
+          npm --prefix editors/vscode ci --ignore-scripts
+          npx --yes @sourcegraph/scip-typescript@0.6.2 index \
+            --cwd editors/vscode \
+            --no-progress-bar \
+            --output "${scip_dir}/ts-vscode.scip"
+
+      - name: Publish SCIP indexes to SpannerCG
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+          SPANNERCG_SPANNER_BACKEND: cloud
+          SPANNERCG_SPANNER_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
+          SPANNERCG_SPANNER_INSTANCE: ${{ vars.SPANNERCG_INSTANCE || 'spannercg-free' }}
+          SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}
+          SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
+          SPANNERCG_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}
+          SPANNERCG_IGNORE_FILE: ${{ vars.SPANNERCG_IGNORE_FILE || '.spannercgignore' }}
+          SPANNERCG_NO_DAEMON: '1'
+          SPANNER_DISABLE_BUILTIN_METRICS: 'true'
+        run: |
+          set -euo pipefail
+          trap 'rm -f "${GOOGLE_GHA_CREDS_PATH:-}"' EXIT
+          scip_dir="${RUNNER_TEMP}/scip-indexes"
+          ls -lh "$scip_dir"/*.scip
+
+          subcommand="sync"
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            subcommand="index"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            subcommand="${DISPATCH_MODE:-index}"
+          else
+            # On push, upgrade to full `index` if the remote graph has no compiler-verified SCIP coverage yet.
+            if npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+              > "${RUNNER_TEMP}/spannercg-pre-status.json" 2>/dev/null; then
+              if python3 -c '
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          pct = (data.get("repo") or {}).get("quality", {}).get("compilerVerifiedPct")
+          sys.exit(0 if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct > 0 else 1)
+          ' "${RUNNER_TEMP}/spannercg-pre-status.json"; then
+                subcommand="sync"
+              else
+                subcommand="index"
+              fi
+            else
+              subcommand="index"
+            fi
+          fi
+
+          npx --yes @google-cloud/spannercg@0.1.19 "$subcommand" \
+            --scip "$scip_dir" \
+            --no-local-state
+
+          npx --yes @google-cloud/spannercg@0.1.19 status --json --repo "$SPANNERCG_REPO_ID" \
+            > "${RUNNER_TEMP}/spannercg-post-status.json"
+
+          python3 - "${RUNNER_TEMP}/spannercg-post-status.json" "$subcommand" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          status_path, subcommand, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          data = json.load(open(status_path, encoding="utf-8"))
+          repo = data.get("repo") or {}
+          quality = repo.get("quality") or {}
+          scale = repo.get("scale") or {}
+          top_unresolved = quality.get("topUnresolvedRefs") or []
+          top_fmt = ", ".join(
+              f"`{item.get('name', '?')}` ({item.get('count', 0)})"
+              for item in top_unresolved[:5]
+              if isinstance(item, dict)
+          ) or "`none`"
+          with open(summary_path, "a", encoding="utf-8") as handle:
+              handle.write(
+                  "\n".join(
+                      [
+                          "## SpannerCG SCIP Index (PASS)",
+                          "",
+                          "| Field | Value |",
+                          "| --- | --- |",
+                          f"| Command | `spannercg {subcommand} --scip` |",
+                          f"| Status | `{repo.get('status', 'unknown')}` |",
+                          f"| Files / Nodes / Edges | `{scale.get('files', 'n/a')} / {scale.get('nodes', 'n/a')} / {scale.get('edges', 'n/a')}` |",
+                          f"| References Resolved | `{quality.get('refResolutionPct', 'n/a')}%` |",
+                          f"| Compiler Verified | `{quality.get('compilerVerifiedPct', 'n/a')}%` |",
+                          f"| SCIP Coverage | `{quality.get('scipCoveragePct', 'n/a')}%` |",
+                          f"| Unresolved References | `{quality.get('unresolvedRefs', 'n/a')}` |",
+                          f"| Top Unresolved References | {top_fmt} |",
+                          "",
+                      ]
+                  )
+              )
+          PY

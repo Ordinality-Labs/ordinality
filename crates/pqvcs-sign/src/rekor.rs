@@ -11,7 +11,7 @@ use std::path::Path;
 use pqvcs_kernel::artifact::SignatureFile;
 use pqvcs_kernel::crypto::jws::{sha256_digest, verify_ecdsa_p256_sha256_asn1, verify_ed25519};
 use pqvcs_kernel::crypto::KeyId;
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::encoding::{Canonical, DomainTag};
 use pqvcs_kernel::hash::ObjectId;
 
 use crate::base64::{decode_standard_whitespace, encode_standard};
@@ -40,8 +40,6 @@ pub(crate) const TLOG_PROTOCOL_VAR: &str = "PQVCS_TLOG_PROTOCOL";
 pub(crate) const REKOR_ALG_ED25519: &str = "ed25519";
 /// Canonical `checkpoint_key_algorithm` value for ECDSA P-256 Rekor log keys.
 pub(crate) const REKOR_ALG_ECDSA_P256: &str = "ecdsa-p256";
-/// Domain separation tag for Rekor checkpoint key ID derivation.
-const REKOR_KEY_ID_DOMAIN: &[u8] = b"pqvcs/rekor-key-id/v1\0";
 /// Maximum Rekor API response size (256 KiB).
 const MAX_REKOR_RESPONSE_BYTES: usize = 256 * 1024;
 /// Maximum Rekor public key PEM response size (16 KiB).
@@ -893,15 +891,17 @@ fn push_enc(buf: &mut Vec<u8>, bytes: &[u8]) {
 /// Canonical domain-separated input hashed with SHA-384 to derive a Rekor
 /// `KeyId`: `"pqvcs/rekor-key-id/v1\0" || enc(algorithm) || enc(pk_bytes) || enc(origin)`.
 pub fn rekor_key_id_input(algorithm: &str, pk_bytes: &[u8], origin: &str) -> Vec<u8> {
+    let tag = DomainTag::REKOR_KEY_ID.name().as_bytes();
     let mut input = Vec::with_capacity(
-        REKOR_KEY_ID_DOMAIN
-            .len()
+        tag.len()
+            .saturating_add(1)
             .saturating_add(12)
             .saturating_add(algorithm.len())
             .saturating_add(pk_bytes.len())
             .saturating_add(origin.len()),
     );
-    input.extend_from_slice(REKOR_KEY_ID_DOMAIN);
+    input.extend_from_slice(tag);
+    input.push(0);
     push_enc(&mut input, algorithm.as_bytes());
     push_enc(&mut input, pk_bytes);
     push_enc(&mut input, origin.as_bytes());
@@ -921,7 +921,7 @@ mod checkpoint_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{encode_standard, rfc6962_leaf_hash, rfc6962_node_hash, verify_rfc6962_inclusion};
 
     #[test]
     fn rfc6962_single_and_two_leaf_inclusion_proofs() {
@@ -943,7 +943,7 @@ mod tests {
         let note = format!(
             "rekor.sigstore.dev - 12345\n42\n{root_b64}\n\n\u{2014} rekor.sigstore.dev {sig_b64}\n"
         );
-        let parsed = parse_sigstore_checkpoint(&note).unwrap();
+        let parsed = super::parse_sigstore_checkpoint(&note).unwrap();
         assert_eq!(parsed.origin, "rekor.sigstore.dev - 12345");
         assert_eq!(parsed.tree_size, 42);
         assert_eq!(parsed.root_hash, root);

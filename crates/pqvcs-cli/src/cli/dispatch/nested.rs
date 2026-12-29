@@ -42,8 +42,9 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentCheckpointArgs, AgentCloseArgs, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
+    AgentCheckpointArgs, AgentCloseArgs, AgentCompareArgs, AgentDiffArgs, AgentListArgs,
+    AgentPolicyArgs, AgentPromoteArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -140,6 +141,8 @@ pub(in crate::cli) enum NestedChild {
     TagList,
     TagSet,
     TagDelete,
+    TagShow,
+    TagVerify,
     KeyExport,
     KeyExportManifest,
     KeyImport,
@@ -184,6 +187,8 @@ pub(in crate::cli) enum NestedChild {
     AgentReview,
     AgentCheckpoint,
     AgentRollback,
+    AgentCompare,
+    AgentPromote,
     BranchList,
     BranchCreate,
     BranchSet,
@@ -281,6 +286,8 @@ impl NestedChild {
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
+            (TopCommand::Tag, "show") => Some(Self::TagShow),
+            (TopCommand::Tag, "verify") => Some(Self::TagVerify),
             (TopCommand::Key, "export") => Some(Self::KeyExport),
             (TopCommand::Key, "export-manifest") => Some(Self::KeyExportManifest),
             (TopCommand::Key, "import") => Some(Self::KeyImport),
@@ -325,6 +332,8 @@ impl NestedChild {
             (TopCommand::Agent, "review") => Some(Self::AgentReview),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
+            (TopCommand::Agent, "compare") => Some(Self::AgentCompare),
+            (TopCommand::Agent, "promote") => Some(Self::AgentPromote),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
@@ -433,6 +442,18 @@ impl NestedChild {
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
+            Self::TagShow => ClapCommand::new("show").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to show"),
+            ),
+            Self::TagVerify => ClapCommand::new("verify").arg(
+                clap::Arg::new("name")
+                    .value_name("NAME")
+                    .required(true)
+                    .help("Name of the tag to verify"),
+            ),
             Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
             Self::KeyExportManifest => {
                 KeyExportManifestArgs::augment_args(ClapCommand::new("export-manifest"))
@@ -483,6 +504,8 @@ impl NestedChild {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
             }
             Self::AgentRollback => AgentRollbackArgs::augment_args(ClapCommand::new("rollback")),
+            Self::AgentCompare => AgentCompareArgs::augment_args(ClapCommand::new("compare")),
+            Self::AgentPromote => AgentPromoteArgs::augment_args(ClapCommand::new("promote")),
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
@@ -586,9 +609,11 @@ impl NestedChild {
             Self::FileCheckIgnore => {
                 "Check which ignore rule matches a path and whether it is tracked (read-only)"
             }
-            Self::TagList => "List lightweight tags in the current view",
-            Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
-            Self::TagDelete => "Delete a lightweight tag from the current view",
+            Self::TagList => "List tags in the current view",
+            Self::TagSet => "Create or move a tag pointing to a saved revision",
+            Self::TagShow => "Show metadata and message for a tag",
+            Self::TagVerify => "Verify the signature of a signed tag",
+            Self::TagDelete => "Delete a tag from the current view",
             Self::KeyExport => "Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format",
             Self::KeyExportManifest => "Export or update a plain-text team signer manifest for the active device key or repository signers",
             Self::KeyImport => "Import a team signer manifest into the local or user-global trust store",
@@ -637,6 +662,8 @@ impl NestedChild {
             }
             Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
             Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
+            Self::AgentCompare => "Compare two or more recorded agent runs side by side",
+            Self::AgentPromote => "Promote a finished winning agent run into the current workspace",
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",

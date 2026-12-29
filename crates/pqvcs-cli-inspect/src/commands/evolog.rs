@@ -261,6 +261,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy: working_copy.as_ref(),
+                files_by_rev: None,
             },
             &mut listing,
         );
@@ -657,7 +658,7 @@ mod tests {
     use pqvcs_kernel::history::{ChangeId, Tree};
     use pqvcs_kernel::store::ObjectStore;
 
-    use super::*;
+    use super::{topo_sort_predecessors, Change, HashMap, ObjectId};
     use crate::ops::test_support::{fixture, init};
 
     #[test]

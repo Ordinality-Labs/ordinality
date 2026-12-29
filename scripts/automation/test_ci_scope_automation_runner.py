@@ -521,8 +521,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
-                    "test_ci_scope_static_clippy",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflow_diff",
@@ -537,6 +536,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -548,6 +548,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -580,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -606,7 +608,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
+                ],
             ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
@@ -618,8 +624,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
-                    "test_ci_scope_secondary_lanes",
-                    "test_ci_scope_static_clippy",
+                    "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
@@ -658,10 +663,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["scripts/check.sh"],
                 [
                     "test_check_archive_bin_allowlist",
-                    "test_check_debuginfo",
+                    "test_check_debuginfo", "test_check_scope_e5",
                     "test_check_static_workers",
-                    "test_ci_scope_push_doctest",
-                    "test_ci_scope_static_clippy",
+                    "test_ci_scope_push_doctest", "test_ci_scope_static_clippy",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
@@ -676,7 +680,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo",
-                    "test_check_ps1",
+                    "test_check_ps1", "test_check_scope_e5",
                     "test_check_static_workers",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
@@ -748,6 +752,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
+                    "test_stitch_loop_sync_hardening",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
                 ],

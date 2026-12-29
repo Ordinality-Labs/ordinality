@@ -212,7 +212,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Setup pinned Rust toolchain",
             "Setup CI tools",
             "Cache Cargo registry and tools",
-            "Configure mold",
             "Restore AWS-LC static prefix",
             "Restore target cache",
             "Restore source mtimes from target cache",
@@ -223,6 +222,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Save target cache",
             "Save cargo-deny advisory-db cache",
         )
+        self.assertNotRegex(workflow_text, r"- name: Configure mold|CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold")
         for step_name in rust_guarded_steps:
             with self.subTest(linux_static_step=step_name):
                 step_match = re.search(
@@ -774,6 +774,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "rust-toolchain.toml",
             "Cargo.lock",
             ".github/workflows/check.yml",
+            "scripts/build-appliance-binaries.sh",
             "crates/pqvcs-m8-production-service/src/lib.rs",
             "crates/pqvcs-hosted-service/src/main.rs",
             "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs",
@@ -839,15 +840,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "context: .",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "uses: ./actions/cargo-registry-cache",
+            "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
+            "python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance",
+            "bash /src/scripts/build-appliance-binaries.sh",
+            "docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
@@ -857,9 +854,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "license.localEvaluationPilot=true",
             "ERR_LICENSE_MISSING",
             "--local-evaluation-pilot",
+            "actions/cache/save@",
         ):
             self.assertIn(snippet, appliance_body)
-        self.assertNotIn("docker build ", appliance_body)
+        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha"):
+            self.assertNotIn(forbidden, appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

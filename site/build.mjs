@@ -40,8 +40,7 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml,
-    art: id === 'home' ? '<script defer src="/assets/limit.js"></script>' : '' };
+    main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
@@ -58,9 +57,9 @@ add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
+add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
 add('/assets/site.css', 'text/css', read('site.css'));
 add('/assets/site.js', 'text/javascript', read('site.js'));
-add('/assets/limit.js', 'text/javascript', read('limit.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
@@ -93,5 +92,8 @@ for (const name of protoFiles) {
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
-writeFileSync(file('dist/worker.mjs'), `const data=${JSON.stringify(assets)};\n${read('handler.mjs')}`);
+writeFileSync(
+  file('dist/worker.mjs'),
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+);
 console.log('Packaged', Object.keys(assets).join(' '));

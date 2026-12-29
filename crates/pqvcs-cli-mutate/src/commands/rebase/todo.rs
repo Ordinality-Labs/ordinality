@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::private_fs;
 use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
@@ -232,7 +233,7 @@ pub(super) fn edit_todo_file(
     for _ in 0..16u8 {
         let nonce = ChangeId::random()?.render();
         let candidate = base_tmp.join(format!("ord-rebase-{}-{nonce}", std::process::id()));
-        match create_private_dir(&candidate) {
+        match private_fs::create_private_dir(&candidate) {
             Ok(()) => {
                 dir_path = Some(candidate);
                 break;
@@ -283,46 +284,8 @@ pub(super) fn edit_todo_file(
     })
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
+    private_fs::write_private_file(path, bytes).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })
