@@ -4,8 +4,8 @@ use std::process::Command;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 
 use super::{
-    commit_file, files_state, find_git, git_ok, init_scratch, isolate, output_text, ref_get,
-    test_config, Scratch,
+    case_folding, commit_file, files_state, find_git, git_ok, init_scratch, isolate, output_text,
+    ref_get, test_config, Scratch,
 };
 use super::{
     parse_git_id, read_files_state, read_files_state_with_mapping, read_state_fallback, FastRead,
@@ -51,7 +51,8 @@ fn loose_annotated_tag_chains_peel_within_limit_and_fall_back_past_limit() {
         );
         prev = name;
     }
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "tag chain exceeding peel depth limit must fall back, got {res:?}"
@@ -151,7 +152,7 @@ fn loose_annotated_tag_overrides_packed_tags_and_case_collisions() {
         .unwrap()
     };
     let FastRead::State(folded_state) =
-        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(true)).unwrap()
     else {
         panic!("expected FastRead::State with ignorecase=true");
     };
@@ -202,9 +203,15 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, the unmapped packed commit target stays on the fast path via PackStore.
     let git_dir = scratch.git_dir();
-    let without_mapping =
-        read_files_state_with_mapping(&git_dir, &git_dir, ObjectFormat::Sha1, false, None, None)
-            .unwrap();
+    let without_mapping = read_files_state_with_mapping(
+        &git_dir,
+        &git_dir,
+        ObjectFormat::Sha1,
+        case_folding(false),
+        None,
+        None,
+    )
+    .unwrap();
     let FastRead::State(without_mapping_state) = without_mapping else {
         panic!("loose annotated tag to unmapped packed commit must stay on fast path, got {without_mapping:?}");
     };
@@ -237,7 +244,7 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
         &git_dir,
         &git_dir,
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         Some(&mapping),
         None,
     )
@@ -254,9 +261,15 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
     // Repack the tag object itself while keeping refs/tags/v1.0 loose: stays on fast path.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     assert!(scratch.git_dir().join("refs/tags/v1.0").is_file());
-    let packed_tag_obj =
-        read_files_state_with_mapping(&git_dir, &git_dir, ObjectFormat::Sha1, false, None, None)
-            .unwrap();
+    let packed_tag_obj = read_files_state_with_mapping(
+        &git_dir,
+        &git_dir,
+        ObjectFormat::Sha1,
+        case_folding(false),
+        None,
+        None,
+    )
+    .unwrap();
     let FastRead::State(packed_state) = packed_tag_obj else {
         panic!("loose ref to packed tag object must stay on fast path, got {packed_tag_obj:?}");
     };
@@ -285,7 +298,8 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             &scratch,
             &["tag", "-a", "blob-ann", "-m", "annotated blob", &blob_hex],
         );
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose annotated blob tag must fall back, got {res:?}"
@@ -301,7 +315,8 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             &scratch,
             &["tag", "-a", "tree-ann", "-m", "annotated tree", &tree_hex],
         );
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose annotated tree tag must fall back, got {res:?}"
@@ -329,7 +344,8 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             format!("{}\n", hex::encode(malformed.bytes())),
         )
         .unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "malformed loose tag header must fall back, got {res:?}"
@@ -362,7 +378,8 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             format!("{}\n", hex::encode(id_a.bytes())),
         )
         .unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "cyclic loose tag chain must fall back, got {res:?}"
@@ -409,7 +426,12 @@ fn loose_annotated_tag_sha256_uses_fast_path() {
     )
     .unwrap();
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha256, false).unwrap();
+    let res = read_files_state(
+        &scratch.git_dir(),
+        ObjectFormat::Sha256,
+        case_folding(false),
+    )
+    .unwrap();
     let FastRead::State(fast) = res else {
         panic!("SHA-256 loose annotated tag must stay on fast path, got {res:?}");
     };
@@ -421,7 +443,12 @@ fn loose_annotated_tag_sha256_uses_fast_path() {
 
     // Repack objects so both tag and commit are packed in SHA-256 format.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-    let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha256, false).unwrap();
+    let packed_res = read_files_state(
+        &scratch.git_dir(),
+        ObjectFormat::Sha256,
+        case_folding(false),
+    )
+    .unwrap();
     let FastRead::State(packed_fast) = packed_res else {
         panic!("SHA-256 packed annotated tag must stay on fast path, got {packed_res:?}");
     };
@@ -492,7 +519,8 @@ fn packed_annotated_tag_chains_and_mixed_chains_peel_within_limit_and_fall_back_
         prev = name;
     }
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    let res =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "packed tag chain exceeding peel depth limit must fall back, got {res:?}"
@@ -511,14 +539,15 @@ fn packed_non_commit_tags_fall_back() {
             &["tag", "-a", "blob-ann", "-m", "annotated blob", &blob_hex],
         );
         git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "packed annotated blob tag must fall back, got {res:?}"
         );
         git_ok(&scratch, &["pack-refs", "--all"]);
         let res_packed_ref =
-            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res_packed_ref, FastRead::Fallback),
             "packed-ref annotated blob tag must fall back, got {res_packed_ref:?}"
@@ -535,7 +564,8 @@ fn packed_non_commit_tags_fall_back() {
             &["tag", "-a", "tree-ann", "-m", "annotated tree", &tree_hex],
         );
         git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "packed annotated tree tag must fall back, got {res:?}"
@@ -549,7 +579,8 @@ fn packed_non_commit_tags_fall_back() {
         let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
         git_ok(&scratch, &["tag", "blob-light", &blob_hex]);
         git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "packed lightweight blob tag must fall back, got {res:?}"
@@ -571,7 +602,7 @@ fn packed_tags_with_alternates_or_corrupt_idx_fall_back() {
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
 
     let git_dir = scratch.git_dir();
-    let fast = read_files_state(&git_dir, ObjectFormat::Sha1, false).unwrap();
+    let fast = read_files_state(&git_dir, ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(fast, FastRead::State(_)),
         "packed tag should stay on fast path before alternates/corruption, got {fast:?}"
@@ -582,7 +613,7 @@ fn packed_tags_with_alternates_or_corrupt_idx_fall_back() {
     fs::create_dir_all(&info_dir).unwrap();
     let alternates = info_dir.join("alternates");
     fs::write(&alternates, "/nonexistent/alt/objects\n").unwrap();
-    let with_alt = read_files_state(&git_dir, ObjectFormat::Sha1, false).unwrap();
+    let with_alt = read_files_state(&git_dir, ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(with_alt, FastRead::Fallback),
         "alternates must force FastRead::Fallback, got {with_alt:?}"
@@ -592,7 +623,8 @@ fn packed_tags_with_alternates_or_corrupt_idx_fall_back() {
     // Corrupting a .idx file must preserve FastRead::Fallback.
     let pack_dir = git_dir.join("objects/pack");
     fs::write(pack_dir.join("pack-corrupt.idx"), b"corrupt-idx").unwrap();
-    let with_corrupt_idx = read_files_state(&git_dir, ObjectFormat::Sha1, false).unwrap();
+    let with_corrupt_idx =
+        read_files_state(&git_dir, ObjectFormat::Sha1, case_folding(false)).unwrap();
     assert!(
         matches!(with_corrupt_idx, FastRead::Fallback),
         "corrupt .idx must force FastRead::Fallback, got {with_corrupt_idx:?}"

@@ -174,3 +174,172 @@ fn corrupted_compressed_loose_headers_and_frames_return_integrity_error() {
     flipped[mid] ^= 0x01;
     assert_integrity("flipped-payload-bit", &flipped);
 }
+
+#[test]
+fn loose_compression_opt_out_helper_respects_enabled_flag() {
+    use std::borrow::Cow;
+
+    use pqvcs_kernel_store::fs::{decode_loose_object_bytes, encode_loose_bytes_with_enabled};
+
+    let canonical = Blob {
+        content: b"compressible-opt-out-test-payload-".repeat(128),
+    }
+    .encode()
+    .unwrap();
+    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &canonical);
+
+    let disabled = encode_loose_bytes_with_enabled(&canonical, false);
+    assert!(
+        matches!(disabled, Cow::Borrowed(_)),
+        "opt-out must borrow canonical bytes without allocating"
+    );
+    assert_eq!(disabled.as_ref(), canonical.as_slice());
+
+    let enabled = encode_loose_bytes_with_enabled(&canonical, true);
+    assert!(
+        matches!(enabled, Cow::Owned(_)),
+        "enabled compression must produce a framed buffer for compressible input"
+    );
+    assert_eq!(&enabled[..7], b"\0ORDLO\x01");
+    assert_eq!(enabled[7], 2); // LOOSE_COMP_ZSTD
+    assert_eq!(
+        &enabled[8..12],
+        &u32::try_from(canonical.len()).unwrap().to_be_bytes()
+    );
+    assert!(enabled.len() < canonical.len());
+    assert_eq!(
+        decode_loose_object_bytes(&id, enabled.into_owned()).unwrap(),
+        canonical
+    );
+}
+
+#[test]
+fn loose_compression_skips_compressed_magic_headers_for_blobs_and_chunks() {
+    use std::borrow::Cow;
+
+    use pqvcs_kernel::object::Chunk;
+    use pqvcs_kernel_store::fs::encode_loose_bytes_with_enabled;
+
+    let magics: &[(&str, &[u8])] = &[
+        ("zstd", &[0x28, 0xB5, 0x2F, 0xFD]),
+        ("gzip", &[0x1F, 0x8B, 0x08]),
+        ("zip", &[0x50, 0x4B, 0x03, 0x04]),
+        ("png", &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        ("jpeg", &[0xFF, 0xD8, 0xFF]),
+        ("xz", &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]),
+        ("woff2", b"wOF2"),
+    ];
+
+    for (label, magic) in magics {
+        // Append highly compressible trailing bytes so compression would easily
+        // shrink the object if the magic check did not short-circuit first.
+        let mut content = magic.to_vec();
+        content.extend(std::iter::repeat_n(b'A', 4096));
+
+        let blob = Blob {
+            content: content.clone(),
+        }
+        .encode()
+        .unwrap();
+        let encoded_blob = encode_loose_bytes_with_enabled(&blob, true);
+        assert!(
+            matches!(encoded_blob, Cow::Borrowed(_)),
+            "blob with {label} magic must skip compression"
+        );
+        assert_eq!(encoded_blob.as_ref(), blob.as_slice());
+
+        let chunk = Chunk { content }.encode().unwrap();
+        let encoded_chunk = encode_loose_bytes_with_enabled(&chunk, true);
+        assert!(
+            matches!(encoded_chunk, Cow::Borrowed(_)),
+            "chunk with {label} magic must skip compression"
+        );
+        assert_eq!(encoded_chunk.as_ref(), chunk.as_slice());
+    }
+}
+
+#[test]
+fn loose_compression_prefix_probe_rejects_large_incompressible_prefix_and_keeps_small_blobs() {
+    use std::borrow::Cow;
+
+    use pqvcs_kernel::object::Chunk;
+    use pqvcs_kernel_store::fs::{decode_loose_object_bytes, encode_loose_bytes_with_enabled};
+
+    // Large (> 16 KiB) hybrid chunk: 8 KiB incompressible random prefix +
+    // 16 KiB highly compressible tail. Full Zstd would shrink this to ~8.2 KiB,
+    // so Cow::Borrowed proves the 8 KiB prefix probe rejected it early.
+    let mut hybrid_large = vec![0u8; 8 * 1024];
+    aws_lc_rs::rand::fill(&mut hybrid_large).unwrap();
+    // Avoid accidentally colliding with a compressed magic prefix.
+    hybrid_large[0] = b'X';
+    hybrid_large.extend(std::iter::repeat_n(b'B', 16 * 1024));
+    let large_chunk = Chunk {
+        content: hybrid_large,
+    }
+    .encode()
+    .unwrap();
+    let large_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &large_chunk);
+    let encoded_large = encode_loose_bytes_with_enabled(&large_chunk, true);
+    assert!(
+        matches!(encoded_large, Cow::Borrowed(_)),
+        "large chunk with incompressible 8 KiB prefix must be skipped by prefix probe"
+    );
+    assert_eq!(
+        decode_loose_object_bytes(&large_id, encoded_large.into_owned()).unwrap(),
+        large_chunk
+    );
+
+    // Small (<= 16 KiB) hybrid blob: 4 KiB random prefix + 8 KiB compressible tail.
+    // Because payload <= 16 KiB, it bypasses the prefix probe and still compresses.
+    let mut hybrid_small = vec![0u8; 4 * 1024];
+    aws_lc_rs::rand::fill(&mut hybrid_small).unwrap();
+    hybrid_small[0] = b'Y';
+    hybrid_small.extend(std::iter::repeat_n(b'C', 8 * 1024));
+    let small_blob = Blob {
+        content: hybrid_small,
+    }
+    .encode()
+    .unwrap();
+    let small_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &small_blob);
+    let encoded_small = encode_loose_bytes_with_enabled(&small_blob, true);
+    assert!(
+        matches!(encoded_small, Cow::Owned(_)),
+        "small <= 16 KiB blob must bypass prefix probe and compress"
+    );
+    assert_eq!(&encoded_small[..7], b"\0ORDLO\x01");
+    assert_eq!(encoded_small[7], 2);
+    assert!(encoded_small.len() < small_blob.len());
+    assert_eq!(
+        decode_loose_object_bytes(&small_id, encoded_small.into_owned()).unwrap(),
+        small_blob
+    );
+}
+
+#[test]
+fn loose_compression_large_compressible_chunk_round_trips_exact_wire_format() {
+    use std::borrow::Cow;
+
+    use pqvcs_kernel::object::Chunk;
+    use pqvcs_kernel_store::fs::{decode_loose_object_bytes, encode_loose_bytes_with_enabled};
+
+    let chunk = Chunk {
+        content: b"ordinality-compressible-large-chunk-record-0123456789\n".repeat(1024),
+    }
+    .encode()
+    .unwrap();
+    assert!(chunk.len() > 32 * 1024);
+    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &chunk);
+
+    let encoded = encode_loose_bytes_with_enabled(&chunk, true);
+    assert!(matches!(encoded, Cow::Owned(_)));
+    assert_eq!(&encoded[..7], b"\0ORDLO\x01");
+    assert_eq!(encoded[7], 2); // LOOSE_COMP_ZSTD
+    assert_eq!(
+        &encoded[8..12],
+        &u32::try_from(chunk.len()).unwrap().to_be_bytes()
+    );
+    assert!(encoded.len() < chunk.len());
+
+    let decoded = decode_loose_object_bytes(&id, encoded.into_owned()).unwrap();
+    assert_eq!(decoded, chunk);
+}
