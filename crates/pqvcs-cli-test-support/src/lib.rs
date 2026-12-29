@@ -269,6 +269,17 @@ impl OrdHarness {
         self.run_in_process_in(&self.work(), args)
     }
 
+    /// Runs `ord` in-process in the harness's working directory with isolated
+    /// thread-local environment, injected in-memory standard input, and
+    /// captured stdout/stderr.
+    pub fn run_in_process_with_stdin<I, S>(&self, args: I, stdin: &[u8]) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_inner(&self.work(), args, &[], Some(stdin))
+    }
+
     /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
     /// environment plus per-call `(key, Some(val) | None)` overrides.
     pub fn run_in_process_with_env<I, S>(
@@ -276,6 +287,20 @@ impl OrdHarness {
         cwd: &Path,
         args: I,
         extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_inner(cwd, args, extra_env, None)
+    }
+
+    fn run_in_process_inner<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+        extra_env: &[(&str, Option<&OsStr>)],
+        stdin: Option<&[u8]>,
     ) -> Output
     where
         I: IntoIterator<Item = S>,
@@ -294,7 +319,10 @@ impl OrdHarness {
                 None => guard.remove(name),
             }
         }
-        let result = pqvcs_cli::run_in_process(cwd, args);
+        let result = match stdin {
+            Some(bytes) => pqvcs_cli::run_in_process_with_stdin(cwd, args, bytes),
+            None => pqvcs_cli::run_in_process(cwd, args),
+        };
         drop(guard);
         in_process_to_output(result)
     }
