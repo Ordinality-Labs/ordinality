@@ -99,7 +99,9 @@ const MAX_ALIAS_NAME_LEN: usize = 64;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "clone",
+    "fetch",
     "pull",
+    "push",
     "status",
     "diff",
     "show",
