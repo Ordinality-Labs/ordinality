@@ -66,6 +66,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
         "test_workflow_concurrency",
     ),
     ".github/workflows/spannercg-scip-index.yml": (
@@ -397,6 +398,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
+        "test_stitch_loop_sync_workflow",
     ),
     "scripts/automation/stitch_loop_sync_http.py": (
         "test_stitch_loop_sync",
@@ -438,6 +440,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_signal_test_support.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/githooks_visual_tools_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_workflow_diff_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
