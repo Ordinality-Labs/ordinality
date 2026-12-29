@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::{fold_key, NameFolding};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::colocate::ResolvedGitDirs;
+use super::super::refs::files_name_folding;
 use super::super::MAX_GIT_CONFIG_BYTES;
 use super::{
     config, refs, same_state, CliError, Git, GitConfig, GitState, GitSyncRecord, HeadState,
@@ -81,6 +82,10 @@ pub fn fast_files_state_with_mapping(
             Err(_) => return FastFilesRead::Skipped,
         },
     };
+    // Folding follows the authoritative Git config: a `core.ignorecase` /
+    // normalization setting that disagrees with Ord's config must not change how
+    // the fast scan matches ref names, or it would disagree with the slow path.
+    let folding = authoritative_cfg.map_or_else(NameFolding::default, files_name_folding);
     let ignorecase = match authoritative_cfg {
         Some(cfg) => {
             if !matches!(cfg.ref_storage, RefStorage::Files) || cfg.object_format != format {
@@ -95,12 +100,11 @@ pub fn fast_files_state_with_mapping(
             None
         }
     };
-    let scan_ignorecase = ignorecase.unwrap_or(false);
     match refs::read_files_state_fast(
         &git_dirs.git_dir,
         &git_dirs.common_dir,
         format,
-        scan_ignorecase,
+        folding,
         mapping,
         sync_point,
     ) {

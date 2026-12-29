@@ -6,7 +6,7 @@ use crate::commands::branch::BranchCommand;
 use crate::commands::bundle::BundleCommand;
 use crate::commands::config::ConfigCommand;
 use crate::commands::file::FileCommand;
-use crate::commands::git::GitCommand;
+use crate::commands::git::{GitCommand, RemoteCommand};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::key::KeyCommand;
 use crate::commands::op::OpCommand;
@@ -25,7 +25,9 @@ pub(super) fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Init(_) => "init",
         Command::Clone(_) => "clone",
+        Command::Fetch(_) => "fetch",
         Command::Pull(_) => "pull",
+        Command::Push(_) => "push",
         Command::Status(_) => "status",
         Command::Diff(_) => "diff",
         Command::Show(_) => "show",
@@ -131,6 +133,15 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Fetch(_) => "git fetch",
             GitCommand::Pull(_) => "git pull",
             GitCommand::Push(_) => "git push",
+            GitCommand::Remote(args) => match &args.command {
+                None => "git remote",
+                Some(RemoteCommand::List(_)) => "git remote list",
+                Some(RemoteCommand::Add(_)) => "git remote add",
+                Some(RemoteCommand::Remove(_)) => "git remote remove",
+                Some(RemoteCommand::Rename(_)) => "git remote rename",
+                Some(RemoteCommand::SetUrl(_)) => "git remote set-url",
+                Some(RemoteCommand::Show(_)) => "git remote show",
+            },
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Sparse(args) => match &args.command {

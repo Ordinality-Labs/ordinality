@@ -48,8 +48,11 @@ my-project/
 
 - `ord` synchronizes branches, tags, and commits with `.git` whenever you run
   an `ord` command—there is no background daemon or filesystem watcher.
-- Push, pull, and open pull requests with `ord pull`, `ord git fetch`,
-  `ord git push`, `ord pr`, or ordinary `git` commands.
+- Push, pull, fetch, manage remotes, and open pull requests with `ord fetch`,
+  `ord pull`, `ord push`, `ord git remote`, `ord pr`, or ordinary `git`
+  commands.
+- You can also read a concise cheat sheet offline in your terminal at any time
+  with `ord help git-migration`.
 - See the [Git colocation user guide](../m3/README.md) for full bridge details,
   drift handling, submodules, and LFS pass-through.
 
@@ -77,10 +80,11 @@ In Ordinality, every state change is recorded as a signed operation in
 | Git command | Ordinality (`ord`) equivalent | Notes |
 | --- | --- | --- |
 | `git init` | `ord init` | Creates `.ord` colocated with `.git` (pass `--no-git` for standalone). |
-| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step. |
-| `git fetch` | `ord git fetch` | Fetches from Git remote and imports remote-tracking refs into `ord`. |
-| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, and `--dry-run`. |
-| `git push` | `ord git push` | Exports local `ord` revisions to `.git` and pushes (supports `--stack`). |
+| `git clone <url>` | `ord clone <url>` | Clones via Git and initializes `.ord` colocation in one step (also `ord git clone`). |
+| `git fetch` | `ord fetch` | Fetches from Git remote and imports remote-tracking refs into `ord` (also `ord git fetch`). |
+| `git pull` | `ord pull` | Fast-forward-only by default; supports `--rebase`, `--merge`, `--stack`, and `--dry-run`. |
+| `git push` | `ord push` | Exports local `ord` revisions to `.git` and pushes (also `ord git push`; supports `--stack`, `-u`, `-f`, `-n`). |
+| `git remote ...` | `ord git remote <list\|add\|remove\|rename\|set-url\|show>` | Lists or manages colocated Git remotes and syncs remote-tracking refs (bare `ord git remote` lists remotes). |
 | `git worktree add <dir>` | `ord workspace add <dir>` | Creates a linked working copy sharing one `.ord` object store and oplog. |
 | `git sparse-checkout ...` | `ord git sparse <init\|set\|add\|list\|disable>` | Manages colocated Git sparse-checkout patterns. |
 
