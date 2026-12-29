@@ -379,7 +379,7 @@ fn check_proof_file(
                 path: display_path,
                 code: "invalid_bundle".to_owned(),
                 field: "bundle".to_owned(),
-                message: format!("invalid `.ocp` proof bundle: {err:?}"),
+                message: format!("invalid `.ocp` proof bundle: {err}"),
             });
         }
     };
@@ -462,7 +462,7 @@ fn verify_proof_file(
 
     let mut source = SliceBundleBytes::new(&bytes);
     let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
-        .map_err(|err| CliError::Forge(format!("invalid `.ocp` proof bundle: {err:?}")))?;
+        .map_err(|err| CliError::Forge(format!("invalid `.ocp` proof bundle: {err}")))?;
 
     // Resolve any required objects from the local `.ord/objects` directory.
     let mut objects = BTreeMap::new();
