@@ -353,8 +353,13 @@ fn shelve_damaged_or_unknown_version_manifest_errors_with_path() {
     )
     .unwrap();
 
+    // Listing stays usable (exits 0) while warning about the damaged legacy shelf.
+    let list_out = ok(ord.run_in_process(["shelve", "list"]));
+    let list_err = stderr(&list_out);
+    assert!(list_err.contains("future.json"), "stderr={list_err}");
+    assert!(list_err.contains("pqvcs/shelf/v99"), "stderr={list_err}");
+
     for cmd in [
-        vec!["shelve", "list"],
         vec!["shelve", "show", "future"],
         vec!["shelve", "apply", "future"],
         vec!["shelve", "pop", "future"],
@@ -365,16 +370,199 @@ fn shelve_damaged_or_unknown_version_manifest_errors_with_path() {
         let err = stderr(&out);
         assert!(err.contains("future.json"), "cmd={cmd:?} err={err}");
         assert!(err.contains("pqvcs/shelf/v99"), "cmd={cmd:?} err={err}");
+        assert!(
+            !err.contains("ord shelve list"),
+            "cmd={cmd:?} must not emit circular 'ord shelve list' hint: {err}"
+        );
     }
 
     // Replace with damaged JSON.
     fs::remove_file(&unknown_path).unwrap();
     let broken_path = shelves_dir.join("broken.json");
     fs::write(&broken_path, b"{corrupt").unwrap();
-    let out = ord.run_in_process(["shelve", "list"]);
-    assert_ne!(out.status.code(), Some(0));
+    let out = ok(ord.run_in_process(["shelve", "list"]));
     let err = stderr(&out);
     assert!(err.contains("broken.json"), "err={err}");
+}
+
+#[test]
+fn shelf_repair_and_fault_tolerant_stash_end_to_end() {
+    let ord = OrdHarness::shared("shelf-repair-fault-tolerant-stash");
+    init_repo(&ord);
+    write(&ord, "app.txt", b"v1\n");
+    save(&ord, "base");
+
+    // Create a healthy signed stash.
+    write(&ord, "app.txt", b"v2-stashed\n");
+    ok(ord.run_in_process(["stash", "push", "-m", "healthy signed stash"]));
+
+    // Inject a truncated legacy shelf manifest.
+    let ord_dir = ord.work().join(".ord");
+    let shelves_dir = ord_dir.join("shelves");
+    fs::create_dir_all(&shelves_dir).unwrap();
+    let broken_path = shelves_dir.join("broken.json");
+    fs::write(&broken_path, b"{\"schema\":\"pqvcs/shelf/v1\"").unwrap();
+
+    // 1. `ord stash list` exits 0, lists the signed stash, and warns about broken.json.
+    let list_out = ok(ord.run_in_process(["stash", "list"]));
+    let list_stdout = stdout(&list_out);
+    let list_stderr = stderr(&list_out);
+    assert!(
+        list_stdout.contains("healthy signed stash"),
+        "stdout={list_stdout}"
+    );
+    assert!(list_stderr.contains("broken.json"), "stderr={list_stderr}");
+    assert!(
+        list_stderr.contains("ord verify --repair")
+            && list_stderr.contains("ord stash drop broken --force"),
+        "stderr={list_stderr}"
+    );
+
+    let list_json = ok(ord.run_in_process(["stash", "list", "--json"]));
+    let list_json_s = stdout(&list_json);
+    assert!(
+        list_json_s.contains("\"message\":\"healthy signed stash\""),
+        "json={list_json_s}"
+    );
+    assert!(
+        list_json_s.contains("\"damaged_shelves\":["),
+        "json={list_json_s}"
+    );
+    assert!(
+        list_json_s.contains("\"file_name\":\"broken.json\""),
+        "json={list_json_s}"
+    );
+    assert!(
+        list_json_s.contains("\"name\":\"broken\""),
+        "json={list_json_s}"
+    );
+
+    // 2. `ord doctor`, `ord verify`, and `ord gc` detect broken.json with non-circular hints.
+    let doc = ord.run_in_process(["doctor"]);
+    assert_eq!(doc.status.code(), Some(1), "doctor must exit 1");
+    assert!(
+        stdout(&doc).contains("broken.json"),
+        "doctor stdout={}",
+        stdout(&doc)
+    );
+
+    let ver = ord.run_in_process(["verify"]);
+    assert_eq!(ver.status.code(), Some(1), "verify must exit 1");
+    let ver_err = stderr(&ver);
+    assert!(ver_err.contains("broken.json"), "verify stderr={ver_err}");
+    assert!(
+        ver_err.contains("ord verify --repair")
+            && ver_err.contains("ord stash drop broken --force")
+            && !ver_err.contains("ord shelve list"),
+        "verify stderr={ver_err}"
+    );
+
+    let gc_blocked = ord.run_in_process(["gc"]);
+    assert_ne!(gc_blocked.status.code(), Some(0), "gc must refuse to prune");
+    let gc_err = stderr(&gc_blocked);
+    assert!(
+        gc_err.contains("ord doctor")
+            && gc_err.contains("ord verify --repair")
+            && !gc_err.contains("ord shelve list"),
+        "gc stderr={gc_err}"
+    );
+
+    // 3. `ord stash drop broken` without `--force` refuses with a non-circular hint.
+    let drop_no_force = ord.run_in_process(["stash", "drop", "broken"]);
+    assert_ne!(drop_no_force.status.code(), Some(0));
+    let drop_no_force_err = stderr(&drop_no_force);
+    assert!(
+        drop_no_force_err.contains("ord verify --repair")
+            && drop_no_force_err.contains("ord stash drop <name> --force")
+            && !drop_no_force_err.contains("ord shelve list"),
+        "drop without --force stderr={drop_no_force_err}"
+    );
+    assert!(broken_path.exists());
+
+    // 4. `ord stash drop broken --dry-run --force` previews without deleting.
+    let drop_dry = ok(ord.run_in_process(["stash", "drop", "broken", "--dry-run", "--force"]));
+    assert!(
+        stdout(&drop_dry).contains("broken"),
+        "{}",
+        stdout(&drop_dry)
+    );
+    assert!(broken_path.exists());
+
+    // 5. `ord stash drop broken --force` deletes broken.json and unblocks `ord gc`.
+    let drop_force = ok(ord.run_in_process(["stash", "drop", "broken", "--force"]));
+    assert!(
+        stdout(&drop_force).contains("broken"),
+        "{}",
+        stdout(&drop_force)
+    );
+    assert!(!broken_path.exists());
+    ok(ord.run_in_process(["gc"]));
+    assert!(
+        stdout(&ok(ord.run_in_process(["stash", "list"]))).contains("healthy signed stash"),
+        "healthy signed stash must remain intact"
+    );
+
+    // 6. Re-introduce broken.json and stray OS metadata Thumbs.db, then repair via `ord verify --repair`.
+    fs::write(&broken_path, b"{truncated").unwrap();
+    let thumbs_path = shelves_dir.join("Thumbs.db");
+    fs::write(&thumbs_path, b"windows-thumbnail-cache").unwrap();
+
+    let doc_stray = ord.run_in_process(["doctor"]);
+    assert_eq!(doc_stray.status.code(), Some(1));
+    let doc_stray_out = stdout(&doc_stray);
+    assert!(
+        doc_stray_out.contains("broken.json") && doc_stray_out.contains("Thumbs.db"),
+        "doctor stdout={doc_stray_out}"
+    );
+
+    let ver_stray = ord.run_in_process(["verify"]);
+    assert_eq!(ver_stray.status.code(), Some(1));
+
+    // Dry-run lists damaged entries without modifying `.ord/`.
+    let dry_repair = ok(ord.run_in_process(["verify", "--repair", "--dry-run"]));
+    let dry_repair_out = stdout(&dry_repair);
+    assert!(
+        dry_repair_out.contains("broken.json") && dry_repair_out.contains("Thumbs.db"),
+        "dry-run stdout={dry_repair_out}"
+    );
+    assert!(broken_path.exists() && thumbs_path.exists());
+
+    // Without `--yes` off TTY, repair refuses and leaves files intact.
+    let repair_no_yes = ord.run_in_process(["verify", "--repair"]);
+    assert_ne!(repair_no_yes.status.code(), Some(0));
+    assert!(broken_path.exists() && thumbs_path.exists());
+
+    // With `--yes`, repair backs up `.ord/` and removes damaged/stray shelf entries.
+    let repair_yes = ok(ord.run_in_process(["verify", "--repair", "--yes"]));
+    let repair_out = stdout(&repair_yes);
+    assert!(
+        repair_out.contains("backed up .ord to"),
+        "repair stdout={repair_out}"
+    );
+    assert!(!broken_path.exists());
+    assert!(!thumbs_path.exists());
+
+    // Backup preserves the removed files.
+    let backups_dir = ord_dir.join("backups");
+    let backup_entries: Vec<_> = fs::read_dir(&backups_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(
+        backup_entries.iter().any(|dir| {
+            dir.join("shelves/broken.json").is_file() && dir.join("shelves/Thumbs.db").is_file()
+        }),
+        "expected backup of shelves/broken.json and shelves/Thumbs.db under {backups_dir:?}"
+    );
+
+    // Afterward `ord doctor`, `ord verify`, and `ord gc` all succeed and exit 0.
+    ok(ord.run_in_process(["doctor"]));
+    ok(ord.run_in_process(["verify"]));
+    ok(ord.run_in_process(["gc"]));
+    assert!(
+        stdout(&ok(ord.run_in_process(["stash", "list"]))).contains("healthy signed stash"),
+        "healthy signed stash must survive repair and gc"
+    );
 }
 
 #[test]
