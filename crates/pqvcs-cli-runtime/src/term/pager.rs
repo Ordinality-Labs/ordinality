@@ -328,19 +328,14 @@ pub(super) fn validate_pager_command_impl(value: &str) -> Result<(), CliError> {
             "expected 'auto', 'never', or a non-empty pager command",
         ));
     }
-    let mut quote: Option<char> = None;
-    for ch in trimmed.chars() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some(_) => {}
-            None if ch == '\'' || ch == '"' => quote = Some(ch),
-            None => {}
-        }
-    }
-    if quote.is_some() {
-        return Err(bad("ui.pager", "unterminated quote in pager command"));
-    }
-    if split_pager_command(trimmed).is_none() {
+    let tokens =
+        pqvcs_cli_core::command_tokens::tokenize_command(trimmed).map_err(|err| match err {
+            pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedSingleQuote
+            | pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedDoubleQuote => {
+                bad("ui.pager", "unterminated quote in pager command")
+            }
+        })?;
+    if tokens.first().is_none_or(String::is_empty) {
         return Err(bad(
             "ui.pager",
             "expected 'auto', 'never', or a non-empty pager command",
@@ -424,41 +419,10 @@ fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Splits a pager command string on ASCII whitespace, supporting basic single
-/// and double quotes without external dependencies.
+/// Splits a pager command string into program and arguments using the shared
+/// platform-aware non-shell command tokenizer.
 pub(super) fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut in_word = false;
-
-    for ch in spec.chars() {
-        match quote {
-            Some(q) if ch == q => {
-                quote = None;
-            }
-            Some(_) => {
-                current.push(ch);
-            }
-            None if ch == '\'' || ch == '"' => {
-                quote = Some(ch);
-                in_word = true;
-            }
-            None if ch.is_ascii_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut current));
-                    in_word = false;
-                }
-            }
-            None => {
-                current.push(ch);
-                in_word = true;
-            }
-        }
-    }
-    if in_word {
-        words.push(current);
-    }
+    let words = pqvcs_cli_core::command_tokens::tokenize_command(spec).ok()?;
     let mut iter = words.into_iter();
     let program = iter.next()?;
     if program.is_empty() {

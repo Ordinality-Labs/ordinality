@@ -156,8 +156,8 @@ Signs one or more regular files and writes `<file>.pqsig` for each.
 - `--run <U>`: CI run claim.
 - `-f`, `--force`: Replace existing `.pqsig` files.
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain` (native macOS Keychain, Linux Secret Service, and Windows Credential Manager), `pkcs11` (native PKCS#11 module loading via `cryptoki` or optional external `PQVCS_PKCS11_HELPER`), or `cloud-kms` (native HTTPS AWS KMS, GCP KMS, and Azure Key Vault signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
-- `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via native `cryptoki` module loading or optional `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain` (native macOS Keychain, Linux Secret Service, and Windows Credential Manager), `pkcs11` (opt-in native PKCS#11 module loading via `cryptoki` with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`), or `cloud-kms` (native HTTPS AWS KMS, GCP KMS, and Azure Key Vault signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
+- `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via opt-in native `cryptoki` module loading (`--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`).
 - `--tlog-url <URL>`: Submit signed statements to this HTTPS transparency log and write `<FILE>.pqsig.tlog.json` (or set `PQVCS_TLOG_URL`; requires `--features https-transport`).
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) or transparency log endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the selected signing key to have profile `default` or `strict` (or create a new laptop key with that profile if none exists).
@@ -200,8 +200,8 @@ Shows what a `.pqsig` file contains without verifying its signature or trusting 
 Shows the Key_ID, profile, and source that `pqvcs-sign` would sign with (creating a laptop key if none exists and `CI` is unset), or runs a key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
 
 - `--key-file <F>`: Inspect a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain` (native macOS Keychain, Linux Secret Service, and Windows Credential Manager), `pkcs11` (native PKCS#11 module loading via `cryptoki` or optional external `PQVCS_PKCS11_HELPER`), or `cloud-kms` (native HTTPS AWS KMS, GCP KMS, and Azure Key Vault signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
-- `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via native `cryptoki` module loading or optional `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend: `software`, `os-keychain` (native macOS Keychain, Linux Secret Service, and Windows Credential Manager), `pkcs11` (opt-in native PKCS#11 module loading via `cryptoki` with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`), or `cloud-kms` (native HTTPS AWS KMS, GCP KMS, and Azure Key Vault signers or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
+- `--key-uri <URI>`: Key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via opt-in native `cryptoki` module loading (`--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`).
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the selected key to have profile `default` or `strict`.
 
@@ -213,7 +213,7 @@ Rotates a signing key, generating a replacement key and writing or updating a si
 - `--manifest-out <PATH>`: Path to write or update the signed rotation/revocation manifest (required).
 - `--reason <REASON>`: Human-readable rotation reason (default: `superseded`).
 - `--key-file <F>`: Existing **private signing key file** to rotate instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via opt-in native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Profile for the new replacement key (`default` or `strict`; defaults to the existing key's profile).
@@ -227,7 +227,7 @@ Revokes a signing key, emitting or updating a signed revocation manifest (`ordin
 - `--replacement-key <KEY_ID>`: Optional replacement Key_ID (96 hex characters).
 - `--reason <REASON>`: Human-readable revocation reason (default: `key_compromise`).
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via opt-in native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Require the signing key to have profile `default` or `strict`.
@@ -246,7 +246,7 @@ Binds an ephemeral signing key to a GitHub OIDC JWT (read from `PQVCS_OIDC_TOKEN
 - `--oidc-redirect-port <PORT>`: Localhost callback port for interactive PKCE login (`0` selects an ephemeral port).
 - `--no-browser`: Print the interactive OIDC login URL instead of automatically launching a browser.
 - `--key-file <F>`: Load the ephemeral **private signing key file** instead of `PQVCS_SIGNING_KEY`.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via opt-in native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
 - `--ca-bundle <PATH>`: Optional PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
 - `--profile <P>`: Require the ephemeral key to have profile `default` or `strict`.
@@ -282,7 +282,7 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 - `-o`, `--output <FILE>`: Write signature output to this file instead of standard output.
 - `--batch`, `--no-tty`, `-v`/`--verbose`, `--yes`: Accepted for GPG compatibility.
 - `--key-file <F>`: Load a **private signing key file** instead of `PQVCS_SIGNING_KEY` or the laptop key.
-- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via native `cryptoki` module loading or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
+- `--signer-backend <BACKEND>`: Select a pluggable signer backend (`software`, `os-keychain`, `pkcs11` via opt-in native `cryptoki` module loading with `--features pkcs11` or optional external `PQVCS_PKCS11_HELPER`, or `cloud-kms`).
 - `--key-uri <URI>`: Key URI for a pluggable signer backend.
 - `--ca-bundle <PATH>`: Trusted PEM CA bundle for custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints (requires `--features https-transport`).
 - `--profile <P>`: Require the signing key to have profile `default` or `strict`.
