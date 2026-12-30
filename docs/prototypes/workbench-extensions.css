@@ -598,6 +598,56 @@
   }
 }
 
+/* Pre-hydration Working Copy pane height reservations to prevent CLS */
+.file-tree-list:empty {
+  min-height: 129px;
+  background: var(--panel);
+}
+
+.patch-shelf-section:empty {
+  min-height: 136px;
+  border-top-color: transparent;
+  background: var(--panel);
+}
+
+.unified-diff-view {
+  min-height: 220px;
+}
+
+.unified-diff-view:empty {
+  background: var(--panel);
+}
+
+.command-output-pre {
+  min-height: 2.9em;
+}
+
+.command-output-pre:empty {
+  background: var(--panel);
+}
+
+@media (max-width: 960px) {
+  /* Reserve bounded mobile heights for Working Copy panes before JS hydration to prevent CLS */
+  .file-tree-panel {
+    height: 374px;
+    min-height: 374px;
+    max-height: 374px;
+    overflow-y: auto;
+  }
+
+  .file-tree-panel .patch-shelf-section {
+    margin-top: 0;
+  }
+
+  .unified-diff-view {
+    min-height: 265px;
+  }
+
+  .command-output-pre {
+    min-height: 104px;
+  }
+}
+
 .cli-entry.is-error {
   background: var(--del-bg);
   border-left: 3px solid var(--del-num);
