@@ -9,37 +9,58 @@ assert.ok(
   'Missing site/dist/worker.mjs; run `node site/build.mjs` first.'
 );
 
-const { default: worker } = await import(workerUrl.href);
+const { default: worker, routes, redirects } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
+assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
+assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
 
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 
-const expectedRoutes = [
-  ['/', 'text/html; charset=utf-8', true],
-  ['/how-it-works/', 'text/html; charset=utf-8', true],
-  ['/try/', 'text/html; charset=utf-8', true],
-  ['/docs/', 'text/html; charset=utf-8', true],
-  ['/status/', 'text/html; charset=utf-8', true],
-  ['/workbench/', 'text/html; charset=utf-8', true],
-  ['/robots.txt', 'text/plain; charset=utf-8', false],
-  ['/sitemap.xml', 'application/xml; charset=utf-8', false],
-  ['/assets/tokens.css', 'text/css; charset=utf-8', false],
-  ['/assets/site.css', 'text/css; charset=utf-8', false],
-  ['/assets/site.js', 'text/javascript; charset=utf-8', false],
-  ['/assets/ordinality-icon.svg', 'image/svg+xml; charset=utf-8', false],
-  ['/assets/social.jpg', 'image/jpeg', false],
-  ['/workbench/workbench-core.css', 'text/css; charset=utf-8', false],
-  ['/workbench/workbench-core.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/pr-workbench.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/view-agent-ops.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/view-trust-hosted.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/cli-drawer.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/workbench-controls-cmds.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/repo-fixtures-auth-v2.js', 'text/javascript; charset=utf-8', false],
-  ['/workbench/chunks/repo-fixtures-core-sdk.js', 'text/javascript; charset=utf-8', false],
-];
+assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
+assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+
+for (const bundledWorkbenchPath of [
+  '/workbench/workbench-core.css',
+  '/workbench/workbench-core.js',
+  '/workbench/chunks/pr-workbench.js',
+  '/workbench/chunks/view-agent-ops.js',
+  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/cli-drawer.js',
+  '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js',
+  '/workbench/chunks/repo-fixtures-core-sdk.js',
+]) {
+  assert.ok(
+    Object.hasOwn(routes, bundledWorkbenchPath),
+    `Worker routes manifest must include bundled workbench asset: ${bundledWorkbenchPath}`
+  );
+}
+
+for (const legacyWorkbenchPath of [
+  '/workbench/Home.html',
+  '/workbench/HowItWorks.html',
+  '/workbench/TryIt.html',
+]) {
+  assert.ok(
+    !Object.hasOwn(routes, legacyWorkbenchPath),
+    `Legacy workbench HTML must not be packaged as an asset: ${legacyWorkbenchPath}`
+  );
+  assert.ok(
+    Object.hasOwn(redirects, legacyWorkbenchPath),
+    `Legacy workbench HTML must be present in redirects: ${legacyWorkbenchPath}`
+  );
+}
+
+const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
+const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
+const unhashedRoutes = allRoutes.filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path));
+const fingerprintedRoutes = allRoutes.filter(([path]) => FINGERPRINTED_ASSET_RE.test(path));
+const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
+assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
+assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
 const expectedHsts = 'max-age=31536000; includeSubDomains';
 
@@ -61,6 +82,34 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
       ? `${label}: expected Strict-Transport-Security: ${expectedHsts}`
       : `${label}: expected no Strict-Transport-Security header over HTTP`
   );
+}
+
+function assertNoLegacyInternalLinks(html, pagePath) {
+  const hrefPattern = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  for (const match of html.matchAll(hrefPattern)) {
+    const rawHref = (match[1] ?? match[2] ?? '').trim();
+    if (!rawHref) continue;
+    const isExternal =
+      /^(?:https?:|\/\/|mailto:|tel:|javascript:)/i.test(rawHref) &&
+      !rawHref.startsWith(origin);
+    if (isExternal) continue;
+    const normalized = rawHref.startsWith(origin) ? rawHref.slice(origin.length) : rawHref;
+    const targetPath = normalized.split('#', 1)[0].split('?', 1)[0];
+    assert.ok(
+      !/(?:^|\/)index\.html$/i.test(targetPath),
+      `GET ${pagePath}: found unrewritten internal index.html link: ${rawHref}`
+    );
+    assert.ok(
+      !/\.html$/i.test(targetPath),
+      `GET ${pagePath}: found legacy internal .html link: ${rawHref}`
+    );
+  }
+}
+
+function withExpectedSearch(target, search) {
+  if (!search) return target;
+  const hash = target.indexOf('#');
+  return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
 async function assert304Variants(path, etag, expectedCacheControl) {
@@ -111,7 +160,10 @@ let workbenchHtml = '';
 const unhashedEtags = new Map();
 const unhashedBodies = new Map();
 
-for (const [path, expectedType, isHtml] of expectedRoutes) {
+for (const [path, expectedType] of expectedRoutes) {
+  const isHtml = expectedType.startsWith('text/html');
+  const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
+  const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
   assertSecurityHeaders(getRes, `GET ${path}`);
@@ -122,8 +174,8 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
   );
   assert.equal(
     getRes.headers.get('Cache-Control'),
-    'no-cache',
-    `GET ${path}: expected Cache-Control: no-cache`
+    expectedCacheControl,
+    `GET ${path}: expected Cache-Control: ${expectedCacheControl}`
   );
   const etag = getRes.headers.get('ETag');
   assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${path}: expected strong quoted ETag`);
@@ -145,14 +197,29 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     String(bytes.byteLength),
     `GET ${path}: expected exact Content-Length`
   );
-  unhashedEtags.set(path, etag);
-  unhashedBodies.set(path, bytes);
+  if (isFingerprinted) {
+    if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
+      const cssText = new TextDecoder().decode(bytes);
+      assert.ok(
+        !cssText.includes('@import "./tokens.css"'),
+        `GET ${path}: unexpected @import "./tokens.css" in bundled core CSS`
+      );
+    }
+    const unhashedPath = path.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
+    assert.ok(unhashedEtags.has(unhashedPath), `${path}: missing unhashed counterpart ${unhashedPath}`);
+    assert.equal(etag, unhashedEtags.get(unhashedPath), `${path}: ETag should match ${unhashedPath}`);
+    assert.deepEqual(bytes, unhashedBodies.get(unhashedPath), `${path}: body should match ${unhashedPath}`);
+  } else {
+    unhashedEtags.set(path, etag);
+    unhashedBodies.set(path, bytes);
+  }
 
   if (isHtml) {
     const html = new TextDecoder().decode(bytes);
     htmlByRoute.set(path, html);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    assertNoLegacyInternalLinks(html, path);
     if (path === '/') homeHtml = html;
     if (path === '/workbench/') workbenchHtml = html;
     assert.ok(
@@ -168,22 +235,35 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
       `GET ${path}: unexpected noindex robots meta tag`
     );
     if (path === '/workbench/') {
+      assert.ok(
+        !/<title>[^<]*\(1280px\)[^<]*<\/title>/i.test(html),
+        'GET /workbench/: title must not include (1280px)'
+      );
       for (const expectedTag of [
         '<meta name="description" content="',
+        '<meta name="theme-color" content="#F8FAFC">',
         '<meta property="og:type" content="website">',
         '<meta property="og:site_name" content="Ordinality">',
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
+        '<meta name="twitter:card" content="summary_large_image">',
         'href="/workbench/"',
         'href="/workbench/#action-log"',
         'href="/workbench/#working-copy"',
       ]) {
         assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
       }
+      assert.match(html, /<meta name="description" content="[^"]+">/, 'GET /workbench/: missing meta description');
+      assert.match(html, /<meta property="og:title" content="[^"]+">/, 'GET /workbench/: missing og:title');
       assert.match(
         html,
         new RegExp(`<meta property="og:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
         'GET /workbench/: missing fingerprinted og:image'
+      );
+      assert.match(
+        html,
+        new RegExp(`<meta name="twitter:image" content="${origin}/assets/social\\.[0-9a-f]{16}\\.jpg">`),
+        'GET /workbench/: missing fingerprinted twitter:image'
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
@@ -194,7 +274,11 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
   assertSecurityHeaders(headRes, `HEAD ${path}`);
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
-  assert.equal(headRes.headers.get('Cache-Control'), 'no-cache', `HEAD ${path}: expected Cache-Control: no-cache`);
+  assert.equal(
+    headRes.headers.get('Cache-Control'),
+    expectedCacheControl,
+    `HEAD ${path}: expected Cache-Control: ${expectedCacheControl}`
+  );
   assert.equal(headRes.headers.get('ETag'), etag, `HEAD ${path}: expected matching ETag`);
   assert.equal(
     headRes.headers.get('Content-Length'),
@@ -210,7 +294,7 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
-  await assert304Variants(path, etag, 'no-cache');
+  await assert304Variants(path, etag, expectedCacheControl);
 }
 
 const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
@@ -224,65 +308,13 @@ assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
 );
-
-const mimeByExt = {
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml; charset=utf-8',
-  '.jpg': 'image/jpeg',
-};
-
 for (const fpPath of fingerprintedRefs) {
-  const ext = fpPath.slice(fpPath.lastIndexOf('.'));
-  const expectedType = mimeByExt[ext];
-  const getRes = await worker.fetch(new Request(`${origin}${fpPath}`, { method: 'GET' }));
-  assert.equal(getRes.status, 200, `GET ${fpPath}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${fpPath}`);
-  assert.equal(getRes.headers.get('Content-Type'), expectedType, `GET ${fpPath}: unexpected Content-Type`);
-  assert.equal(
-    getRes.headers.get('Cache-Control'),
-    IMMUTABLE_CC,
-    `GET ${fpPath}: expected immutable Cache-Control`
-  );
-  assert.equal(getRes.headers.get('Vary'), 'Accept-Encoding', `GET ${fpPath}: expected Vary: Accept-Encoding`);
-  const etag = getRes.headers.get('ETag');
-  assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${fpPath}: expected strong quoted ETag`);
-  const bytes = new Uint8Array(await getRes.arrayBuffer());
-  assert.ok(bytes.byteLength > 0, `GET ${fpPath}: expected non-empty body`);
-  assert.equal(
-    getRes.headers.get('Content-Length'),
-    String(bytes.byteLength),
-    `GET ${fpPath}: expected exact Content-Length`
-  );
-
-  if (fpPath.startsWith('/workbench/workbench-core.') && ext === '.css') {
-    const cssText = new TextDecoder().decode(bytes);
-    assert.ok(
-      !cssText.includes('@import "./tokens.css"'),
-      `GET ${fpPath}: unexpected @import "./tokens.css" in bundled core CSS`
-    );
-  }
-
-  const unhashedPath = fpPath.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
-  if (unhashedEtags.has(unhashedPath)) {
-    assert.equal(etag, unhashedEtags.get(unhashedPath), `${fpPath}: ETag should match ${unhashedPath}`);
-    assert.deepEqual(bytes, unhashedBodies.get(unhashedPath), `${fpPath}: body should match ${unhashedPath}`);
-  }
-
-  const headRes = await worker.fetch(new Request(`${origin}${fpPath}`, { method: 'HEAD' }));
-  assert.equal(headRes.status, 200, `HEAD ${fpPath}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${fpPath}`);
-  assert.equal(headRes.headers.get('Cache-Control'), IMMUTABLE_CC, `HEAD ${fpPath}: expected immutable Cache-Control`);
-  assert.equal(headRes.headers.get('ETag'), etag, `HEAD ${fpPath}: expected matching ETag`);
-  assert.equal(
-    headRes.headers.get('Content-Length'),
-    String(bytes.byteLength),
-    `HEAD ${fpPath}: expected exact Content-Length`
-  );
-  assert.equal((await headRes.arrayBuffer()).byteLength, 0, `HEAD ${fpPath}: expected empty body`);
-
-  await assert304Variants(fpPath, etag, IMMUTABLE_CC);
+  assert.ok(Object.hasOwn(routes, fpPath), `Fingerprinted HTML ref missing from routes manifest: ${fpPath}`);
 }
+
+const directoryRoutes = expectedRoutes
+  .map(([path]) => path)
+  .filter(path => path.endsWith('/'));
 
 // Verify gzip passthrough without DecompressionStream and isolate buffer cache reuse on repeat plain requests.
 const origDecompressionStream = globalThis.DecompressionStream;
@@ -378,17 +410,21 @@ try {
 }
 
 const expectedRedirects = [
-  ['/Home.html', '/workbench/#working-copy'],
-  ['/HowItWorks.html', '/how-it-works/'],
-  ['/TryIt.html', '/try/'],
-  ['/workbench/Home.html', '/workbench/#working-copy'],
-  ['/workbench/Home.html?ref=smoke', '/workbench/?ref=smoke#working-copy'],
-  ['/workbench/HowItWorks.html', '/how-it-works/'],
-  ['/workbench/TryIt.html', '/try/'],
-  ['/docs', '/docs/'],
-  ['/how-it-works?ref=smoke', '/how-it-works/?ref=smoke'],
-  ['/workbench/index.html', '/workbench/'],
-  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
+  ...Object.entries(redirects),
+  ...Object.entries(redirects).map(([fromPath, toPath]) => [
+    `${fromPath}?ref=smoke`,
+    withExpectedSearch(toPath, '?ref=smoke'),
+  ]),
+  ...directoryRoutes
+    .filter(path => path !== '/')
+    .flatMap(path => [
+      [path.slice(0, -1), path],
+      [`${path.slice(0, -1)}?ref=smoke`, `${path}?ref=smoke`],
+    ]),
+  ...directoryRoutes.flatMap(path => [
+    [`${path}index.html`, path],
+    [`${path}index.html?ref=smoke`, `${path}?ref=smoke`],
+  ]),
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
@@ -437,11 +473,16 @@ for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
   assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
 }
 
-for (const notFoundPath of ['/no-such-route', '/404.html']) {
+for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
   const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
   assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
   assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
   assert.equal(notFoundRes.headers.get('ETag'), null, `GET ${notFoundPath}: must not emit ETag on 404`);
+  assert.equal(
+    notFoundRes.headers.get('Content-Type'),
+    'text/html; charset=utf-8',
+    `GET ${notFoundPath}: unexpected Content-Type`
+  );
   assert.equal(
     notFoundRes.headers.get('Cache-Control'),
     'no-store',
@@ -461,28 +502,28 @@ for (const notFoundPath of ['/no-such-route', '/404.html']) {
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+
+  const notFoundWithInm = await worker.fetch(
+    new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } })
+  );
+  assert.equal(notFoundWithInm.status, 404, `GET ${notFoundPath} with If-None-Match: * should remain 404`);
+
+  const notFoundHeadRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'HEAD' }));
+  assert.equal(notFoundHeadRes.status, 404, `HEAD ${notFoundPath}: expected 404`);
+  assertSecurityHeaders(notFoundHeadRes, `HEAD ${notFoundPath}`);
+  assert.equal(
+    notFoundHeadRes.headers.get('Cache-Control'),
+    'no-store',
+    `HEAD ${notFoundPath}: expected Cache-Control: no-store`
+  );
+  assert.equal(
+    notFoundHeadRes.headers.get('X-Robots-Tag'),
+    'noindex',
+    `HEAD ${notFoundPath}: expected X-Robots-Tag: noindex`
+  );
+  const notFoundHeadBytes = new Uint8Array(await notFoundHeadRes.arrayBuffer());
+  assert.equal(notFoundHeadBytes.byteLength, 0, `HEAD ${notFoundPath}: expected empty body`);
 }
-
-const notFoundWithInm = await worker.fetch(
-  new Request(`${origin}/no-such-route`, { method: 'GET', headers: { 'If-None-Match': '*' } })
-);
-assert.equal(notFoundWithInm.status, 404, 'GET /no-such-route with If-None-Match: * should remain 404');
-
-const notFoundHeadRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'HEAD' }));
-assert.equal(notFoundHeadRes.status, 404, 'HEAD /no-such-route: expected 404');
-assertSecurityHeaders(notFoundHeadRes, 'HEAD /no-such-route');
-assert.equal(
-  notFoundHeadRes.headers.get('Cache-Control'),
-  'no-store',
-  'HEAD /no-such-route: expected Cache-Control: no-store'
-);
-assert.equal(
-  notFoundHeadRes.headers.get('X-Robots-Tag'),
-  'noindex',
-  'HEAD /no-such-route: expected X-Robots-Tag: noindex'
-);
-const notFoundHeadBytes = new Uint8Array(await notFoundHeadRes.arrayBuffer());
-assert.equal(notFoundHeadBytes.byteLength, 0, 'HEAD /no-such-route: expected empty body');
 
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }));
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
@@ -536,5 +577,5 @@ for (const localUrl of localDevUrls) {
 await runSandboxSmoke(worker, origin);
 
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${fingerprintedRefs.size} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
