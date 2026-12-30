@@ -6,12 +6,12 @@ the target git ref (default: `refs/heads/main`) across managed cache families
 (`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
 `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`, `ord-tui-target-*`,
 `ord-mcp-target-*`, `aws-lc-prefix-*`, `aws-lc-primitive-boundary-*`,
-`sccache-gha-*`, `buildkit-index`, `buildkit-gha`), keeps the newest `--keep`
-entry/entries per family group, expires aged entries, and prunes closed/stale
-PR caches. Pinned tool/toolchain caches on `refs/heads/main` are never modified.
+`sccache-gha-*`, `buildkit-index`, `buildkit-gha` [purged by default when
+`--buildkit-max-mib 0`]), keeps `--keep` newest per group, expires aged entries,
+and prunes closed/stale PR caches without modifying pinned tool caches on main.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
-DEFAULT_BUILDKIT_MAX_MIB = 1024
+DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 BUILDKIT_INDEX_V2_KEY_RE = re.compile(r"^index-(.+?)(?:-[0-9a-f]{8,})?#\d+$|^index-(.+?)-[0-9a-f]{8,}$")
 BUILDKIT_INDEX_KNOWN_SCOPES = frozenset({"appliance-container", "buildkit"})

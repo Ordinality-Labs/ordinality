@@ -19,6 +19,8 @@ mod complete;
 #[cfg(test)]
 mod complete_coverage_tests;
 #[cfg(test)]
+mod complete_resolve_fix_pr_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;

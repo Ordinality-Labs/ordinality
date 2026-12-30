@@ -664,7 +664,6 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
-          cache-from: type=gha,scope=appliance-container
 
       - name: Smoke-test self-hosted appliance image
         shell: bash
