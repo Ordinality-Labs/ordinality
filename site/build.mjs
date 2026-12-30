@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
@@ -26,11 +27,58 @@ const pages = [
     "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
-const assets = {};
-function add(path, type, content) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
+const blobs = {};
+const routes = {};
+
+function putBlob(content) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  const digest = createHash('sha256').update(buf).digest('hex').slice(0, 32);
+  if (!Object.hasOwn(blobs, digest)) {
+    blobs[digest] = [gzipSync(buf, { level: 9 }).toString('base64'), `"${digest}"`];
+  }
+  return digest;
 }
+
+function add(path, type, content, immutable = false) {
+  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const digest = putBlob(content);
+  routes[path] = [mime, digest, immutable ? 1 : 0];
+  return digest;
+}
+
+function withContentHash(path, digest) {
+  const dot = path.lastIndexOf('.');
+  const hash = digest.slice(0, 12);
+  return dot === -1 ? `${path}.${hash}` : `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
+}
+
+function addHashed(canonicalPath, type, content) {
+  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const digest = putBlob(content);
+  const hashedPath = withContentHash(canonicalPath, digest);
+  routes[canonicalPath] = [mime, digest, 0];
+  routes[hashedPath] = [mime, digest, 1];
+  return hashedPath;
+}
+
+const siteAssetMap = {
+  '/assets/tokens.css': addHashed('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css')),
+  '/assets/site.css': addHashed('/assets/site.css', 'text/css', read('site.css')),
+  '/assets/site.js': addHashed('/assets/site.js', 'text/javascript', read('site.js')),
+  '/assets/ordinality-icon.svg': addHashed('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'))
+};
+add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
+
+function rewriteSiteAssetRefs(html) {
+  let out = html;
+  for (const [canonical, hashed] of Object.entries(siteAssetMap)) {
+    out = out
+      .replaceAll(`href="${canonical}"`, `href="${hashed}"`)
+      .replaceAll(`src="${canonical}"`, `src="${hashed}"`);
+  }
+  return out;
+}
+
 function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
@@ -41,7 +89,7 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     main: mainHtml };
-  return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
+  return rewriteSiteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 for (const [path, id, title, description] of pages) {
   add(path, 'text/html', renderPage(path, id, title, description));
@@ -57,11 +105,6 @@ add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
-add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-add('/assets/site.css', 'text/css', read('site.css'));
-add('/assets/site.js', 'text/javascript', read('site.js'));
-add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
-add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
 // Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
@@ -75,18 +118,41 @@ const protoFiles = existsSync(protoDir)
       .filter(name => /\.(html|css|js)$/.test(name))
       .sort()
   : [];
-for (const name of protoFiles) {
+const workbenchHashedNames = {};
+const protoAssetFiles = protoFiles
+  .filter(name => !name.endsWith('.html'))
+  .sort((a, b) => (a === 'tokens.css' ? -1 : b === 'tokens.css' ? 1 : a.localeCompare(b)));
+for (const name of protoAssetFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
+  if (ext === '.css' && Object.hasOwn(workbenchHashedNames, 'tokens.css')) {
+    content = content.replaceAll('@import "./tokens.css";', `@import "./${workbenchHashedNames['tokens.css']}";`);
+  }
+  const hashedPath = addHashed(`/workbench/${name}`, mime, content);
+  workbenchHashedNames[name] = hashedPath.slice('/workbench/'.length);
+}
+
+function rewriteWorkbenchAssetRefs(html) {
+  let out = html;
+  for (const [name, hashedName] of Object.entries(workbenchHashedNames)) {
+    out = out
+      .replaceAll(`href="./${name}"`, `href="./${hashedName}"`)
+      .replaceAll(`src="./${name}"`, `src="./${hashedName}"`);
+  }
+  return out;
+}
+
+for (const name of protoFiles.filter(fileName => fileName.endsWith('.html'))) {
+  let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', `</title>\n  <link rel="icon" href="${siteAssetMap['/assets/ordinality-icon.svg']}" type="image/svg+xml">`)
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', mime, content);
+    add('/workbench/', 'text/html', rewriteWorkbenchAssetRefs(content));
   } else {
-    add(`/workbench/${name}`, mime, content);
+    add(`/workbench/${name}`, 'text/html', rewriteWorkbenchAssetRefs(content));
   }
 }
 
@@ -94,6 +160,6 @@ for (const name of protoFiles) {
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport default createHandler(data);\n`
 );
-console.log('Packaged', Object.keys(assets).join(' '));
+console.log('Packaged', Object.keys(routes).join(' '));
