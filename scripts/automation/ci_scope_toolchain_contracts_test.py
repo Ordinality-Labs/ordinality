@@ -163,14 +163,14 @@ class CiScopeToolchainContractsMixin:
                         "        uses: ./actions/setup-rust-toolchain\n",
                         job_body,
                     )
-                    self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
-                    self.assertEqual(job_body.count("uses: ./actions/setup-ci-tools"), 1)
                     self.assertIn(
                         "      - name: Setup CI tools\n"
                         "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
                         "        uses: ./actions/setup-ci-tools\n",
                         job_body,
                     )
+                    self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
+                    self.assertEqual(job_body.count("uses: ./actions/setup-ci-tools"), 1)
                     self.assertEqual(job_body.count("actions/cache/restore@"), 3)
                     self.assertNotIn("actions/cache@", job_body)
                     self.assertIn(
