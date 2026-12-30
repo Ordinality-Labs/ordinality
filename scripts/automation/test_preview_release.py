@@ -561,6 +561,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         assert_release_contract_guards_catch_regressions(self, release_text, text)
         npm_pins.assert_workflows_forbid_unpinned_npm_installs(self, ROOT / ".github" / "workflows")
         npm_pins.assert_vscode_publish_uses_locked_ovsx(self, text, "publish_vscode_preview", prerelease=True)
+        self.assertNotIn("outputs.digest != ''", text)
+        self.assertEqual(text.count("uses: ./actions/push-and-attest-ghcr"), 2)
         self.assertIn("v0.1.0-preview.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
@@ -577,10 +579,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("build_macos:", text)
         self.assertIn("build_windows_arm64:", text)
         for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin", "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
         ):
