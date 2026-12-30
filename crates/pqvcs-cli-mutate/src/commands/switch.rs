@@ -175,7 +175,7 @@ where
             let current = load_change(&overlay, active_wc)?;
             let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
             if !trees_eq(&repo, &overlay, &parent_tree, &current.tree)?
-                && !is_in_place_revision(&overlay, &effective_view, active_wc)?
+                && !is_in_place_revision(&repo, &overlay, &effective_view, active_wc)?
             {
                 return Err(dirty_switch_error(carry_suggestion));
             }
@@ -321,7 +321,7 @@ where
     }
 
     let op = tx_res.op;
-    let post = (|| -> Result<(), CliError> {
+    let post = (|| -> Result<String, CliError> {
         if let Some(err) = deferred_export_error {
             return Err(err);
         }
@@ -350,16 +350,16 @@ where
         }
         apply_switch_upstream_tracking(&repo, &op, plan.upstream.as_ref(), &plan.next_head)?;
         let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
-        write_stdout(ctx, &output)
+        Ok(output)
     })();
 
-    post.map_err(|source| CliError::RecordedThenFailed {
+    let output = post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
     drop(signer);
     drop((bridge, idx, repo));
-    super::git::monorepo_sync::maybe_auto_sync_for_ctx(ctx)
+    super::git::monorepo_sync::auto_sync_and_write_stdout(ctx, &op, &output)
 }
 
 fn parent_tree_of(
@@ -508,7 +508,7 @@ fn plan_switch(
     let current = load_change(store, active_wc)?;
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
-        && !is_in_place_revision(store, view, active_wc)?;
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !args.carry && !args.discard {
         return Err(dirty_switch_error(carry_suggestion));
@@ -681,7 +681,7 @@ pub(crate) fn plan_target_switch(
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
         && target_rev != *active_wc
-        && !is_in_place_revision(store, view, active_wc)?;
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !opts.carry && !opts.discard {
         return Err(dirty_switch_error(carry_suggestion));
