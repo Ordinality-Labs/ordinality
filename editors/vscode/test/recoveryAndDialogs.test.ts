@@ -8,7 +8,7 @@ import {
   createMockOrdScript,
   createVscodeHarness,
 } from "./scmWorkflowsHarness";
-import { withMockedVscode } from "./vscodeTestHelpers";
+import { removeTempDir, withMockedVscode } from "./vscodeTestHelpers";
 
 test("Command Palette discardFile and resolveConflict use active editor fallback or cancel-safe QuickPick", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-palette-recovery-"));
@@ -222,7 +222,7 @@ test("Command Palette discardFile and resolveConflict use active editor fallback
       }
     });
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    await removeTempDir(base);
   }
 });
 
@@ -435,6 +435,6 @@ test("switch, squash, and rebase dialogs display conflict counts and affected pa
       }
     });
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    await removeTempDir(base);
   }
 });
