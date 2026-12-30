@@ -177,7 +177,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                     full_page=False,
                 )
 
-            page.locator("#command-palette-input").fill("ord log --actor agent")
+            page.locator("#command-palette-input").fill("ord log --author agent")
             page.locator("#command-run-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
             assert page.locator('#view-action-log .filter-pill[data-filter="agent"]').evaluate(

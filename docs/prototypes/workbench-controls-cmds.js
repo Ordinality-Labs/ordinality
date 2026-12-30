@@ -367,6 +367,7 @@
     var args = tokens.slice(2);
     if (family === 'workspace') return handleWorkspace(host, ui, args);
     if (family === 'sparse') return handleSparse(host, ui, args);
+    if (family === 'git' && args[0] === 'sparse') return handleSparse(host, ui, args.slice(1));
     if (family === 'stash' || family === 'shelve') return handleStashOrShelve(host, ui, family, args);
     if (family === 'bisect') return handleBisect(host, ui, args);
     if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.handleCommand === 'function') {

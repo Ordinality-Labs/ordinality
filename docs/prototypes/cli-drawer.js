@@ -311,6 +311,7 @@
       if (
         cmdHead === 'stash' ||
         cmdHead === 'shelve' ||
+        (cmdHead === 'git' && args[0] === 'sparse') ||
         cmdHead === 'sparse' ||
         cmdHead === 'bisect' ||
         cmdHead === 'workspace'
