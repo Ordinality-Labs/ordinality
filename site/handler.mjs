@@ -1,7 +1,69 @@
-// build.mjs passes the gzip-compressed data map into createHandler(data).
+// build.mjs passes { archive, text, binary } into createHandler(data).
 const redirects = {
   '/Home.html': '/workbench/#working-copy', '/HowItWorks.html': '/how-it-works/', '/TryIt.html': '/try/'
 };
+const aliases = {
+  '/workbench/index.html': '/workbench/',
+  '/workbench/tokens.css': '/assets/tokens.css'
+};
+
+let cachedArchiveKey = null;
+let cachedArchiveBytes = null;
+let cachedArchivePromise = null;
+const cachedBinaryAssets = new Map();
+
+function decodeBase64(payload) {
+  const raw = atob(payload);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function getTextArchive(archive) {
+  if (cachedArchiveKey === archive && cachedArchiveBytes !== null) {
+    return cachedArchiveBytes;
+  }
+  if (cachedArchiveKey === archive && cachedArchivePromise !== null) {
+    return cachedArchivePromise;
+  }
+  cachedArchiveKey = archive;
+  cachedArchiveBytes = null;
+  if (!archive) {
+    cachedArchiveBytes = new Uint8Array(0);
+    cachedArchivePromise = null;
+    return cachedArchiveBytes;
+  }
+  const promise = (async () => {
+    const stream = new Response(decodeBase64(archive)).body.pipeThrough(new DecompressionStream('gzip'));
+    const decoded = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (cachedArchiveKey === archive) {
+      cachedArchiveBytes = decoded;
+      cachedArchivePromise = null;
+    }
+    return decoded;
+  })();
+  cachedArchivePromise = promise;
+  try {
+    return await promise;
+  } catch (err) {
+    if (cachedArchivePromise === promise) {
+      cachedArchivePromise = null;
+    }
+    throw err;
+  }
+}
+
+function getBinaryAsset(key, payload) {
+  let cached = cachedBinaryAssets.get(key);
+  if (cached && cached.payload === payload) {
+    return cached.bytes;
+  }
+  const bytes = decodeBase64(payload);
+  cachedBinaryAssets.set(key, { payload, bytes });
+  return bytes;
+}
 
 function withSearch(target, search) {
   if (!search) return target;
@@ -10,8 +72,10 @@ function withSearch(target, search) {
 }
 
 export function createHandler(data) {
+  const textRoutes = data.text ?? {};
+  const binaryRoutes = data.binary ?? {};
   return {
-    fetch(request) {
+    async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
@@ -21,18 +85,29 @@ export function createHandler(data) {
         headers.set('Allow', 'GET, HEAD');
         return new Response(null, { status: 405, headers });
       }
-      if (Object.hasOwn(redirects, pathname) || Object.hasOwn(data, pathname + '/')) {
+      if (
+        Object.hasOwn(redirects, pathname) ||
+        Object.hasOwn(textRoutes, pathname + '/') ||
+        Object.hasOwn(binaryRoutes, pathname + '/')
+      ) {
         headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = pathname === '/workbench/index.html' ? '/workbench/' : pathname;
-      const found = assetKey !== '/404.html' && Object.hasOwn(data, assetKey);
-      const [type, payload] = found ? data[assetKey] : data['/404.html'];
-      headers.set('Content-Type', type);
+      const assetKey = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
       headers.set('Cache-Control', 'no-cache');
-      const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
-        .body.pipeThrough(new DecompressionStream('gzip'));
+
+      if (assetKey !== '/404.html' && Object.hasOwn(binaryRoutes, assetKey)) {
+        const [type, payload] = binaryRoutes[assetKey];
+        headers.set('Content-Type', type);
+        const body = head ? null : getBinaryAsset(assetKey, payload);
+        return new Response(body, { status: 200, headers });
+      }
+
+      const found = assetKey !== '/404.html' && Object.hasOwn(textRoutes, assetKey);
+      const [type, offset, length] = found ? textRoutes[assetKey] : textRoutes['/404.html'];
+      headers.set('Content-Type', type);
+      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + length);
       return new Response(body, { status: found ? 200 : 404, headers });
     }
   };

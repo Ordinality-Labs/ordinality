@@ -129,6 +129,24 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
+        self.assertTrue(
+            any("exceeds budget ceiling of 1024 bytes" in e for e in errors),
+            errors,
+        )
+
+    def test_worker_bundle_passes_default_budget_and_deduplicates_assets(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+        worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
+        self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
+        worker_source = worker_path.read_text(encoding="utf-8")
+        self.assertIn('"/assets/tokens.css":', worker_source)
+        self.assertNotIn('"/workbench/tokens.css":', worker_source)
+        for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
+            self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
+
 
 if __name__ == "__main__":
     unittest.main()

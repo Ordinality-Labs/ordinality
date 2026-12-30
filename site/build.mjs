@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const file = name => new URL(name, import.meta.url);
@@ -26,11 +26,89 @@ const pages = [
     "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
-const assets = {};
-function add(path, type, content) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  assets[path] = [mime, gzipSync(content, { level: 9 }).toString('base64')];
+const textChunks = [];
+const textManifest = {};
+const binaryAssets = {};
+let textOffset = 0;
+
+function minifyCss(css) {
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  let pendingSpace = false;
+  const isPunct = ch => ch === '{' || ch === '}' || ch === ';' || ch === ',';
+
+  while (i < n) {
+    const ch = css[i];
+    if (ch === '"' || ch === "'") {
+      if (pendingSpace && out.length > 0) {
+        const prev = out[out.length - 1];
+        if (!isPunct(prev) && prev !== ':') out += ' ';
+      }
+      pendingSpace = false;
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = css[i];
+        out += c;
+        i++;
+        if (c === '\\' && i < n) {
+          out += css[i];
+          i++;
+        } else if (c === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(css[i] === '*' && css[i + 1] === '/')) i++;
+      i += 2;
+      pendingSpace = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      while (i < n && /\s/.test(css[i])) i++;
+      pendingSpace = true;
+      continue;
+    }
+    if (isPunct(ch)) {
+      if (ch === ';' && pendingSpace && out.endsWith(':')) {
+        out += ' ';
+      } else if (ch === '}' && out.endsWith(';')) {
+        out = out.slice(0, -1);
+      }
+      pendingSpace = false;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (pendingSpace && out.length > 0) {
+      const prev = out[out.length - 1];
+      if (!isPunct(prev) && prev !== ':') out += ' ';
+    }
+    pendingSpace = false;
+    out += ch;
+    i++;
+  }
+  return out;
 }
+
+function addText(path, type, content) {
+  const mime = `${type}; charset=utf-8`;
+  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const buf = Buffer.from(processed, 'utf8');
+  textManifest[path] = [mime, textOffset, buf.byteLength];
+  textChunks.push(buf);
+  textOffset += buf.byteLength;
+}
+
+function addBinary(path, type, content) {
+  binaryAssets[path] = [type, content.toString('base64')];
+}
+
 function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
@@ -44,56 +122,67 @@ function renderPage(path, id, title, description) {
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description));
+  addText(path, 'text/html', renderPage(path, id, title, description));
 }
-add('/404.html', 'text/html', renderPage(
+addText('/404.html', 'text/html', renderPage(
   '/404.html',
   '404',
   'Page not found | Ordinality',
   'The requested page could not be found on ordinality.dev.'
 ));
-add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
+addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
-add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-add('/assets/site.css', 'text/css', read('site.css'));
-add('/assets/site.js', 'text/javascript', read('site.js'));
-add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
-add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
+addText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
+addText('/assets/site.css', 'text/css', read('site.css'));
+addText('/assets/site.js', 'text/javascript', read('site.js'));
+addText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
+addBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
-// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+// Package active workbench HTML, CSS, and JS assets referenced by docs/prototypes/index.html.
+// Legacy HTML pages (Home.html, HowItWorks.html, TryIt.html) are excluded, and tokens.css is
+// deduplicated via the /workbench/tokens.css -> /assets/tokens.css alias in handler.mjs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
+const protoIndexUrl = new URL('index.html', protoDir);
 const mimeByExt = {
-  '.html': 'text/html',
   '.css': 'text/css',
   '.js': 'text/javascript'
 };
-const protoFiles = existsSync(protoDir)
-  ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
-      .sort()
-  : [];
-for (const name of protoFiles) {
-  const ext = name.slice(name.lastIndexOf('.'));
-  const mime = mimeByExt[ext];
-  let content = readFileSync(new URL(name, protoDir), 'utf8');
-  if (name === 'index.html') {
-    content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', mime, content);
-  } else {
-    add(`/workbench/${name}`, mime, content);
+if (existsSync(protoIndexUrl)) {
+  const rawIndex = readFileSync(protoIndexUrl, 'utf8');
+  const rewrittenIndex = rawIndex
+    .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+    .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+    .replaceAll('href="TryIt.html"', 'href="/try/"');
+  addText('/workbench/', 'text/html', rewrittenIndex);
+
+  const referencedAssets = new Set();
+  for (const match of rawIndex.matchAll(/(?:href|src)=["'](?:\.\/)?([^"'#?]+\.(?:css|js))["']/g)) {
+    const assetName = match[1];
+    if (assetName.includes('://') || assetName.startsWith('/') || assetName.startsWith('..')) continue;
+    if (assetName === 'tokens.css') continue;
+    referencedAssets.add(assetName);
+  }
+  for (const name of [...referencedAssets].sort()) {
+    const assetUrl = new URL(name, protoDir);
+    if (!existsSync(assetUrl)) continue;
+    const ext = name.slice(name.lastIndexOf('.'));
+    addText(`/workbench/${name}`, mimeByExt[ext], readFileSync(assetUrl, 'utf8'));
   }
 }
+
+const data = {
+  archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
+  text: textManifest,
+  binary: binaryAssets
+};
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(assets)};\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport default createHandler(data);\n`
 );
-console.log('Packaged', Object.keys(assets).join(' '));
+console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryAssets)].join(' '));
