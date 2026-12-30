@@ -483,7 +483,11 @@ for (const name of protoHtmlFiles) {
       .replaceAll('href="index.html"', 'href="/workbench/"')
       .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"');
+      .replaceAll('href="TryIt.html"', 'href="/try/"')
+      .replace(
+        '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
+        '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
+      );
     add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
   } else {
     add(`/workbench/${name}`, mimeByExt['.html'], rewriteWorkbenchRefs(content));
