@@ -17,7 +17,7 @@ This writes the deployable Worker bundle to `dist/worker.mjs`. Generated output 
 - `home.html`, `workflow.html`, `try.html`, `docs.html`, `status.html`, and `404.html` contain page content.
 - `layout.html` provides the shared document shell and metadata tags.
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
-- `handler.mjs` serves the built asset map, redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+- `handler.mjs` serves the built asset map, canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Strict-Transport-Security` on HTTPS responses.
 - `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs`.
 - `site_audit.py` and `test_site_audit.py` validate the Worker build, preview/format parity, install coverage, hosted docs links, mobile CSS cascade ordering, and 404 responses offline.
 
