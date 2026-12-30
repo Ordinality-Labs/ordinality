@@ -3,19 +3,22 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState};
+use ratatui::widgets::ListItem;
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
 use crate::sanitize::sanitize_display;
-use crate::ui::{format_list_title, pane_block, render_scrollable_paragraph};
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_scrollable_paragraph, render_tab_list,
+};
 
 pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
         .split(area);
+    record_split_panes(app, panes[0], Some(panes[1]));
 
     let filtered = app.filtered_oplog_indices();
     let filter = app.filter_for(Tab::Oplog);
@@ -63,24 +66,21 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
-    let mut list_state = ListState::default();
-    if !filtered.is_empty() {
-        list_state.select(Some(app.oplog_selected));
-    }
     let list_title = format_list_title(
         "Operation Log (Enter/R: Dry-Run Restore)",
         filter,
         filtered.len(),
         app.oplog.operations.len(),
     );
-    let list = List::new(items)
-        .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(list, panes[0], &mut list_state);
+    render_tab_list(
+        frame,
+        app,
+        Tab::Oplog,
+        panes[0],
+        items,
+        (!filtered.is_empty()).then_some(app.oplog_selected),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+    );
 
     let mut detail_lines = Vec::new();
     if let Some(detail) = &app.oplog_detail {
