@@ -403,16 +403,22 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         push_err.contains("agent_remote_action_blocked"),
         "expected agent_remote_action_blocked for git push, got: {push_err}"
     );
-    let ops_after_blocked = indexed_ops(&ord.work());
-    assert!(
-        ops_after_blocked
-            .iter()
-            .any(|op| op.op_type == op_type::RUN_START)
-            && ops_after_blocked
-                .iter()
-                .any(|op| op.op_type == op_type::RUN_END),
-        "expected real ord agent subprocess smoke to log RUN_START and RUN_END"
-    );
+    let assert_run_op_counts = |expected: usize| {
+        let ops = indexed_ops(&ord.work());
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.op_type == op_type::RUN_START)
+                .count(),
+            expected
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.op_type == op_type::RUN_END)
+                .count(),
+            expected
+        );
+    };
+    assert_run_op_counts(1);
 
     let merge_blocked = run_in_agent_env(
         &[
@@ -522,23 +528,7 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "git push should succeed when remote_actions = allow: {}",
         stderr(&push_allowed)
     );
-    let ops_after_allowed = indexed_ops(&ord.work());
-    assert_eq!(
-        ops_after_allowed
-            .iter()
-            .filter(|op| op.op_type == op_type::RUN_START)
-            .count(),
-        2,
-        "expected both real ord agent subprocess smoke runs to log RUN_START"
-    );
-    assert_eq!(
-        ops_after_allowed
-            .iter()
-            .filter(|op| op.op_type == op_type::RUN_END)
-            .count(),
-        2,
-        "expected both real ord agent subprocess smoke runs to log RUN_END"
-    );
+    assert_run_op_counts(2);
 
     let merge_allowed = run_in_agent_env(
         &[

@@ -910,19 +910,21 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
     assert_eq!(closed.created.len(), 1, "the dead child's file is recorded");
 }
 
-#[test]
-fn agent_proof_create_out_of_scope_refuses_before_mutation() {
-    let ord = ord_with_private_key_dir("agent-proof-acw-scope");
-    git_test::init_git(&ord, "false");
-    let init = {
-        let _git_env = git_test::isolate_git_env(&ord);
-        ord.run_in_process(["init"])
-    };
+fn init_git_ord_in_process(ord: &OrdHarness) {
+    git_test::init_git(ord, "false");
+    let _git_env = git_test::isolate_git_env(ord);
+    let init = ord.run_in_process(["init"]);
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
+}
+
+#[test]
+fn agent_proof_create_out_of_scope_refuses_before_mutation() {
+    let ord = ord_with_private_key_dir("agent-proof-acw-scope");
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-scope");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -945,16 +947,7 @@ stderr: {}",
 #[test]
 fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_device_key() {
     let ord = ord_with_private_key_dir("agent-proof-missing-warrant");
-    git_test::init_git(&ord, "false");
-    let init = {
-        let _git_env = git_test::isolate_git_env(&ord);
-        ord.run_in_process(["init"])
-    };
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-missing-warrant");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -976,16 +969,7 @@ fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_dev
 #[test]
 fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-wrong-delegator");
-    git_test::init_git(&ord, "false");
-    let init = {
-        let _git_env = git_test::isolate_git_env(&ord);
-        ord.run_in_process(["init"])
-    };
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-wrong-delegator");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -1007,16 +991,7 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
 #[test]
 fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-tampered-sig");
-    git_test::init_git(&ord, "false");
-    let init = {
-        let _git_env = git_test::isolate_git_env(&ord);
-        ord.run_in_process(["init"])
-    };
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-tampered-signature");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -1250,16 +1225,7 @@ fn save_reuse_child(work: &Path) {
 #[test]
 fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     let ord = ord_with_private_key_dir("agent-save-reuse");
-    git_test::init_git(&ord, "false");
-    let init = {
-        let _git_env = git_test::isolate_git_env(&ord);
-        ord.run_in_process(["init"])
-    };
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "save-reuse");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
