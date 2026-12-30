@@ -149,11 +149,40 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             try_html = site_copy / "try.html"
             try_html.write_text(
-                try_html.read_text(encoding="utf-8").replace("brew install ordinality", ""),
+                try_html.read_text(encoding="utf-8").replace("scripts/install-ord.sh", ""),
                 encoding="utf-8",
             )
             errors = site_audit.audit_install_parity(site_copy)
-            self.assertTrue(any("Homebrew install command" in e for e in errors))
+            self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
+
+    def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8")
+                + "\n<pre><code>brew tap Ordinality-Labs/tap\nbrew install ordinality</code></pre>\n",
+                encoding="utf-8",
+            )
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace("installers, container", "Homebrew, container"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("copyable Homebrew commands" in e for e in errors), errors)
+            self.assertTrue(any("must not advertise Homebrew" in e for e in errors), errors)
+
+    def test_rejects_unqualified_homebrew_mention_in_try_page(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            try_html.write_text(
+                try_html.read_text(encoding="utf-8").replace("numbered stable releases", "releases"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("scoped to numbered stable releases" in e for e in errors), errors)
 
     def test_tablist_aria_passes_on_repo(self) -> None:
         errors = site_audit.audit_tablist_aria(site_audit.SITE_DIR)
