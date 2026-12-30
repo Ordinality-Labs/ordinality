@@ -8,7 +8,7 @@ Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/
 
 ## 1. Conventions
 
-M3 defines four domain tags across three object kinds, all using the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
+M3 defines five domain tags across four object kinds, all using the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
 
 Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes each for a Foreign_Entry and a secondary workspace `HEAD` entry, 4 bytes for a boundary parent Git_ID, and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
 
@@ -16,7 +16,7 @@ Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the
 
 ## 2. Domain tags
 
-These four tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
+These five tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
 
 | Constant | Tag | Kind | Hashed? |
 | --- | --- | --- | --- |

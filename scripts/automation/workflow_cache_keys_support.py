@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
+from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -20,11 +21,10 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
-        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
+        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui", "linux_ord_mcp",
         "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
-        "windows_pr_core_build", "windows_secondary_fault_build",
-        "windows_secondary_no_default_build", "macos_build", "macos_clippy",
-        "macos_pr_core_build", "macos_secondary",
+        "windows_pr_core_build", "windows_secondary_fault_build", "windows_secondary_no_default_build",
+        "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
     )
     for job_name in target_cache_jobs:
         with test_case.subTest(workflow="check.yml", job=job_name):
@@ -54,23 +54,20 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 expected_mtime_if = (
                     "if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
-            elif job_name in ("linux_ord_tui", "linux_vscode_extension"):
+            elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
                 expected_mtime_if = (
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             test_case.assertIn(expected_mtime_if, step_body)
+            refresh_suffix = " --refresh-threshold 40" if job_name in STATIC_DRIFT_REFRESH_JOBS else ""
+            if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                test_case.assertIn("id: restore_mtimes", step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
                 test_case.assertNotIn("shell: pwsh", step_body)
-                test_case.assertIn(
-                    "run: python scripts/prune-target-cache.py --restore-mtimes --target target",
-                    step_body,
-                )
+                test_case.assertIn(f"run: python scripts/prune-target-cache.py --restore-mtimes --target target{refresh_suffix}", step_body)
             else:
-                test_case.assertIn(
-                    "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
-                    step_body,
-                )
+                test_case.assertIn(f"run: python3 scripts/prune-target-cache.py --restore-mtimes --target target{refresh_suffix}", step_body)
 
     bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
     bencher_step = re.search(
@@ -186,13 +183,13 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         f"{os_}_{tool}" for os_ in ("linux", "windows", "macos") for tool in ("ord_tui", "vscode_extension")
     }
     expected_restore_jobs = {
-        "linux_build", "linux_static", "linux_secondary", "windows_build",
+        "linux_build", "linux_static", "linux_secondary", "linux_ord_mcp", "windows_build",
         "windows_static", "windows_e5", "windows_secondary_fault_build",
         "windows_secondary_no_default_build", "windows_pr_core_build",
         "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
     } | visual_tools_jobs
     expected_save_jobs = expected_restore_jobs - (
-        {"windows_pr_core_build", "windows_e5", "macos_pr_core_build"} | visual_tools_jobs
+        {"windows_pr_core_build", "windows_e5", "macos_pr_core_build", "linux_ord_mcp"} | visual_tools_jobs
     )
     expected_cache_key_prefix_jobs = {
         "linux_build", "windows_build",
@@ -309,10 +306,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
                     )
 
-                main_prune_clause = (
-                    f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                    f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
-                )
+                cache_gate = static_drift_refresh_cache_clause(job_id) if job_id in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"
                 pr_prune_clause = (
@@ -740,7 +735,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     fallback_guard = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
 
-    for job_name in ("linux_ord_tui", "linux_vscode_extension"):
+    for job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
         with test_case.subTest(job=job_name):
             body = _job_body(job_name)
             for token in ("uses: ./actions/setup-ci-tools", "run: scripts/sccache-probe.sh", "- name: Restore target cache", "- name: Restore source mtimes from target cache"):
@@ -814,6 +809,7 @@ def assert_visual_tools_cache_and_ci_tools_contract(
 
     prune_body = _job_body("prune_target_caches")
     test_case.assertIn("linux_ord_tui", prune_body)
+    test_case.assertIn("linux_ord_mcp", prune_body)
 
 
 def validate_download_artifact_steps(
