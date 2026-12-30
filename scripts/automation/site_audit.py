@@ -10,7 +10,7 @@ Verifies that the ordinality.dev Cloudflare Worker source under `site/`:
 - keeps Cloudflare account/zone IDs outside the repository, and
 - covers macOS, Linux, Windows, Git colocation (`ord init` + `--no-git`),
   `ord-tui`, `editors/vscode`, `docs/prototypes/`, and direct links to the
-  live repository docs and bundled `/workbench/` walkthrough.
+  repository docs under `blob/main/docs/` and built-in `/workbench/` walkthrough.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SITE_DIR = REPO_ROOT / "site"
 REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
-DOCS_BASE_URL = f"{REPO_URL}/blob/main/docs"
+REPO_DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 DISABLED_PAGES_HOST = "ordinality-labs.github.io"
 MAX_WORKER_BUNDLE_BYTES = 512 * 1024
@@ -108,6 +108,10 @@ FORBIDDEN_STALE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "disabled GitHub Pages URL (ordinality-labs.github.io)",
+        re.compile(r"ordinality-labs\.github\.io", re.IGNORECASE),
+    ),
 )
 
 
@@ -170,6 +174,10 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
                 findings.append(f"site/try.html: missing {desc} ({needle!r})")
         if not re.search(r"git[- ]colocat", try_html, re.IGNORECASE):
             findings.append("site/try.html: missing Git colocation reference")
+        if "{{docs}}" not in try_html and REPO_DOCS_URL not in try_html:
+            findings.append("site/try.html: missing repository docs link")
+        if "{{walkthrough}}" not in try_html and WALKTHROUGH_URL not in try_html:
+            findings.append("site/try.html: missing /workbench/ walkthrough link")
 
     status_path = site_dir / "status.html"
     if status_path.is_file():
@@ -187,7 +195,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
                 findings.append(f"site/status.html: missing {desc} ({needle!r})")
         if not re.search(r"git[- ]colocat", status_html, re.IGNORECASE):
             findings.append("site/status.html: missing Git colocation reference")
-        if "{{docs}}" not in status_html and DOCS_BASE_URL not in status_html:
+        if "{{docs}}" not in status_html and REPO_DOCS_URL not in status_html:
             findings.append("site/status.html: missing repository docs link")
         if "{{walkthrough}}" not in status_html and WALKTHROUGH_URL not in status_html:
             findings.append("site/status.html: missing /workbench/ walkthrough link")
@@ -204,13 +212,13 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
                 findings.append(f"site/docs.html: missing {desc} ({needle!r})")
         if not re.search(r"git[- ]colocat", docs_html, re.IGNORECASE):
             findings.append("site/docs.html: missing Git colocation reference")
-        if "{{docs}}" not in docs_html and DOCS_BASE_URL not in docs_html:
+        if "{{docs}}" not in docs_html and REPO_DOCS_URL not in docs_html:
             findings.append("site/docs.html: missing repository docs link")
         if "{{walkthrough}}" not in docs_html and WALKTHROUGH_URL not in docs_html:
             findings.append("site/docs.html: missing /workbench/ walkthrough link")
 
     docs_dir = site_dir.parent / "docs"
-    blob_docs_prefix = f"{DOCS_BASE_URL}/"
+    blob_docs_prefix = f"{REPO_DOCS_URL}/"
     for name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / name
         if not page_path.is_file():
@@ -218,7 +226,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
         expanded = (
             page_path.read_text(encoding="utf-8")
             .replace("{{repo}}", REPO_URL)
-            .replace("{{docs}}", DOCS_BASE_URL)
+            .replace("{{docs}}", REPO_DOCS_URL)
             .replace("{{walkthrough}}", WALKTHROUGH_URL)
         )
         for href in re.findall(r'href="([^"]+)"', expanded):
@@ -240,13 +248,13 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
             findings.append(
                 f"site/build.mjs: hardcodes disabled GitHub Pages host ({DISABLED_PAGES_HOST!r})"
             )
-        if "/blob/main/docs" not in build_js:
+        if REPO_DOCS_URL not in build_js:
             findings.append(
-                f"site/build.mjs: missing live repository docs base URL ({DOCS_BASE_URL!r})"
+                f"site/build.mjs: missing repository docs URL ({REPO_DOCS_URL!r})"
             )
-        if f"walkthrough = '{WALKTHROUGH_URL}'" not in build_js and f'walkthrough = "{WALKTHROUGH_URL}"' not in build_js:
+        if not re.search(r"\bwalkthrough\s*=\s*['\"]/workbench/['\"]", build_js):
             findings.append(
-                f"site/build.mjs: missing bundled walkthrough route ({WALKTHROUGH_URL!r})"
+                f"site/build.mjs: missing walkthrough URL ({WALKTHROUGH_URL!r})"
             )
 
     return findings
