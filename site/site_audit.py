@@ -24,7 +24,10 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. External links (opt-in via `--check-external-links`): verifies every
+  8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
+     the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
+     config keys, version fields, restore defaults, and refs/ord/parked rules.
+  9. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -112,7 +115,7 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
     if not status_path.is_file():
         return ["missing site/status.html"]
 
-    for name in HTML_SOURCE_FILES + ("build.mjs",):
+    for name in HTML_SOURCE_FILES + ("build.mjs", "site.js"):
         path = site_dir / name
         if not path.is_file():
             errors.append(f"missing site/{name}")
@@ -767,6 +770,484 @@ def audit_copy_and_snippets(site_dir: Path) -> list[str]:
     return errors
 
 
+class _TrySandboxParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.buttons: dict[str, dict[str, str]] = {}
+        self.initial_json_parts: list[str] = []
+        self._in_json_output = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "button" and "data-cmd" in attr_map:
+            cmd = attr_map["data-cmd"].strip()
+            if cmd:
+                self.buttons[cmd] = {
+                    "example": attr_map.get("data-example", ""),
+                    "note": attr_map.get("data-note", ""),
+                }
+        elif tag == "code" and attr_map.get("id", "").strip() == "cmd-json-output":
+            self._in_json_output = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "code" and self._in_json_output:
+            self._in_json_output = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_json_output:
+            self.initial_json_parts.append(data)
+
+
+def _extract_cli_fixtures(site_js_path: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    """Extract `cliFixtures` from site/site.js using Node.js vm without browser globals."""
+    node_extract = """
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const marker = /const\\s+cliFixtures\\s*=\\s*\\{/.exec(src);
+if (!marker) {
+  console.error('Could not locate `const cliFixtures = {` in ' + process.argv[1]);
+  process.exit(2);
+}
+const start = marker.index + marker[0].length - 1;
+let depth = 0;
+let inSingle = false;
+let inDouble = false;
+let inTemplate = false;
+let escaped = false;
+let end = -1;
+for (let i = start; i < src.length; i++) {
+  const ch = src[i];
+  if (escaped) {
+    escaped = false;
+    continue;
+  }
+  if (ch === '\\\\' && (inSingle || inDouble || inTemplate)) {
+    escaped = true;
+    continue;
+  }
+  if (!inDouble && !inTemplate && ch === "'") {
+    inSingle = !inSingle;
+    continue;
+  }
+  if (!inSingle && !inTemplate && ch === '"') {
+    inDouble = !inDouble;
+    continue;
+  }
+  if (!inSingle && !inDouble && ch === '`') {
+    inTemplate = !inTemplate;
+    continue;
+  }
+  if (inSingle || inDouble || inTemplate) continue;
+  if (ch === '{') depth++;
+  else if (ch === '}') {
+    depth--;
+    if (depth === 0) {
+      end = i + 1;
+      break;
+    }
+  }
+}
+if (end === -1) {
+  console.error('Unterminated cliFixtures object literal in ' + process.argv[1]);
+  process.exit(3);
+}
+const objLiteral = src.slice(start, end);
+const fixtures = vm.runInNewContext('(' + objLiteral + ')');
+console.log(JSON.stringify(fixtures));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_extract, str(site_js_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return None, [f"site/site.js: failed to parse cliFixtures ({detail})"]
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return None, [f"site/site.js: extracted cliFixtures is not valid JSON ({exc})"]
+    if not isinstance(parsed, dict):
+        return None, ["site/site.js: cliFixtures must be an object"]
+    return parsed, []
+
+
+def _extract_rust_brace_block(text: str, start_idx: int) -> str | None:
+    """Return the content inside the balanced `{ ... }` starting at `start_idx`."""
+    if start_idx >= len(text) or text[start_idx] != "{":
+        return None
+    depth = 0
+    for pos in range(start_idx, len(text)):
+        ch = text[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_idx + 1 : pos]
+    return None
+
+
+def _parse_clap_struct_flags(
+    rust_file: Path, struct_name: str, fixture_name: str
+) -> tuple[set[str], list[str]]:
+    """Extract allowed CLI long/short flags from a clap `#[derive(..., Args)]` struct."""
+    if not rust_file.is_file():
+        return set(), [f"{rust_file}: missing Rust CLI source for fixture '{fixture_name}'"]
+    text = rust_file.read_text(encoding="utf-8")
+    match = re.search(rf"\bpub\s+struct\s+{re.escape(struct_name)}\s*\{{", text)
+    if not match:
+        return set(), [
+            f"{rust_file}: could not find `pub struct {struct_name}` for fixture '{fixture_name}'"
+        ]
+    body = _extract_rust_brace_block(text, match.end() - 1)
+    if body is None:
+        return set(), [
+            f"{rust_file}: unterminated `pub struct {struct_name}` for fixture '{fixture_name}'"
+        ]
+
+    flags: set[str] = {"--help", "-h"}
+    pending_arg_attrs: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("//"):
+            continue
+        arg_match = re.match(r"#\[arg\((.*)\)\]", line)
+        if arg_match:
+            pending_arg_attrs.append(arg_match.group(1))
+            continue
+        field_match = re.match(r"pub\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*:", line)
+        if field_match:
+            field_name = field_match.group(1)
+            combined = ", ".join(pending_arg_attrs)
+            pending_arg_attrs = []
+            if combined:
+                explicit_long = re.search(r'\blong\s*=\s*"([^"]+)"', combined)
+                if explicit_long:
+                    flags.add(f"--{explicit_long.group(1)}")
+                elif re.search(r"\blong\b", combined):
+                    flags.add(f"--{field_name.replace('_', '-')}")
+                explicit_short = re.search(r"\bshort\s*=\s*'([^'])'", combined)
+                if explicit_short:
+                    flags.add(f"-{explicit_short.group(1)}")
+                elif re.search(r"\bshort\b", combined):
+                    flags.add(f"-{field_name[0]}")
+
+    if len(flags) <= 2:
+        return set(), [
+            f"{rust_file}: failed to parse clap flags from `{struct_name}` for fixture '{fixture_name}'"
+        ]
+    return flags, []
+
+
+_VALID_PARKED_REF_RE = re.compile(
+    r"^refs/ord/parked/(?:<branch>/<n>|[A-Za-z0-9._%-]+/[0-9]+)$"
+)
+_ORD_REF_TOKEN_RE = re.compile(r"refs/ord/[^\s'\",)\]]+")
+_LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
+
+
+def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Validate site/try.html and site/site.js fixtures against Rust CLI source files."""
+    errors: list[str] = []
+    try_path = site_dir / "try.html"
+    site_js_path = site_dir / "site.js"
+    if not try_path.is_file():
+        return ["missing site/try.html"]
+    if not site_js_path.is_file():
+        return ["missing site/site.js"]
+
+    # 1. Parse Rust CLI source metadata.
+    json_rs = repo_root / "crates/pqvcs-cli-runtime/src/json.rs"
+    expected_schema: str | None = None
+    if not json_rs.is_file():
+        errors.append(f"{json_rs}: missing Rust CLI JSON runtime source")
+    else:
+        schema_match = re.search(
+            r'pub\s+const\s+SCHEMA\s*:\s*&str\s*=\s*"([^"]+)"\s*;',
+            json_rs.read_text(encoding="utf-8"),
+        )
+        if not schema_match:
+            errors.append(f"{json_rs}: could not parse `pub const SCHEMA`")
+        else:
+            expected_schema = schema_match.group(1)
+
+    metadata_rs = repo_root / "crates/pqvcs-cli/src/cli/metadata.rs"
+    non_json_cmds: set[str] = set()
+    if not metadata_rs.is_file():
+        errors.append(f"{metadata_rs}: missing Rust CLI metadata source")
+    else:
+        meta_text = metadata_rs.read_text(encoding="utf-8")
+        supports_match = re.search(r"fn\s+supports_json\s*\([^)]*\)\s*->\s*bool\s*\{", meta_text)
+        if not supports_match:
+            errors.append(f"{metadata_rs}: could not parse `fn supports_json`")
+        else:
+            supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
+            if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
+                non_json_cmds.add("agent")
+            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
+                non_json_cmds.add("proof-protect")
+            if not non_json_cmds:
+                errors.append(
+                    f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
+                )
+
+    warrant_flags, warrant_errs = _parse_clap_struct_flags(
+        repo_root / "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+        "ProofWarrantArgs",
+        "proof-warrant",
+    )
+    errors.extend(warrant_errs)
+
+    protect_flags, protect_errs = _parse_clap_struct_flags(
+        repo_root / "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+        "ProofProtectArgs",
+        "proof-protect",
+    )
+    errors.extend(protect_errs)
+
+    restore_rs = repo_root / "crates/pqvcs-cli-mutate/src/commands/restore.rs"
+    restore_flags, restore_errs = _parse_clap_struct_flags(
+        restore_rs, "RestoreArgs", "restore"
+    )
+    errors.extend(restore_errs)
+    restore_default: str | None = None
+    if restore_rs.is_file():
+        restore_text = restore_rs.read_text(encoding="utf-8")
+        default_match = re.search(r"default\s+`([^`]+)`", restore_text)
+        if not default_match:
+            errors.append(
+                f"{restore_rs}: could not parse default `--from` revision in `RestoreArgs` for fixture 'restore'"
+            )
+        else:
+            restore_default = default_match.group(1)
+
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    valid_config_keys: set[str] = set()
+    if not config_rs.is_file():
+        errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
+    else:
+        config_text = config_rs.read_text(encoding="utf-8")
+        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
+        if not as_str_match:
+            errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
+        else:
+            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
+            valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
+            if not valid_config_keys:
+                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+
+    version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
+    expected_version_fields: set[str] = set()
+    if not version_rs.is_file():
+        errors.append(f"{version_rs}: missing Rust CLI version source for fixture 'version'")
+    else:
+        version_text = version_rs.read_text(encoding="utf-8")
+        version_fn = re.search(r"pub\s+fn\s+version\s*\([^)]*\)[^{]*\{", version_text)
+        if not version_fn:
+            errors.append(f"{version_rs}: could not parse `pub fn version` for fixture 'version'")
+        else:
+            version_body = _extract_rust_brace_block(version_text, version_fn.end() - 1) or ""
+            expected_version_fields = set(re.findall(r'obj\.field_str\(\s*"([^"]+)"', version_body))
+            if not expected_version_fields:
+                errors.append(f"{version_rs}: extracted zero JSON fields from `pub fn version`")
+
+    for git_rel in ("crates/pqvcs-kernel/src/git.rs", "crates/pqvcs-cli-git/src/git/drift.rs"):
+        git_path = repo_root / git_rel
+        if not git_path.is_file():
+            errors.append(f"{git_path}: missing Rust Git ref source for git-* fixtures")
+        elif 'b"refs/ord/parked/"' not in git_path.read_text(encoding="utf-8"):
+            errors.append(
+                f"{git_path}: expected `refs/ord/parked/` namespace definition for git-* fixtures"
+            )
+
+    # 2. Parse site/try.html and site/site.js.
+    try_html_text = try_path.read_text(encoding="utf-8")
+    try_parser = _TrySandboxParser()
+    try_parser.feed(try_html_text)
+    try_parser.close()
+
+    fixtures, extract_errs = _extract_cli_fixtures(site_js_path)
+    errors.extend(extract_errs)
+    if fixtures is None:
+        return errors
+
+    # 3. Verify every data-cmd button has a matching fixture.
+    for cmd in try_parser.buttons:
+        if cmd not in fixtures:
+            errors.append(f"site/try.html: data-cmd={cmd!r} has no matching fixture in site/site.js")
+
+    # 4. Validate initial JSON block in site/try.html.
+    initial_json_text = "".join(try_parser.initial_json_parts).strip()
+    if not initial_json_text:
+        errors.append("site/try.html: missing initial JSON block inside #cmd-json-output")
+    else:
+        try:
+            initial_payload = json.loads(initial_json_text)
+        except json.JSONDecodeError as exc:
+            errors.append(f"site/try.html: #cmd-json-output is not valid JSON ({exc})")
+        else:
+            if not isinstance(initial_payload, dict):
+                errors.append("site/try.html: #cmd-json-output must be a JSON object")
+            else:
+                if "schema_version" in initial_payload:
+                    errors.append("site/try.html: #cmd-json-output uses forbidden key 'schema_version'")
+                if "result" in initial_payload:
+                    errors.append("site/try.html: #cmd-json-output uses forbidden key 'result'")
+                for required_key in ("schema", "command", "ok", "data"):
+                    if required_key not in initial_payload:
+                        errors.append(
+                            f"site/try.html: #cmd-json-output missing required envelope key {required_key!r}"
+                        )
+                if expected_schema and initial_payload.get("schema") != expected_schema:
+                    errors.append(
+                        f"site/try.html: #cmd-json-output schema={initial_payload.get('schema')!r}, "
+                        f"expected {expected_schema!r}"
+                    )
+
+    # 5. Validate every fixture in cliFixtures.
+    for cmd, fx in fixtures.items():
+        if not isinstance(fx, dict):
+            errors.append(f"site/site.js: fixture '{cmd}' must be an object")
+            continue
+
+        fx_json = fx.get("json")
+        if cmd in non_json_cmds:
+            if fx_json is not None:
+                errors.append(
+                    f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
+                )
+            notice = fx.get("jsonNotice")
+            if not isinstance(notice, str) or not notice.strip():
+                errors.append(
+                    f"site/site.js: non-JSON fixture '{cmd}' missing plain-text jsonNotice"
+                )
+        else:
+            if not isinstance(fx_json, dict):
+                errors.append(f"site/site.js: fixture '{cmd}' missing JSON envelope object")
+            else:
+                if "schema_version" in fx_json:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' uses forbidden envelope key 'schema_version'"
+                    )
+                if "result" in fx_json:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' uses forbidden envelope key 'result'"
+                    )
+                for required_key in ("schema", "command", "ok", "data"):
+                    if required_key not in fx_json:
+                        errors.append(
+                            f"site/site.js: fixture '{cmd}' missing required envelope key {required_key!r}"
+                        )
+                if expected_schema and fx_json.get("schema") != expected_schema:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' schema={fx_json.get('schema')!r}, "
+                        f"expected {expected_schema!r}"
+                    )
+                if not isinstance(fx_json.get("data"), dict):
+                    errors.append(f"site/site.js: fixture '{cmd}' envelope 'data' must be an object")
+
+        # Validate refs/ord/ tokens in diff and json.
+        texts_to_scan = [str(fx.get("diff", ""))]
+        if fx_json is not None:
+            texts_to_scan.append(json.dumps(fx_json))
+        if isinstance(fx.get("jsonNotice"), str):
+            texts_to_scan.append(fx["jsonNotice"])
+        for blob in texts_to_scan:
+            for ref in _ORD_REF_TOKEN_RE.findall(blob):
+                if not _VALID_PARKED_REF_RE.match(ref):
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' uses invalid refs/ord/ namespace {ref!r} "
+                        "(only refs/ord/parked/<branch>/<n> is valid)"
+                    )
+
+    # Also validate any refs/ord/ references in site/try.html.
+    for ref in _ORD_REF_TOKEN_RE.findall(try_html_text):
+        if not _VALID_PARKED_REF_RE.match(ref):
+            errors.append(
+                f"site/try.html: uses invalid refs/ord/ namespace {ref!r} "
+                "(only refs/ord/parked/<branch>/<n> is valid)"
+            )
+
+    # 6. Validate documented CLI flags against clap Args structs.
+    flag_specs = (
+        ("proof-warrant", warrant_flags, "ProofWarrantArgs"),
+        ("proof-protect", protect_flags, "ProofProtectArgs"),
+        ("restore", restore_flags, "RestoreArgs"),
+    )
+    for cmd, allowed_flags, struct_name in flag_specs:
+        if not allowed_flags:
+            continue
+        fx = fixtures.get(cmd)
+        if isinstance(fx, dict):
+            diff_text = str(fx.get("diff", ""))
+            for flag in _LONG_FLAG_RE.findall(diff_text):
+                if flag not in allowed_flags:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' documents unsupported flag {flag!r} "
+                        f"(not in {struct_name})"
+                    )
+        btn = try_parser.buttons.get(cmd)
+        if btn:
+            for flag in _LONG_FLAG_RE.findall(btn.get("example", "")):
+                if flag not in allowed_flags:
+                    errors.append(
+                        f"site/try.html: button '{cmd}' data-example uses unsupported flag {flag!r} "
+                        f"(not in {struct_name})"
+                    )
+
+    # 7. Validate restore default_source against RestoreArgs.
+    restore_fx = fixtures.get("restore")
+    if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
+        restore_data = restore_fx["json"].get("data")
+        if isinstance(restore_data, dict):
+            actual_default = restore_data.get("default_source")
+            if actual_default != restore_default:
+                errors.append(
+                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"expected {restore_default!r}"
+                )
+
+    # 8. Validate config fixture keys against ConfigKey::as_str.
+    config_fx = fixtures.get("config")
+    if valid_config_keys and isinstance(config_fx, dict):
+        if isinstance(config_fx.get("json"), dict) and isinstance(config_fx["json"].get("data"), dict):
+            for key in config_fx["json"]["data"]:
+                if key not in valid_config_keys:
+                    errors.append(
+                        f"site/site.js: fixture 'config' JSON uses unknown config key {key!r}"
+                    )
+        for line in str(config_fx.get("diff", "")).splitlines():
+            kv_match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*=", line)
+            if kv_match:
+                key = kv_match.group(1)
+                if key not in valid_config_keys:
+                    errors.append(
+                        f"site/site.js: fixture 'config' diff uses unknown config key {key!r}"
+                    )
+
+    # 9. Validate version fixture payload fields against version.rs.
+    version_fx = fixtures.get("version")
+    if expected_version_fields and isinstance(version_fx, dict):
+        if isinstance(version_fx.get("json"), dict) and isinstance(version_fx["json"].get("data"), dict):
+            actual_fields = set(version_fx["json"]["data"].keys())
+            missing = sorted(expected_version_fields - actual_fields)
+            extra = sorted(actual_fields - expected_version_fields)
+            if missing:
+                errors.append(
+                    f"site/site.js: fixture 'version' missing version.rs fields: {', '.join(missing)}"
+                )
+            if extra:
+                errors.append(
+                    f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
+                )
+
+    return errors
+
+
 class _AnchorHrefParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -887,6 +1368,7 @@ def audit_external_links(
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
+    repo_root: Path | None = None,
     *,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
@@ -894,6 +1376,8 @@ def run_audit(
 ) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
+    if repo_root is None:
+        repo_root = site_dir.parent if (site_dir.parent / "crates").is_dir() else REPO_ROOT
     checks = {
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
@@ -901,6 +1385,7 @@ def run_audit(
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
+        "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     if check_external_links:
