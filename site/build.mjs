@@ -37,7 +37,8 @@ function storeBlob(content) {
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
   if (!Object.hasOwn(blobs, hash)) {
-    blobs[hash] = gzipSync(buf, { level: 9 }).toString('base64');
+    const gz = gzipSync(buf, { level: 9 });
+    blobs[hash] = [gz.toString('base64'), gz.byteLength];
   }
   return { hash, length: buf.byteLength };
 }
@@ -144,6 +145,7 @@ const workbenchCoreCssFiles = [
 ];
 
 const workbenchCoreJsFiles = [
+  'cli-envelope.js',
   'live-announcer.js',
   'focus-manager.js',
   'aria-state.js',
@@ -194,7 +196,9 @@ const workbenchLazyChunks = {
   ]
 };
 if (existsSync(protoDir)) {
-  const coreCssRaw = workbenchCoreCssFiles.map(readProto).join('\n');
+  const coreCssRaw = workbenchCoreCssFiles
+    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
+    .join('\n');
   const coreCssUrl = addStatic(
     '/workbench/workbench-core.css',
     'text/css',
@@ -230,9 +234,27 @@ if (existsSync(protoDir)) {
   let coreCssInserted = false;
   let coreJsInserted = false;
 
+  const workbenchTitle = 'Ordinality — Unified Desktop Workbench (1280px)';
+  const workbenchDescription =
+    'Interactive browser walkthrough of the Ordinality workbench using simulated local fixtures.';
+  const workbenchHeadMeta = [
+    '</title>',
+    `  <meta name="description" content="${workbenchDescription}">`,
+    `  <link rel="canonical" href="${origin}/workbench/">`,
+    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+    '  <meta property="og:type" content="website">',
+    '  <meta property="og:site_name" content="Ordinality">',
+    `  <meta property="og:url" content="${origin}/workbench/">`,
+    `  <meta property="og:title" content="${workbenchTitle}">`,
+    `  <meta property="og:description" content="${workbenchDescription}">`,
+    `  <meta property="og:image" content="${origin}/assets/social.jpg">`
+  ].join('\n');
+
   const bundledHtml = rewriteAssetRefs(
     rawIndexHtml
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace('</title>', workbenchHeadMeta)
+      .replaceAll('href="index.html"', 'href="/workbench/"')
+      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"')
       .replace(stylesheetRe, () => {
