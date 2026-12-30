@@ -6,6 +6,7 @@ mod appliance_admin_scim;
 mod appliance_error_sanitization;
 mod appliance_jwks_rotation;
 mod appliance_jwks_security;
+mod appliance_keepalive;
 mod appliance_oidc_concurrency;
 mod appliance_oidc_pruning;
 mod appliance_oidc_verified_email;
