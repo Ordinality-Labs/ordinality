@@ -18,6 +18,7 @@ const expectedRoutes = [
   ['/try/', 'text/html; charset=utf-8', true],
   ['/docs/', 'text/html; charset=utf-8', true],
   ['/status/', 'text/html; charset=utf-8', true],
+  ['/workbench/', 'text/html; charset=utf-8', true],
   ['/robots.txt', 'text/plain; charset=utf-8', false],
   ['/sitemap.xml', 'application/xml; charset=utf-8', false],
   ['/assets/tokens.css', 'text/css; charset=utf-8', false],
@@ -26,6 +27,21 @@ const expectedRoutes = [
   ['/assets/ordinality-icon.svg', 'image/svg+xml; charset=utf-8', false],
   ['/assets/social.jpg', 'image/jpeg', false],
 ];
+
+const expectedJsonLdTypes = {
+  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/how-it-works/': ['HowTo', 'BreadcrumbList'],
+  '/try/': ['HowTo', 'BreadcrumbList'],
+  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/status/': ['FAQPage', 'BreadcrumbList'],
+  '/workbench/': ['WebApplication', 'BreadcrumbList'],
+};
+
+function extractJsonLdBlocks(html) {
+  return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
+    match => match[1]
+  );
+}
 
 const expectedHsts = 'max-age=31536000; includeSubDomains';
 
@@ -76,14 +92,30 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     const html = new TextDecoder().decode(bytes);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
-    assert.ok(
-      html.includes(`<link rel="canonical" href="${origin}${path}">`),
-      `GET ${path}: missing canonical link`
-    );
+    if (path !== '/workbench/') {
+      assert.ok(
+        html.includes(`<link rel="canonical" href="${origin}${path}">`),
+        `GET ${path}: missing canonical link`
+      );
+    }
     assert.ok(
       !html.includes('<meta name="robots" content="noindex">'),
       `GET ${path}: unexpected noindex robots meta tag`
     );
+
+    const blocks = extractJsonLdBlocks(html);
+    assert.equal(blocks.length, 1, `GET ${path}: expected exactly 1 JSON-LD script block, got ${blocks.length}`);
+    assert.ok(!blocks[0].includes('<'), `GET ${path}: JSON-LD payload must escape '<' characters`);
+    const doc = JSON.parse(blocks[0]);
+    assert.equal(doc['@context'], 'https://schema.org', `GET ${path}: unexpected JSON-LD @context`);
+    assert.ok(Array.isArray(doc['@graph']), `GET ${path}: JSON-LD @graph must be an array`);
+    const types = new Set(doc['@graph'].map(node => node?.['@type']).filter(Boolean));
+    for (const expectedNodeType of expectedJsonLdTypes[path]) {
+      assert.ok(
+        types.has(expectedNodeType),
+        `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
+      );
+    }
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
@@ -147,6 +179,11 @@ for (const notFoundPath of ['/no-such-route', '/404.html']) {
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+  assert.equal(
+    extractJsonLdBlocks(notFoundHtml).length,
+    0,
+    `GET ${notFoundPath}: 404 response must not include JSON-LD script tags`
+  );
 }
 
 const notFoundHeadRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'HEAD' }));
