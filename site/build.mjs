@@ -19,8 +19,8 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
+  ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container and source build",
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or a local Cargo source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
     "Browse the repository documentation and built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
@@ -29,52 +29,51 @@ const pages = [
 const layout = read('layout.html');
 const blobs = {};
 const routes = {};
+const assetUrls = new Map();
+const workbenchAssetUrls = new Map();
 
-function putBlob(content) {
-  const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-  const digest = createHash('sha256').update(buf).digest('hex').slice(0, 32);
-  if (!Object.hasOwn(blobs, digest)) {
-    blobs[digest] = [gzipSync(buf, { level: 9 }).toString('base64'), `"${digest}"`];
+function storeBlob(content) {
+  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  if (!Object.hasOwn(blobs, hash)) {
+    const gz = gzipSync(buf, { level: 9 });
+    blobs[hash] = [gz.toString('base64'), gz.byteLength];
   }
-  return digest;
+  return { hash, length: buf.byteLength };
 }
 
 function add(path, type, content, immutable = false) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const digest = putBlob(content);
-  routes[path] = [mime, digest, immutable ? 1 : 0];
-  return digest;
+  const { hash, length } = storeBlob(content);
+  routes[path] = [mime, hash, length, immutable ? 1 : 0];
+  return { mime, hash, length };
 }
 
-function withContentHash(path, digest) {
+function fingerprintPath(path, hash) {
   const dot = path.lastIndexOf('.');
-  const hash = digest.slice(0, 12);
-  return dot === -1 ? `${path}.${hash}` : `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
+  return `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
 }
 
-function addHashed(canonicalPath, type, content) {
+function addStatic(path, type, content, urlMap) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const digest = putBlob(content);
-  const hashedPath = withContentHash(canonicalPath, digest);
-  routes[canonicalPath] = [mime, digest, 0];
-  routes[hashedPath] = [mime, digest, 1];
-  return hashedPath;
+  const { hash, length } = storeBlob(content);
+  const fingerprinted = fingerprintPath(path, hash);
+  routes[fingerprinted] = [mime, hash, length, 1];
+  routes[path] = [mime, hash, length, 0];
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
 }
 
-const siteAssetMap = {
-  '/assets/tokens.css': addHashed('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css')),
-  '/assets/site.css': addHashed('/assets/site.css', 'text/css', read('site.css')),
-  '/assets/site.js': addHashed('/assets/site.js', 'text/javascript', read('site.js')),
-  '/assets/ordinality-icon.svg': addHashed('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'))
-};
-add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
+addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+addStatic('/assets/site.js', 'text/javascript', read('site.js'), assetUrls);
+addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
-function rewriteSiteAssetRefs(html) {
+function rewriteAssetRefs(html) {
   let out = html;
-  for (const [canonical, hashed] of Object.entries(siteAssetMap)) {
-    out = out
-      .replaceAll(`href="${canonical}"`, `href="${hashed}"`)
-      .replaceAll(`src="${canonical}"`, `src="${hashed}"`);
+  for (const [unhashed, fingerprinted] of assetUrls) {
+    out = out.replaceAll(unhashed, fingerprinted);
   }
   return out;
 }
@@ -108,7 +107,7 @@ function renderPage(path, id, title, description) {
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
     seoHead, main: mainHtml };
-  return rewriteSiteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
+  return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 for (const [path, id, title, description] of pages) {
   add(path, 'text/html', renderPage(path, id, title, description));
@@ -137,41 +136,49 @@ const protoFiles = existsSync(protoDir)
       .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
-const workbenchHashedNames = {};
+const protoHtmlFiles = [];
 const protoAssetFiles = protoFiles
-  .filter(name => !name.endsWith('.html'))
+  .filter(name => {
+    if (name.endsWith('.html')) {
+      protoHtmlFiles.push(name);
+      return false;
+    }
+    return true;
+  })
   .sort((a, b) => (a === 'tokens.css' ? -1 : b === 'tokens.css' ? 1 : a.localeCompare(b)));
+
 for (const name of protoAssetFiles) {
   const ext = name.slice(name.lastIndexOf('.'));
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
-  if (ext === '.css' && Object.hasOwn(workbenchHashedNames, 'tokens.css')) {
-    content = content.replaceAll('@import "./tokens.css";', `@import "./${workbenchHashedNames['tokens.css']}";`);
+  if (ext === '.css' && workbenchAssetUrls.has('/workbench/tokens.css')) {
+    const tokensName = workbenchAssetUrls.get('/workbench/tokens.css').slice('/workbench/'.length);
+    content = content.replaceAll('@import "./tokens.css";', `@import "./${tokensName}";`);
   }
-  const hashedPath = addHashed(`/workbench/${name}`, mime, content);
-  workbenchHashedNames[name] = hashedPath.slice('/workbench/'.length);
+  addStatic(`/workbench/${name}`, mime, content, workbenchAssetUrls);
 }
 
-function rewriteWorkbenchAssetRefs(html) {
-  let out = html;
-  for (const [name, hashedName] of Object.entries(workbenchHashedNames)) {
+function rewriteWorkbenchRefs(html) {
+  let out = rewriteAssetRefs(html);
+  for (const [unhashed, fingerprinted] of workbenchAssetUrls) {
+    const name = unhashed.slice('/workbench/'.length);
     out = out
-      .replaceAll(`href="./${name}"`, `href="./${hashedName}"`)
-      .replaceAll(`src="./${name}"`, `src="./${hashedName}"`);
+      .replaceAll(`href="./${name}"`, `href="${fingerprinted}"`)
+      .replaceAll(`src="./${name}"`, `src="${fingerprinted}"`);
   }
   return out;
 }
 
-for (const name of protoFiles.filter(fileName => fileName.endsWith('.html'))) {
+for (const name of protoHtmlFiles) {
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
     content = content
-      .replace('</title>', `</title>\n  <link rel="icon" href="${siteAssetMap['/assets/ordinality-icon.svg']}" type="image/svg+xml">`)
+      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
-    add('/workbench/', 'text/html', rewriteWorkbenchAssetRefs(content));
+    add('/workbench/', mimeByExt['.html'], rewriteWorkbenchRefs(content));
   } else {
-    add(`/workbench/${name}`, 'text/html', rewriteWorkbenchAssetRefs(content));
+    add(`/workbench/${name}`, mimeByExt['.html'], rewriteWorkbenchRefs(content));
   }
 }
 

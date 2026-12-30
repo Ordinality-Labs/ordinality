@@ -1,4 +1,4 @@
-// build.mjs passes the gzip-compressed data map into createHandler(data).
+// build.mjs passes the deduplicated gzip blobs and route metadata into createHandler(data).
 const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -14,12 +14,13 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
-function matchesIfNoneMatch(header, etag) {
-  if (!header) return false;
-  const trimmed = header.trim();
+function matchesIfNoneMatch(headerValue, etag) {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
   if (trimmed === '*') return true;
   for (const part of trimmed.split(',')) {
-    if (part.trim().replace(/^W\//, '') === etag) return true;
+    const token = part.trim();
+    if (token === etag || token === `W/${etag}`) return true;
   }
   return false;
 }
@@ -49,29 +50,33 @@ function decodeBase64(b64) {
 export function createHandler(data) {
   const { blobs, routes } = data;
   const gzipCache = new Map();
-  const plainCache = new Map();
+  const decodedCache = new Map();
+  const pendingDecodes = new Map();
 
-  function getGzipBytes(blobKey, payload) {
-    let bytes = gzipCache.get(blobKey);
+  function getGzipBytes(hash) {
+    let bytes = gzipCache.get(hash);
     if (!bytes) {
-      bytes = decodeBase64(payload);
-      gzipCache.set(blobKey, bytes);
+      bytes = decodeBase64(blobs[hash][0]);
+      gzipCache.set(hash, bytes);
     }
     return bytes;
   }
 
-  function getPlainBytes(blobKey, payload) {
-    let pending = plainCache.get(blobKey);
+  async function decodeBlob(hash) {
+    const cached = decodedCache.get(hash);
+    if (cached) return cached;
+    let pending = pendingDecodes.get(hash);
     if (!pending) {
-      const gz = getGzipBytes(blobKey, payload);
-      const stream = new Response(gz).body.pipeThrough(new DecompressionStream('gzip'));
-      pending = new Response(stream).arrayBuffer()
-        .then(buf => new Uint8Array(buf))
-        .catch(err => {
-          plainCache.delete(blobKey);
-          throw err;
-        });
-      plainCache.set(blobKey, pending);
+      pending = (async () => {
+        const compressed = getGzipBytes(hash);
+        const stream = new Response(compressed).body.pipeThrough(new DecompressionStream('gzip'));
+        const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+        decodedCache.set(hash, bytes);
+        return bytes;
+      })().finally(() => {
+        pendingDecodes.delete(hash);
+      });
+      pendingDecodes.set(hash, pending);
     }
     return pending;
   }
@@ -88,6 +93,7 @@ export function createHandler(data) {
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
+        headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 405, headers });
       }
       if (
@@ -95,35 +101,51 @@ export function createHandler(data) {
         (protocol === 'https:' && hostname === 'www.ordinality.dev')
       ) {
         headers.set('Location', `https://ordinality.dev${pathname}${search}`);
+        headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
       if (Object.hasOwn(redirects, pathname) || Object.hasOwn(routes, pathname + '/')) {
         headers.set('Location', withSearch(redirects[pathname] ?? pathname + '/', search));
+        headers.set('Cache-Control', 'public, max-age=3600');
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
       const assetKey = pathname === '/workbench/index.html' ? '/workbench/' : pathname;
       const found = assetKey !== '/404.html' && Object.hasOwn(routes, assetKey);
-      const [type, blobKey, immutable] = found ? routes[assetKey] : routes['/404.html'];
-      const [payload, etag] = blobs[blobKey];
-      headers.set('Content-Type', type);
-      headers.set('Cache-Control', found && immutable ? 'public, max-age=31536000, immutable' : 'no-cache');
-      headers.set('Vary', 'Accept-Encoding');
       if (!found) headers.set('X-Robots-Tag', 'noindex');
-      if (found) {
-        headers.set('ETag', etag);
-        if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
-          return new Response(null, { status: 304, headers });
-        }
-      }
       const gzip = acceptsGzip(request.headers.get('Accept-Encoding'));
+      if (!found) {
+        const [type, hash, byteLength] = routes['/404.html'];
+        headers.set('Content-Type', type);
+        headers.set('Cache-Control', 'no-store');
+        headers.set('Vary', 'Accept-Encoding');
+        if (gzip) {
+          headers.set('Content-Encoding', 'gzip');
+          headers.set('Content-Length', String(blobs[hash][1]));
+          return new Response(head ? null : getGzipBytes(hash), { status: 404, headers });
+        }
+        headers.set('Content-Length', String(byteLength));
+        const body = head ? null : await decodeBlob(hash);
+        return new Response(body, { status: 404, headers });
+      }
+      const [type, hash, byteLength, immutable] = routes[assetKey];
+      const etag = `"${hash}"`;
+      const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
+      headers.set('ETag', etag);
+      headers.set('Cache-Control', cacheControl);
+      headers.set('Vary', 'Accept-Encoding');
+      if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      headers.set('Content-Type', type);
       if (gzip) {
         headers.set('Content-Encoding', 'gzip');
-        const body = head ? null : getGzipBytes(blobKey, payload);
-        return new Response(body, { status: found ? 200 : 404, headers });
+        headers.set('Content-Length', String(blobs[hash][1]));
+        return new Response(head ? null : getGzipBytes(hash), { status: 200, headers });
       }
-      const body = head ? null : await getPlainBytes(blobKey, payload);
-      return new Response(body, { status: found ? 200 : 404, headers });
+      headers.set('Content-Length', String(byteLength));
+      const body = head ? null : await decodeBlob(hash);
+      return new Response(body, { status: 200, headers });
     }
   };
 }

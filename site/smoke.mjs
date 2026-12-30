@@ -12,8 +12,8 @@ const { default: worker } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
 
 const origin = 'https://ordinality.dev';
-const strongEtagPattern = /^"[0-9a-f]{32}"$/;
-const immutableCacheControl = 'public, max-age=31536000, immutable';
+const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
+const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 
 const expectedRoutes = [
   ['/', 'text/html; charset=utf-8', true],
@@ -55,7 +55,53 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   );
 }
 
+async function assert304Variants(path, etag, expectedCacheControl) {
+  const variants = [
+    etag,
+    `W/${etag}`,
+    `"other-tag", ${etag}, W/"another"`,
+    '*',
+  ];
+  for (const ifNoneMatch of variants) {
+    for (const method of ['GET', 'HEAD']) {
+      const res = await worker.fetch(
+        new Request(`${origin}${path}`, {
+          method,
+          headers: { 'If-None-Match': ifNoneMatch },
+        })
+      );
+      assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
+      assertSecurityHeaders(res, `${method} ${path} 304`);
+      assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
+      assert.equal(
+        res.headers.get('Cache-Control'),
+        expectedCacheControl,
+        `${method} ${path} 304: unexpected Cache-Control`
+      );
+      assert.equal(
+        res.headers.get('Vary'),
+        'Accept-Encoding',
+        `${method} ${path} 304: expected Vary: Accept-Encoding`
+      );
+      const body = new Uint8Array(await res.arrayBuffer());
+      assert.equal(body.byteLength, 0, `${method} ${path} 304: expected empty body`);
+    }
+  }
+
+  const mismatchRes = await worker.fetch(
+    new Request(`${origin}${path}`, {
+      method: 'GET',
+      headers: { 'If-None-Match': '"0000000000000000"' },
+    })
+  );
+  assert.equal(mismatchRes.status, 200, `GET ${path} (mismatched If-None-Match): expected 200`);
+}
+
 const htmlByRoute = new Map();
+let homeHtml = '';
+let workbenchHtml = '';
+const unhashedEtags = new Map();
+const unhashedBodies = new Map();
 
 for (const [path, expectedType, isHtml] of expectedRoutes) {
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
@@ -71,6 +117,8 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     'no-cache',
     `GET ${path}: expected Cache-Control: no-cache`
   );
+  const etag = getRes.headers.get('ETag');
+  assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${path}: expected strong quoted ETag`);
   assert.equal(
     getRes.headers.get('Vary'),
     'Accept-Encoding',
@@ -81,17 +129,24 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
     null,
     `GET ${path}: unexpected X-Robots-Tag header`
   );
-  const etag = getRes.headers.get('ETag');
-  assert.match(etag ?? '', strongEtagPattern, `GET ${path}: expected strong ETag`);
 
   const bytes = new Uint8Array(await getRes.arrayBuffer());
   assert.ok(bytes.byteLength > 0, `GET ${path}: expected non-empty body`);
+  assert.equal(
+    getRes.headers.get('Content-Length'),
+    String(bytes.byteLength),
+    `GET ${path}: expected exact Content-Length`
+  );
+  unhashedEtags.set(path, etag);
+  unhashedBodies.set(path, bytes);
 
   if (isHtml) {
     const html = new TextDecoder().decode(bytes);
     htmlByRoute.set(path, html);
     assert.match(html, /<!doctype html>/i, `GET ${path}: missing <!doctype html>`);
     assert.ok(!/\{\{\w+\}\}/.test(html), `GET ${path}: unresolved template placeholder found`);
+    if (path === '/') homeHtml = html;
+    if (path === '/workbench/') workbenchHtml = html;
     if (path !== '/workbench/') {
       assert.ok(
         html.includes(`<link rel="canonical" href="${origin}${path}">`),
@@ -110,96 +165,91 @@ for (const [path, expectedType, isHtml] of expectedRoutes) {
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(headRes.headers.get('Cache-Control'), 'no-cache', `HEAD ${path}: expected Cache-Control: no-cache`);
   assert.equal(headRes.headers.get('ETag'), etag, `HEAD ${path}: expected matching ETag`);
+  assert.equal(
+    headRes.headers.get('Content-Length'),
+    String(bytes.byteLength),
+    `HEAD ${path}: expected exact Content-Length`
+  );
+  assert.equal(
+    headRes.headers.get('Vary'),
+    'Accept-Encoding',
+    `HEAD ${path}: expected Vary: Accept-Encoding`
+  );
   assert.equal(headRes.headers.get('X-Robots-Tag'), null, `HEAD ${path}: unexpected X-Robots-Tag header`);
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
-  const get304 = await worker.fetch(new Request(`${origin}${path}`, {
-    method: 'GET',
-    headers: { 'If-None-Match': etag }
-  }));
-  assert.equal(get304.status, 304, `GET ${path} with If-None-Match: expected 304`);
-  assertSecurityHeaders(get304, `GET 304 ${path}`);
-  assert.equal(get304.headers.get('ETag'), etag, `GET 304 ${path}: expected ETag`);
-  assert.equal(get304.headers.get('Cache-Control'), 'no-cache', `GET 304 ${path}: expected Cache-Control: no-cache`);
-  assert.equal((await get304.arrayBuffer()).byteLength, 0, `GET 304 ${path}: expected empty body`);
-
-  const head304 = await worker.fetch(new Request(`${origin}${path}`, {
-    method: 'HEAD',
-    headers: { 'If-None-Match': `"stale", W/${etag}` }
-  }));
-  assert.equal(head304.status, 304, `HEAD ${path} with If-None-Match list: expected 304`);
-  assertSecurityHeaders(head304, `HEAD 304 ${path}`);
-  assert.equal((await head304.arrayBuffer()).byteLength, 0, `HEAD 304 ${path}: expected empty body`);
-
-  const mismatchRes = await worker.fetch(new Request(`${origin}${path}`, {
-    method: 'GET',
-    headers: { 'If-None-Match': '"00000000000000000000000000000000"' }
-  }));
-  assert.equal(mismatchRes.status, 200, `GET ${path} with non-matching If-None-Match: expected 200`);
+  await assert304Variants(path, etag, 'no-cache');
 }
 
-// Verify hashed asset references in marketing HTML and /workbench/ HTML.
-const homeHtml = htmlByRoute.get('/');
-assert.ok(homeHtml, 'Missing rendered / HTML');
-const hashedSiteRefs = [...homeHtml.matchAll(/(?:href|src)="(\/assets\/[^"]+\.[0-9a-f]{12}\.(?:css|js|svg))"/g)]
-  .map(match => match[1]);
-const uniqueHashedSiteRefs = [...new Set(hashedSiteRefs)];
-assert.equal(
-  uniqueHashedSiteRefs.length,
-  4,
-  `Expected 4 unique hashed site assets in /, found: ${uniqueHashedSiteRefs.join(', ')}`
-);
+const fingerprintedRefs = new Set([
+  ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+]);
+assert.ok(fingerprintedRefs.size >= 40, `Expected fingerprinted static URLs in HTML, found ${fingerprintedRefs.size}`);
 assert.ok(
-  homeHtml.includes('content="https://ordinality.dev/assets/social.jpg"'),
-  'Expected canonical /assets/social.jpg social preview URL to remain unhashed'
-);
-
-const wbHtml = htmlByRoute.get('/workbench/');
-assert.ok(wbHtml, 'Missing rendered /workbench/ HTML');
-const hashedWbRefs = [...wbHtml.matchAll(/(?:href|src)="\.\/([^"]+\.[0-9a-f]{12}\.(?:css|js))"/g)]
-  .map(match => `/workbench/${match[1]}`);
-const uniqueHashedWbRefs = [...new Set(hashedWbRefs)];
-assert.ok(
-  uniqueHashedWbRefs.length >= 38,
-  `Expected at least 38 hashed CSS/JS assets in /workbench/, found ${uniqueHashedWbRefs.length}`
-);
-assert.ok(
-  !/(?:href|src)="\.\/[^"]+(?<!\.[0-9a-f]{12})\.(?:css|js)"/.test(wbHtml),
+  !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
 );
 
-const hashedAssetsToVerify = [...uniqueHashedSiteRefs, ...uniqueHashedWbRefs];
-for (const assetPath of hashedAssetsToVerify) {
-  const res = await worker.fetch(new Request(`${origin}${assetPath}`, { method: 'GET' }));
-  assert.equal(res.status, 200, `GET ${assetPath}: expected 200`);
-  assertSecurityHeaders(res, `GET ${assetPath}`);
-  assert.equal(
-    res.headers.get('Cache-Control'),
-    immutableCacheControl,
-    `GET ${assetPath}: expected immutable Cache-Control`
-  );
-  assert.equal(res.headers.get('Vary'), 'Accept-Encoding', `GET ${assetPath}: expected Vary: Accept-Encoding`);
-  const etag = res.headers.get('ETag');
-  assert.match(etag ?? '', strongEtagPattern, `GET ${assetPath}: expected strong ETag`);
-  const body = new Uint8Array(await res.arrayBuffer());
-  assert.ok(body.byteLength > 0, `GET ${assetPath}: expected non-empty body`);
+const mimeByExt = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.jpg': 'image/jpeg',
+};
 
-  if (assetPath.startsWith('/workbench/styles.')) {
-    const cssText = new TextDecoder().decode(body);
+for (const fpPath of fingerprintedRefs) {
+  const ext = fpPath.slice(fpPath.lastIndexOf('.'));
+  const expectedType = mimeByExt[ext];
+  const getRes = await worker.fetch(new Request(`${origin}${fpPath}`, { method: 'GET' }));
+  assert.equal(getRes.status, 200, `GET ${fpPath}: expected 200`);
+  assertSecurityHeaders(getRes, `GET ${fpPath}`);
+  assert.equal(getRes.headers.get('Content-Type'), expectedType, `GET ${fpPath}: unexpected Content-Type`);
+  assert.equal(
+    getRes.headers.get('Cache-Control'),
+    IMMUTABLE_CC,
+    `GET ${fpPath}: expected immutable Cache-Control`
+  );
+  assert.equal(getRes.headers.get('Vary'), 'Accept-Encoding', `GET ${fpPath}: expected Vary: Accept-Encoding`);
+  const etag = getRes.headers.get('ETag');
+  assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${fpPath}: expected strong quoted ETag`);
+  const bytes = new Uint8Array(await getRes.arrayBuffer());
+  assert.ok(bytes.byteLength > 0, `GET ${fpPath}: expected non-empty body`);
+  assert.equal(
+    getRes.headers.get('Content-Length'),
+    String(bytes.byteLength),
+    `GET ${fpPath}: expected exact Content-Length`
+  );
+
+  if (fpPath.startsWith('/workbench/styles.')) {
+    const cssText = new TextDecoder().decode(bytes);
     assert.match(
       cssText,
-      /@import "\.\/tokens\.[0-9a-f]{12}\.css";/,
-      `GET ${assetPath}: expected rewritten hashed @import for tokens.css`
+      /@import "\.\/tokens\.[0-9a-f]{16}\.css";/,
+      `GET ${fpPath}: expected rewritten fingerprinted @import for tokens.css`
     );
   }
 
-  const reval = await worker.fetch(new Request(`${origin}${assetPath}`, {
-    method: 'GET',
-    headers: { 'If-None-Match': etag }
-  }));
-  assert.equal(reval.status, 304, `GET ${assetPath} with If-None-Match: expected 304`);
-  assert.equal(reval.headers.get('Cache-Control'), immutableCacheControl, `GET 304 ${assetPath}: expected immutable Cache-Control`);
+  const unhashedPath = fpPath.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
+  if (unhashedEtags.has(unhashedPath)) {
+    assert.equal(etag, unhashedEtags.get(unhashedPath), `${fpPath}: ETag should match ${unhashedPath}`);
+    assert.deepEqual(bytes, unhashedBodies.get(unhashedPath), `${fpPath}: body should match ${unhashedPath}`);
+  }
+
+  const headRes = await worker.fetch(new Request(`${origin}${fpPath}`, { method: 'HEAD' }));
+  assert.equal(headRes.status, 200, `HEAD ${fpPath}: expected 200`);
+  assertSecurityHeaders(headRes, `HEAD ${fpPath}`);
+  assert.equal(headRes.headers.get('Cache-Control'), IMMUTABLE_CC, `HEAD ${fpPath}: expected immutable Cache-Control`);
+  assert.equal(headRes.headers.get('ETag'), etag, `HEAD ${fpPath}: expected matching ETag`);
+  assert.equal(
+    headRes.headers.get('Content-Length'),
+    String(bytes.byteLength),
+    `HEAD ${fpPath}: expected exact Content-Length`
+  );
+  assert.equal((await headRes.arrayBuffer()).byteLength, 0, `HEAD ${fpPath}: expected empty body`);
+
+  await assert304Variants(fpPath, etag, IMMUTABLE_CC);
 }
 
 // Verify gzip passthrough without DecompressionStream and isolate buffer cache reuse on repeat plain requests.
@@ -220,7 +270,6 @@ globalThis.atob = function spyAtob(input) {
 };
 
 try {
-  // Test the live bundled worker with gzip & repeat plain requests.
   const gzipRes = await worker.fetch(new Request(`${origin}/`, {
     method: 'GET',
     headers: { 'Accept-Encoding': 'gzip, deflate, br' }
@@ -230,10 +279,14 @@ try {
   assert.equal(gzipRes.headers.get('Vary'), 'Accept-Encoding', 'GET / (gzip): expected Vary: Accept-Encoding');
   assert.equal(decompressionCalls, 0, 'GET / (gzip): must not invoke DecompressionStream');
   const gzBytes = new Uint8Array(await gzipRes.arrayBuffer());
+  assert.equal(
+    gzipRes.headers.get('Content-Length'),
+    String(gzBytes.byteLength),
+    'GET / (gzip): expected exact gzip Content-Length'
+  );
   const inflated = new TextDecoder().decode(gunzipSync(gzBytes));
   assert.equal(inflated, homeHtml, 'GET / (gzip): gunzipped body must match plain HTML');
 
-  // Verify gzip;q=0 serves plain bytes instead of gzip.
   const gzipQ0Res = await worker.fetch(new Request(`${origin}/`, {
     method: 'GET',
     headers: { 'Accept-Encoding': 'gzip;q=0' }
@@ -242,7 +295,6 @@ try {
   assert.equal(gzipQ0Res.headers.get('Content-Encoding'), null, 'GET / (gzip;q=0): must not set Content-Encoding: gzip');
   assert.equal(await gzipQ0Res.text(), homeHtml, 'GET / (gzip;q=0): body mismatch');
 
-  // Repeat plain request on already-cached route must not call atob or DecompressionStream.
   const cachedPlainRes = await worker.fetch(new Request(`${origin}/`, { method: 'GET' }));
   assert.equal(cachedPlainRes.status, 200, 'Repeat plain GET /: expected 200');
   assert.equal(cachedPlainRes.headers.get('Content-Encoding'), null, 'Repeat plain GET /: unexpected Content-Encoding');
@@ -250,7 +302,6 @@ try {
   assert.equal(atobCalls, 0, 'Repeat plain GET /: must reuse isolate cache without calling atob');
   assert.equal(decompressionCalls, 0, 'Repeat plain GET /: must reuse isolate cache without calling DecompressionStream');
 
-  // Cold isolate test: gzip request must never invoke DecompressionStream; second plain request must reuse cache.
   const coldWorker = (await import(`${workerUrl.href}?cold=1`)).default;
   const coldHeadGzip = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, {
     method: 'HEAD',
@@ -258,6 +309,7 @@ try {
   }));
   assert.equal(coldHeadGzip.status, 200, 'Cold HEAD gzip: expected 200');
   assert.equal(coldHeadGzip.headers.get('Content-Encoding'), 'gzip', 'Cold HEAD gzip: expected Content-Encoding: gzip');
+  assert.ok(Number(coldHeadGzip.headers.get('Content-Length')) > 0, 'Cold HEAD gzip: expected positive Content-Length');
   assert.equal((await coldHeadGzip.arrayBuffer()).byteLength, 0, 'Cold HEAD gzip: expected empty body');
   assert.equal(atobCalls, 0, 'Cold HEAD gzip: must not decode base64 for HEAD');
   assert.equal(decompressionCalls, 0, 'Cold HEAD gzip: must not invoke DecompressionStream for HEAD');
@@ -270,7 +322,13 @@ try {
   assert.equal(coldGzip.headers.get('Content-Encoding'), 'gzip', 'Cold gzip GET: expected Content-Encoding: gzip');
   assert.equal(decompressionCalls, 0, 'Cold gzip GET: must not invoke DecompressionStream');
   assert.equal(atobCalls, 1, 'Cold gzip GET: expected single atob decode');
-  const coldInflated = new TextDecoder().decode(gunzipSync(new Uint8Array(await coldGzip.arrayBuffer())));
+  const coldGzBytes = new Uint8Array(await coldGzip.arrayBuffer());
+  assert.equal(
+    coldGzip.headers.get('Content-Length'),
+    String(coldGzBytes.byteLength),
+    'Cold gzip GET: expected exact gzip Content-Length'
+  );
+  const coldInflated = new TextDecoder().decode(gunzipSync(coldGzBytes));
   assert.equal(coldInflated, htmlByRoute.get('/how-it-works/'), 'Cold gzip GET: gunzipped body mismatch');
 
   const coldPlain1 = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'GET' }));
@@ -308,6 +366,11 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     expectedLocation,
     `GET ${fromPath}: unexpected Location`
   );
+  assert.equal(
+    res.headers.get('Cache-Control'),
+    'public, max-age=3600',
+    `GET ${fromPath}: expected Cache-Control: public, max-age=3600`
+  );
 
   const headRes = await worker.fetch(new Request(`${origin}${fromPath}`, { method: 'HEAD' }));
   assert.equal(headRes.status, 308, `HEAD ${fromPath}: expected 308 redirect`);
@@ -317,6 +380,11 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     expectedLocation,
     `HEAD ${fromPath}: unexpected Location`
   );
+  assert.equal(
+    headRes.headers.get('Cache-Control'),
+    'public, max-age=3600',
+    `HEAD ${fromPath}: expected Cache-Control: public, max-age=3600`
+  );
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${fromPath}: expected empty body`);
 }
@@ -325,8 +393,12 @@ for (const notFoundPath of ['/no-such-route', '/404.html']) {
   const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }));
   assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
   assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
-  assert.equal(notFoundRes.headers.get('Cache-Control'), 'no-cache', `GET ${notFoundPath}: expected Cache-Control: no-cache`);
   assert.equal(notFoundRes.headers.get('ETag'), null, `GET ${notFoundPath}: must not emit ETag on 404`);
+  assert.equal(
+    notFoundRes.headers.get('Cache-Control'),
+    'no-store',
+    `GET ${notFoundPath}: expected Cache-Control: no-store`
+  );
   assert.equal(
     notFoundRes.headers.get('X-Robots-Tag'),
     'noindex',
@@ -343,9 +415,19 @@ for (const notFoundPath of ['/no-such-route', '/404.html']) {
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
 }
 
+const notFoundWithInm = await worker.fetch(
+  new Request(`${origin}/no-such-route`, { method: 'GET', headers: { 'If-None-Match': '*' } })
+);
+assert.equal(notFoundWithInm.status, 404, 'GET /no-such-route with If-None-Match: * should remain 404');
+
 const notFoundHeadRes = await worker.fetch(new Request(`${origin}/no-such-route`, { method: 'HEAD' }));
 assert.equal(notFoundHeadRes.status, 404, 'HEAD /no-such-route: expected 404');
 assertSecurityHeaders(notFoundHeadRes, 'HEAD /no-such-route');
+assert.equal(
+  notFoundHeadRes.headers.get('Cache-Control'),
+  'no-store',
+  'HEAD /no-such-route: expected Cache-Control: no-store'
+);
 assert.equal(
   notFoundHeadRes.headers.get('X-Robots-Tag'),
   'noindex',
@@ -358,6 +440,7 @@ const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { metho
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
 assertSecurityHeaders(methodNotAllowedRes, 'POST /');
 assert.equal(methodNotAllowedRes.headers.get('Allow'), 'GET, HEAD', 'POST /: expected Allow: GET, HEAD');
+assert.equal(methodNotAllowedRes.headers.get('Cache-Control'), 'no-store', 'POST /: expected Cache-Control: no-store');
 
 const expectedHttpRedirects = [
   ['http://ordinality.dev/', 'https://ordinality.dev/'],
@@ -403,5 +486,5 @@ for (const localUrl of localDevUrls) {
 }
 
 console.log(
-  `Verified ${expectedRoutes.length} routes, ${hashedAssetsToVerify.length} hashed immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, and security headers.`
+  `Verified ${expectedRoutes.length} routes, ${fingerprintedRefs.size} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, and security headers.`
 );
