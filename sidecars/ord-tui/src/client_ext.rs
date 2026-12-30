@@ -20,20 +20,15 @@ pub struct SplitOptions {
 
 impl OrdClient {
     /// Runs `ord git colocate --json` with cancellation support.
-    pub fn git_colocate_cancellable(
+    pub(crate) fn git_colocate_cancellable(
         &self,
         handle: &Arc<ProcessHandle>,
     ) -> Result<GitColocateData, ClientError> {
         self.call_json_cancellable(&["git", "colocate"], handle)
     }
 
-    /// Runs `ord git colocate --json`.
-    pub fn git_colocate(&self) -> Result<GitColocateData, ClientError> {
-        self.call_json(&["git", "colocate"])
-    }
-
     /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json` with cancellation support.
-    pub fn merge_cancellable(
+    pub(crate) fn merge_cancellable(
         &self,
         revsets: &[String],
         message: Option<&str>,
@@ -44,20 +39,9 @@ impl OrdClient {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call_json_cancellable(&refs, handle)
     }
-    /// Runs `ord merge <revsets...> [-m <msg>] [--dry-run] --json`.
-    pub fn merge(
-        &self,
-        revsets: &[String],
-        message: Option<&str>,
-        dry_run: bool,
-    ) -> Result<MergeData, ClientError> {
-        let args = build_merge_args(revsets, message, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
 
     /// Runs `ord split [-r <rev>] [-m <msg>] [--dry-run] -- <paths...> --json` with cancellation support.
-    pub fn split_cancellable(
+    pub(crate) fn split_cancellable(
         &self,
         options: &SplitOptions,
         handle: &Arc<ProcessHandle>,
@@ -67,15 +51,8 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord split [-r <rev>] [-m <msg>] [--dry-run] -- <paths...> --json`.
-    pub fn split(&self, options: &SplitOptions) -> Result<SplitData, ClientError> {
-        let args = build_split_args(options);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord revert [--dry-run] <revsets...> --json` with cancellation support.
-    pub fn revert_cancellable(
+    pub(crate) fn revert_cancellable(
         &self,
         revsets: &[String],
         dry_run: bool,
@@ -86,15 +63,8 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord revert [--dry-run] <revsets...> --json`.
-    pub fn revert(&self, revsets: &[String], dry_run: bool) -> Result<RevertData, ClientError> {
-        let args = build_revert_args(revsets, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord clean [--dry-run | --force] [--ignored] --json` with cancellation support.
-    pub fn clean_cancellable(
+    pub(crate) fn clean_cancellable(
         &self,
         dry_run: bool,
         ignored: bool,
@@ -104,14 +74,8 @@ impl OrdClient {
         self.call_json_cancellable(&args, handle)
     }
 
-    /// Runs `ord clean [--dry-run | --force] [--ignored] --json`.
-    pub fn clean(&self, dry_run: bool, ignored: bool) -> Result<CleanData, ClientError> {
-        let args = build_clean_args(dry_run, ignored);
-        self.call_json(&args)
-    }
-
     /// Runs `ord stash list --json` with cancellation support.
-    pub fn stash_list_cancellable(
+    pub(crate) fn stash_list_cancellable(
         &self,
         handle: &Arc<ProcessHandle>,
     ) -> Result<StashListData, ClientError> {
@@ -124,7 +88,7 @@ impl OrdClient {
     }
 
     /// Runs `ord stash push [-m <msg>] [--dry-run] --json` with cancellation support.
-    pub fn stash_push_cancellable(
+    pub(crate) fn stash_push_cancellable(
         &self,
         message: Option<&str>,
         dry_run: bool,
@@ -147,7 +111,7 @@ impl OrdClient {
     }
 
     /// Runs `ord stash pop [<target>] [--dry-run] --json` with cancellation support.
-    pub fn stash_pop_cancellable(
+    pub(crate) fn stash_pop_cancellable(
         &self,
         target: Option<&str>,
         dry_run: bool,
@@ -158,19 +122,8 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord stash pop [<target>] [--dry-run] --json`.
-    pub fn stash_pop(
-        &self,
-        target: Option<&str>,
-        dry_run: bool,
-    ) -> Result<StashApplyData, ClientError> {
-        let args = build_stash_target_args("pop", target, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord stash apply [<target>] [--dry-run] --json` with cancellation support.
-    pub fn stash_apply_cancellable(
+    pub(crate) fn stash_apply_cancellable(
         &self,
         target: Option<&str>,
         dry_run: bool,
@@ -193,7 +146,7 @@ impl OrdClient {
     }
 
     /// Runs `ord stash drop [<target>] [--dry-run] --json` with cancellation support.
-    pub fn stash_drop_cancellable(
+    pub(crate) fn stash_drop_cancellable(
         &self,
         target: Option<&str>,
         dry_run: bool,
@@ -215,6 +168,7 @@ impl OrdClient {
         self.call_json(&refs)
     }
 }
+
 fn build_merge_args(revsets: &[String], message: Option<&str>, dry_run: bool) -> Vec<String> {
     let mut args = vec!["merge".to_owned()];
     if let Some(m) = message.filter(|s| !s.is_empty()) {
