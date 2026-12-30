@@ -689,29 +689,29 @@
       }
       if (els.sparseInitBtn) {
         els.sparseInitBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse init --no-cone');
+          host.executeCommand('ord git sparse init --no-cone');
         });
       }
       if (els.sparseSetBtn) {
         els.sparseSetBtn.addEventListener('click', function () {
           var pat = (els.sparsePatternInput && els.sparsePatternInput.value.trim()) || 'src/auth/**';
-          host.executeCommand('ord sparse set --no-cone ' + pat);
+          host.executeCommand('ord git sparse set --no-cone ' + pat);
         });
       }
       if (els.sparseAddBtn) {
         els.sparseAddBtn.addEventListener('click', function () {
           var pat = (els.sparsePatternInput && els.sparsePatternInput.value.trim()) || 'Cargo.toml';
-          host.executeCommand('ord sparse add ' + pat);
+          host.executeCommand('ord git sparse add ' + pat);
         });
       }
       if (els.sparseListBtn) {
         els.sparseListBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse list');
+          host.executeCommand('ord git sparse list');
         });
       }
       if (els.sparseDisableBtn) {
         els.sparseDisableBtn.addEventListener('click', function () {
-          host.executeCommand('ord sparse disable');
+          host.executeCommand('ord git sparse disable');
         });
       }
 
