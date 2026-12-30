@@ -29,7 +29,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 47)
+        self.assertEqual(len(parsed_jobs), 49)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
@@ -226,7 +226,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                     "ord_tui",
                     "vscode_extension",
                     "sign_action",
-                    "verify_proof_action",
+                    "verify_proof_action", "verify_provenance_action",
                     "action_cold",
                     "fault",
                     "no_default",
@@ -278,7 +278,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             "ord_tui",
             "vscode_extension",
             "sign_action",
-            "verify_proof_action",
+            "verify_proof_action", "verify_provenance_action",
             "action_cold",
             "fault",
             "no_default",
@@ -532,7 +532,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(out["automation_modules"], "all")
         for expected_true in (
             "rust", "rust_workspace", "fault", "no_default", "e5", "doctest",
-            "sign_action", "verify_proof_action", "action_cold", "appliance_container",
+            "sign_action", "verify_proof_action", "verify_provenance_action", "action_cold", "appliance_container",
         ):
             self.assertEqual(out[expected_true], "true", f"malformed helper must fail closed: {expected_true}")
 
