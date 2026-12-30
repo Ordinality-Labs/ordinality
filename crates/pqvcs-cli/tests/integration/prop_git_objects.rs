@@ -183,26 +183,23 @@ impl Drop for TempDirCleanup {
     }
 }
 
-fn write_loose(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
-    let writer = repo.writer();
+fn write_loose(
+    repo: &ScratchRepo,
+    writer: &LooseWriter,
+    ty: GitObjectType,
+    body: &[u8],
+) -> Result<Written, String> {
     let id = writer
         .write(ty, body)
         .map_err(|error| format!("LooseWriter::write {} failed: {error:?}", ty.as_str()))?;
-    writer
-        .flush()
-        .map_err(|error| format!("LooseWriter::flush {} failed: {error:?}", ty.as_str()))?;
-    let kernel_id = git_object_id(repo.format, ty, body);
-    if id != kernel_id {
+    if id != git_object_id(repo.format, ty, body) {
+        let kind = ty.as_str();
         return Err(format!(
-            "LooseWriter ID differs from kernel git_object_id for {}",
-            ty.as_str()
+            "LooseWriter ID differs from kernel git_object_id for {kind}"
         ));
     }
-    Ok(Written {
-        ty,
-        body: body.to_vec(),
-        id,
-    })
+    let body = body.to_vec();
+    Ok(Written { ty, body, id })
 }
 
 fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(), String> {
@@ -313,6 +310,7 @@ fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(),
 
 fn write_once(
     repo: &ScratchRepo,
+    writer: &LooseWriter,
     ty: GitObjectType,
     body: &[u8],
     written: &mut Vec<Written>,
@@ -323,7 +321,7 @@ fn write_once(
     {
         return Ok(existing.id.clone());
     }
-    let object = write_loose(repo, ty, body)?;
+    let object = write_loose(repo, writer, ty, body)?;
     let id = object.id.clone();
     written.push(object);
     Ok(id)
@@ -615,12 +613,14 @@ fn run_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), TestCaseError>
 
 fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String> {
     let repo = repos.get(case.format);
+    let w = repo.writer();
     let mut written = Vec::new();
-    let primary = write_once(repo, GitObjectType::Blob, &case.primary_blob, &mut written)?;
+    let mut put = |ty, body: &[u8]| write_once(repo, &w, ty, body, &mut written);
+    let primary = put(GitObjectType::Blob, &case.primary_blob)?;
     let secondary = case
         .secondary_blob
         .as_deref()
-        .map(|body| write_once(repo, GitObjectType::Blob, body, &mut written))
+        .map(|b| put(GitObjectType::Blob, b))
         .transpose()?;
 
     let mut root_names = HashSet::new();
@@ -640,7 +640,7 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
         );
         let nested_body = tree_body(&nested_entries)
             .map_err(|error| format!("nested tree_body failed: {error:?}"))?;
-        let nested_id = write_once(repo, GitObjectType::Tree, &nested_body, &mut written)?;
+        let nested_id = put(GitObjectType::Tree, &nested_body)?;
         entries.push(GitTreeEntry {
             mode: 0o040000,
             name: unique_name(&nested.name, &mut root_names),
@@ -649,7 +649,7 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
     }
     let root_body =
         tree_body(&entries).map_err(|error| format!("root tree_body failed: {error:?}"))?;
-    let tree = write_once(repo, GitObjectType::Tree, &root_body, &mut written)?;
+    let tree = put(GitObjectType::Tree, &root_body)?;
 
     let parents = repo
         .fixture_parents
@@ -669,7 +669,9 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
         ord_agent_run: None,
     })
     .map_err(|error| format!("commit_body failed: {error:?}"))?;
-    write_once(repo, GitObjectType::Commit, &commit, &mut written)?;
+    put(GitObjectType::Commit, &commit)?;
+    w.flush()
+        .map_err(|error| format!("LooseWriter::flush failed: {error:?}"))?;
 
     verify_written_objects(repo, &written)?;
     for object in &written {
@@ -685,15 +687,18 @@ fn run_blob_edge_examples(repos: &ScratchRepos) {
         large.push(byte);
     }
     for repo in [&repos.sha1, &repos.sha256] {
+        let w = repo.writer();
         let mut written = Vec::new();
         for body in [
             Vec::new(),
             b"not UTF-8: \xff\xc3\x28".to_vec(),
             large.clone(),
         ] {
-            write_once(repo, GitObjectType::Blob, &body, &mut written)
+            write_once(repo, &w, GitObjectType::Blob, &body, &mut written)
                 .unwrap_or_else(|error| panic!("blob edge example: {error}"));
         }
+        w.flush()
+            .unwrap_or_else(|error| panic!("blob edge flush: {error:?}"));
         verify_written_objects(repo, &written)
             .unwrap_or_else(|error| panic!("blob edge verify: {error}"));
         for object in &written {
