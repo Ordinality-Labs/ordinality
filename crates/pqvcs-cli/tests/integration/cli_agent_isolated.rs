@@ -1,20 +1,31 @@
 //! Integration tests for `ord agent --isolated` and automatic promote-time
 //! cleanup of ephemeral agent workspaces.
 
+#[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
+#[cfg(unix)]
 use pqvcs_cli::keys::publish_delegation;
-use pqvcs_cli::ops::{record, OpIndex};
+#[cfg(unix)]
+use pqvcs_cli::ops::record;
+use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
+#[cfg(unix)]
 use pqvcs_cli_engine::commands::run_meta::{read_run_metadata, RunMetadata};
+#[cfg(unix)]
 use pqvcs_kernel::clock::{Clock, SystemClock};
+#[cfg(unix)]
 use pqvcs_kernel::crypto::KeyPair;
+#[cfg(unix)]
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 
 use pqvcs_cli_test_support::{current_view, init_repo, OrdHarness};
 
+#[cfg(unix)]
 fn find_run_id_by_workload(ord: &OrdHarness, workload: &str) -> String {
     let out = ord.run_in_process(["agent", "list", "--json"]);
     assert_eq!(
@@ -55,6 +66,7 @@ fn workspace_names_in_view(ord: &OrdHarness) -> Vec<String> {
     names
 }
 
+#[cfg(unix)]
 fn start_active_lock_in_workspace(ord: &OrdHarness, work_dir: &Path, run: [u8; 16]) -> File {
     let run_hex = hex::encode(run);
     let repo = Repo::open(work_dir, LockMode::Write).unwrap();
@@ -124,6 +136,7 @@ fn start_active_lock_in_workspace(ord: &OrdHarness, work_dir: &Path, run: [u8; 1
     active
 }
 
+#[cfg(unix)]
 #[test]
 fn isolated_agent_run_provisions_workspace_records_metadata_and_isolates_primary() {
     let ord = OrdHarness::shared("agent-isolated-basic");
@@ -165,8 +178,9 @@ fn isolated_agent_run_provisions_workspace_records_metadata_and_isolates_primary
         stderr_auto.contains("isolated workspace"),
         "expected workspace creation notice on stderr: {stderr_auto}"
     );
+    let normalized_stderr_auto = stderr_auto.replace('\\', "/");
     assert!(
-        stderr_auto.contains(".ord/agent-workspaces/agent-"),
+        normalized_stderr_auto.contains(".ord/agent-workspaces/agent-"),
         "expected managed workspace path on stderr: {stderr_auto}"
     );
     // Primary working copy must be untouched.
@@ -236,11 +250,22 @@ fn isolated_agent_launch_failure_rolls_back_ephemeral_workspace() {
     assert_ne!(out.status.code(), Some(0));
 
     // Ephemeral workspace must be completely cleaned up on launch failure.
-    assert!(!ord.work().join(".ord/agent-workspaces/doomed-ws").exists());
-    assert!(!ord.work().join(".ord/workspaces/doomed-ws").exists());
+    assert!(!ord
+        .work()
+        .join(".ord")
+        .join("agent-workspaces")
+        .join("doomed-ws")
+        .exists());
+    assert!(!ord
+        .work()
+        .join(".ord")
+        .join("workspaces")
+        .join("doomed-ws")
+        .exists());
     assert_eq!(workspace_names_in_view(&ord), vec!["default".to_owned()]);
 }
 
+#[cfg(unix)]
 #[test]
 fn isolated_agent_compare_and_promote_cleanup_dry_run_and_keep_opt_out() {
     let ord = OrdHarness::shared("agent-isolated-promote");
@@ -430,6 +455,7 @@ fn isolated_agent_compare_and_promote_cleanup_dry_run_and_keep_opt_out() {
     assert!(!ord.work().join("only_b.txt").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn promote_preserves_user_managed_workspace_and_refuses_active_lock() {
     let ord = OrdHarness::shared("agent-isolated-safety");
@@ -535,6 +561,7 @@ fn promote_preserves_user_managed_workspace_and_refuses_active_lock() {
     drop(active_lock);
 }
 
+#[cfg(unix)]
 #[test]
 fn isolated_agent_colocated_git_worktree_parity_and_promote_cleanup() {
     let ord = OrdHarness::shared("agent-isolated-colocated");
