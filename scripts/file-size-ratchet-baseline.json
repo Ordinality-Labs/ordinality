@@ -73,7 +73,6 @@
     "crates/pqvcs-cli-inspect/src/commands/status.rs": 989,
     "crates/pqvcs-cli-inspect/src/commands/verify.rs": 1169,
     "crates/pqvcs-cli-mutate/src/commands/apply/plan.rs": 997,
-    "crates/pqvcs-cli-mutate/src/commands/bundle/verify.rs": 861,
     "crates/pqvcs-cli-mutate/src/commands/git.rs": 928,
     "crates/pqvcs-cli-mutate/src/commands/git/clone_pull.rs": 993,
     "crates/pqvcs-cli-mutate/src/commands/rebase.rs": 816,
