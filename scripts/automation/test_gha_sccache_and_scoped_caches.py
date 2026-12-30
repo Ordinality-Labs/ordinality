@@ -338,9 +338,9 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 16)
+        self.assertEqual(export_count, 18)
         target_cached_jobs = {
-            "linux_build": ("Restore target cache", "target_cache"),
+            "linux_build": ("Restore target cache", "target_cache"), "linux_e5": ("Restore target cache", "target_cache"), "linux_cli_smoke": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
             "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
@@ -422,8 +422,8 @@ cat "{caches_file.as_posix()}"
                     job_body.index("- name: Build ord CLI binary"),
                     "linux_ord_tui must configure sccache before building ord CLI binary",
                 )
-            elif job_name == "linux_vscode_extension":
-                prefix = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+            elif job_name in ("linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
+                prefix = "needs.scope.outputs.linux_rust != 'true'" + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "") + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:

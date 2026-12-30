@@ -20,7 +20,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
-        "linux_build", "linux_static", "linux_secondary", "linux_ord_tui",
+        "linux_build", "linux_static", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui",
         "linux_vscode_extension", "windows_build", "windows_static", "windows_e5",
         "windows_pr_core_build", "windows_secondary_fault_build",
         "windows_secondary_no_default_build", "macos_build", "macos_clippy",
@@ -54,10 +54,10 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 expected_mtime_if = (
                     "if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
-            elif job_name in ("linux_ord_tui", "linux_vscode_extension"):
+            elif job_name in ("linux_ord_tui", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
+                scope_clause = {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "")
                 expected_mtime_if = (
-                    "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
-                )
+                    f"if: needs.scope.outputs.linux_rust != 'true'{scope_clause} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
@@ -186,13 +186,13 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         f"{os_}_{tool}" for os_ in ("linux", "windows", "macos") for tool in ("ord_tui", "vscode_extension")
     }
     expected_restore_jobs = {
-        "linux_build", "linux_static", "linux_secondary", "windows_build",
+        "linux_build", "linux_static", "linux_e5", "linux_cli_smoke", "linux_secondary", "windows_build",
         "windows_static", "windows_e5", "windows_secondary_fault_build",
         "windows_secondary_no_default_build", "windows_pr_core_build",
         "macos_build", "macos_clippy", "macos_pr_core_build", "macos_secondary",
     } | visual_tools_jobs
     expected_save_jobs = expected_restore_jobs - (
-        {"windows_pr_core_build", "windows_e5", "macos_pr_core_build"} | visual_tools_jobs
+        {"linux_e5", "linux_cli_smoke", "windows_pr_core_build", "windows_e5", "macos_pr_core_build"} | visual_tools_jobs
     )
     expected_cache_key_prefix_jobs = {
         "linux_build", "windows_build",
