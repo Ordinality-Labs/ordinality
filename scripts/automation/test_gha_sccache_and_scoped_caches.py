@@ -346,6 +346,7 @@ cat "{caches_file.as_posix()}"
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
+            "linux_vscode_extension": ("Restore target cache", "target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
             "windows_e5": ("Restore target cache", "target_cache"),
             "windows_secondary_fault_build": ("Restore target cache", "target_cache"),
@@ -421,10 +422,10 @@ cat "{caches_file.as_posix()}"
                     job_body.index("- name: Build ord CLI binary"),
                     "linux_ord_tui must configure sccache before building ord CLI binary",
                 )
-            elif job_name == "linux_sign_action":
-                self.assertIn("if: runner.environment == 'github-hosted'\n        continue-on-error: true\n        uses: ./actions/export-gha-cache-env", job_body)
-                self.assertNotIn(f"steps.{cache_id}.outputs.cache-matched-key == ''", job_body)
-                continue
+            elif job_name == "linux_vscode_extension":
+                prefix = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+                expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
                 expected_export_if = f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''"
@@ -438,17 +439,16 @@ cat "{caches_file.as_posix()}"
                 job_body,
                 f"{job_name} must skip Configure sccache on warm github-hosted target cache hit",
             )
-        for uncached_job in ("linux_vscode_extension",):
-            job_match = re.search(
-                rf"^  {re.escape(uncached_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(job_match, f"missing job {uncached_job}")
-            assert job_match is not None
-            job_body = job_match.group(1)
-            self.assertIn("uses: ./actions/export-gha-cache-env", job_body)
-            self.assertNotIn("outputs.cache-matched-key == ''", job_body)
+        nightly_text = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+        tier4_match = re.search(r"^  tier4_rust:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", nightly_text, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(tier4_match, "missing job tier4_rust in nightly.yml")
+        assert tier4_match is not None
+        tier4_body = tier4_match.group(1)
+        self.assertLess(tier4_body.index("- name: Restore target cache"), tier4_body.index("- name: Export GitHub Actions cache env"))
+        self.assertLess(tier4_body.index("- name: Export GitHub Actions cache env"), tier4_body.index("- name: Configure sccache"))
+        nightly_guard = "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''"
+        self.assertIn(f"- name: Export GitHub Actions cache env\n        {nightly_guard}", tier4_body)
+        self.assertIn(f"- name: Configure sccache\n        id: sccache\n        {nightly_guard}", tier4_body)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
         for static_job in ("linux_static", "windows_static"):
             job_match = re.search(
