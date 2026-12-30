@@ -321,7 +321,7 @@ where
     }
 
     let op = tx_res.op;
-    let post = (|| -> Result<(), CliError> {
+    let post = (|| -> Result<String, CliError> {
         if let Some(err) = deferred_export_error {
             return Err(err);
         }
@@ -350,16 +350,16 @@ where
         }
         apply_switch_upstream_tracking(&repo, &op, plan.upstream.as_ref(), &plan.next_head)?;
         let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
-        write_stdout(ctx, &output)
+        Ok(output)
     })();
 
-    post.map_err(|source| CliError::RecordedThenFailed {
+    let output = post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
     drop(signer);
     drop((bridge, idx, repo));
-    super::git::monorepo_sync::maybe_auto_sync_for_ctx(ctx)
+    super::git::monorepo_sync::auto_sync_and_write_stdout(ctx, &op, &output)
 }
 
 fn parent_tree_of(

@@ -36,7 +36,7 @@ use crate::wc::tree::TreeCache;
 pub(crate) use pqvcs_cli_engine::commands::integrate::replay_revision_with_cache;
 use pqvcs_cli_engine::commands::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of,
-    descendants_of_target_in_repo_cached as desc_of, ensure_no_existing_conflicts,
+    descendants_of_target_in_repo_cached as target_descendants, ensure_no_existing_conflicts,
     format_conflict_summary, format_dry_run_conflicts, load_change, load_change_cached,
     load_current_view, reachable_children_cached, resolve_revisions, resolve_single, rev_prefix,
     topo_sort_cached,
@@ -459,7 +459,7 @@ fn compute_rebase(
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
         ensure_no_existing_conflicts(&mut cache, &target, &target_change, active_wc, "rebase")?;
 
-        let descendants = desc_of(repo, store, view, &target, &mut changes)?;
+        let descendants = target_descendants(repo, store, view, &target, &mut changes)?;
         let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
         for desc_id in &desc_order {
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
@@ -519,7 +519,7 @@ fn compute_rebase(
         auto_resolved_paths.extend(auto_resolved);
     } else if let Some(src_expr) = args.source.as_deref() {
         let source = resolve_single(repo, store, idx, view, src_expr)?;
-        let mut to_rebase = desc_of(repo, store, view, &source, &mut changes)?;
+        let mut to_rebase = target_descendants(repo, store, view, &source, &mut changes)?;
         to_rebase.insert(source.clone());
 
         for d in &destinations {
@@ -579,7 +579,7 @@ fn compute_rebase(
         let mut to_rebase = if roots.len() == 1
             && let Some(only) = roots.iter().next()
         {
-            desc_of(repo, store, view, only, &mut changes)?
+            target_descendants(repo, store, view, only, &mut changes)?
         } else {
             let children = reachable_children_cached(store, view, &mut changes)?;
             descendants_of(roots.iter().cloned(), &children)

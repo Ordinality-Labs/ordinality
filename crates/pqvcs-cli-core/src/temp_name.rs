@@ -293,11 +293,8 @@ mod tests {
         let name = file_path.file_name().and_then(|n| n.to_str()).unwrap();
         assert!(name.starts_with(super::CHECKOUT_PENDING_TEMP_PREFIX) && file_path.is_file());
         let init_dir = super::create_prefixed_temp_dir(&dir.0, super::INIT_DIR_PREFIX).unwrap();
-        assert!(init_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(super::INIT_DIR_PREFIX)));
-        assert!(init_dir.is_dir());
+        let init_name = init_dir.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(init_name.starts_with(super::INIT_DIR_PREFIX) && init_dir.is_dir());
         use super::RepoTempScope as S;
         let expected = [
             (S::RepoRoot, super::WC_STATE_TEMP_PREFIX),
@@ -307,6 +304,7 @@ mod tests {
             (S::RepoRoot, super::PREFERENCES_TEMP_PREFIX),
             (S::RepoRoot, super::HOSTED_ENROLLMENT_TEMP_PREFIX),
             (S::RepoRoot, super::OPINDEX_CACHE_TEMP_PREFIX),
+            (S::RepoRoot, super::COMMIT_GRAPH_CACHE_TEMP_PREFIX),
             (S::RepoRoot, super::TREE_STATS_CACHE_TEMP_PREFIX),
             (S::RepoRoot, super::LOOSE_OBJECTS_CACHE_TEMP_PREFIX),
             (S::Subdir("git"), super::GIT_EXPORT_PENDING_TEMP_PREFIX),
@@ -314,12 +312,10 @@ mod tests {
             (S::ChildDirsOf("runs"), super::RUN_METADATA_TEMP_PREFIX),
         ];
         for (scope, prefix) in expected {
-            assert!(
-                super::REPO_TEMP_PATTERNS
-                    .iter()
-                    .any(|p| p.scope == scope && p.prefix == prefix),
-                "missing pattern ({scope:?}, {prefix})"
-            );
+            let found = super::REPO_TEMP_PATTERNS
+                .iter()
+                .any(|p| p.scope == scope && p.prefix == prefix);
+            assert!(found, "missing pattern ({scope:?}, {prefix})");
         }
     }
 }

@@ -26,7 +26,6 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::tree::TreeCache;
-use pqvcs_cli_core::commit_graph::has_strict_descendants_for_repo;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord edit`.
@@ -101,7 +100,11 @@ pub(crate) fn is_in_place_revision(
     {
         return Ok(true);
     }
-    has_strict_descendants_for_repo(repo, store, view, active_wc, None)
+    if pqvcs_cli_core::commit_graph::all_view_roots_equal(view, active_wc) {
+        return Ok(false);
+    }
+    let mut graph = pqvcs_cli_core::commit_graph::CommitGraphCache::load(repo);
+    graph.has_strict_descendants(store, view, active_wc, None)
 }
 
 /// Refuses in-place editing of an immutable or protected revision matched by
@@ -302,3 +305,6 @@ pub(crate) fn refuse_branch_checked_out_elsewhere(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

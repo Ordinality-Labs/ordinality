@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli_core::commit_graph::{CommitGraphCache, COMMIT_GRAPH_FILE};
+use pqvcs_cli_core::commit_graph::{CommitGraphCache, COMMIT_GRAPH_CACHE_FILE};
 use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, write_work as write, OrdHarness,
 };
 
 fn commit_graph_path(ord: &OrdHarness) -> PathBuf {
-    ord.work().join(".ord").join(COMMIT_GRAPH_FILE)
+    ord.work().join(".ord").join(COMMIT_GRAPH_CACHE_FILE)
 }
 
 fn snapshot_ord_top_level(ord_dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {

@@ -1068,28 +1068,23 @@
         return res;
       }
     }
+    if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) {
+      global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(function () { executeCommand(cleaned); });
+      return { output: 'Loading command module...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+    }
     return null;
   }
 
   function syncWorkingCopyOutput(output, exitCode, normalizedCmd) {
-    if (paletteInput && normalizedCmd) {
-      paletteInput.value = '$ ' + normalizedCmd;
-    }
+    if (paletteInput && normalizedCmd) paletteInput.value = '$ ' + normalizedCmd;
     setCommandOutput(output, exitCode, false); reportWcDirty();
   }
-
   function executeCommand(rawCmd) {
     if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
-      return global.OrdCommandRouter.dispatch(rawCmd, {
-        surface: 'toolbar',
-        activeView: 'working-copy',
-      });
+      return global.OrdCommandRouter.dispatch(rawCmd, { surface: 'toolbar', activeView: 'working-copy' });
     }
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
-    if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1);
-      return null;
-    }
+    if (!cleaned) { setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1); return null; }
     emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
     return null;
   }

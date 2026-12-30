@@ -20,8 +20,6 @@
 
 pub mod command_tokens;
 pub mod commit_graph;
-#[cfg(test)]
-mod commit_graph_tests;
 pub mod diag;
 pub(crate) mod diagnostic;
 pub mod display;

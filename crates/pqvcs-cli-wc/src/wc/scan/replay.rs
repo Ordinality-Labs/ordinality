@@ -11,7 +11,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use pqvcs_cli_core::commit_graph::strict_descendants_for_repo;
+use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -164,8 +164,10 @@ pub(super) fn store_changed_view_with_replay(
     })
 }
 
-/// Finds all strict descendants of `ws_rev` reachable from `view` using the
-/// shared generation-pruned commit-graph cache without mutating disk state.
+/// Finds all strict descendants of `ws_rev` reachable from `view` without
+/// scanning history when every reachability root is `ws_rev` or one of
+/// `old_rev.parents`, and otherwise via the derived commit-graph cache with
+/// topological generation pruning.
 fn find_strict_descendants(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -174,10 +176,21 @@ fn find_strict_descendants(
     old_rev: &Change,
     changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
+    let all_stopped = view
+        .all_working_copies()
+        .map(|(_, root)| root)
+        .chain(view.branches().iter().map(|(_, root)| root))
+        .chain(view.tags().iter().map(|(_, root)| root))
+        .all(|root| root == ws_rev || old_rev.parents.iter().any(|p| p == root));
+    if all_stopped {
+        return Ok(HashSet::new());
+    }
+
     changes
         .entry(ws_rev.clone())
         .or_insert_with(|| old_rev.clone());
-    strict_descendants_for_repo(repo, store, view, ws_rev, Some(changes))
+    let mut graph = CommitGraphCache::load(repo);
+    graph.strict_descendants(store, view, ws_rev, Some(changes))
 }
 
 fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
@@ -326,3 +339,6 @@ fn replay_descendant(
     };
     Ok(cache.store().put(&new_change.encode()?)?)
 }
+
+#[cfg(test)]
+mod tests;
