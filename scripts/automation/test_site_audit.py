@@ -20,10 +20,14 @@ def _copy_site_tree(dst_root: Path) -> Path:
         dst_site,
         ignore=shutil.ignore_patterns("dist", ".wrangler"),
     )
-    tokens_src = site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css"
-    tokens_dst = dst_root / "docs" / "prototypes" / "tokens.css"
-    tokens_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(tokens_src, tokens_dst)
+    proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+    proto_dst = dst_root / "docs" / "prototypes"
+    proto_dst.mkdir(parents=True, exist_ok=True)
+    for src_file in proto_src.iterdir():
+        if src_file.is_file() and (
+            src_file.name == "index.html" or src_file.suffix in {".css", ".js"}
+        ):
+            shutil.copy2(src_file, proto_dst / src_file.name)
     return dst_site
 
 
