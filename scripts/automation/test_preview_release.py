@@ -847,7 +847,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertNotIn("opt-level", release)
         packages = release.get("package", {})
         expected_cold = {
-            "pqvcs-cli-core",
+            "pqvcs-sign-cli-schema", "pqvcs-cli-core",
             "pqvcs-cli-inspect",
             "pqvcs-cli-mutate",
             "pqvcs-cli-git",

@@ -145,7 +145,7 @@ class SignActionContractsTest(unittest.TestCase):
             (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
             (repo / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
             (repo / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-            for crate in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign"):
+            for crate in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign", "pqvcs-sign-cli-schema"):
                 src = repo / "crates" / crate / "src"
                 src.mkdir(parents=True)
                 (repo / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
