@@ -86,28 +86,28 @@ fn fix_config_set_persists_layered_formatter_preferences() {
     let ord = OrdHarness::shared("fix-config-layered");
     init_repo(&ord);
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--global",
         "fix.tool.rustfmt.command",
         "rustfmt --edition 2021",
     ]));
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--global",
         "fix.tool.rustfmt.patterns",
         "**/*.rs",
     ]));
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--local",
         "fix.tool.rustfmt.enabled",
         "true",
     ]));
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--local",
@@ -115,16 +115,32 @@ fn fix_config_set_persists_layered_formatter_preferences() {
         "mutable() & ancestors(@)",
     ]));
 
-    let cmd_out = stdout(&ok(ord.run(["config", "get", "fix.tool.rustfmt.command"])));
+    let cmd_out = stdout(&ok(ord.run_in_process([
+        "config",
+        "get",
+        "fix.tool.rustfmt.command",
+    ])));
     assert_eq!(cmd_out.trim(), "rustfmt --edition 2021");
 
-    let pat_out = stdout(&ok(ord.run(["config", "get", "fix.tool.rustfmt.patterns"])));
+    let pat_out = stdout(&ok(ord.run_in_process([
+        "config",
+        "get",
+        "fix.tool.rustfmt.patterns",
+    ])));
     assert_eq!(pat_out.trim(), "**/*.rs");
 
-    let enabled_out = stdout(&ok(ord.run(["config", "get", "fix.tool.rustfmt.enabled"])));
+    let enabled_out = stdout(&ok(ord.run_in_process([
+        "config",
+        "get",
+        "fix.tool.rustfmt.enabled",
+    ])));
     assert_eq!(enabled_out.trim(), "true");
 
-    let revset_out = stdout(&ok(ord.run(["config", "get", "fix.default_revset"])));
+    let revset_out = stdout(&ok(ord.run_in_process([
+        "config",
+        "get",
+        "fix.default_revset",
+    ])));
     assert_eq!(revset_out.trim(), "mutable() & ancestors(@)");
 }
 
@@ -135,20 +151,20 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
 
     // Base commit on main (immutable via trunk() and tag v1).
     write(&ord, "base.rs", b"fn base() {}\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
     let base_rev = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
-    ok(ord.run(["tag", "set", "v1", "-r", &base_rev.render()]));
+    ok(ord.run_in_process(["tag", "set", "v1", "-r", &base_rev.render()]));
 
     // Branch off main onto a mutable feature stack.
-    ok(ord.run(["branch", "create", "feature"]));
-    ok(ord.run(["switch", "feature"]));
+    ok(ord.run_in_process(["branch", "create", "feature"]));
+    ok(ord.run_in_process(["switch", "feature"]));
 
     // Commit A: modifies a.rs and notes.md.
     write(&ord, "a.rs", b"fn shared() {}\n");
     write(&ord, "notes.md", b"untouched markdown\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
     let (rev_a, change_id_a) = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let id = wc.parents[0].clone();
@@ -159,7 +175,7 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
     // Commit B: modifies b.rs with the EXACT same blob content as a.rs
     // (exercises content-addressed cache hit across revisions).
     write(&ord, "b.rs", b"fn shared() {}\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
     let (rev_b, change_id_b) = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let id = wc.parents[0].clone();
@@ -169,7 +185,7 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
 
     // Working copy @: modifies c.rs.
     write(&ord, "c.rs", b"fn tip() {}\n");
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
     let (rev_wc_before, change_id_wc) = inspect(&ord, |repo, idx| {
         let wc_id = current_view(repo, idx).working_copy;
         let wc: Change = get(repo, &wc_id);
@@ -177,22 +193,23 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
     });
 
     // Configure formatter for **/*.rs.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.upper.command",
         upper_formatter_cmd(),
     ]));
-    ok(ord.run(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
 
     // 1. Dry-run (plain and JSON) leaves oplog, objects, and working copy untouched.
     let ops_before_dry = op_count(&ord);
     let objects_before_dry = count_files_recursively(&ord.work().join(".ord").join("objects"));
 
-    let dry_plain = ok(ord.run(["fix", "-s", &rev_a.render(), "--dry-run"]));
+    let dry_plain = ok(ord.run_in_process(["fix", "-s", &rev_a.render(), "--dry-run"]));
     assert!(stdout(&dry_plain).contains("would fix"));
 
-    let dry_json_out = ok(ord.run(["fix", "-s", &rev_a.render(), "--dry-run", "--json"]));
+    let dry_json_out =
+        ok(ord.run_in_process(["fix", "-s", &rev_a.render(), "--dry-run", "--json"]));
     let dry_json = stdout(&dry_json_out);
     assert!(
         dry_json.contains("\"schema\":\"ordinality.cli.v1\""),
@@ -225,7 +242,7 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
     assert_eq!(read_work(&ord, "c.rs"), b"fn tip() {}\n");
 
     // 2. Real fix -s <rev_a> --json formats A, B, and @ in one op_type::REBASE op.
-    let fix_out = ok(ord.run(["fix", "-s", &rev_a.render(), "--json"]));
+    let fix_out = ok(ord.run_in_process(["fix", "-s", &rev_a.render(), "--json"]));
     let fix_json = stdout(&fix_out);
     assert!(fix_json.contains("\"ok\":true"), "{fix_json}");
     assert!(
@@ -277,17 +294,17 @@ fn fix_formats_stack_caches_identical_blobs_preserves_change_ids_undoes_and_veri
     });
 
     // Offline verify succeeds.
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // 3. One `ord undo` reverses the entire rewrite and restores working-copy files.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert_eq!(read_work(&ord, "a.rs"), b"fn shared() {}\n");
     assert_eq!(read_work(&ord, "b.rs"), b"fn shared() {}\n");
     assert_eq!(read_work(&ord, "c.rs"), b"fn tip() {}\n");
     inspect(&ord, |repo, idx| {
         assert_eq!(current_view(repo, idx).working_copy, rev_wc_before);
     });
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -296,22 +313,22 @@ fn fix_refuses_immutable_revisions_without_recording_op() {
     init_repo(&ord);
 
     write(&ord, "lib.rs", b"fn lib() {}\n");
-    ok(ord.run(["save", "-m", "released"]));
+    ok(ord.run_in_process(["save", "-m", "released"]));
     let immutable_rev = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
-    ok(ord.run(["tag", "set", "release-1", "-r", &immutable_rev.render()]));
+    ok(ord.run_in_process(["tag", "set", "release-1", "-r", &immutable_rev.render()]));
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.upper.command",
         upper_formatter_cmd(),
     ]));
-    ok(ord.run(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
 
     let ops_before = op_count(&ord);
-    let out = ord.run(["fix", "-s", &immutable_rev.render()]);
+    let out = ord.run_in_process(["fix", "-s", &immutable_rev.render()]);
     assert!(
         !out.status.success(),
         "expected immutable revision to be refused"
@@ -334,18 +351,18 @@ fn fix_handles_tool_errors_and_skips_binary_and_symlinks() {
     write(&ord, "broken.rs", b"SYNTAX_ERROR\n");
     write(&ord, "bin.rs", b"fn\0binary\n");
     std::os::unix::fs::symlink("good.rs", ord.work().join("link.rs")).unwrap();
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
 
     // Formatter fails with exit 1 and stderr on SYNTAX_ERROR, uppercases everything else.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.checkfmt.command",
         "sh -c 'input=$(cat); if echo \"$input\" | grep -q SYNTAX_ERROR; then echo \"parse error\" >&2; exit 1; fi; printf \"%s\\n\" \"$input\" | tr a-z A-Z'",
     ]));
-    ok(ord.run(["config", "set", "fix.tool.checkfmt.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.checkfmt.patterns", "**/*.rs"]));
 
-    let out = ok(ord.run(["fix", "-r", "@", "--json"]));
+    let out = ok(ord.run_in_process(["fix", "-r", "@", "--json"]));
     let json = stdout(&out);
     assert!(json.contains("\"ok\":true"), "{json}");
     assert!(json.contains("\"formatted_file_count\":1"), "{json}");
@@ -364,7 +381,7 @@ fn fix_handles_tool_errors_and_skips_binary_and_symlinks() {
         .unwrap()
         .file_type()
         .is_symlink());
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -373,34 +390,34 @@ fn fix_include_unchanged_files_and_tool_filter() {
     init_repo(&ord);
 
     write(&ord, "old.rs", b"fn old() {}\n");
-    ok(ord.run(["save", "-m", "commit 1"]));
+    ok(ord.run_in_process(["save", "-m", "commit 1"]));
     write(&ord, "new.txt", b"hello\n");
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.rsfmt.command",
         upper_formatter_cmd(),
     ]));
-    ok(ord.run(["config", "set", "fix.tool.rsfmt.patterns", "**/*.rs"]));
-    ok(ord.run([
+    ok(ord.run_in_process(["config", "set", "fix.tool.rsfmt.patterns", "**/*.rs"]));
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.txtfmt.command",
         upper_formatter_cmd(),
     ]));
-    ok(ord.run(["config", "set", "fix.tool.txtfmt.patterns", "**/*.txt"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.txtfmt.patterns", "**/*.txt"]));
 
     // Without --include-unchanged-files and with --tool rsfmt on @, old.rs is unchanged so noop.
-    let noop_out = ok(ord.run(["fix", "-r", "@", "--tool", "rsfmt", "--json"]));
+    let noop_out = ok(ord.run_in_process(["fix", "-r", "@", "--tool", "rsfmt", "--json"]));
     let noop_json = stdout(&noop_out);
     assert!(noop_json.contains("\"noop\":true"), "{noop_json}");
     assert_eq!(read_work(&ord, "old.rs"), b"fn old() {}\n");
     assert_eq!(read_work(&ord, "new.txt"), b"hello\n");
 
     // With --include-unchanged-files and --tool rsfmt on @, old.rs is formatted while new.txt stays lowercase.
-    let fmt_out = ok(ord.run([
+    let fmt_out = ok(ord.run_in_process([
         "fix",
         "-r",
         "@",
@@ -423,32 +440,32 @@ fn fix_include_unchanged_files_and_tool_filter() {
 fn fix_colocated_git_syncs_refs_and_passes_verify() {
     let ord = OrdHarness::shared("fix-colocated-git");
     // Default `ord init` creates a colocated Git repository.
-    ok(ord.run(["init"]));
+    ok(ord.run_in_process(["init"]));
 
     write(&ord, "main.rs", b"fn main() {}\n");
-    ok(ord.run(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
 
     // Create a feature branch above main so feature commits are mutable.
-    ok(ord.run(["branch", "create", "feature"]));
-    ok(ord.run(["switch", "feature"]));
+    ok(ord.run_in_process(["branch", "create", "feature"]));
+    ok(ord.run_in_process(["switch", "feature"]));
 
     write(&ord, "feat.rs", b"fn feat() {}\n");
-    ok(ord.run(["save", "-m", "add feat"]));
+    ok(ord.run_in_process(["save", "-m", "add feat"]));
     let feat_rev = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
 
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.upper.command",
         upper_formatter_cmd(),
     ]));
-    ok(ord.run(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.upper.patterns", "**/*.rs"]));
 
-    ok(ord.run(["fix", "-s", &feat_rev.render()]));
+    ok(ord.run_in_process(["fix", "-s", &feat_rev.render()]));
     assert_eq!(read_work(&ord, "feat.rs"), b"FN FEAT() {}\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // Check colocated Git commit on branch `feature` has the formatted file.
     let git_show = Command::new("git")
@@ -460,9 +477,9 @@ fn fix_colocated_git_syncs_refs_and_passes_verify() {
     assert_eq!(git_show.stdout, b"FN FEAT() {}\n");
 
     // Undo restores both working copy and colocated Git ref.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     assert_eq!(read_work(&ord, "feat.rs"), b"fn feat() {}\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(unix)]
@@ -472,21 +489,21 @@ fn fix_normalizes_leading_hyphen_path_placeholder() {
     init_repo(&ord);
 
     write(&ord, "--inert-flag-test.txt", b"hello\n");
-    ok(ord.run(["save", "-m", "add leading-dash file"]));
+    ok(ord.run_in_process(["save", "-m", "add leading-dash file"]));
 
     let probe_log = ord.work().parent().unwrap().join("probe-argv.txt");
     let probe_cmd = format!(
         "sh -c 'printf \"%s\\n\" \"$1\" > \"{}\"; cat' _ $path",
         probe_log.display()
     );
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--global",
         "fix.tool.probe.command",
         &probe_cmd,
     ]));
-    ok(ord.run([
+    ok(ord.run_in_process([
         "config",
         "set",
         "--global",
@@ -494,7 +511,7 @@ fn fix_normalizes_leading_hyphen_path_placeholder() {
         "*.txt",
     ]));
 
-    ok(ord.run(["fix", "--dry-run", "--include-unchanged-files"]));
+    ok(ord.run_in_process(["fix", "--dry-run", "--include-unchanged-files"]));
     let recorded = fs::read_to_string(&probe_log).expect("probe log should be written");
     assert_eq!(recorded.trim(), "./--inert-flag-test.txt");
 }
@@ -529,22 +546,19 @@ fn fix_runs_repo_relative_formatter_from_subdirectory() {
     };
 
     write(&ord, "sub/nested/lib.rs", b"fn nested() {}\n");
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
 
-    ok(ord.run(["config", "set", "fix.tool.localfmt.command", formatter_cmd]));
-    ok(ord.run(["config", "set", "fix.tool.localfmt.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.localfmt.command", formatter_cmd]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.localfmt.patterns", "**/*.rs"]));
 
-    let out = ok(ord
-        .command_in(&subdir, ["fix", "-r", "@", "--json"])
-        .output()
-        .unwrap());
+    let out = ok(ord.run_in_process_in(&subdir, ["fix", "-r", "@", "--json"]));
     let json = stdout(&out);
     assert!(json.contains("\"ok\":true"), "{json}");
     assert!(json.contains("\"formatted_file_count\":1"), "{json}");
     assert!(json.contains("\"error_count\":0"), "{json}");
 
     assert_eq!(read_work(&ord, "sub/nested/lib.rs"), b"FN NESTED() {}\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[cfg(windows)]
@@ -575,29 +589,31 @@ fn fix_runs_windows_cmd_shim_and_ps1_formatters() {
 
     write(&ord, "a.txt", b"hello\r\n");
     write(&ord, "sub/b.rs", b"fn win() {}\n");
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
 
-    ok(ord.run(["config", "set", "fix.tool.cmdfmt.command", "myfmt"]));
-    ok(ord.run(["config", "set", "fix.tool.cmdfmt.patterns", "**/*.txt"]));
-    ok(ord.run([
+    ok(ord.run_in_process(["config", "set", "fix.tool.cmdfmt.command", "myfmt"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.cmdfmt.patterns", "**/*.txt"]));
+    ok(ord.run_in_process([
         "config",
         "set",
         "fix.tool.psfmt.command",
         "./scripts/psfmt.ps1",
     ]));
-    ok(ord.run(["config", "set", "fix.tool.psfmt.patterns", "**/*.rs"]));
+    ok(ord.run_in_process(["config", "set", "fix.tool.psfmt.patterns", "**/*.rs"]));
 
     let existing_path = std::env::var_os("PATH").unwrap_or_default();
     let mut entries = vec![bin];
     entries.extend(std::env::split_paths(&existing_path));
     let joined_path = std::env::join_paths(entries).unwrap();
 
-    let out = ok(ord
-        .command_in(&subdir, ["fix", "-r", "@", "--json"])
-        .env("PATH", &joined_path)
-        .env("PATHEXT", ".CMD;.BAT;.EXE")
-        .output()
-        .unwrap());
+    let out = ok(ord.run_in_process_with_env(
+        &subdir,
+        ["fix", "-r", "@", "--json"],
+        &[
+            ("PATH", Some(joined_path.as_os_str())),
+            ("PATHEXT", Some(std::ffi::OsStr::new(".CMD;.BAT;.EXE"))),
+        ],
+    ));
     let json = stdout(&out);
     assert!(json.contains("\"ok\":true"), "{json}");
     assert!(json.contains("\"formatted_file_count\":2"), "{json}");
@@ -610,5 +626,5 @@ fn fix_runs_windows_cmd_shim_and_ps1_formatters() {
     );
     assert!(txt.contains("hello"), "unexpected a.txt: {txt:?}");
     assert_eq!(read_work(&ord, "sub/b.rs"), b"FN WIN() {}\n");
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
