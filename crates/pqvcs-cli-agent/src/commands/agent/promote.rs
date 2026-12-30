@@ -4,16 +4,24 @@
 //! Applies the winning run's output tree via a forward Device-signed
 //! `op_type::OP_RESTORE` transaction (`checkout::execute_transaction`),
 //! optionally records a Device-signed `SAVE` revision when `--save` or `-m` is
-//! supplied, and optionally records a local-only discarded marker in
-//! `.ord/runs/<run_id>/metadata` for losing runs via `--discard <run>...`
-//! without altering signed history or deleting secondary workspaces.
+//! supplied, records a local-only discarded marker in
+//! `.ord/runs/<run_id>/metadata` for losing runs via `--discard <run>...`,
+//! and cleans up ephemeral secondary workspaces provisioned by
+//! `ord agent --isolated` unless `--keep-workspaces` is passed (never touching
+//! user-managed workspaces, `default`, the caller's active workspace, or any
+//! workspace with an active agent run lock).
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_cli_engine::commands::editor::{prompt_message_with, resolve_editor_for_repo};
+use pqvcs_cli_engine::commands::workspace::{
+    refuse_protected_workspace_removal, remove_workspace, RemoveWorkspaceOptions, RemovedWorkspace,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -55,12 +63,21 @@ pub struct AgentPromoteArgs {
     /// Mark one or more losing agent runs as discarded in local metadata (repeatable).
     #[arg(long = "discard", value_name = "PREFIX")]
     pub discard: Vec<String>,
-    /// Preview file writes, removals, and discard targets without modifying `.ord/` or the working copy.
+    /// Preview file writes, removals, discard targets, and ephemeral workspace cleanup without modifying `.ord/` or the working copy.
     #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
+    /// Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion.
+    #[arg(long = "keep-workspaces")]
+    pub keep_workspaces: bool,
     /// Allow promotion during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
+}
+
+/// One ephemeral secondary workspace scheduled for cleanup after promotion.
+struct CleanupWorkspacePlan {
+    name: String,
+    path: Option<PathBuf>,
 }
 
 /// Validated promotion target and discard list resolved before mutating state.
@@ -71,6 +88,7 @@ struct ResolvedPromote {
     winning_wc_rev: ObjectId,
     winning_change: Change,
     discard_targets: Vec<([u8; 16], String)>,
+    cleanup_workspaces: Vec<CleanupWorkspacePlan>,
 }
 
 /// Executes `ord agent promote`.
@@ -250,6 +268,29 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
         }
     }
 
+    // Remove ephemeral secondary workspaces provisioned by `ord agent --isolated`.
+    let mut removed_workspaces: Vec<RemovedWorkspace> =
+        Vec::with_capacity(resolved.cleanup_workspaces.len());
+    if !args.keep_workspaces {
+        for plan in &resolved.cleanup_workspaces {
+            let removed = remove_workspace(
+                &repo,
+                &mut idx,
+                &signer,
+                &plan.name,
+                RemoveWorkspaceOptions {
+                    force: false,
+                    allow_unsaved_changes: true,
+                },
+            )
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(recorded_op_ref),
+                source: Box::new(source),
+            })?;
+            removed_workspaces.push(removed);
+        }
+    }
+
     let workspace_str = String::from_utf8_lossy(&resolved.workspace).into_owned();
     let discarded_ids: Vec<&str> = resolved
         .discard_targets
@@ -274,6 +315,25 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
                         obj.field_array("discarded_runs", |arr| {
                             for id in &discarded_ids {
                                 arr.str(id);
+                            }
+                        });
+                        obj.field_bool("keep_workspaces", args.keep_workspaces);
+                        obj.field_array("removed_workspaces", |arr| {
+                            for removed in &removed_workspaces {
+                                let name = escape_cow(removed.name.as_bytes());
+                                let path_str =
+                                    removed.path.as_ref().map(|p| p.display().to_string());
+                                let op_id = removed.op.render();
+                                arr.object(|item| {
+                                    item.field_str("name", &name);
+                                    item.field_opt_str("path", path_str.as_deref());
+                                    item.field_bool("removed_directory", removed.removed_directory);
+                                    item.field_bool(
+                                        "git_worktree_removed",
+                                        removed.git_worktree_removed,
+                                    );
+                                    item.field_str("op_id", &op_id);
+                                });
                             }
                         });
                         obj.field_object("checkout", |co| {
@@ -337,6 +397,27 @@ pub(super) fn agent_promote(args: &AgentPromoteArgs, ctx: &RunContext) -> Result
             short_list.join(", "),
         );
     }
+    for ws in &removed_workspaces {
+        match ws.path.as_deref() {
+            Some(path) => {
+                let _ = writeln!(
+                    out,
+                    "{} ephemeral workspace {} ({})",
+                    style.ok("removed"),
+                    style.branch_badge(&escape(ws.name.as_bytes())),
+                    style.path(&escape(path.as_os_str().as_encoded_bytes())),
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "{} ephemeral workspace {}",
+                    style.ok("removed"),
+                    style.branch_badge(&escape(ws.name.as_bytes())),
+                );
+            }
+        }
+    }
     write_checkout_notices(&mut out, &checkout_report, style);
 
     ctx.print_human(&out)
@@ -379,6 +460,17 @@ fn agent_promote_dry_run(
                     obj.field_array("discarded_runs", |arr| {
                         for id in &discarded_ids {
                             arr.str(id);
+                        }
+                    });
+                    obj.field_bool("keep_workspaces", args.keep_workspaces);
+                    obj.field_array("removed_workspaces", |arr| {
+                        for plan in &resolved.cleanup_workspaces {
+                            let name = escape_cow(plan.name.as_bytes());
+                            let path_str = plan.path.as_ref().map(|p| p.display().to_string());
+                            arr.object(|item| {
+                                item.field_str("name", &name);
+                                item.field_opt_str("path", path_str.as_deref());
+                            });
                         }
                     });
                     write_wc_diff_fields(obj, &wc_diff);
@@ -425,6 +517,25 @@ fn agent_promote_dry_run(
                 discarded_ids.len(),
                 short_list.join(", "),
             );
+        }
+        for plan in &resolved.cleanup_workspaces {
+            match plan.path.as_deref() {
+                Some(path) => {
+                    let _ = writeln!(
+                        out,
+                        "would remove ephemeral workspace {} ({})",
+                        escape(plan.name.as_bytes()),
+                        escape(path.as_os_str().as_encoded_bytes()),
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "would remove ephemeral workspace {}",
+                        escape(plan.name.as_bytes()),
+                    );
+                }
+            }
         }
         ctx.print_human(&out)
     })
@@ -488,6 +599,48 @@ fn resolve_promote_plan(
         }
     }
 
+    let mut cleanup_workspaces = Vec::new();
+    if !args.keep_workspaces {
+        let current_view = match idx.current_view() {
+            Some(view_id) => Some(load_view(store, view_id)?),
+            None => None,
+        };
+        let mut seen_ws = BTreeSet::new();
+        let mut maybe_add_cleanup = |ws_name: String| -> Result<(), CliError> {
+            let exists_in_view = current_view
+                .as_ref()
+                .is_some_and(|v| v.workspace(ws_name.as_bytes()).is_some());
+            if !exists_in_view || !seen_ws.insert(ws_name.clone()) {
+                return Ok(());
+            }
+            refuse_protected_workspace_removal(repo, idx, &ws_name)?;
+            let path = workspace_registry::read_workspace_root(repo.dir(), &ws_name)
+                .ok()
+                .flatten();
+            cleanup_workspaces.push(CleanupWorkspacePlan {
+                name: ws_name,
+                path,
+            });
+            Ok(())
+        };
+
+        if metadata.ephemeral_workspace {
+            let ws_name = metadata
+                .workspace_name
+                .clone()
+                .unwrap_or_else(|| String::from_utf8_lossy(&workspace).into_owned());
+            maybe_add_cleanup(ws_name)?;
+        }
+        for (d_bytes, _) in &discard_targets {
+            let d_meta = read_run_metadata(repo, d_bytes);
+            if d_meta.ephemeral_workspace
+                && let Some(ws_name) = d_meta.workspace_name
+            {
+                maybe_add_cleanup(ws_name)?;
+            }
+        }
+    }
+
     Ok(ResolvedPromote {
         run_hex,
         workspace,
@@ -495,6 +648,7 @@ fn resolve_promote_plan(
         winning_wc_rev,
         winning_change,
         discard_targets,
+        cleanup_workspaces,
     })
 }
 
