@@ -173,6 +173,67 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
+
+            # 5. Working Copy proof verify, git sparse, CLI drawer flag validation, and conflict resolver hunk args
+            wc_page = browser.new_page(viewport={"width": 1280, "height": 900})
+            wc_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            wc_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            wc_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+            # Working Copy proof verify verb button carries active bundle + trust anchors
+            proof_btn = wc_page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+            )
+            wc_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+            )
+            wc_page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+            # Sparse controls emit public `ord git sparse` commands
+            wc_page.locator("#sparse-edit-toggle").click()
+            wc_page.locator("#sparse-list-btn").click()
+            wc_page.locator("#toggle-cli-btn").click()
+            cli_entries = wc_page.locator("#cli-log-entries").text_content() or ""
+            assert "ord git sparse list" in cli_entries
+
+            # CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+            wc_page.locator("#cli-command-input").fill("ord log --actor agent")
+            wc_page.locator("#cli-run-btn").click()
+            actor_out = wc_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--actor`" in actor_out
+            assert "--author" in actor_out
+
+            wc_page.locator("#cli-command-input").fill("ord log --node 4091")
+            wc_page.locator("#cli-run-btn").click()
+            node_out = wc_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--node`" in node_out
+
+            wc_page.locator("#cli-command-input").fill("ord log --author agent")
+            wc_page.locator("#cli-run-btn").click()
+            author_out = wc_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag" not in author_out
+
+            # Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+            wc_page.locator("#close-cli-btn").click()
+            wc_page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+            wc_page.locator('#hunk-actions button[data-choice="ours"]').click()
+            wc_page.locator('#hunk-actions button[data-choice="both"]').click()
+            wc_page.locator("#toggle-cli-btn").click()
+            cmds = [
+                (wc_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                for i in range(wc_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+            ]
+            assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+            assert any(
+                "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c for c in cmds
+            ), cmds
+
+            assert not console_errors, f"Console errors: {console_errors}"
+            assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
 
 
