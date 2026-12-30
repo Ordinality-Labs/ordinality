@@ -392,41 +392,10 @@
     if (!state) return;
     var wsName = state.activeWorkspaceName || 'default';
     var revClean = String(state.activeRevId || '').replace(/^#/, '');
-    var label = 'ws: ' + wsName + (revClean ? ' (#' + revClean + ')' : '');
     var panels = document.querySelectorAll('.view-panel[data-view-panel]');
     panels.forEach(function (panel) {
-      var viewId = panel.getAttribute('data-view-panel');
       panel.setAttribute('data-active-workspace', wsName);
       if (revClean) panel.setAttribute('data-active-rev', revClean);
-      if (viewId === 'working-copy') return;
-      var bar = panel.querySelector(':scope > .view-context-bar');
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.className = 'view-context-bar';
-        bar.setAttribute('data-purpose', 'view-context-bar');
-        var srHeading = panel.querySelector(':scope > h1.sr-only');
-        if (srHeading) {
-          var titleText = (srHeading.textContent || '').trim();
-          if (titleText) {
-            var titleEl = document.createElement('span');
-            titleEl.className = 'view-context-title';
-            titleEl.setAttribute('aria-hidden', 'true');
-            titleEl.textContent = titleText;
-            bar.appendChild(titleEl);
-          }
-          panel.insertBefore(bar, srHeading.nextSibling);
-        } else {
-          panel.insertBefore(bar, panel.firstChild);
-        }
-      }
-      var chip = bar.querySelector('.view-ws-context');
-      if (!chip) {
-        chip = document.createElement('span');
-        chip.className = 'view-ws-context';
-        chip.setAttribute('data-purpose', 'view-workspace-context');
-        bar.appendChild(chip);
-      }
-      chip.textContent = label;
     });
   }
 
