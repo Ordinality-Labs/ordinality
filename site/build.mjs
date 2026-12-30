@@ -80,8 +80,32 @@ for (const name of protoFiles) {
   const mime = mimeByExt[ext];
   let content = readFileSync(new URL(name, protoDir), 'utf8');
   if (name === 'index.html') {
+    const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
+    const workbenchDescription =
+      'Explore Ordinality in your browser: inspect working-copy changes, review signed agent runs, try selective undo, and verify proofs in an interactive walkthrough.';
+    const workbenchHead = [
+      `<title>${workbenchTitle}</title>`,
+      `  <meta name="description" content="${workbenchDescription}">`,
+      '  <meta name="theme-color" content="#F8FAFC">',
+      `  <link rel="canonical" href="${origin}/workbench/">`,
+      '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+      '  <meta property="og:type" content="website">',
+      '  <meta property="og:site_name" content="Ordinality">',
+      `  <meta property="og:url" content="${origin}/workbench/">`,
+      `  <meta property="og:title" content="${workbenchTitle}">`,
+      `  <meta property="og:description" content="${workbenchDescription}">`,
+      `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+      '  <meta property="og:image:width" content="1200">',
+      '  <meta property="og:image:height" content="630">',
+      '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+      '  <meta name="twitter:card" content="summary_large_image">',
+      `  <meta name="twitter:title" content="${workbenchTitle}">`,
+      `  <meta name="twitter:description" content="${workbenchDescription}">`,
+      `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+      '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+    ].join('\n');
     content = content
-      .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+      .replace(/<title>[^<]*<\/title>/, workbenchHead)
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"');
     add('/workbench/', mime, content);
