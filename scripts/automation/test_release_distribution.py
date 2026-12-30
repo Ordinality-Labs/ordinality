@@ -832,18 +832,7 @@ exit 1
             )
 
             proc = subprocess.run(
-                [
-                    "python3",
-                    str(RENDER_BREW),
-                    "--version",
-                    "v0.1.0",
-                    "--checksums",
-                    str(sums),
-                    "--template",
-                    str(BREW_TMPL),
-                    "--out",
-                    str(out),
-                ],
+                ["python3", str(RENDER_BREW), "--version", "v0.1.0", "--checksums", str(sums), "--template", str(BREW_TMPL), "--out", str(out)],
                 capture_output=True,
                 text=True,
             )
@@ -878,18 +867,7 @@ exit 1
                 encoding="utf-8",
             )
             proc_missing = subprocess.run(
-                [
-                    "python3",
-                    str(RENDER_BREW),
-                    "--version",
-                    "v0.1.0",
-                    "--checksums",
-                    str(sums),
-                    "--template",
-                    str(BREW_TMPL),
-                    "--out",
-                    str(tmp_path / "missing.rb"),
-                ],
+                ["python3", str(RENDER_BREW), "--version", "v0.1.0", "--checksums", str(sums), "--template", str(BREW_TMPL), "--out", str(tmp_path / "missing.rb")],
                 capture_output=True,
                 text=True,
             )
@@ -912,14 +890,7 @@ exit 1
         )
         for target in targets:
             self.assertIn(target, release_text)
-        for runner in (
-            "ubuntu-latest",
-            "ubuntu-24.04-arm",
-            "macos-15-intel",
-            "macos-15",
-            "windows-latest",
-            "windows-11-arm",
-        ):
+        for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, release_text)
         for token in (
             "SHA256SUMS", "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
@@ -935,14 +906,39 @@ exit 1
 
         build_block = wf_support.extract_job_block(release_text, "build")
         self.assertNotIn("steps.meta.outputs", build_block)
+        self.assertNotIn("x86_64-pc-windows-msvc", build_block)
+        self.assertIn("aarch64-pc-windows-msvc", build_block)
+        self.assertIn("scripts/check-pe-imports.py", build_block)
         offline_step = wf_support.extract_step_block(build_block, "Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)")
         for token in (
-            "TAG: ${{ needs.resolve.outputs.tag }}",
-            'if [[ -z "${TAG:-}" ]]; then',
-            "dist/ord-offline-${TAG}-${TARGET}.tar.gz",
-            "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
+            "TAG: ${{ needs.resolve.outputs.tag }}", 'if [[ -z "${TAG:-}" ]]; then',
+            "dist/ord-offline-${TAG}-${TARGET}.tar.gz", "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
         ):
             self.assertIn(token, offline_step)
+
+        build_windows_block = wf_support.extract_job_block(release_text, "build_windows")
+        for token in (
+            "runs-on: windows-latest", "env: [a, b]", "C:\\repro-a\\tree", "D:\\repro-b\\src",
+            "scripts/repro-record.ps1", "-Profile release-dist", "-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'",
+            "ord.exe version --json", "ord.exe hosted --help", "pqvcs-sign.exe --version --json",
+            "scripts/check-pe-imports.py", "--forbid-eager shell32.dll", "--forbid-eager ws2_32.dll", "--require-delayload ws2_32.dll",
+            "name: record-${{ matrix.env }}", "name: release-windows-binaries", "name: release-windows-assets",
+            "name: release-ord-tui-x86_64-pc-windows-msvc", "ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip",
+            "name: release-ord-mcp-x86_64-pc-windows-msvc", "ord-mcp-$($env:TAG)-x86_64-pc-windows-msvc.zip",
+        ):
+            self.assertIn(token, build_windows_block)
+
+        verify_windows_block = wf_support.extract_job_block(release_text, "verify_windows_repro")
+        self.assertEqual(wf_support.extract_job_needs(verify_windows_block), ["build_windows"])
+        self.assertIn("uses: ./actions/compare-repro-records", verify_windows_block)
+        package_block = wf_support.extract_job_block(release_text, "package")
+        self.assertIn("verify_windows_repro", wf_support.extract_job_needs(package_block))
+        for token in (
+            "name: release-windows-binaries", "name: release-windows-assets", "name: repro-verified-checksums",
+            "sha256sum -c ../repro-checksums/repro-sha256sums.txt", "x86_64-pc-windows-msvc.zip",
+        ):
+            self.assertIn(token, package_block)
+        self.assertLess(package_block.index("repro-sha256sums.txt"), package_block.index('sha256sum "${sorted[@]}" > SHA256SUMS'))
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):

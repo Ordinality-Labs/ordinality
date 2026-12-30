@@ -437,8 +437,8 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         for s in release_steps
         if s.uses_raw and strip_yaml_scalar(s.uses_raw) == cargo_registry_cache_action
     ]
-    test_case.assertEqual(len(reg_steps), 1, "release.yml must call ./actions/cargo-registry-cache once")
-    test_case.assertEqual(reg_steps[0].with_inputs.get("save"), "false")
+    test_case.assertEqual(len(reg_steps), 2, "release.yml must call ./actions/cargo-registry-cache twice")
+    test_case.assertEqual([s.with_inputs.get("save") for s in reg_steps], ["false", "false"])
     test_case.assertLess(
         release_text.index("uses: ./actions/setup-rust-toolchain"),
         release_text.index(f"uses: {cargo_registry_cache_action}"),

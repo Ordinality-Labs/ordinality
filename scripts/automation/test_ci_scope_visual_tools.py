@@ -625,29 +625,50 @@ class VisualToolsCiScopeTests(unittest.TestCase):
     def test_check_yml_wires_windows_and_macos_visual_tools(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
 
-        windows_build = extract_job_body(text, "windows_build")
-        self.assertIn("name: windows-ord-binary", windows_build)
-        self.assertIn("path: target/debug/ord.exe", windows_build)
+        for build_job, artifact_name, bin_path in (
+            ("windows_build", "windows-ord-binary", "target/debug/ord.exe"),
+            ("windows_pr_core_build", "windows-ord-binary", "target/debug/ord.exe"),
+            ("macos_build", "macos-ord-binary", "target/debug/ord"),
+            ("macos_pr_core_build", "macos-ord-binary", "target/debug/ord"),
+        ):
+            with self.subTest(builder=build_job):
+                builder_body = extract_job_body(text, build_job)
+                self.assertIn(f"name: {artifact_name}", builder_body)
+                self.assertIn(f"path: {bin_path}", builder_body)
+                self.assertIn("retention-days: 1", builder_body)
+                self.assertIn("if-no-files-found: error", builder_body)
 
-        macos_build = extract_job_body(text, "macos_build")
-        self.assertIn("name: macos-ord-binary", macos_build)
-        self.assertIn("path: target/debug/ord", macos_build)
+        for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension"):
+            with self.subTest(job=linux_ui_job):
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", extract_job_body(text, linux_ui_job))
 
-        for job_name, scope_key, build_job, artifact_name in (
-            ("windows_ord_tui", "ord_tui", "windows_build", "windows-ord-binary"),
-            ("windows_vscode_extension", "vscode_extension", "windows_build", "windows-ord-binary"),
-            ("macos_ord_tui", "ord_tui", "macos_build", "macos-ord-binary"),
-            ("macos_vscode_extension", "vscode_extension", "macos_build", "macos-ord-binary"),
+        for job_name, scope_key, build_job, pr_core_job, artifact_name, cache_prefix in (
+            ("windows_ord_tui", "ord_tui", "windows_build", "windows_pr_core_build", "windows-ord-binary", "rust-target-build-"),
+            ("windows_vscode_extension", "vscode_extension", "windows_build", "windows_pr_core_build", "windows-ord-binary", "rust-target-build-"),
+            ("macos_ord_tui", "ord_tui", "macos_build", "macos_pr_core_build", "macos-ord-binary", "rust-target-macosbuild-"),
+            ("macos_vscode_extension", "vscode_extension", "macos_build", "macos_pr_core_build", "macos-ord-binary", "rust-target-macosbuild-"),
         ):
             with self.subTest(job=job_name):
                 body = extract_job_body(text, job_name)
-                self.assertIn(f"needs: [scope, {build_job}]", body)
+                self.assertIn(f"needs: [scope, {build_job}, {pr_core_job}]", body)
                 self.assertIn(f"needs.scope.outputs.{scope_key} == 'true'", body)
+                self.assertIn(f"(needs.{build_job}.result == 'success' || needs.{build_job}.result == 'skipped')", body)
+                self.assertIn(f"(needs.{pr_core_job}.result == 'success' || needs.{pr_core_job}.result == 'skipped')", body)
+                self.assertIn(f"if: needs.{build_job}.result == 'success' || needs.{pr_core_job}.result == 'success'", body)
+                self.assertIn(f"needs.{build_job}.result != 'success' && needs.{pr_core_job}.result != 'success'", body)
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", body)
                 self.assertIn(f"name: {artifact_name}", body)
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
                 self.assertIn("uses: ./actions/cargo-registry-cache", body)
                 self.assertIn("- name: Restore target cache", body)
+                self.assertIn(f"key: {cache_prefix}", body)
+                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 6)
+                if cache_prefix == "rust-target-macosbuild-":
+                    self.assertNotIn("rust-target-build-", body)
+                else:
+                    self.assertIn("id: windows_linker", body)
+                    self.assertIn("steps.windows_linker.outputs.rustflags_hash", body)
                 self.assertNotIn("- name: Save target cache", body)
 
         windows_gate = extract_job_body(text, "windows")
