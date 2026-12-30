@@ -7,12 +7,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use pqvcs_cli_engine::commands::apply_core::parser::{Hunk, HunkLineKind};
 use pqvcs_cli_engine::commands::diff_core::render::render_unified_patch_styled;
 use pqvcs_cli_engine::commands::diff_core::{
-    is_regular_file, read_file_compact, resolve_rename_source, PatchRenderMode,
+    is_regular_file, resolve_rename_source, PatchRenderMode,
 };
+use pqvcs_cli_engine::commands::file_blame::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 use pqvcs_cli_engine::commands::file_search::is_binary_content;
 use pqvcs_cli_engine::wc::merge::split_lines;
 use pqvcs_kernel::hash::ObjectId;
@@ -106,7 +108,7 @@ pub(crate) struct LineRangeState<'a> {
     /// Active tracked intervals per revision, keyed by repo-relative path segments.
     active: HashMap<ObjectId, BTreeMap<Vec<Vec<u8>>, Vec<LineInterval>>>,
     entry_cache: HashMap<(ObjectId, Vec<u8>), TreeEntry>,
-    blob_cache: HashMap<ObjectId, Vec<u8>>,
+    blob_cache: BlobCache,
     rev_info: HashMap<ObjectId, LineRangeRevInfo>,
 }
 
@@ -119,7 +121,7 @@ impl<'a> LineRangeState<'a> {
             initialized: false,
             active: HashMap::new(),
             entry_cache: HashMap::new(),
-            blob_cache: HashMap::new(),
+            blob_cache: BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES),
             rev_info: HashMap::new(),
         }
     }
@@ -148,13 +150,12 @@ impl<'a> LineRangeState<'a> {
         Ok(entry)
     }
 
-    fn read_blob(&mut self, store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, CliError> {
-        if let Some(cached) = self.blob_cache.get(id) {
-            return Ok(cached.clone());
-        }
-        let bytes = read_file_compact(store, id)?;
-        self.blob_cache.insert(id.clone(), bytes.clone());
-        Ok(bytes)
+    fn read_blob(
+        &mut self,
+        store: &dyn ObjectStore,
+        id: &ObjectId,
+    ) -> Result<Rc<Vec<u8>>, CliError> {
+        self.blob_cache.get_or_load(store, id)
     }
 
     /// Resolves all `-L` specs against `start_id`'s tree on the first visited revision.
@@ -319,15 +320,6 @@ impl<'a> LineRangeState<'a> {
                 if !is_regular_file(kind) {
                     continue;
                 }
-                let after_bytes = self.read_blob(store, &target)?;
-                if is_binary_content(&after_bytes) {
-                    continue;
-                }
-                let new_lines = split_lines(&after_bytes);
-                let clamped = clamp_intervals(intervals, new_lines.len());
-                if clamped.is_empty() {
-                    continue;
-                }
 
                 // Resolve file in parent tree, falling back to rename detection.
                 let mut parent_segments = segments.clone();
@@ -364,6 +356,28 @@ impl<'a> LineRangeState<'a> {
                         }
                     };
 
+                if let Some((old_kind, ref old_target)) = before_entry
+                    && is_regular_file(old_kind)
+                    && old_target == &target
+                {
+                    // Identical content (unchanged or exact 100% rename).
+                    parent_projected
+                        .entry(parent_segments)
+                        .or_default()
+                        .extend(intervals.iter().copied());
+                    continue;
+                }
+
+                let after_bytes = self.read_blob(store, &target)?;
+                if is_binary_content(&after_bytes) {
+                    continue;
+                }
+                let new_lines = split_lines(&after_bytes);
+                let clamped = clamp_intervals(intervals, new_lines.len());
+                if clamped.is_empty() {
+                    continue;
+                }
+
                 match before_entry {
                     None => {
                         // File did not exist in this parent -> created here.
@@ -398,14 +412,6 @@ impl<'a> LineRangeState<'a> {
                         }
                     }
                     Some((old_kind, old_target)) if is_regular_file(old_kind) => {
-                        if old_target == target {
-                            // Identical content (unchanged or exact 100% rename).
-                            parent_projected
-                                .entry(parent_segments)
-                                .or_default()
-                                .extend(clamped);
-                            continue;
-                        }
                         let before_bytes = self.read_blob(store, &old_target)?;
                         if is_binary_content(&before_bytes) {
                             parent_touched_any = true;
