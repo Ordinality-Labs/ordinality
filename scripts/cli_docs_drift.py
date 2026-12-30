@@ -662,7 +662,7 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
     return errors
 
 
-REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent")
+REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = ("doctor", "merge", "agent", "rebase", "next", "prev", "edit")
 _EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
 _AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
 _ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
