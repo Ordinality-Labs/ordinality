@@ -14,7 +14,7 @@ use crate::run_context::RunContext;
 
 /// Default delay before displaying transient progress so fast sub-second
 /// commands avoid terminal flicker.
-const DEFAULT_INITIAL_DELAY: Duration = Duration::from_millis(150);
+pub(super) const DEFAULT_INITIAL_DELAY: Duration = Duration::from_millis(150);
 
 /// Test-only: initial delay in milliseconds before displaying transient
 /// progress, overriding [`DEFAULT_INITIAL_DELAY`] (accepts `0` for immediate
@@ -22,7 +22,7 @@ const DEFAULT_INITIAL_DELAY: Duration = Duration::from_millis(150);
 pub(crate) const PROGRESS_DELAY_ENV: &str = "ORD_TEST_PROGRESS_DELAY_MS";
 
 /// Default minimum interval between in-place count updates within the same phase.
-const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(80);
+pub(super) const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(80);
 
 /// ANSI carriage return + erase entire line sequence for in-place updates.
 const ANSI_CLEAR_LINE: &str = "\r\x1b[2K";
@@ -104,7 +104,7 @@ impl<'a> ProgressReporter<'a> {
         )
     }
 
-    fn with_hooks(
+    pub(super) fn with_hooks(
         ctx: &'a RunContext,
         stderr_is_tty: bool,
         enable_stderr_vt: impl FnOnce() -> VtEnableResult,
@@ -189,7 +189,12 @@ impl<'a> ProgressReporter<'a> {
         self.finished = true;
     }
 
-    fn phase_at(&mut self, label: &str, count: Option<(u64, Option<u64>)>, now: Instant) {
+    pub(super) fn phase_at(
+        &mut self,
+        label: &str,
+        count: Option<(u64, Option<u64>)>,
+        now: Instant,
+    ) {
         if self.finished || self.mode == ProgressMode::Disabled {
             return;
         }
@@ -252,7 +257,7 @@ impl Drop for ProgressReporter<'_> {
     }
 }
 
-fn resolve_initial_delay(env_override: Option<&str>) -> Duration {
+pub(super) fn resolve_initial_delay(env_override: Option<&str>) -> Duration {
     if let Some(ms) = env_override.and_then(|v| v.parse::<u64>().ok()) {
         return Duration::from_millis(ms);
     }
@@ -615,7 +620,3 @@ mod tests {
         reporter.finish();
     }
 }
-
-#[cfg(test)]
-#[path = "progress_delay_tests.rs"]
-mod delay_tests;

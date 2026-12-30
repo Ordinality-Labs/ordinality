@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{
+use super::progress::{
     resolve_initial_delay, ProgressReporter, DEFAULT_INITIAL_DELAY, DEFAULT_MIN_INTERVAL,
     PROGRESS_DELAY_ENV,
 };

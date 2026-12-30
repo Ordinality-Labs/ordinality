@@ -28,11 +28,6 @@ pub(crate) mod runner;
 #[cfg(test)]
 mod runner_tests;
 pub(crate) mod tea;
-
-#[cfg(test)]
-pub(crate) use self::runner::format_forge_command_failure;
-#[cfg(any(test, debug_assertions))]
-pub use self::runner::test_hook;
 #[cfg(test)]
 mod tea_tests;
 #[cfg(test)]
@@ -45,6 +40,10 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
+#[cfg(test)]
+pub(crate) use self::runner::format_forge_command_failure;
+#[cfg(any(test, debug_assertions))]
+pub use self::runner::test_hook;
 
 use clap::ValueEnum;
 use pqvcs_kernel::json::{
