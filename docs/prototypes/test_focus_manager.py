@@ -619,10 +619,8 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
     assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
 
-    menu = page.locator("#more-views-menu")
-    summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
+    menu, summary = page.locator("#more-views-menu"), page.locator("#more-views-menu > summary")
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -709,8 +707,10 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     # Flow 18d: Escape from outside #more-views-menu closes it while preserving outside focus (SC 2.4.11 Note 2)
     page.evaluate(
         """() => {
-            document.getElementById('proof-meta-file-btn').focus();
-            document.getElementById('more-views-menu').open = true;
+            const m = document.getElementById('more-views-menu');
+            const target = document.getElementById('proof-meta-file-btn');
+            target.focus();
+            m.open = true;
         }"""
     )
     assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
