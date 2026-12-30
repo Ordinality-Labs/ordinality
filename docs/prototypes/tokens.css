@@ -126,13 +126,23 @@
   --target-size-min: 24px;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 html.has-sticky-header {
   scroll-padding-top: var(--sticky-header-offset, var(--sticky-header-scroll-padding));
 }
 
 @media (max-height: 400px) {
+  html.has-sticky-header {
+    scroll-padding-top: 0;
+  }
+
   html.has-sticky-header .ord-header,
-  html.has-sticky-header header.sticky {
+  html.has-sticky-header header.sticky,
+  html.has-sticky-header .masthead,
+  html.has-sticky-header .unified-header {
     position: static;
   }
 }
