@@ -315,7 +315,7 @@
     "docs/prototypes/workbench-controls.js": 864,
     "docs/prototypes/workbench-layout.css": 937,
     "docs/prototypes/workbench-views.css": 958,
-    "editors/vscode/src/extension.ts": 915,
+    "editors/vscode/src/extension.ts": 913,
     "editors/vscode/src/ordClient.ts": 845,
     "scripts/artifact_schema_fixtures.py": 849,
     "scripts/automation/ci_scope_test_support.py": 925,
