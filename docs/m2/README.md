@@ -98,14 +98,14 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 
 - `ord status --no-snapshot`, `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
-- `ord agent list`, `ord agent show`, `ord agent diff`, `ord agent policy`, `ord agent close`, and `ord agent review`;
+- `ord agent list`, `ord agent show`, `ord agent diff`, `ord agent policy`, `ord agent watch`, `ord agent checkpoint list`, and `ord agent compare`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord branch list`, `ord stash list`, and `ord stash show`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve --cache-list`;
-- `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord fix --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
+- `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord fix --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, `ord agent review --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord completions`, `ord doctor` (without `--fix`), `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only by default when present and only modifies lock or workspace metadata with `--fix` without `--dry-run`; `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -302,7 +302,7 @@ Sections included by default:
 
 Flags:
 
-- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `1024`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
+- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `512`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
 - `--log-limit <n>`: maximum number of recent revisions to include in `log` (default `10`).
 - `--section <section>`: restrict output to specific sections (`status`, `diffstat`, `branches`, `log`, `agent`, `workspaces`; repeatable or comma-separated).
 - `--profile <name>`: resolve agent guardrails with the named `agent.profile.<name>.*` profile active.
@@ -564,7 +564,7 @@ Flags and defaults:
 - `--allow-expired-exit`: preserve the child process exit status even if the delegation expires before the run closes.
 - `--isolated`: provision an ephemeral managed secondary workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree when colocated), run the child command inside it, and leave the caller's working copy untouched (rolling back the workspace if child launch fails).
 - `--workspace <name>`: custom name for the isolated workspace (requires `--isolated`; defaults to `agent-<run_prefix>`).
-- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@`).
+- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@-`, or the initial root).
 
 Example:
 
@@ -1045,7 +1045,7 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord next [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord next [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) forward along a linear stack of direct child revisions in the active view graph (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when there is no child revision or when a fork has multiple children (printing up to five candidate revisions and suggesting `ord switch --detach <rev>`).
 
@@ -1053,13 +1053,14 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
+- `--edit`: edits the target revision directly in place without creating a child working-copy change.
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
 - `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
 - `--json`: emits the `ordinality.cli.v1` envelope (`"command":"next"`).
 
-### `ord prev [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord prev [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) backward along a linear stack of parent revisions (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when at a root commit or when a merge commit has multiple parents (printing up to five candidate parents and suggesting `ord switch --detach <rev>`).
 
@@ -1067,6 +1068,7 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
+- `--edit`: edits the target revision directly in place without creating a child working-copy change.
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
