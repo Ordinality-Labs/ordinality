@@ -3,6 +3,7 @@
 mod appliance;
 mod appliance_admin_client;
 mod appliance_admin_scim;
+mod appliance_error_sanitization;
 mod appliance_jwks_rotation;
 mod appliance_jwks_security;
 mod appliance_oidc_concurrency;
