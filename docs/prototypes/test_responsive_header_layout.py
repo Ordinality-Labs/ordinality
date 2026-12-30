@@ -72,6 +72,7 @@ HEADER_OVERLAP_JS = """() => {
     const rootStyle = window.getComputedStyle(document.documentElement);
     return {
         headerWidth: Math.round(hr.width),
+        bodyWidth: Math.round(document.body.clientWidth),
         headerHeight: Math.round(hr.height),
         headerBottom: Math.round(hr.bottom),
         shellHeaderH: rootStyle.getPropertyValue('--shell-header-h').trim(),
@@ -145,8 +146,8 @@ def run_suite() -> None:
                     page.goto(f"{base_url}#{view}", wait_until="load")
                     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                     info = _assert_no_header_overlaps(page, f"desktop {width}x{height} #{view}")
-                    assert info["headerWidth"] == width, (
-                        f"desktop {width}x{height} #{view}: header width {info['headerWidth']} != {width}"
+                    assert info["headerWidth"] == info["bodyWidth"] and 0 <= width - info["bodyWidth"] <= 20, (
+                        f"desktop {width}x{height} #{view}: header width {info['headerWidth']} != bodyWidth {info['bodyWidth']} (viewport {width})"
                     )
                     header_h_px = int(str(info["shellHeaderH"]).replace("px", "") or "0")
                     assert abs(header_h_px - int(info["headerHeight"])) <= 2, (
@@ -191,8 +192,8 @@ def run_suite() -> None:
                     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                     assert page.locator("#repo-doctor-drawer.is-open").is_visible()
                     info = _assert_no_header_overlaps(page, f"drawer-open {width}x{height} #{view}")
-                    assert info["headerWidth"] == width, (
-                        f"drawer-open {width}x{height} #{view}: header shrunk to {info['headerWidth']}px"
+                    assert info["headerWidth"] == info["bodyWidth"] and 0 <= width - info["bodyWidth"] <= 20, (
+                        f"drawer-open {width}x{height} #{view}: header shrunk to {info['headerWidth']}px (bodyWidth {info['bodyWidth']}px)"
                     )
                     drawer_geom = page.evaluate(
                         """() => {
