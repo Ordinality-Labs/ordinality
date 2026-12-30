@@ -1004,10 +1004,12 @@ textarea.hunk-card-editor:focus-visible {
 .card-header {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
-  display: flex; flex-wrap: wrap;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px; min-width: 0;
+  gap: 8px;
+  min-width: 0;
 }
 
 .card-section {
@@ -1015,9 +1017,7 @@ textarea.hunk-card-editor:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
-.card-section:last-child {
-  border-bottom: none;
-}
+.card-section:last-child { border-bottom: none; }
 
 .sync-pill-row {
   display: flex;
