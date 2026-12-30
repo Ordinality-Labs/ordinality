@@ -8,8 +8,21 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-MAX_UNIGNORED_REPO_CORPUS_BYTES = 32 * 1024 * 1024
+MAX_UNIGNORED_REPO_CORPUS_BYTES = 24 * 1024 * 1024
 WARN_UNIGNORED_REPO_CORPUS_RATIO = 0.90
+
+
+def find_duplicate_ignore_patterns(patterns: Sequence[str]) -> list[str]:
+    """Return repeated ignore patterns in first-duplicate order."""
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    reported: set[str] = set()
+    for pattern in patterns:
+        if pattern in seen and pattern not in reported:
+            duplicates.append(pattern)
+            reported.add(pattern)
+        seen.add(pattern)
+    return duplicates
 
 
 def summarize_top_contributing_dirs(
