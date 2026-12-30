@@ -143,6 +143,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_aws_lc_prefix",
         "test_ci_scope_action_cold",
         "test_ci_scope_workflows",
+        "test_gha_sccache_and_scoped_caches",
         "test_workflow_cache_keys",
     ),
     ".github/workflows/preview-release.yml": (
