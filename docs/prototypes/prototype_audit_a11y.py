@@ -9,9 +9,9 @@ from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 try:
-    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast, audit_prototype_css
+    from docs.prototypes.prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css, audit_prototype_css
 except ModuleNotFoundError:
-    from prototype_border_contrast_audit import audit_control_border_contrast, audit_prototype_css  # type: ignore[import-not-found,no-redef]
+    from prototype_border_contrast_audit import audit_control_border_contrast, audit_mobile_grid_collapse_css, audit_prototype_css  # type: ignore[import-not-found,no-redef]
 
 
 class StructuralA11yParser(HTMLParser):
@@ -316,7 +316,7 @@ def audit_core_suite_structure(
         for css_token in (".sr-only", ".skip-link", ".skip-link:focus", ".skip-link:focus-visible"):
             if css_token not in layout_css_text:
                 errors.append(f"workbench-layout.css: missing required accessibility selector '{css_token}'")
-
+        errors.extend(audit_mobile_grid_collapse_css(layout_css_text))
     errors.extend(audit_html_prohibited_generic_aria("index.html", html_text))
     errors.extend(audit_html_label_in_name("index.html", html_text))
     errors.extend(audit_js_prohibited_generic_aria("app.js", app_js_text))
