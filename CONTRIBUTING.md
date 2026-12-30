@@ -155,6 +155,7 @@ python3 scripts/naming-guard.py --strict-baseline
 python3 scripts/check-python-imports.py
 python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
+python3 scripts/check-test-harness-ratchet.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
 python3 scripts/check-feature-parity.py
