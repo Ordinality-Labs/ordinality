@@ -198,6 +198,7 @@ pub struct App {
     pub diff: DiffData,
     pub diff_selected: usize,
     pub diff_scroll: u16,
+    pub diff_hscroll: u16,
     pub diff_target_label: String,
     pub diff_rev: Option<String>,
     pub diff_path: Option<String>,
@@ -206,6 +207,8 @@ pub struct App {
     pub blame_file_selected: usize,
     pub blame: BlameData,
     pub blame_scroll: u16,
+    pub blame_hscroll: u16,
+    pub wrap_code: bool,
     pub(crate) blame_override_path: Option<String>,
 
     pub evolog: EvologData,
@@ -334,6 +337,7 @@ impl App {
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
+            diff_hscroll: 0,
             diff_target_label: "working copy (@)".to_owned(),
             diff_rev: None,
             diff_path: None,
@@ -341,6 +345,8 @@ impl App {
             blame_file_selected: 0,
             blame: BlameData::default(),
             blame_scroll: 0,
+            blame_hscroll: 0,
+            wrap_code: false,
             blame_override_path: None,
             evolog: EvologData::default(),
             evolog_target: "@".to_owned(),
@@ -783,15 +789,7 @@ impl App {
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
             }
-            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
-                if self.watch_active {
-                    self.stop_watch();
-                    self.set_info("stopped live agent watch stream");
-                } else {
-                    self.start_watch();
-                    self.set_info("started live agent watch stream (`ord agent watch --all`)");
-                }
-            }
+            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => self.toggle_watch(),
             KeyCode::Char('a') if self.active_tab == Tab::Workspaces => {
                 self.watch_filter_selected = !self.watch_filter_selected;
                 self.watch_scroll = 0;
@@ -813,6 +811,7 @@ impl App {
             KeyCode::Char('N') if self.active_tab == Tab::PullRequests => {
                 self.open_pr_create_picker();
             }
+            other if self.handle_code_nav_key(other) => {}
             other => self.handle_ops_key(other),
         }
     }

@@ -299,8 +299,12 @@ impl App {
         self.clamp_selection(tab);
         match tab {
             Tab::Log => self.log_scroll = 0,
-            Tab::Diff => self.diff_scroll = 0,
+            Tab::Diff => {
+                self.diff_scroll = 0;
+                self.diff_hscroll = 0;
+            }
             Tab::Blame => {
+                self.blame_hscroll = 0;
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                     self.schedule_blame_debounce(path);
                 }
@@ -401,7 +405,7 @@ impl App {
                     } else {
                         entry.preview.lines().count().max(1)
                     };
-                    10 + entry.sides.len().max(1) + preview_lines
+                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
                 }
                 None => 1,
             },
@@ -502,12 +506,14 @@ impl App {
                 if next != self.diff_selected {
                     self.diff_selected = next;
                     self.diff_scroll = 0;
+                    self.diff_hscroll = 0;
                 }
             }
             Tab::Blame => {
                 let next = step_index(self.blame_file_selected);
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
+                    self.blame_hscroll = 0;
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                         self.schedule_blame_debounce(path);
                     }
