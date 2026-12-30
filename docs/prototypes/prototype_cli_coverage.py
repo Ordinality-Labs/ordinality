@@ -63,6 +63,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "checkout": "Visible compatibility alias for `ord switch`; covered via ord switch.",
     "clean": "Untracked working-copy file removal utility; terminal-first cleanup command.",
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
+    "context": "Read-only budget-capped repository orientation packet for CLI and MCP agents; terminal-first inspection utility.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
     "edit": "In-place working-copy editing of an existing revision with automatic descendant replay; terminal-first history editing command.",
     "fetch": "Remote Git fetch transport; non-UI transport sync command.",

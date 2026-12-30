@@ -62,7 +62,7 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
-pub(super) fn scan_read_only(
+pub(crate) fn scan_read_only(
     repo: &Repo,
     idx: &OpIndex,
     overlay: &dyn ObjectStore,
