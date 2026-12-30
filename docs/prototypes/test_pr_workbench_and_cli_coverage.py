@@ -372,13 +372,22 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     if nav_key is not None:
                         page.keyboard.press(nav_key)
 
-                # Switch forge to GitLab (glab)
-                page.locator("#pr-forge-gitlab-btn").click()
-                self.assertEqual(
-                    page.locator("#pr-forge-gitlab-btn").get_attribute("aria-pressed"), "true"
-                )
-                self.assertIn("MR !412", page.locator("#pr-detail-title").text_content() or "")
-                self.assertIn("ord pr list --forge gitlab", page.locator("#pr-cli-output-cmd").text_content() or "")
+                try:
+                    from docs.prototypes.pr_workbench_focus_gitlab_checks import (
+                        assert_gitlab_parity_and_comments_focus,
+                        assert_inline_comment_focus_flows,
+                        assert_repo_switch_inline_and_title_edit_focus,
+                        assert_title_edit_focus_flows,
+                    )
+                except ModuleNotFoundError:
+                    from pr_workbench_focus_gitlab_checks import (
+                        assert_gitlab_parity_and_comments_focus,
+                        assert_inline_comment_focus_flows,
+                        assert_repo_switch_inline_and_title_edit_focus,
+                        assert_title_edit_focus_flows,
+                    )
+
+                assert_gitlab_parity_and_comments_focus(self, page)
 
                 # Select MR !411 and preview merge (must remain read-only, not marked merged)
                 page.locator('.pr-list-item[data-pr-number="411"]').click()
@@ -392,7 +401,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
 
                 # Switch shell repository to my-team/core-sdk@main and verify PR store updates
-                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                assert_repo_switch_inline_and_title_edit_focus(self, page)
                 self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("src/stream/parser.rs", page.locator("#pr-diff-file").text_content() or "")
                 self.assertIn("parse_proof_stream", page.locator("#pr-diff-hunk").text_content() or "")
@@ -405,11 +414,9 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("src/auth/pkce.rs", page.locator("#pr-diff-file").text_content() or "")
                 self.assertIn("1 failed", page.locator("#pr-checks-btn").text_content() or "")
 
-                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer
+                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer focus restoration
                 page.locator("#repo-selector").select_option("my-team/core-sdk@main")
-                page.locator('#pr-diff-lines .pr-line-comment-btn[data-comment-idx="3"]').click()
-                page.locator("#pr-inline-input-3").fill("Verify slice bounds on empty chunk")
-                page.locator(".pr-inline-submit-btn").click()
+                assert_inline_comment_focus_flows(self, page)
                 self.assertIn(
                     "Verify slice bounds on empty chunk",
                     page.locator("#pr-diff-lines .pr-inline-thread").text_content() or "",
@@ -428,9 +435,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("ord pr sync --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
                 page.locator("#pr-checkout-btn").click()
                 self.assertIn("ord pr checkout 204", page.locator("#pr-cli-output-pre").text_content() or "")
-                page.locator("#pr-edit-btn").click()
-                page.locator("#pr-edit-title-input").fill("Zero-copy proof stream parser v2")
-                page.locator("#pr-edit-save-btn").click()
+                assert_title_edit_focus_flows(self, page)
                 self.assertIn("Zero-copy proof stream parser v2", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("ord pr edit 204", page.locator("#pr-cli-output-pre").text_content() or "")
                 page.locator("#pr-close-reopen-btn").click()
