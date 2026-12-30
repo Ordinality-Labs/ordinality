@@ -19,7 +19,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::bundle::{
     load_verification_material, read_bounded_json_object, read_bundle_file, write_bundle_atomic,
-    BundleContent, PqBundle, BUNDLE_SUFFIX,
+    BundleContent, PqBundle,
 };
 use crate::display::escape;
 use crate::error::ToolError;
@@ -912,9 +912,4 @@ pub(crate) fn summarize_dsse_for_inspect(
         subjects,
         signer_key_ids,
     })
-}
-
-#[allow(dead_code)]
-fn _bundle_suffix_used() -> &'static str {
-    BUNDLE_SUFFIX
 }

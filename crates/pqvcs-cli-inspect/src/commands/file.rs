@@ -386,7 +386,7 @@ fn prepare_annotate<S: ObjectStore>(
                 loaded
             }
         };
-        let (time, signer, op_tag) = if origin_id == &rev_id
+        let (time, signer, _) = if origin_id == &rev_id
             && let Some(persisted_id) = persisted_wc_rev_id
         {
             if idx.creator(origin_id).is_some() {
@@ -411,7 +411,6 @@ fn prepare_annotate<S: ObjectStore>(
             time,
             timestamp: format_time(time),
             signer,
-            op_tag,
             provenance,
             origin_path,
         });
@@ -841,8 +840,6 @@ struct RevisionMeta {
     time: u64,
     timestamp: String,
     signer: String,
-    #[allow(dead_code)]
-    op_tag: &'static str,
     provenance: BlameProvenance,
     origin_path: Vec<u8>,
 }
