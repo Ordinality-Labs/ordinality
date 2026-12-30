@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Targeted CLI user-guide detail parity checks.
+
+Imported by `scripts/cli_docs_drift.py` (stdlib-only, zero external deps).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+_NEXT_H3_OR_HIGHER_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
+_RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_RUST_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+
+_EXIT_STATUSES_HEADING_RE = re.compile(r"^###\s+Exit statuses\s*$", re.MULTILINE)
+_AGENT_EXIT_SUBS_RE = re.compile(r"`ord\s+agent\s+<([^>`]+)>`")
+_ON_SCOPE_VIOLATION_ENUM_RE = re.compile(r"\benum\s+OnScopeViolation\s*\{")
+_ON_SCOPE_VIOLATION_BULLET_RE = re.compile(
+    r"^-\s+`--on-scope-violation\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
+    re.MULTILINE,
+)
+_SHIPPED_AGENT_FLAGS_HEADING_RE = re.compile(
+    r"^###\s+Shipped\s+`ord\s+agent`\s+flags\s*$",
+    re.MULTILINE,
+)
+_M3_GIT_HEADING_RE = re.compile(r"^###\s+`ord\s+git\s+<([^>`]+)>`\s*$", re.MULTILINE)
+_GIT_PUSH_BULLET_RE = re.compile(
+    r"^-\s+`ord\s+git\s+push\b[^\n]*(?:\n(?:  |\t|$)[^\n]*)*",
+    re.MULTILINE,
+)
+_CONTEXT_HEADING_RE = re.compile(r"^###\s+`ord\s+context\b[^\n]*$", re.MULTILINE)
+_MAX_BYTES_BULLET_RE = re.compile(
+    r"^-\s+`--max-bytes\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
+    re.MULTILINE,
+)
+_MIN_MAX_BYTES_CONST_RE = re.compile(
+    r"\bconst\s+MIN_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;"
+)
+_DOC_MIN_BYTES_RE = re.compile(r"\bminimum\s+`?([0-9_,]+)`?", re.IGNORECASE)
+_AGENT_MAIN_HEADING_RE = re.compile(
+    r"^###\s+`ord\s+agent\s+\[[^\n]*$",
+    re.MULTILINE,
+)
+_AGENT_BASE_BULLET_RE = re.compile(
+    r"^-\s+`--base\b[^\n]*(?:\n(?:  |\t)[^\n]*)*",
+    re.MULTILINE,
+)
+_DEFAULTS_TO_REV_RE = re.compile(r"defaults\s+to\s+`([^`]+)`", re.IGNORECASE)
+_READ_ONLY_INTRO_RE = re.compile(
+    r"^Read-only commands take a shared read lock[^\n]*$",
+    re.MULTILINE,
+)
+
+
+def _strip_comments(source: str) -> str:
+    text = _RUST_BLOCK_COMMENT_RE.sub("", source) if "/*" in source else source
+    return _RUST_LINE_COMMENT_RE.sub("", text) if "//" in text else text
+
+
+def _extract_balanced(text: str, open_idx: int, open_ch: str = "{", close_ch: str = "}") -> str:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx]
+    return ""
+
+
+def _extract_section(markdown_text: str, heading_re: re.Pattern[str]) -> str | None:
+    match = heading_re.search(markdown_text)
+    if not match:
+        return None
+    after = markdown_text[match.end() :]
+    stop = _NEXT_H3_OR_HIGHER_RE.search(after)
+    return after[: stop.start()] if stop else after
+
+
+def _visible_subcommands_for(commands: Mapping[str, Any] | None, cmd: str) -> set[str]:
+    if not commands or cmd not in commands:
+        return set()
+    spec = commands[cmd]
+    return {
+        sub
+        for sub, sspec in getattr(spec, "subcommands", {}).items()
+        if not getattr(sspec, "hidden", False) and not getattr(sspec, "is_alias", False)
+    }
+
+
+def _parse_on_scope_violation_modes(args_text: str) -> list[str]:
+    """Parse `OnScopeViolation` clap ValueEnum variants as lowercase kebab-case modes."""
+    stripped = _strip_comments(args_text)
+    enum_m = _ON_SCOPE_VIOLATION_ENUM_RE.search(stripped)
+    if not enum_m:
+        raise ValueError("could not locate `enum OnScopeViolation` in agent/args.rs")
+    body = _extract_balanced(stripped, enum_m.end() - 1)
+    no_attrs = re.sub(r"#\[[^\]]*\]", "", body)
+    modes: list[str] = []
+    for raw_part in no_attrs.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", part)
+        if not vm:
+            continue
+        ident = vm.group(1)
+        s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1-\2", ident)
+        kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s1).lower()
+        modes.append(kebab)
+    return modes
+
+
+def check_agent_exit_status_subcommands(
+    m2_readme: Path,
+    visible_agent_subcommands: set[str],
+) -> list[str]:
+    """Verify `docs/m2/README.md` `### Exit statuses` lists all visible `ord agent` subcommands."""
+    if not visible_agent_subcommands:
+        return []
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _EXIT_STATUSES_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### Exit statuses` section."]
+
+    match = _AGENT_EXIT_SUBS_RE.search(section)
+    if not match:
+        return [
+            "docs/m2/README.md `### Exit statuses` is missing the `ord agent <...>` subcommand list."
+        ]
+
+    documented = {tok.strip() for tok in match.group(1).split("|") if tok.strip()}
+    errors: list[str] = []
+    for sub in sorted(visible_agent_subcommands):
+        if sub not in documented:
+            errors.append(
+                f"docs/m2/README.md `### Exit statuses` omits visible `ord agent` subcommand `{sub}`."
+            )
+    return errors
+
+
+def check_agent_scope_violation_modes(
+    args_rs: Path,
+    agent_workflows_md: Path,
+) -> list[str]:
+    """Verify every `OnScopeViolation` enum value appears in `docs/guides/agent-workflows.md`."""
+    if not args_rs.is_file():
+        return [f"Agent CLI args source not found: {args_rs.as_posix()}"]
+    if not agent_workflows_md.is_file():
+        return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
+
+    modes = _parse_on_scope_violation_modes(args_rs.read_text(encoding="utf-8"))
+    guide_text = agent_workflows_md.read_text(encoding="utf-8")
+    bullet_m = _ON_SCOPE_VIOLATION_BULLET_RE.search(guide_text)
+    if not bullet_m:
+        return [
+            "docs/guides/agent-workflows.md is missing the `--on-scope-violation` flag description."
+        ]
+
+    bullet_text = bullet_m.group(0)
+    errors: list[str] = []
+    for mode in modes:
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(mode)}(?![a-z0-9-])", bullet_text):
+            errors.append(
+                f"docs/guides/agent-workflows.md `--on-scope-violation` omits `OnScopeViolation` mode `{mode}`."
+            )
+    return errors
+
+
+def check_agent_workflows_shipped_flags(
+    agent_workflows_md: Path,
+    commands: Mapping[str, Any],
+) -> list[str]:
+    """Verify `docs/guides/agent-workflows.md` `### Shipped ord agent flags` lists every primary long flag."""
+    spec = commands.get("agent")
+    if spec is None:
+        return []
+    if not agent_workflows_md.is_file():
+        return [f"Agent workflows guide not found: {agent_workflows_md.as_posix()}"]
+
+    section = _extract_section(
+        agent_workflows_md.read_text(encoding="utf-8"), _SHIPPED_AGENT_FLAGS_HEADING_RE
+    )
+    if section is None:
+        return ["docs/guides/agent-workflows.md is missing the `### Shipped `ord agent` flags` section."]
+
+    errors: list[str] = []
+    for flag in getattr(spec, "primary_longs", ()):
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", section):
+            errors.append(
+                f"docs/guides/agent-workflows.md `### Shipped `ord agent` flags` omits primary flag `{flag}`."
+            )
+    return errors
+
+
+def check_m3_git_surface_and_push_flags(
+    m3_readme: Path,
+    commands: Mapping[str, Any],
+) -> list[str]:
+    """Verify `docs/m3/README.md` documents all visible `ord git` subcommands and `ord git push` flags."""
+    visible_git_subs = _visible_subcommands_for(commands, "git")
+    if not visible_git_subs:
+        return []
+    if not m3_readme.is_file():
+        return [f"M3 user guide not found: {m3_readme.as_posix()}"]
+
+    text = m3_readme.read_text(encoding="utf-8")
+    heading_m = _M3_GIT_HEADING_RE.search(text)
+    if not heading_m:
+        return ["docs/m3/README.md is missing the `### `ord git <...>`` heading."]
+
+    heading_subs = {tok.strip() for tok in heading_m.group(1).split("|") if tok.strip()}
+    section = _extract_section(text, _M3_GIT_HEADING_RE) or ""
+
+    errors: list[str] = []
+    for sub in sorted(visible_git_subs):
+        if sub not in heading_subs:
+            errors.append(
+                f"docs/m3/README.md `### `ord git <...>`` heading omits visible subcommand `{sub}`."
+            )
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(sub)}(?![a-z0-9-])", section):
+            errors.append(
+                f"docs/m3/README.md `ord git` section omits visible subcommand `{sub}`."
+            )
+
+    git_spec = commands.get("git")
+    push_spec = getattr(git_spec, "subcommands", {}).get("push") if git_spec is not None else None
+    if push_spec is not None:
+        push_m = _GIT_PUSH_BULLET_RE.search(section)
+        if not push_m:
+            errors.append("docs/m3/README.md `ord git` section is missing the `ord git push` entry.")
+        else:
+            push_blob = push_m.group(0)
+            for flag in getattr(push_spec, "primary_longs", ()):
+                if not re.search(rf"(?<![a-z0-9-]){re.escape(flag)}(?![a-z0-9-])", push_blob):
+                    errors.append(
+                        f"docs/m3/README.md `ord git push` entry omits primary flag `{flag}`."
+                    )
+            for short_flag in getattr(push_spec, "primary_shorts", ()):
+                if not re.search(rf"(?<![A-Za-z0-9-]){re.escape(short_flag)}(?![A-Za-z0-9-])", push_blob):
+                    errors.append(
+                        f"docs/m3/README.md `ord git push` entry omits short flag `{short_flag}`."
+                    )
+    return errors
+
+
+def check_context_min_max_bytes(context_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify `docs/m2/README.md` `ord context --max-bytes` minimum matches `MIN_MAX_BYTES` in `context.rs`."""
+    if not context_rs.is_file():
+        return [f"Context CLI source not found: {context_rs.as_posix()}"]
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+
+    stripped = _strip_comments(context_rs.read_text(encoding="utf-8"))
+    const_m = _MIN_MAX_BYTES_CONST_RE.search(stripped)
+    if not const_m:
+        return [f"Could not locate `const MIN_MAX_BYTES` in {context_rs.as_posix()}."]
+    expected_min = int(const_m.group(1).replace("_", ""))
+
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _CONTEXT_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord context ...`` section."]
+
+    bullet_m = _MAX_BYTES_BULLET_RE.search(section)
+    if not bullet_m:
+        return ["docs/m2/README.md `ord context` section is missing the `--max-bytes` flag description."]
+
+    min_m = _DOC_MIN_BYTES_RE.search(bullet_m.group(0))
+    if not min_m:
+        return [
+            f"docs/m2/README.md `ord context --max-bytes` does not state the minimum byte budget ({expected_min})."
+        ]
+    documented_min = int(min_m.group(1).replace("_", "").replace(",", ""))
+    if documented_min != expected_min:
+        return [
+            f"docs/m2/README.md `ord context --max-bytes` documents minimum `{documented_min}`, "
+            f"but context.rs enforces `MIN_MAX_BYTES = {expected_min}`."
+        ]
+    return []
+
+
+def check_agent_base_default(args_rs: Path, m2_readme: Path) -> list[str]:
+    """Verify `docs/m2/README.md` `ord agent --base` default matches `agent/args.rs`."""
+    if not args_rs.is_file():
+        return [f"Agent CLI args source not found: {args_rs.as_posix()}"]
+    if not m2_readme.is_file():
+        return [f"M2 user guide not found: {m2_readme.as_posix()}"]
+
+    lines = args_rs.read_text(encoding="utf-8").splitlines()
+    base_doc_lines: list[str] = []
+    for idx, line in enumerate(lines):
+        if re.search(r"\bpub\s+base\s*:", line):
+            scan = idx - 1
+            while scan >= 0:
+                stripped = lines[scan].strip()
+                if stripped.startswith("///"):
+                    base_doc_lines.append(stripped[3:].strip())
+                    scan -= 1
+                elif stripped.startswith("#["):
+                    scan -= 1
+                else:
+                    break
+            break
+    base_doc_lines.reverse()
+    base_doc = " ".join(base_doc_lines)
+    if not base_doc:
+        return [f"Could not locate doc comment for `pub base` in {args_rs.as_posix()}."]
+
+    src_def_m = _DEFAULTS_TO_REV_RE.search(base_doc)
+    if not src_def_m:
+        return [f"Could not parse default revision for `pub base` in {args_rs.as_posix()}."]
+    expected_default = src_def_m.group(1).strip()
+    expects_initial_root = "initial root" in base_doc.lower()
+
+    section = _extract_section(m2_readme.read_text(encoding="utf-8"), _AGENT_MAIN_HEADING_RE)
+    if section is None:
+        return ["docs/m2/README.md is missing the `### `ord agent ...`` section."]
+
+    bullet_m = _AGENT_BASE_BULLET_RE.search(section)
+    if not bullet_m:
+        return ["docs/m2/README.md `ord agent` section is missing the `--base` flag description."]
+
+    bullet_text = bullet_m.group(0)
+    doc_def_m = _DEFAULTS_TO_REV_RE.search(bullet_text)
+    errors: list[str] = []
+    if not doc_def_m or doc_def_m.group(1).strip() != expected_default:
+        got = doc_def_m.group(1).strip() if doc_def_m else "<missing>"
+        errors.append(
+            f"docs/m2/README.md `ord agent --base` documents default `{got}`, "
+            f"but agent/args.rs specifies `{expected_default}`."
+        )
+    if expects_initial_root and "initial root" not in bullet_text.lower():
+        errors.append(
+            "docs/m2/README.md `ord agent --base` omits the initial-root fallback documented in agent/args.rs."
+        )
+    return errors
+
+
+def check_agent_readonly_lock_classification(
+    m2_readme: Path,
+    close_rs: Path,
+    review_rs: Path,
+) -> list[str]:
+    """Verify write-locked `ord agent close`/`review` are not listed as unconditional read-only commands."""
+    for label, path in (
+        ("docs/m2/README.md", m2_readme),
+        ("agent/close.rs", close_rs),
+        ("agent/review.rs", review_rs),
+    ):
+        if not path.is_file():
+            return [f"Expected file not found for lock-classification check ({label}): {path.as_posix()}"]
+
+    close_writes = "LockMode::Write" in _strip_comments(close_rs.read_text(encoding="utf-8"))
+    review_writes = "LockMode::Write" in _strip_comments(review_rs.read_text(encoding="utf-8"))
+
+    m2_text = m2_readme.read_text(encoding="utf-8")
+    intro_m = _READ_ONLY_INTRO_RE.search(m2_text)
+    if not intro_m:
+        return ["docs/m2/README.md is missing the read-only commands list introduction."]
+
+    bullets: list[str] = []
+    for line in m2_text[intro_m.end() :].splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if bullets:
+                break
+            continue
+        if stripped.startswith("- "):
+            bullets.append(stripped[2:])
+        elif bullets:
+            break
+
+    if not bullets:
+        return ["docs/m2/README.md read-only commands section is missing its bullet list."]
+
+    errors: list[str] = []
+    for bullet in bullets:
+        for tok in _BACKTICK_TOKEN_RE.findall(bullet):
+            norm = " ".join(tok.strip().split())
+            if close_writes and norm == "ord agent close":
+                errors.append(
+                    "docs/m2/README.md lists `ord agent close` as an unconditional read-only command, "
+                    "but agent/close.rs acquires `LockMode::Write`."
+                )
+            if review_writes and norm == "ord agent review":
+                errors.append(
+                    "docs/m2/README.md lists `ord agent review` as an unconditional read-only command, "
+                    "but agent/review.rs acquires `LockMode::Write` (only `ord agent review --dry-run` is read-only)."
+                )
+    return errors
