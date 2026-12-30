@@ -32,4 +32,5 @@ mod hooks;
 mod hooks_cache;
 mod hooks_gating;
 mod hooks_staged;
+mod hooks_validation;
 mod hooks_worktree;
