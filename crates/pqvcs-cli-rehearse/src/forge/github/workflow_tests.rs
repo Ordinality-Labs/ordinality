@@ -54,7 +54,9 @@ fn plans_github_metadata_thread_actions_and_merge_queue() {
         web: true,
         fill: false,
     };
-    let create_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Create(&create));
+    let create_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Create(&create))
+        .unwrap();
     assert!(create_cmd.windows(2).any(|w| w == ["--reviewer", "@alice"]));
     assert!(create_cmd.windows(2).any(|w| w == ["--assignee", "bob"]));
     assert!(create_cmd
@@ -74,7 +76,9 @@ fn plans_github_metadata_thread_actions_and_merge_queue() {
         milestone: Some("v2.1".to_owned()),
         ..EditChangeRequest::default()
     };
-    let edit_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Edit(&edit));
+    let edit_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Edit(&edit))
+        .unwrap();
     assert!(edit_cmd
         .windows(2)
         .any(|w| w == ["--add-reviewer", "@carol"]));
@@ -92,7 +96,9 @@ fn plans_github_metadata_thread_actions_and_merge_queue() {
         resolve: None,
         unresolve: None,
     };
-    let reply_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Review(&reply));
+    let reply_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&reply))
+        .unwrap();
     assert!(reply_cmd.iter().any(|a| a == "graphql"));
     assert!(reply_cmd
         .iter()
@@ -109,7 +115,9 @@ fn plans_github_metadata_thread_actions_and_merge_queue() {
         resolve: Some("PRRT_kwDO123".to_owned()),
         unresolve: None,
     };
-    let resolve_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Review(&resolve));
+    let resolve_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&resolve))
+        .unwrap();
     assert!(resolve_cmd
         .iter()
         .any(|a| a.contains("resolveReviewThread")));
@@ -121,7 +129,9 @@ fn plans_github_metadata_thread_actions_and_merge_queue() {
         auto: false,
         queue: true,
     };
-    let queue_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Merge(&queue));
+    let queue_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Merge(&queue))
+        .unwrap();
     assert!(queue_cmd.iter().any(|a| a.contains("enqueuePullRequest")));
     assert!(queue_cmd.iter().any(|a| a == "pullRequestId=<PR#7>"));
 }
@@ -141,7 +151,9 @@ fn plans_github_commands_for_dry_run() {
         draft: true,
         ..CreateChangeRequest::default()
     };
-    let cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Create(&create));
+    let cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Create(&create))
+        .unwrap();
     assert_eq!(
         cmd,
         vec![
@@ -169,7 +181,9 @@ fn plans_github_commands_for_dry_run() {
         auto: true,
         queue: false,
     };
-    let merge_cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Merge(&merge));
+    let merge_cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Merge(&merge))
+        .unwrap();
     assert_eq!(
         merge_cmd,
         vec![
@@ -242,7 +256,9 @@ fn parses_github_checks_and_status_and_plans_inline_review() {
         resolve: None,
         unresolve: None,
     };
-    let cmd = GitHubAdapter.plan_command(&target, PlannedForgeOp::Review(&inline));
+    let cmd = GitHubAdapter
+        .plan_command(&target, PlannedForgeOp::Review(&inline))
+        .unwrap();
     assert_eq!(
         cmd,
         vec![
