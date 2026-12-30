@@ -1017,9 +1017,7 @@ textarea.hunk-card-editor:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
-.card-section:last-child {
-  border-bottom: none;
-}
+.card-section:last-child { border-bottom: none; }
 
 .sync-pill-row {
   display: flex;
