@@ -39,8 +39,18 @@ class CheckPs1NoticeParityMixin:
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_static_executes_and_fails_on_stale_third_party_notice(self) -> None:
-        bin_dir, _log_path = self._install_cargo_stubs()
+        bin_dir = self.tmp_root / "bin"
+        bin_dir.mkdir()
         py_log = self.tmp_root / "notice-py-invocations.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import sys
+            if sys.argv[1:2] == ["test"]:
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
         python_stub = textwrap.dedent(
             """\
             import json, os, sys
