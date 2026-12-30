@@ -1,7 +1,9 @@
 <section class="wrap intro workflow-intro">
-  <div class="micro">How it works</div>
-  <h1>Follow <em>the edits.</em></h1>
-  <p>Here&rsquo;s how Ordinality keeps your work separate from your agent&rsquo;s while you both work on a sales dashboard.</p>
+  <div class="workflow-intro-copy">
+    <div class="micro">How it works</div>
+    <h1>Follow <em>the edits.</em></h1>
+    <p>Here&rsquo;s how Ordinality keeps your work separate from your agent&rsquo;s while you both work on a sales dashboard.</p>
+  </div>
   <div class="actions">
     <a class="btn outline" href="/workbench/#working-copy">Open Full 12-View App</a>
   </div>
@@ -11,7 +13,7 @@
     <div class="sandbox-topbar">
       <div class="sandbox-tabs" role="tablist" aria-label="Sandbox views" data-sandbox-tabs="workflow">
         <button type="button" role="tab" id="wf-tab-wc" data-wf-view="working-copy" data-wf-href="/workbench/#working-copy" aria-selected="false" aria-controls="wf-lens-panel" tabindex="-1">Working Copy</button>
-        <button type="button" role="tab" id="wf-tab-al" data-wf-view="action-log" data-wf-href="/workbench/#action-log" aria-selected="true" aria-controls="wf-lens-panel" tabindex="0">Action Log</button>
+        <button type="button" role="tab" id="wf-tab-al" data-wf-view="action-log" data-wf-href="/workbench/#action-log" aria-selected="true" aria-controls="wf-cli-output" tabindex="0">Action Log</button>
         <button type="button" role="tab" id="wf-tab-op" data-wf-view="offline-proofs" data-wf-href="/workbench/#offline-proofs" aria-selected="false" aria-controls="wf-lens-panel" tabindex="-1">Offline Proofs</button>
       </div>
       <a class="sandbox-open-link" id="wf-open-full" href="/workbench/#action-log">Open full view <span aria-hidden="true">&#8599;</span></a>
@@ -105,8 +107,8 @@
           </svg>
           <p class="sales-note" id="wf-sales-note" aria-live="polite" hidden></p>
         </div>
-        <div class="sandbox-lens-panel" role="tabpanel" id="wf-lens-panel" aria-labelledby="wf-tab-al" hidden></div>
-        <div class="sandbox-cli" id="wf-cli-output" aria-live="polite" aria-atomic="true">
+        <div class="sandbox-lens-panel" role="tabpanel" id="wf-lens-panel" aria-labelledby="wf-tab-wc" hidden></div>
+        <div class="sandbox-cli" role="tabpanel" id="wf-cli-output" aria-labelledby="wf-tab-al" aria-live="polite" aria-atomic="true">
           <div class="cli-cmd">$ ord undo --run 8f2a --dry-run</div>
           <div>Reverts: <span class="cli-val">charts/Sales.tsx</span></div>
           <div>Preserves: <span class="cli-val">toolbar/Export.tsx</span></div>
@@ -130,12 +132,17 @@
   </div>
   <figure class="proof-file panel" id="wf-proof-card">
     <figcaption class="row"><span>Offline proof check</span><code>change.ocp</code></figcaption>
+    <div class="proof-controls" role="group" aria-label="Proof verification scenarios">
+      <button type="button" class="proof-toggle" id="wf-proof-valid" data-proof-mode="valid" aria-pressed="true">Valid bundle</button>
+      <button type="button" class="proof-toggle" id="wf-proof-tamper" data-proof-mode="tamper" aria-pressed="false">Tamper digest</button>
+      <button type="button" class="proof-toggle" id="wf-proof-scope" data-proof-mode="scope" aria-pressed="false">Scope mismatch</button>
+    </div>
     <dl>
       <div><dt>Allowed file</dt><dd id="wf-proof-allowed">charts/Sales.tsx</dd></div>
       <div><dt>Changed file</dt><dd id="wf-proof-changed">charts/Sales.tsx</dd></div>
       <div><dt>Signature profile</dt><dd id="wf-proof-sig">ML-DSA-87 + ECDSA P-384</dd></div>
       <div><dt>Signed record</dt><dd id="wf-proof-intact">&#10003; Intact (SHA-384 PASS)</dd></div>
     </dl>
-    <p id="wf-proof-verdict"><b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.</p>
+    <p id="wf-proof-verdict" aria-live="polite"><b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.</p>
   </figure>
 </section>
