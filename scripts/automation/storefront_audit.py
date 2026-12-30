@@ -831,9 +831,8 @@ def main(argv: list[str] | None = None) -> int:
     base = args.api_url.rstrip("/")
 
     try:
-        token, token_source = resolve_token_with_source(
-            args.token_env, allow_anonymous=args.allow_anonymous
-        )
+        allow_anon = args.allow_anonymous
+        token, token_source = resolve_token_with_source(args.token_env, allow_anonymous=allow_anon)
         repo_data, _ = github_api_get_json(f"{base}/repos/{args.repo}", token=token)
         profile_data, _ = github_api_get_json(
             f"{base}/repos/{args.repo}/community/profile", token=token
