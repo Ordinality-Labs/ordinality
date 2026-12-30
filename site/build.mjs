@@ -8,8 +8,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
-const docs = 'https://ordinality-labs.github.io/ordinality';
-const walkthrough = 'https://ordinality-labs.github.io/ordinality/prototypes/';
+const docs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
+const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
@@ -24,19 +24,19 @@ const pages = [
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, Homebrew, container and source build",
     "Try Ordinality 0.1.0 early developer preview on macOS, Linux, or Windows via prebuilt binaries, Homebrew, installer scripts, the GHCR container, or a source build with Git-colocated ord init."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, Git colocation, proofs and tools",
-    "Browse the hosted searchable docs and interactive browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
+    "Browse the repository documentation and built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format and compliance limitations."]
 ];
-const hostedDocEntries = [
-  ['Hosted documentation', `${docs}/`, 'Searchable mdBook documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
-  ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.html`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
-  ['Five-minute proof demo', `${docs}/guides/five-minute-demo.html`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
-  ['CLI command reference', `${docs}/reference/cli-commands.html`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
-  ['Local CLI guide', `${docs}/m2/index.html`, 'Local history, agent runs, and selective undo guide.'],
-  ['Git colocation guide', `${docs}/m3/index.html`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
-  ['Core format specification (DRAFT)', `${docs}/format-spec/index.html`, 'Unfrozen draft file format specification.'],
-  ['Interactive browser walkthrough', walkthrough, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
+const repoDocEntries = [
+  ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
+  ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
+  ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
+  ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
+  ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
+  ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
+  ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
   ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const layout = read('layout.html');
@@ -203,7 +203,7 @@ function buildLlmsTxt() {
     `- [Ordinality Workbench](${origin}/workbench/): Interactive 12-view browser workbench running on local static fixtures modeled on ord CLI output.`
   ];
   const resourceLinks = [
-    ...hostedDocEntries.map(([title, url, description]) => `- [${title}](${url}): ${description}`),
+    ...repoDocEntries.map(([title, url, description]) => `- [${title}](${resolveUrl(url)}): ${description}`),
     `- [Full site content](${origin}/llms-full.txt): Complete plain-text Markdown rendering of all public pages on ordinality.dev.`
   ];
   return [
@@ -242,8 +242,8 @@ function buildLlmsFullTxt(renderedPages) {
     '',
     `Site: ${origin}/`,
     `Repository: ${repo}`,
-    `Documentation: ${docs}/`,
-    `Walkthrough: ${walkthrough}`,
+    `Documentation: ${docs}/index.md`,
+    `Walkthrough: ${resolveUrl(walkthrough)}`,
     '',
     sections.join('\n\n---\n\n'),
     ''
@@ -253,12 +253,31 @@ function renderPage(path, id, title, description) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
+  const seoHead = id === '404'
+    ? '<meta name="robots" content="noindex">'
+    : [
+        `<link rel="canonical" href="${origin}${path}">`,
+        '<meta property="og:type" content="website">',
+        '<meta property="og:site_name" content="Ordinality">',
+        `<meta property="og:url" content="${origin}${path}">`,
+        `<meta property="og:title" content="${title}">`,
+        `<meta property="og:description" content="${description}">`,
+        `<meta property="og:image" content="${origin}/assets/social.jpg">`,
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        `<meta name="twitter:title" content="${title}">`,
+        `<meta name="twitter:description" content="${description}">`,
+        `<meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+        '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+      ].join('\n  ');
   const mainHtml = read(`${id}.html`)
     .replaceAll('{{repo}}', repo)
     .replaceAll('{{docs}}', docs)
     .replaceAll('{{walkthrough}}', walkthrough);
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs, walkthrough,
-    main: mainHtml };
+    seoHead, main: mainHtml };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 const renderedPages = [];
@@ -282,7 +301,7 @@ add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 
-// Package runtime workbench HTML, CSS, and JS assets under /workbench/, excluding Python scripts and docs.
+// Package runtime workbench index.html, CSS, and JS assets under /workbench/, excluding legacy HTML stubs, Python scripts, and docs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const mimeByExt = {
   '.html': 'text/html',
@@ -291,7 +310,7 @@ const mimeByExt = {
 };
 const protoFiles = existsSync(protoDir)
   ? readdirSync(protoDir)
-      .filter(name => /\.(html|css|js)$/.test(name))
+      .filter(name => name === 'index.html' || /\.(css|js)$/.test(name))
       .sort()
   : [];
 for (const name of protoFiles) {
