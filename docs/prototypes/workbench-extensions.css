@@ -593,11 +593,11 @@
 .pr-sync-gate-pill.is-local-only {
   background: var(--danger-tint);
   color: var(--danger-strong);
-  border: 1px solid var(--danger-border);
+  border: 1px solid var(--del-border);
 }
 
 .btn.is-sync-gated {
-  border-color: var(--danger-border-strong);
+  border-color: var(--danger-border);
   color: var(--danger-strong);
 }
 

@@ -17,6 +17,7 @@
   /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
   --control-border: #64748B;
   --control-border-hover: #475569;
+  --danger-border: #DC2626;
   --track-bg: #64748B;
   --graph-edge: #64748B;
 
@@ -50,15 +51,18 @@
   --del-bg: #FEF2F2;
   --del-fg: #991B1B;
   --del-num: #B91C1C;
+  --del-border: #FECACA;
   --danger: #991B1B;
   --danger-strong: #B91C1C;
   --danger-tint: #FEF2F2;
-  --danger-border: #FECACA;
   --danger-border-strong: #FCA5A5;
   --warn: #802A00;
   --warn-tint: #FFF7ED;
   --warn-fixed: #FFDBCF;
   --warn-border: #FDBA74;
+  --amber: #92400E;
+  --amber-tint: #FFFBEB;
+  --amber-border: #FCD34D;
 
   /* Reverted Diff & DAG State Tokens (WCAG 2.2 SC 1.4.3 >= 4.5:1 & SC 1.4.11 >= 3:1) */
   --reverted-bg: var(--surface-low);
