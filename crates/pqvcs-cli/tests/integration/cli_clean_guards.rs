@@ -210,3 +210,107 @@ fn clean_preserves_nested_hfs_and_windows_repository_aliases() {
     assert!(ord.work().join("GIT~1/HEAD").exists());
     assert!(ord.work().join(".\u{200c}git/HEAD").exists());
 }
+
+#[test]
+fn clean_collapses_clean_siblings_and_preserves_deep_nested_repos_aliases_and_unreadable_dirs() {
+    let ord = init_no_git("clean-deep-nested-and-unreadable");
+    fs::write(ord.work().join(".gitignore"), "ignored_tree/\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Build a deep ignored tree with clean sibling directories at every level
+    // and three protected leaves: a standard `.git` repo, an HFS alias, and a Windows alias.
+    let mut cur = ord.work().join("ignored_tree");
+    fs::create_dir_all(&cur).unwrap();
+    for level in 0..12 {
+        let sib = cur.join(format!("clean_sib_{level}/nested_junk"));
+        fs::create_dir_all(&sib).unwrap();
+        fs::write(sib.join("junk.tmp"), "junk\n").unwrap();
+        cur = cur.join(format!("lvl_{level:02}"));
+        fs::create_dir_all(&cur).unwrap();
+    }
+
+    let deep_git = cur.join("real_repo/.git");
+    fs::create_dir_all(&deep_git).unwrap();
+    fs::write(deep_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(cur.join("real_repo/keep.txt"), "keep\n").unwrap();
+
+    let deep_hfs = cur.join("hfs_repo/.\u{200c}git");
+    fs::create_dir_all(&deep_hfs).unwrap();
+    fs::write(deep_hfs.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(cur.join("hfs_repo/keep.txt"), "keep\n").unwrap();
+
+    let deep_win = cur.join("win_repo/GIT~1");
+    fs::create_dir_all(&deep_win).unwrap();
+    fs::write(deep_win.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(cur.join("win_repo/keep.txt"), "keep\n").unwrap();
+
+    // Dry-run JSON should report every clean sibling directory as a collapsed directory candidate.
+    let dry = ord.run_in_process(["clean", "--dry-run", "--json"]);
+    assert_eq!(dry.status.code(), Some(0), "{}", stderr(&dry));
+    let dj = stdout(&dry);
+    for level in 0..12 {
+        let expected_suffix = format!("clean_sib_{level}\",\"kind\":\"directory\"");
+        assert!(
+            dj.contains(&expected_suffix),
+            "expected collapsed sibling directory {expected_suffix} in {dj}"
+        );
+    }
+    assert!(!dj.contains("real_repo"), "{dj}");
+    assert!(!dj.contains("hfs_repo"), "{dj}");
+    assert!(!dj.contains("win_repo"), "{dj}");
+
+    // `--force` removes all clean sibling directories while preserving all deeply nested repos.
+    let clean = ord.run_in_process(["clean", "--force", "--json"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    let cj = stdout(&clean);
+    assert!(cj.contains("\"removed\":12"), "{cj}");
+
+    let mut check_cur = ord.work().join("ignored_tree");
+    for level in 0..12 {
+        assert!(
+            !check_cur.join(format!("clean_sib_{level}")).exists(),
+            "expected clean_sib_{level} to be removed"
+        );
+        check_cur = check_cur.join(format!("lvl_{level:02}"));
+    }
+    assert!(cur.join("real_repo/.git/HEAD").exists());
+    assert!(cur.join("real_repo/keep.txt").exists());
+    assert!(cur.join("hfs_repo/.\u{200c}git/HEAD").exists());
+    assert!(cur.join("hfs_repo/keep.txt").exists());
+    assert!(cur.join("win_repo/GIT~1/HEAD").exists());
+    assert!(cur.join("win_repo/keep.txt").exists());
+
+    // On Unix (when not running as root), an unreadable directory inside an ignored tree
+    // must fail closed: `ord clean` descends, reports an I/O error, and preserves the directory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestorePerm(std::path::PathBuf);
+        impl Drop for RestorePerm {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let locked = ord.work().join("ignored_tree/unreadable_branch/locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("secret.txt"), "keep\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = RestorePerm(locked.clone());
+
+        if fs::read_dir(&locked).is_err() {
+            let out = ord.run_in_process(["clean", "--force", "--json"]);
+            assert_ne!(
+                out.status.code(),
+                Some(0),
+                "expected I/O error on unreadable dir"
+            );
+            assert!(
+                locked.exists(),
+                "unreadable directory must not be collapsed or deleted"
+            );
+        }
+    }
+}
