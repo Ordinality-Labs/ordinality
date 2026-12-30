@@ -21,7 +21,7 @@ try:
         write_executable,
         write_text,
     )
-    from scripts.automation.harness_helpers import write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary, copy_check_sh, read_check_sh_text
 except ModuleNotFoundError:
     from githooks_test_support import (
         get_template_fixture,
@@ -47,7 +47,7 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
 
 class WorkerOverlapContractTests(unittest.TestCase):
     def test_check_sh_worker_mode_overlaps_static_checks_with_clippy_and_gates_naming_guard(self) -> None:
-        text = CHECK_SH.read_text(encoding="utf-8")
+        text = read_check_sh_text(CHECK_SH)
         worker_block = _extract_block(
             text,
             "if (( ${#worker_tests[@]} )); then",
@@ -96,7 +96,7 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
         repo = self.tmp_root / name
         (repo / "scripts").mkdir(parents=True)
         check_sh_copy = repo / "scripts" / "check.sh"
-        shutil.copy2(CHECK_SH, check_sh_copy)
+        copy_check_sh(CHECK_SH, check_sh_copy)
         check_sh_copy.chmod(0o755)
         (repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         return repo

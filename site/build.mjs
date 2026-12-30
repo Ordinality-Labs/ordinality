@@ -58,7 +58,7 @@ add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
 add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
-add('/assets/site.css', 'text/css', read('site.css'));
+add('/assets/site.css', 'text/css', `${read('site.css')}\n${read('site-sandbox.css')}`);
 add('/assets/site.js', 'text/javascript', read('site.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));

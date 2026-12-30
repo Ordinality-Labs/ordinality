@@ -13,7 +13,7 @@ try:
     from scripts.automation.check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
     from scripts.automation.check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
-    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
@@ -94,12 +94,12 @@ class CheckPs1ActiveUnitsTest(
         )
 
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
     def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$clippyWrapperArgs = @("--config", "build.rustc-wrapper=\'\'")', text)
         self.assertIn("function Invoke-WithoutRustcWrapper([scriptblock]$cmd)", text)
         clippy_lines = [line for line in text.splitlines() if "cargo clippy " in line and "Write-Host" not in line and not line.lstrip().startswith("#")]
@@ -112,7 +112,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("cargo build @cargoWrapperArgs --locked", text)
 
     def test_check_ps1_ci_build_uses_zstd_level_6_for_nextest_archives(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
             '$archiveTargetArgs = @("--tests")',
@@ -142,7 +142,7 @@ class CheckPs1ActiveUnitsTest(
             self.assertNotIn(removed, ci_build_block)
 
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('[string]$TestListJson = ""', text)
         self.assertIn('Step "cargo nextest list (precomputed windows shard list)"', text)
         self.assertIn('$listJson = [IO.File]::ReadAllText($TestListJson)', text)
@@ -152,7 +152,7 @@ class CheckPs1ActiveUnitsTest(
         )
 
     def test_check_ps1_e5_binary_conformance_builds_ord_and_records_active_units(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn(
             'Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }',
             text,
@@ -164,13 +164,13 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
 
     def test_check_ps1_decouples_doctests_from_e5_via_ci_doctests(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in ("[switch]$CiDoctests", 'DocTests = "doctests"', 'if ($CiDoctests) { return ($owner -eq "doctests") }', '} elseif ($CiDoctests) {'):
             self.assertIn(needle, text)
         self.assertNotIn('DocTests = "lane:E5"', text)
 
     def test_check_ps1_declares_ci_pr_core_mode_with_core_crates_and_proptest_cases(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         for needle in (
             "[switch]$CiPrCore",
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
@@ -642,7 +642,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         )
 
     def test_check_ps1_declares_bin_packing_functions(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("function Get-WindowsShardWeights", text)
         self.assertIn("function Get-WindowsShardTestGroupConfig", text)
         self.assertIn("function Resolve-WindowsShardTestGroup", text)
@@ -652,7 +652,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         self.assertIn('[string]$JunitOutput = ""', text)
 
     def test_check_ps1_unpins_toolchain_tests_fails_closed_without_firewall_graph_and_uses_direct_cargo_nextest(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$isPrebuiltArchiveRun = ($ArchiveFile -ne "" -and -not $CiBuild)', text)
         self.assertIn("if (-not $originalLinker -and -not $isPrebuiltArchiveRun)", text)
         self.assertNotIn("$isToolchainPinned", text)

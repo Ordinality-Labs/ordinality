@@ -190,57 +190,19 @@ def validate_required_env(
     using_spannercg_file: bool,
 ) -> dict[str, str]:
     """Validate required environment variables and fail fast with actionable guidance."""
-    missing: list[str] = []
-    config: dict[str, str] = {}
-
-    for key in REQUIRED_SPANNERCG_ENV:
-        val = env.get(key, "").strip()
-        config[key] = val
-        if not using_spannercg_file and not val:
-            missing.append(key)
-
-    stitch_key = env.get("STITCH_API_KEY", "").strip()
-    if not dry_run:
-        if not stitch_key:
-            missing.append("STITCH_API_KEY")
-        elif stitch_key in PLACEHOLDER_API_KEYS:
-            raise SyncError(
-                "STITCH_API_KEY is still set to a placeholder value; configure a real "
-                "secret in Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) or GitHub "
-                "Actions secrets before running --update."
-            )
-    config["STITCH_API_KEY"] = stitch_key
-
-    if missing:
-        raise SyncError(
-            "missing required environment variable(s): "
-            + ", ".join(missing)
-            + ". Run via `pulumi env run ordinality/dev -- python3 scripts/stitch_loop_sync.py "
-            + ("--dry-run`" if dry_run else "--update`")
-            + " or export them in CI (see infra/pulumi/README.md)."
-        )
-
-    spannercg_url = env.get("SPANNERCG_API_URL", "").strip()
-    if not using_spannercg_file:
-        _import_support().validate_live_spannercg_env(
-            env,
-            spannercg_url,
-            hosts=PLACEHOLDER_URL_HOSTS,
-            suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
-            error_cls=SyncError,
-        )
-
-    stitch_url = env.get("STITCH_API_URL", "").strip()
-    if not dry_run:
-        _import_support().validate_stitch_api_url(
-            stitch_url,
-            hosts=PLACEHOLDER_URL_HOSTS,
-            suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
-            error_cls=SyncError,
-        )
-    config["STITCH_API_URL"] = stitch_url
-
-    return config
+    support = _import_support()
+    return support.validate_required_env_impl(
+        env,
+        dry_run=dry_run,
+        using_spannercg_file=using_spannercg_file,
+        required_spannercg_env=REQUIRED_SPANNERCG_ENV,
+        placeholder_api_keys=PLACEHOLDER_API_KEYS,
+        placeholder_url_hosts=PLACEHOLDER_URL_HOSTS,
+        placeholder_url_host_suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+        validate_live_spannercg_env_fn=support.validate_live_spannercg_env,
+        validate_stitch_api_url_fn=support.validate_stitch_api_url,
+        sync_error_cls=SyncError,
+    )
 
 
 def _http_json_request(
@@ -316,122 +278,37 @@ def fetch_spannercg_status(
     ssl_context: Any = None,
 ) -> dict[str, Any]:
     """Load SpannerCG status from a local file or query the live SpannerCG endpoint."""
-    import json
-
-    if spannercg_json_path is not None:
-        load_spannercg_project_config(repo_root)
-        cg_path = os.fspath(spannercg_json_path)
-        if not os.path.isfile(cg_path):
-            raise SyncError(f"SpannerCG status file not found: {spannercg_json_path}")
-        try:
-            with open(cg_path, encoding="utf-8") as handle:
-                data = json.load(handle)
-        except json.JSONDecodeError as exc:
-            raise SyncError(
-                f"invalid JSON in {spannercg_json_path}: {exc.msg}"
-            ) from None
-        if not isinstance(data, dict):
-            raise SyncError(f"SpannerCG status file must contain a JSON object: {spannercg_json_path}")
-        return _import_support().normalize_spannercg_cli_status(
-            data, env=env, canonical_repo=stitch_snapshot.CANONICAL_SPANNERCG_REPO
-        )
-
-    ignore_spec = load_spannercg_ignore_file(repo_root, env)
-    api_url = env["SPANNERCG_API_URL"].strip()
-    headers: dict[str, str] = {}
-    token = (
-        env.get("SPANNERCG_ACCESS_TOKEN", "").strip()
-        or env.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
+    support = _import_support()
+    return support.fetch_spannercg_status_impl(
+        spannercg_json_path=spannercg_json_path,
+        env=env,
+        commit_sha=commit_sha,
+        dry_run=dry_run,
+        timeout=timeout,
+        secrets=secrets,
+        repo_root=repo_root,
+        secrets_lock=secrets_lock,
+        max_retries=max_retries,
+        on_retry=on_retry,
+        wait_for_index_seconds=wait_for_index_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+        initial_poll_interval_seconds=initial_poll_interval_seconds,
+        poll_stats=poll_stats,
+        sleep_fn=sleep_fn,
+        monotonic_fn=monotonic_fn,
+        ssl_context=ssl_context,
+        load_project_config_fn=load_spannercg_project_config,
+        load_ignore_fn=load_spannercg_ignore_file,
+        exchange_oidc_fn=support.exchange_github_oidc_for_gcp_token,
+        http_request_fn=_http_json_request,
+        add_secret_fn=_add_secret,
+        is_pollable_fn=support.is_pollable_spannercg_errors,
+        validate_block_fn=stitch_snapshot.validate_spannercg_block,
+        canonical_repo=stitch_snapshot.CANONICAL_SPANNERCG_REPO,
+        redact_fn=redact_secrets,
+        snapshot_secrets_fn=_snapshot_secrets,
+        sync_error_cls=SyncError,
     )
-    if not token:
-        token = (
-            _import_support().exchange_github_oidc_for_gcp_token(
-                env,
-                timeout=timeout,
-                secrets=secrets,
-                secrets_lock=secrets_lock,
-                max_retries=max_retries,
-                on_retry=on_retry,
-                http_request_fn=_http_json_request,
-                add_secret_fn=_add_secret,
-                sync_error_cls=SyncError,
-            )
-            or ""
-        )
-    if not token:
-        raise SyncError(
-            "missing live SpannerCG authentication token for SPANNERCG_API_URL: "
-            "set SPANNERCG_ACCESS_TOKEN, GOOGLE_OAUTH_ACCESS_TOKEN, or full GitHub OIDC credentials."
-        )
-    headers["Authorization"] = f"Bearer {token}"
-
-    payload_dict: dict[str, Any] = {
-        "project": env["SPANNERCG_PROJECT"].strip(),
-        "instance": env["SPANNERCG_INSTANCE"].strip(),
-        "repo": env["SPANNERCG_REPO_ID"].strip(),
-        "commit_sha": commit_sha,
-        "mode": "dry-run" if dry_run else "update",
-    }
-    if ignore_spec is not None:
-        ignore_rel_path, ignore_patterns = ignore_spec
-        payload_dict["ignore_file"] = ignore_rel_path
-        payload_dict["ignore_patterns"] = ignore_patterns
-
-    request_body = json.dumps(payload_dict).encode("utf-8")
-    clock = monotonic_fn if monotonic_fn is not None else time.monotonic
-    sleeper = sleep_fn if sleep_fn is not None else time.sleep
-    wait_budget = max(0.0, wait_for_index_seconds)
-    poll_interval = max(0.0, poll_interval_seconds)
-    current_poll_interval = (
-        poll_interval
-        if initial_poll_interval_seconds is None
-        else min(max(0.0, initial_poll_interval_seconds), poll_interval)
-    )
-    poll_start = clock()
-    deadline = poll_start + wait_budget
-    attempts = 0
-
-    while True:
-        attempts += 1
-        if poll_stats is not None:
-            poll_stats["attempts"] = attempts
-        response = _http_json_request(
-            api_url,
-            payload=request_body,
-            headers=headers,
-            method="POST",
-            timeout=timeout,
-            secrets=secrets,
-            secrets_lock=secrets_lock,
-            max_retries=max_retries,
-            on_retry=on_retry,
-            sleep_fn=sleep_fn,
-            ssl_context=ssl_context,
-        )
-        data = response["spannercg"] if isinstance(response.get("spannercg"), dict) else response
-        if poll_stats is not None:
-            poll_stats["wait_s"] = round(max(0.0, clock() - poll_start), 4)
-        if wait_budget <= 0.0:
-            return data
-        cg_errors = stitch_snapshot.validate_spannercg_block(
-            data,
-            expected_commit_sha=commit_sha or None,
-        )
-        if not cg_errors or not _import_support().is_pollable_spannercg_errors(cg_errors, data):
-            return data
-        remaining = deadline - clock()
-        if remaining <= 0.0:
-            return data
-        sleep_s = min(current_poll_interval, remaining)
-        sys.stderr.write(
-            redact_secrets(
-                f"info: waiting for SpannerCG index readiness (attempt {attempts}, "
-                f"sleeping {sleep_s:.2f}s, {remaining:.1f}s remaining): {'; '.join(cg_errors)}\n",
-                _snapshot_secrets(secrets, secrets_lock),
-            )
-        )
-        sleeper(sleep_s)
-        current_poll_interval = min(poll_interval, current_poll_interval * 2.0)
 
 
 def run_sync(

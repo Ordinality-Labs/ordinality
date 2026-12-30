@@ -10,7 +10,7 @@ try:
     from scripts.automation.githooks_test_support import (
         resolve_preinstalled_rustup_toolchain,
     )
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from githooks_test_support import resolve_preinstalled_rustup_toolchain
     from harness_helpers import write_stub_binary as _write_stub_binary
@@ -87,7 +87,7 @@ def _build_worker_cargo_stub(real_cargo: str | None, preinstalled_tc: str | None
 
 class CheckPs1WorkerModeMixin:
     def test_check_ps1_worker_mode_declares_scoped_parallel_static_and_scope_graph_gating(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("ORD_WORKER_CHANGED_FILES_FILE", text)
         self.assertIn("ORD_WORKER_NEEDS_DEPS", text)
         self.assertIn("ORD_WORKER_CHECK_WORKFLOW_SCOPED", text)
@@ -141,7 +141,7 @@ class CheckPs1WorkerModeMixin:
     def test_check_ps1_local_pre_clippy_weights_follow_lpt_order_and_overlap_metadata(self) -> None:
         import re
 
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         local_start = text.index('    $runFormat = Test-StepEnabled "Format"')
         local_end = text.index("    function Invoke-BinaryConformanceSuites {", local_start)
         local_block = text[local_start:local_end]

@@ -418,6 +418,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_perf",
         "test_stitch_loop_sync_workflow",
     ),
+    "scripts/automation/stitch_loop_sync_cli.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
     "scripts/automation/stitch_loop_sync_http.py": (
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
@@ -514,6 +519,8 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("deploy/helm/", ("test_appliance_helm_chart",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
+    ("scripts/check_ps1/", EXACT_PATH_MODULES["scripts/check.ps1"]),
+    ("scripts/check_sh/", EXACT_PATH_MODULES["scripts/check.sh"]),
     ("scripts/ci-runner/", ("test_ci_runner",)),
     ("site/", ("test_site_audit",)),
 )

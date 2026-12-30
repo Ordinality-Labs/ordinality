@@ -18,7 +18,7 @@ from scripts.ci_scope_graph_cache import load_workspace_graph_from_cache, serial
 
 try:
     from scripts.automation.ci_scope_test_support import CiScopeTestBase
-    from scripts.automation.harness_helpers import git
+    from scripts.automation.harness_helpers import git, copy_check_sh, read_check_sh_text
 except ModuleNotFoundError:
     from ci_scope_test_support import CiScopeTestBase
     from harness_helpers import git
@@ -228,7 +228,7 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         (self.repo / "docs" / "m8").mkdir(parents=True)
         self.bin_dir.mkdir(parents=True)
         self.target_dir.mkdir(parents=True)
-        shutil.copy2(CHECK_SH, self.repo / "scripts" / "check.sh")
+        copy_check_sh(CHECK_SH, self.repo / "scripts" / "check.sh")
         (self.repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         (self.repo / "docs" / "m8" / "test_stub.py").write_text("# stub\n", encoding="utf-8")
         for rel in ("scripts/experiment-2/selftest.sh", "scripts/onramp-action-test.sh"):
@@ -373,7 +373,7 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         self.assertEqual(len(clippy_calls), 5, clippy_calls)
         self.assertIn("--workspace", clippy_calls[0])
 
-        check_sh_text = (self.repo / "scripts" / "check.sh").read_text(encoding="utf-8")
+        check_sh_text = read_check_sh_text(self.repo / "scripts" / "check.sh")
         parser_match = re.search(
             r'(?ms)^[ \t]*(ci_static_clippy_pkg_args=\(--workspace\)\n[ \t]*if \[\[ "\$ci_static_scope_clippy_packages".*?\n[ \t]*fi)$',
             check_sh_text,
