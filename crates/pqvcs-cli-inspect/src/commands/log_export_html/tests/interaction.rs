@@ -1,0 +1,89 @@
+use super::rich_nodes;
+use crate::commands::log_export::ExportNode;
+use crate::commands::log_export_html::render_html;
+use crate::commands::log_graph::NodeKind;
+
+#[test]
+fn html_supports_search_stepping_compare_trigger_theme_persistence_and_wc_jump() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // 1. Search match stepping from #search-input and blur-only first Escape.
+    assert!(html.contains("if (target === searchInput) {\n      if (e.key === 'Enter') { e.preventDefault(); stepSelection(e.shiftKey ? -1 : 1, true); return; }"));
+    assert!(html.contains(
+        "if (e.key === 'ArrowDown') { e.preventDefault(); stepSelection(1, true); return; }"
+    ));
+    assert!(html.contains(
+        "if (e.key === 'ArrowUp') { e.preventDefault(); stepSelection(-1, true); return; }"
+    ));
+    assert!(html.contains(
+        "if (target === searchInput) {\n        e.preventDefault(); searchInput.blur();"
+    ));
+    assert!(!html.contains("if (searchInput.value) { searchInput.value = ''; applyFilters(); }\n        searchInput.blur();"));
+
+    // 2. Sidebar compare trigger, inline prompt, focus ring, and Escape cancellation before compareIdx.
+    assert!(html.contains("pickBtn.id = 'compare-pick-btn'"));
+    assert!(html.contains("'Compare with...'"));
+    assert!(html.contains("pickHint.id = 'compare-pick-hint'"));
+    assert!(html.contains(".compare-pick-btn:focus-visible"));
+    assert!(html.contains("function setComparePicking("));
+    assert!(html.contains(
+        "if ((shiftKey || comparePicking) && selectedIdx !== -1 && idx !== selectedIdx)"
+    ));
+    let esc_pick = html
+        .find("if (comparePicking) { e.preventDefault(); setComparePicking(false); return; }")
+        .expect("Escape must cancel comparePicking");
+    let esc_cmp = html
+        .find("if (compareIdx !== -1) { clearCompare(); return; }")
+        .expect("Escape must clear compareIdx");
+    assert!(
+        esc_pick < esc_cmp,
+        "Escape must cancel comparePicking before clearing compareIdx"
+    );
+
+    // 3. Updated #shortcut-guide entries and #detail-body empty text.
+    for binding in [
+        "<kbd>Enter</kbd> / <kbd>Shift+Enter</kbd>",
+        "<kbd>Shift+Click</kbd> / <kbd>Shift+Enter</kbd>",
+        "<kbd>@</kbd>",
+    ] {
+        assert!(
+            html.contains(binding),
+            "missing new shortcut guide binding {binding}"
+        );
+    }
+    assert!(html
+        .contains("Use Compare with... or Shift+Click another node to compare a revision range."));
+
+    // 4. Theme localStorage persistence under ord-dag-theme.
+    assert!(html.contains("var THEME_STORAGE_KEY = 'ord-dag-theme'"));
+    assert!(html.contains("window.localStorage.getItem(THEME_STORAGE_KEY)"));
+    assert!(html.contains("window.localStorage.setItem(THEME_STORAGE_KEY, themeModes[themeIdx])"));
+
+    // 5. Working-copy jump toolbar button and @ shortcut gated behind shortcutsEnabled.
+    assert!(html.contains(
+        "id=\"jump-wc\" type=\"button\" title=\"Jump to working copy (@)\" aria-label=\"Jump to working copy\">@</button>"
+    ));
+    assert!(html.contains("function jumpToWorkingCopy()"));
+    let gate_pos = html
+        .find("if (!shortcutsEnabled) return;")
+        .expect("missing shortcutsEnabled gate");
+    let at_pos = html
+        .find("else if (e.key === '@') { e.preventDefault(); jumpToWorkingCopy(); }")
+        .expect("missing @ working-copy jump shortcut");
+    assert!(
+        at_pos > gate_pos,
+        "@ shortcut must be gated behind shortcutsEnabled"
+    );
+
+    // When no working-copy node exists, #jump-wc must be omitted.
+    let no_wc_nodes: Vec<ExportNode> = nodes
+        .into_iter()
+        .filter(|n| n.kind != NodeKind::WorkingCopy)
+        .collect();
+    let no_wc_html = render_html(&no_wc_nodes);
+    assert!(
+        !no_wc_html.contains("id=\"jump-wc\""),
+        "#jump-wc must be omitted when no working-copy node is present"
+    );
+}
