@@ -87,11 +87,30 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
         .unwrap_err();
     let help_all = parse_cli_from(&os_args(&["ord", "help", "--all"])).unwrap_err();
     assert_eq!(help_all.exit_code(), 0);
+    let help_all_text = help_all.render().to_string();
     assert_eq!(
-        help_all.render().to_string(),
+        help_all_text,
         expected_all.render().to_string(),
         "expected `ord help --all` to match `build_all_cli_command()`"
     );
+
+    let long_help_text = parse_cli_from(&os_args(&["ord", "--help"]))
+        .unwrap_err()
+        .render()
+        .to_string();
+    for (label, text) in [
+        ("ord --help", &long_help_text),
+        ("ord help --all", &help_all_text),
+    ] {
+        let tag_line = text
+            .lines()
+            .find(|line| line.trim_start().starts_with("tag "))
+            .unwrap_or_else(|| panic!("expected `tag` row in {label}:\n{text}"));
+        assert!(
+            tag_line.contains("annotated") && tag_line.contains("signed"),
+            "expected `{label}` tag row to mention annotated and signed tags, got: {tag_line}"
+        );
+    }
 
     let short_help = parse_cli_from(&os_args(&["ord", "-h"])).unwrap_err();
     assert_eq!(short_help.exit_code(), 0);
