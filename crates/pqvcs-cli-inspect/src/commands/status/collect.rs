@@ -4,19 +4,77 @@ use std::path::Path;
 
 use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_git::git::lfs;
+use pqvcs_cli_git::git::promisor::PromisorEquivalence;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::history::MultiConflict;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::attributes::LazyStatusAttributes;
-use super::{ConflictItem, LfsMissingItem, PathReason, PortabilityItem, SubmoduleItem};
+use super::bisect::BisectStatus;
+use super::{
+    changed_paths_from_diff, ConflictItem, LfsMissingItem, PathChange, PathChangeKind, PathReason,
+    PortabilityItem, SubmoduleItem,
+};
 use crate::commands::log::prefix;
 use crate::error::CliError;
 use crate::git::submodule;
 use crate::repo::Repo;
 use crate::wc::conflict;
 use crate::wc::state::{FlatEntries, PathState, WcState};
+use crate::wc::tree::TreeCache;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_changes(
+    repo: &Repo,
+    cache: &mut TreeCache<'_>,
+    bisect: Option<&BisectStatus>,
+    bisect_tree_override: Option<&ObjectId>,
+    change_tree: &ObjectId,
+    parent_tree_id: Option<&ObjectId>,
+    lazy_attrs: Option<&mut LazyStatusAttributes<'_>>,
+    current_entries: Option<&FlatEntries>,
+) -> Result<Vec<PathChange>, CliError> {
+    if let Some(active) = bisect {
+        let on_disk_tree = bisect_tree_override.unwrap_or(change_tree);
+        if on_disk_tree == &active.checked_out_tree {
+            return Ok(Vec::new());
+        }
+        let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
+        let mut equiv = PromisorEquivalence::new(
+            repo,
+            cache.store(),
+            Some(active.checked_out_tree.clone()),
+            Some(on_disk_tree.clone()),
+        );
+        return changed_paths_from_diff(cache, diff, lazy_attrs, Some(&mut equiv));
+    }
+    match parent_tree_id {
+        Some(parent_id) if parent_id == change_tree => Ok(Vec::new()),
+        Some(parent_id) => {
+            let diff = cache.diff_trees(parent_id, change_tree)?;
+            let mut equiv = PromisorEquivalence::new(
+                repo,
+                cache.store(),
+                Some(parent_id.clone()),
+                Some(change_tree.clone()),
+            );
+            changed_paths_from_diff(cache, diff, lazy_attrs, Some(&mut equiv))
+        }
+        None => Ok(current_entries
+            .map(|entries| {
+                entries
+                    .keys()
+                    .map(|path| PathChange {
+                        path: path.to_vec(),
+                        kind: PathChangeKind::Added,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()),
+    }
+}
 
 pub(super) fn collect_conflicts(
     store: &dyn ObjectStore,

@@ -1,10 +1,10 @@
 # Ordinality `verify-provenance` GitHub Action
 
-Verifies signed-history provenance offline in GitHub Actions using `ord provenance` with revset-scoped signer trust and revocation gating. By default, it downloads and verifies a prebuilt `ord` binary (verified against `SHA256SUMS` — with fallback to `SHA256SUMS.txt` for earlier `v0.1.0-preview.N` tags — and GitHub build provenance attestation via `gh attestation verify` on standard releases), and runs verification offline under `LockMode::Read` with `--local-trust-only`. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this repository's own source.
+Verifies signed-history provenance offline in GitHub Actions using `ord provenance` with revset-scoped signer trust and revocation gating. By default, it downloads and verifies a prebuilt `ord` binary (verified against `SHA256SUMS` — with fallback to `SHA256SUMS.txt` for earlier `v0.1.0-preview.N` tags — and GitHub build provenance attestation via `gh attestation verify` on standard releases), and runs verification offline under a shared read lock with `--local-trust-only`. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this repository's own source.
 
-> **Early developer preview.** Ordinality is a local-first early developer preview with no server, no daemon, no multi-user landing service, no numbered stable release, and no GitHub Marketplace listings. Tagged releases and preview prereleases (`v0.1.0-preview.N`) ship checksummed (`SHA256SUMS`) binaries for Linux (`x86_64`, `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`; ad-hoc signed / unsigned, not Apple Developer notarized), and Windows (`x86_64`, `aarch64`), while file formats remain drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
+> **Early developer preview.** Default `ord` is local-first early developer preview software with zero hosted network calls, no background daemon, no hosted multi-tenant SaaS or multi-user landing service (an opt-in self-hosted single-tenant governance appliance is packaged separately under [`deploy/appliance/`](../../deploy/appliance/README.md)), no numbered stable release, and no GitHub Marketplace listings. Tagged releases and preview prereleases (`v0.1.0-preview.N`) ship checksummed (`SHA256SUMS`) binaries for Linux (`x86_64`, `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`; ad-hoc signed / unsigned, not Apple Developer notarized), and Windows (`x86_64`, `aarch64`), while file formats remain drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build or cryptographic certification is offered, and `ord` device keys are software keys, not hardware-backed keys.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-provenance@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1` (pinned to a commit SHA that includes this action). See the copy-pasteable starter workflow in [`examples/ci/verify-provenance.yml`](../../examples/ci/verify-provenance.yml).
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-provenance@9b762cca91083515fb0d4bd026b8cb899133de74 # main` (pinned to a commit SHA that includes this action). See the copy-pasteable starter workflow in [`examples/ci/verify-provenance.yml`](../../examples/ci/verify-provenance.yml).
 
 ## Example pull-request workflow
 
@@ -23,7 +23,7 @@ jobs:
           fetch-depth: 0
       - name: Verify signed-history provenance offline
         id: provenance
-        uses: Ordinality-Labs/ordinality/actions/verify-provenance@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-provenance@9b762cca91083515fb0d4bd026b8cb899133de74 # main
         with:
           require-trusted: "true"
           local-trust-only: "true"
@@ -65,3 +65,7 @@ The action also writes a Markdown summary table to `$GITHUB_STEP_SUMMARY`.
 ## Permissions
 
 - `contents: read` is sufficient. No write permissions or signing secrets are required.
+
+## Tested on
+
+Designed for Linux (`ubuntu-latest`) and Apple Silicon macOS (`macos-15`) runners (using `shell: bash` and `jq`, matching `actions/verify-proof`). `ord provenance` is tested in CI on Linux (`ubuntu-latest`) and Apple Silicon macOS (`macos-15`); Windows runners are untested for this composite action.

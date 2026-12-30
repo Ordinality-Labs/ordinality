@@ -1,29 +1,13 @@
 #!/usr/bin/env python3
 """Compute secondary CI lane scope from Cargo workspace manifests.
 
-Reads newline-delimited changed repo-relative paths from stdin and emits:
-  fault=<true|false>
-  no_default=<true|false>
-  e5=<true|false>
-  doctest=<true|false>
-  sign_action=<true|false>
-  verify_proof_action=<true|false>
-  ord_tui=<true|false>
-  vscode_extension=<true|false>
-  appliance_container=<true|false>
-
-With --worker-plan, also emits worker scoping entries:
-  FAIL_CLOSED=<0|1>
-  RUN_CLIPPY=<0|1>         (when FAIL_CLOSED=0)
-  CLIPPY_FAULT=<0|1>       (when FAIL_CLOSED=0)
-  CLIPPY_NO_DEFAULT=<0|1>  (when FAIL_CLOSED=0)
-  CLIPPY_CRATE=<crate>     (when FAIL_CLOSED=0)
-  CRATE=<crate>            (when FAIL_CLOSED=0)
-  EXISTING=<path>          (when FAIL_CLOSED=0)
-  WILDCARD=<path>          (when FAIL_CLOSED=0)
-
-Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
-fails closed (enabling all secondary lanes).
+Reads newline-delimited changed repo-relative paths from stdin and emits
+boolean flags (`fault`, `no_default`, `e5`, `doctest`, `sign_action`,
+`verify_proof_action`, `ord_tui`, `ord_mcp`, `vscode_extension`,
+`appliance_container`). With `--worker-plan`, also emits worker scoping
+entries (`FAIL_CLOSED`, `RUN_CLIPPY`, `CLIPPY_*`, `CRATE`, `EXISTING`,
+`WILDCARD`). Exits non-zero on manifest/graph errors so `scripts/ci-scope.sh`
+fails closed.
 """
 
 from __future__ import annotations
@@ -101,13 +85,14 @@ E5_STATIC_ROOTS = frozenset({
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
 ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
+ORD_MCP_ROOTS = frozenset({"pqvcs-cli"})
 VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
-VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
+VISUAL_TOOL_LANES = frozenset({"ord_tui", "ord_mcp", "vscode_extension"})
 NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
 ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
-    {"verify_proof_action", "ord_tui", "vscode_extension"}
+    {"verify_proof_action", "ord_tui", "ord_mcp", "vscode_extension"}
 )
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
@@ -245,7 +230,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
-    "scripts/cli_docs_drift.py",
+    "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/onramp_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
@@ -259,8 +244,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "examples/parallel-agents-demo/*",
     "actions/compare-repro-records/*",
     "actions/fetch-preview-binary.sh",
-    "actions/sign/*",
-    "actions/verify-proof/*",
+    "actions/push-and-attest-ghcr/*",
+    "actions/sign/*", "actions/verify-proof/*",
     "actions/verify-provenance/*",
     "deploy/appliance/*",
     "deploy/helm/*",
@@ -468,6 +453,7 @@ def _load_workspace_graph_data(
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
         "verify_proof_action": compute_closure(VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False),
         "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
+        "ord_mcp": compute_closure(ORD_MCP_ROOTS, with_root_dev=False),
         "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
     }
@@ -589,7 +575,7 @@ def classify_action_lanes_for_graph(
 def classify_visual_tool_lanes_for_graph(
     graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
-    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "vscode_extension"), check_workflow_scoped=check_workflow_scoped)
+    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "ord_mcp", "vscode_extension"), check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_visual_tool_lanes(
@@ -900,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "vscode_extension"))):
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension"))):
         for key in keys:
             print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")

@@ -1,4 +1,5 @@
 use super::admin_api::HttpResponse;
+use super::http_keepalive::should_keep_alive;
 use super::oidc_server::{parse_content_length, write_http_response, RequestFramingError};
 
 #[test]
@@ -110,13 +111,17 @@ fn write_http_response_rejects_crlf_and_nul_in_header_values() {
             vec![("X-SAML-Request-ID".to_owned(), "_ord1234".to_owned())],
         );
         let mut out = Vec::new();
-        let err = write_http_response(&mut out, &resp)
+        let err = write_http_response(&mut out, &resp, true)
             .expect_err("write_http_response must reject control bytes in header value");
         assert!(err.contains("Location"), "unexpected error: {err}");
         let wire = String::from_utf8(out).expect("utf8 500 fallback");
         assert!(
             wire.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
             "expected static 500 response, got: {wire}"
+        );
+        assert!(
+            wire.contains("Connection: close\r\n\r\n"),
+            "500 fallback on header validation failure must force Connection: close: {wire}"
         );
         assert!(
             !wire.contains("X-Injected-Header")
@@ -145,13 +150,17 @@ fn write_http_response_rejects_invalid_rfc9110_header_names() {
         );
         let mut out = Vec::new();
         assert!(
-            write_http_response(&mut out, &resp).is_err(),
+            write_http_response(&mut out, &resp, true).is_err(),
             "write_http_response must reject invalid header name `{bad_name:?}`"
         );
         let wire = String::from_utf8(out).expect("utf8 500 fallback");
         assert!(
             wire.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
             "expected static 500 response, got: {wire}"
+        );
+        assert!(
+            wire.contains("Connection: close\r\n\r\n"),
+            "500 fallback must force Connection: close: {wire}"
         );
         assert!(
             !wire.contains("Location:"),
@@ -167,9 +176,40 @@ fn write_http_response_allows_valid_redirect_headers() {
         vec![("X-SAML-Request-ID".to_owned(), "_ord1234".to_owned())],
     );
     let mut out = Vec::new();
-    write_http_response(&mut out, &resp).expect("valid redirect response");
+    write_http_response(&mut out, &resp, false).expect("valid redirect response");
     let wire = String::from_utf8(out).expect("utf8 response");
     assert!(wire.starts_with("HTTP/1.1 302 Found\r\n"));
     assert!(wire.contains("Location: https://idp.example.test/sso?tenant=acme&SAMLRequest=abc\r\n"));
     assert!(wire.contains("X-SAML-Request-ID: _ord1234\r\n"));
+    assert!(wire.contains("Connection: close\r\n\r\n"));
+
+    let mut out_ka = Vec::new();
+    write_http_response(&mut out_ka, &resp, true).expect("valid keep-alive redirect response");
+    let wire_ka = String::from_utf8(out_ka).expect("utf8 response");
+    assert!(wire_ka.contains("Connection: keep-alive\r\n\r\n"));
+}
+
+#[test]
+fn should_keep_alive_honors_http_version_and_connection_tokens() {
+    assert!(should_keep_alive(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1"
+    ));
+    assert!(should_keep_alive(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive"
+    ));
+    assert!(!should_keep_alive(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close"
+    ));
+    assert!(!should_keep_alive(
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive, CLOSE"
+    ));
+    assert!(!should_keep_alive(
+        "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1"
+    ));
+    assert!(should_keep_alive(
+        "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: Keep-Alive"
+    ));
+    assert!(!should_keep_alive(
+        "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\nConnection: close"
+    ));
 }
