@@ -259,8 +259,8 @@
       '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
       '  ord log [--author all|human|agent|bridge]',
       '  ord proof verify ' + proofPath,
-      '  ord stash list | ord shelve show | ord sparse list | ord bisect status | ord workspace list',
-      '  ord pr list | ord rehearse pr 1786',
+      '  ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list',
+      '  ord pr list | ord pr view 1786',
       '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
       '  help'
     ].join('\n');
@@ -347,7 +347,7 @@
         rawResult = wcAdapter.executeUndo(parsed, undoParsed);
         if (rawResult) rawResult.syncWorkingCopy = true;
       }
-    } else if (WORKING_COPY_VERBS[parsed.verb]) {
+    } else if (WORKING_COPY_VERBS[parsed.verb] || (parsed.verb === 'git' && parsed.args[0] === 'sparse')) {
       if (wcAdapter && typeof wcAdapter.execute === 'function') {
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
