@@ -442,8 +442,7 @@ fn capture_working_copy_for_proof<'a>(
     bridge: Option<&mut super::BridgeContext>,
 ) -> Result<(proof::CapturedSnapshot, proof::ScanOverlayStore<'a>), proof::ProofSnapshotError> {
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
-    let mut scan =
-        crate::wc::scan::scan_revision_with_store_at(repo, idx, &[], &overlay, change_time)?;
+    let mut scan = proof::git_bridge::scan_strict(repo, idx, &[], &overlay, change_time)?;
     if let Some(message) = message.filter(|message| !message.is_empty())
         && let Some((scan_view, scan_revision)) = scan.changed.take()
     {

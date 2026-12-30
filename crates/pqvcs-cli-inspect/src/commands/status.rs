@@ -512,9 +512,9 @@ pub(crate) enum GitObservation {
     OwnershipRefused(String),
 }
 
-/// Reads the live colocated Git state for display, without writing anything,
-/// reusing cached Git handles, config, ref state, and bridge marks from
-/// `bridge` when already populated during `prepare`.
+/// Reads live colocated Git state for display, reusing `bridge` state from
+/// `prepare`. Routine read-only scans may best-effort refresh the rebuildable
+/// `.ord/git/config-cache` when `.ord/` is writable.
 fn observe_git(
     repo: &Repo,
     idx: &OpIndex,
@@ -546,7 +546,7 @@ fn observe_git(
         },
         (None, None) => {
             let found = if repo.lock_mode() == LockMode::Read {
-                config::find_and_read_read_only(repo)
+                config::find_and_read_best_effort(repo)
             } else {
                 config::find_and_read(repo)
             };

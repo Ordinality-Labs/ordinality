@@ -379,7 +379,7 @@ fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
     {
         return HashMap::new();
     }
-    match crate::git::config::find_and_read_read_only(repo) {
+    match crate::git::config::find_and_read_best_effort(repo) {
         Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => observe_all_upstreams(&git),
         _ => HashMap::new(),
     }

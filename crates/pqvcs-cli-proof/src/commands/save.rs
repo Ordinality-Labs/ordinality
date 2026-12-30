@@ -240,7 +240,7 @@ fn save_with_terminal_and_input(
                 let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
                 let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
                 let scan =
-                    crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
+                    crate::proof::git_bridge::scan_strict(&repo, &idx, &include, &overlay, None)?;
 
                 let (view, current) = match &scan.changed {
                     Some((snap_view, snap_rev)) => {
