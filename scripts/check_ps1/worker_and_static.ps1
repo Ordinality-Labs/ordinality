@@ -1,5 +1,5 @@
 # CI static, worker, and local clippy/static flows dot-sourced by scripts/check.ps1.
-
+function Invoke-CheckWorkerAndStatic {
 if ($CiStatic) {
     $ciStaticClippyFault = ($ScopeFault -ne "false")
     $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
@@ -622,5 +622,6 @@ if ($hasLocalPreClippyBgSteps) {
     }
 } elseif ($localClippyExit -ne 0) {
     exit $localClippyExit
+}
 }
 

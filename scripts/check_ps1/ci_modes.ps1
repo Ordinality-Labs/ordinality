@@ -20,6 +20,7 @@ function Invoke-BinaryConformanceSuites {
         Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
     } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
 }
+function Invoke-CheckCiModes {
 $localBgTmpDir = $null; $localStaticSteps = [System.Collections.Generic.List[object]]::new(); $localStaticPythonPurpose = $null
 if (Test-StepEnabled "WireTables") {
     $localStaticPythonPurpose = "the M4 and M7 wire table checks"
@@ -484,4 +485,5 @@ if ($CiBuild) {
     }
 }
 if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) { Invoke-BinaryConformanceSuites }
+}
 
