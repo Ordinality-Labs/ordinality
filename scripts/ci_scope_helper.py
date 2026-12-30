@@ -109,21 +109,46 @@ class HelperDispatcher:
 
     def _handle_workflow_diff(self, req: dict[str, Any]) -> dict[str, Any]:
         repo_root = req.get("repo_root")
-        base_sha = req.get("base_sha")
-        head_sha = req.get("head_sha")
-        event_name = req.get("event_name")
-        if not all(isinstance(x, str) for x in (repo_root, base_sha, head_sha, event_name)):
-            return {"ok": False, "error": "invalid workflow_diff arguments"}
         workflow_path = req.get("workflow_path", _wf_diff_mod.DEFAULT_WORKFLOW_PATH)
-        if not isinstance(workflow_path, str):
-            return {"ok": False, "error": "invalid workflow_path"}
-        result = _wf_diff_mod.classify_git_workflow_diff(
-            Path(repo_root),
-            base_sha,
-            head_sha,
-            event_name,
-            workflow_path=workflow_path,
-        )
+        if not isinstance(repo_root, str) or not isinstance(workflow_path, str):
+            return {"ok": False, "error": "invalid workflow_diff arguments"}
+        if req.get("staged") is True:
+            git_index_file = req.get("git_index_file", "")
+            if not isinstance(git_index_file, str):
+                return {"ok": False, "error": "invalid git_index_file"}
+            result = _wf_diff_mod.classify_staged_workflow_diff(
+                Path(repo_root),
+                workflow_path=workflow_path,
+                git_index_file=git_index_file,
+            )
+        else:
+            base_sha = req.get("base_sha")
+            head_sha = req.get("head_sha")
+            event_name = req.get("event_name")
+            diff_mode = req.get("diff_mode")
+            if not isinstance(base_sha, str) or not isinstance(head_sha, str):
+                return {"ok": False, "error": "invalid workflow_diff arguments"}
+            if diff_mode is not None:
+                if not isinstance(diff_mode, str):
+                    return {"ok": False, "error": "invalid diff_mode"}
+                result = _wf_diff_mod.classify_git_workflow_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    None,
+                    diff_mode=diff_mode,
+                    workflow_path=workflow_path,
+                )
+            elif isinstance(event_name, str):
+                result = _wf_diff_mod.classify_git_workflow_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    event_name,
+                    workflow_path=workflow_path,
+                )
+            else:
+                return {"ok": False, "error": "invalid workflow_diff arguments"}
         if result.fail_closed:
             return {"ok": True, "fail_closed": True}
         resp: dict[str, Any] = {"ok": True, "fail_closed": False}

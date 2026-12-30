@@ -66,32 +66,16 @@ class CiScopeWorkflowDiffGateMixin:
         base_sha = self._commit_workflow_edit(repo, "main", "base-pre-site", pre_site_workflow)
         head_sha = self._commit_workflow_edit(repo, base_sha, "pr-add-site", current_workflow)
 
-        cli_proc = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
-                "--repo-root",
-                str(repo),
-                "--base-sha",
-                base_sha,
-                "--head-sha",
-                head_sha,
-                "--diff-mode",
-                "two-dot",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
+        diff_res = wf_diff.classify_git_workflow_diff(
+            repo,
+            base_sha,
+            head_sha,
+            diff_mode="two-dot",
         )
+        self.assertFalse(diff_res.fail_closed, diff_res.reason)
         self.assertEqual(
-            parse_kv(cli_proc.stdout),
-            {
-                "fail_closed": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "site": "true",
-            },
+            diff_res.flags,
+            frozenset({"actions", "action_pins", "automation", "site"}),
         )
 
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))

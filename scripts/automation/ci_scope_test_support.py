@@ -278,11 +278,14 @@ class _SharedCiScopeFixtures:
     def get_classify_worker(self) -> subprocess.Popen[bytes]:
         self._ensure_pid()
         if self._classify_worker is None or self._classify_worker.poll() is not None:
+            env = os.environ.copy()
+            env["CI_SCOPE_PYTHON"] = sys.executable
             self._classify_worker = subprocess.Popen(
                 [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=env,
             )
         return self._classify_worker
 
@@ -657,82 +660,60 @@ class CiScopeTestBase(unittest.TestCase):
         return _SHARED_FIXTURES.get_workspace_docs_template_repo()
 
     def run_classify_stdin(
-        self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
+        self, paths: str, mode: str | None = None, include_metadata: bool = False, *,
+        use_subprocess: bool = False, cwd: Path | None = None, extra_args: Sequence[str] = (),
+        env_overrides: dict[str, str] | None = None, use_persistent_helper: bool = True,
     ) -> dict[str, str]:
-        if use_subprocess:
-            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
-            parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
-            if include_metadata:
-                return parsed
-            return {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
+        if use_subprocess or extra_args:
+            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin", *extra_args]
+            env, overrides = os.environ.copy(), (env_overrides or {})
+            if "CI_SCOPE_PYTHON" not in overrides:
+                env["CI_SCOPE_PYTHON"] = sys.executable
+            if use_persistent_helper and extra_args and mode in (None, "check") and "CI_SCOPE_HELPER_ADDR" not in overrides:
+                env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
+            elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in overrides:
+                env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
+            env.update(overrides)
+            parsed = parse_kv(subprocess.run(cmd, cwd=cwd, env=env, input=paths, capture_output=True, text=True, check=True).stdout)
+            return parsed if include_metadata else {k: v for k, v in parsed.items() if k in _CLASSIFY_FILTER_KEYS}
         return self.run_classify_stdin_batch([paths], mode=mode, include_metadata=include_metadata)[0]
 
     def run_gha_mode(
-        self,
-        cwd: Path,
-        env_overrides: dict[str, str],
-        mode: str = "codeql",
-        include_metadata: bool = False,
-        *,
-        use_persistent_helper: bool = True,
+        self, cwd: Path, env_overrides: dict[str, str], mode: str = "codeql",
+        include_metadata: bool = False, *, use_persistent_helper: bool = True, extra_keys: Sequence[str] = (),
     ) -> dict[str, str]:
         output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
         output_file.write_text("", encoding="utf-8")
         env = os.environ.copy()
         env["GITHUB_OUTPUT"] = str(output_file)
+        if "CI_SCOPE_PYTHON" not in env_overrides:
+            env["CI_SCOPE_PYTHON"] = sys.executable
         if mode == "check" and use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            helper_addr, helper_token = _SHARED_FIXTURES.get_helper_worker()
-            env["CI_SCOPE_HELPER_ADDR"] = helper_addr
-            env["CI_SCOPE_HELPER_TOKEN"] = helper_token
+            env["CI_SCOPE_HELPER_ADDR"], env["CI_SCOPE_HELPER_TOKEN"] = _SHARED_FIXTURES.get_helper_worker()
         elif not use_persistent_helper and "CI_SCOPE_HELPER_ADDR" not in env_overrides:
-            env.pop("CI_SCOPE_HELPER_ADDR", None)
-            env.pop("CI_SCOPE_HELPER_TOKEN", None)
+            env.pop("CI_SCOPE_HELPER_ADDR", None); env.pop("CI_SCOPE_HELPER_TOKEN", None)
         cache_env_key = self._ci_scope_graph.CI_SCOPE_GRAPH_CACHE_ENV
         if cache_env_key not in env_overrides:
             cargo_toml = cwd / "Cargo.toml"
-            if cargo_toml.is_file():
-                try:
-                    if cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
-                        env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
-                    else:
-                        env.pop(cache_env_key, None)
-                except OSError:
+            try:
+                if cargo_toml.is_file() and cargo_toml.read_bytes() == _SHARED_FIXTURES.get_root_cargo_bytes():
+                    env[cache_env_key] = str(_SHARED_FIXTURES.get_graph_cache_path())
+                else:
                     env.pop(cache_env_key, None)
-            else:
+            except OSError:
                 env.pop(cache_env_key, None)
         env.update(env_overrides)
-        result = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--mode", mode],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        result = subprocess.run([BASH, SCRIPT.as_posix(), "--mode", mode], cwd=cwd, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         parsed = parse_kv(output_file.read_text(encoding="utf-8"))
         if include_metadata:
             return parsed
-        return {
-            key: value
-            for key, value in parsed.items()
-            if key
-            in {
-                "rust",
-                "linux_rust",
-                "windows_rust",
-                "deps",
-                "actions",
-                "action_pins",
-                "cache_pruning",
-                "sign_action",
-                "fault",
-                "no_default",
-                "e5",
-                "doctest",
-                "linux_secondary_lanes",
-                "windows_secondary_lanes",
-            }
+        allowed_keys = {
+            "rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "cache_pruning",
+            "sign_action", "fault", "no_default", "e5", "doctest", "linux_secondary_lanes", "windows_secondary_lanes",
+            *extra_keys,
         }
+        return {key: value for key, value in parsed.items() if key in allowed_keys}
 
     def init_repo(self) -> tuple[Path, str]:
         repo = self.tmp_root / "repo"
