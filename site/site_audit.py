@@ -286,33 +286,39 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     elif not narrow_nav_ok and not any("36rem" in e for e in errors):
         errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
 
-    wb_css_path = site_dir.parent / "docs" / "prototypes" / "workbench-layout.css"
-    if not wb_css_path.is_file():
-        errors.append("missing docs/prototypes/workbench-layout.css")
+    wb_css_paths = [
+        site_dir.parent / "docs" / "prototypes" / "workbench-layout.css",
+        site_dir.parent / "docs" / "prototypes" / "workbench-extensions.css",
+    ]
+    missing_wb = [p for p in wb_css_paths if not p.is_file()]
+    if missing_wb:
+        for p in missing_wb:
+            errors.append(f"missing docs/prototypes/{p.name}")
     else:
-        wb_blocks = _extract_media_blocks(wb_css_path.read_text(encoding="utf-8"))
         mobile_wb_found = False
         file_tree_height_reserved = False
-        for query, body in wb_blocks:
-            if "(max-width: 960px)" not in query:
-                continue
-            mobile_wb_found = True
-            for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
-                selectors = [s.strip() for s in rule_match.group(1).split(",")]
-                if ".file-tree-panel" not in selectors:
+        for wb_css_path in wb_css_paths:
+            wb_blocks = _extract_media_blocks(wb_css_path.read_text(encoding="utf-8"))
+            for query, body in wb_blocks:
+                if "(max-width: 960px)" not in query:
                     continue
-                decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
-                if re.search(r"\b(?:min-)?height\s*:\s*(?:auto|0(?:[a-z%]+)?)\b", decls):
-                    file_tree_height_reserved = False
-                elif re.search(r"\b(?:min-)?height\s*:\s*[1-9]\d*(?:\.\d+)?(?:px|rem|em|vh|dvh|svh)\b", decls):
-                    file_tree_height_reserved = True
+                mobile_wb_found = True
+                for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+                    selectors = [s.strip() for s in rule_match.group(1).split(",")]
+                    if ".file-tree-panel" not in selectors:
+                        continue
+                    decls = re.sub(r"\s+", " ", rule_match.group(2)).strip()
+                    if re.search(r"\b(?:min-)?height\s*:\s*(?:auto|0(?:[a-z%]+)?)\b", decls):
+                        file_tree_height_reserved = False
+                    elif re.search(r"\b(?:min-)?height\s*:\s*[1-9]\d*(?:\.\d+)?(?:px|rem|em|vh|dvh|svh)\b", decls):
+                        file_tree_height_reserved = True
         if not mobile_wb_found:
             errors.append(
-                "docs/prototypes/workbench-layout.css: missing @media (max-width: 960px) mobile breakpoint"
+                "docs/prototypes/workbench-*.css: missing @media (max-width: 960px) mobile breakpoint"
             )
         elif not file_tree_height_reserved:
             errors.append(
-                "docs/prototypes/workbench-layout.css: @media (max-width: 960px) missing explicit height reservation for .file-tree-panel"
+                "docs/prototypes/workbench-*.css: @media (max-width: 960px) missing explicit height reservation for .file-tree-panel"
             )
 
     return errors

@@ -641,26 +641,6 @@ body {
     min-width: 0;
   }
 
-  /* Reserve bounded mobile heights for Working Copy panes before JS hydration to prevent CLS */
-  .file-tree-panel {
-    height: 374px;
-    min-height: 374px;
-    max-height: 374px;
-    overflow-y: auto;
-  }
-
-  .file-tree-panel .patch-shelf-section {
-    margin-top: 0;
-  }
-
-  .unified-diff-view {
-    min-height: 265px;
-  }
-
-  .command-output-pre {
-    min-height: 104px;
-  }
-
   .resolver-left,
   .resolver-center {
     border-right: none;
