@@ -8,6 +8,8 @@ mod interactive_replay;
 mod splice;
 mod stack;
 mod todo;
+#[cfg(test)]
+mod todo_tests;
 
 pub use args::RebaseArgs;
 pub(crate) use stack::execute_stack_rebase;

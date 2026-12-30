@@ -25,6 +25,8 @@ mod diff;
 mod fix;
 mod io;
 mod layered;
+#[cfg(test)]
+mod rebase_tests;
 mod template;
 mod template_preset;
 pub use agent::{

@@ -222,7 +222,3 @@ impl LayeredPreferences {
             .unwrap_or(false)
     }
 }
-
-#[cfg(test)]
-#[path = "rebase_tests.rs"]
-mod rebase_tests;

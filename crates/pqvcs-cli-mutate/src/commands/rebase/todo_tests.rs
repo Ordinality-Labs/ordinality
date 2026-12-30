@@ -1,7 +1,9 @@
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
-use super::super::super::integrate::rev_prefix;
-use super::{plan_todo_items, render_todo_template, strip_squash_header, PlannedVerb, StackItem};
+use super::rev_prefix;
+use super::todo::{
+    plan_todo_items, render_todo_template, strip_squash_header, PlannedVerb, StackItem,
+};
 
 fn fake_rev(label: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, label)
