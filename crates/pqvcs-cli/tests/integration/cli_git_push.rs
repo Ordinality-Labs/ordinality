@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 
@@ -9,27 +8,7 @@ use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
 use pqvcs_cli_test_support::git::{
     colocated_with_bare_origin, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
 };
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(base, &path, out);
-            } else {
-                let rel = path.strip_prefix(base).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
-}
+use pqvcs_cli_test_support::snapshot_tree;
 
 #[test]
 fn git_push_dry_run_is_readonly_holds_read_lock_and_reports_unexported_stack_branches() {
