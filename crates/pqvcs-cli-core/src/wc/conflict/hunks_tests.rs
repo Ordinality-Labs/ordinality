@@ -1,0 +1,278 @@
+use super::hunks::{
+    format_bounded_hunk_preview, format_bounded_on_disk_preview, parse_conflict_hunks,
+    replace_conflict_hunk, ConflictBlockKind, HunkError, HunkSideSelector,
+};
+
+#[test]
+fn parses_and_replaces_multi_hunk_merge_preserving_other_hunks_and_manual_edits() {
+    let input = concat!(
+        "header line\n",
+        "<<<<<<< ours\n",
+        "ours hunk 1\n",
+        "||||||| base\n",
+        "base hunk 1\n",
+        "=======\n",
+        "theirs hunk 1\n",
+        ">>>>>>> theirs\n",
+        "manual edit between hunks\n",
+        "<<<<<<< ours\n",
+        "ours hunk 2\n",
+        "||||||| base\n",
+        "base hunk 2\n",
+        "=======\n",
+        "theirs hunk 2\n",
+        ">>>>>>> theirs\n",
+        "footer line\n",
+    );
+
+    let hunks = parse_conflict_hunks(input.as_bytes()).unwrap();
+    assert_eq!(hunks.len(), 2);
+    assert_eq!(hunks[0].index, 1);
+    assert_eq!(hunks[0].kind, ConflictBlockKind::Merge);
+    assert_eq!(hunks[0].start_line, 2);
+    assert_eq!(hunks[0].end_line, 8);
+    assert_eq!(hunks[0].available_sides, vec!["ours", "base", "theirs"]);
+    assert_eq!(hunks[1].index, 2);
+    assert_eq!(hunks[1].start_line, 10);
+    assert_eq!(hunks[1].end_line, 16);
+
+    // Resolve hunk 1 with ours.
+    let step1 = replace_conflict_hunk(input.as_bytes(), 1, HunkSideSelector::Current).unwrap();
+    assert_eq!(step1.remaining_hunks, 1);
+    assert!(step1.has_remaining_markers);
+    let expected_step1 = concat!(
+        "header line\n",
+        "ours hunk 1\n",
+        "manual edit between hunks\n",
+        "<<<<<<< ours\n",
+        "ours hunk 2\n",
+        "||||||| base\n",
+        "base hunk 2\n",
+        "=======\n",
+        "theirs hunk 2\n",
+        ">>>>>>> theirs\n",
+        "footer line\n",
+    );
+    assert_eq!(
+        String::from_utf8(step1.bytes.clone()).unwrap(),
+        expected_step1
+    );
+
+    // Resolve the remaining hunk (now hunk 1) with theirs.
+    let step2 = replace_conflict_hunk(&step1.bytes, 1, HunkSideSelector::Other).unwrap();
+    assert_eq!(step2.remaining_hunks, 0);
+    assert!(!step2.has_remaining_markers);
+    let expected_step2 = concat!(
+        "header line\n",
+        "ours hunk 1\n",
+        "manual edit between hunks\n",
+        "theirs hunk 2\n",
+        "footer line\n",
+    );
+    assert_eq!(String::from_utf8(step2.bytes).unwrap(), expected_step2);
+}
+
+#[test]
+fn supports_undo_run_and_rebase_markers() {
+    let undo = concat!(
+        "<<<<<<< current\n",
+        "cur\n",
+        "||||||| after agent run\n",
+        "after\n",
+        "=======\n",
+        "before\n",
+        ">>>>>>> before agent run\n",
+    );
+    let hunks = parse_conflict_hunks(undo.as_bytes()).unwrap();
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].kind, ConflictBlockKind::UndoRun);
+    assert_eq!(hunks[0].available_sides, vec!["current", "after", "before"]);
+    let rep = replace_conflict_hunk(undo.as_bytes(), 1, HunkSideSelector::Base).unwrap();
+    assert_eq!(rep.bytes, b"after\n");
+    assert_eq!(rep.remaining_hunks, 0);
+
+    let rebase = concat!(
+        "<<<<<<< ours (destination)\n",
+        "dest\n",
+        "||||||| base\n",
+        "orig\n",
+        "=======\n",
+        "rebased\n",
+        ">>>>>>> theirs (rebased)\n",
+    );
+    let hunks = parse_conflict_hunks(rebase.as_bytes()).unwrap();
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].kind, ConflictBlockKind::Rebase);
+    let rep = replace_conflict_hunk(rebase.as_bytes(), 1, HunkSideSelector::Other).unwrap();
+    assert_eq!(rep.bytes, b"rebased\n");
+}
+
+#[test]
+fn supports_stacked_multi_sided_conflict_blocks() {
+    let multi = concat!(
+        "top\n",
+        "<<<<<<< conflict (3 sides)\n",
+        "+++++++ side 1\n",
+        "alpha\n",
+        "------- base 1\n",
+        "base-a\n",
+        "+++++++ side 2\n",
+        "beta\n",
+        "------- base 2\n",
+        "base-b\n",
+        "+++++++ side 3\n",
+        "gamma\n",
+        ">>>>>>> conflict ends\n",
+        "bottom\n",
+    );
+    let hunks = parse_conflict_hunks(multi.as_bytes()).unwrap();
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].kind, ConflictBlockKind::StackedMulti);
+    assert_eq!(
+        hunks[0].available_sides,
+        vec!["side-1", "base-1", "side-2", "base-2", "side-3"]
+    );
+
+    let rep = replace_conflict_hunk(multi.as_bytes(), 1, HunkSideSelector::AddIndex(2)).unwrap();
+    assert_eq!(
+        String::from_utf8(rep.bytes).unwrap(),
+        "top\ngamma\nbottom\n"
+    );
+    assert_eq!(rep.remaining_hunks, 0);
+    assert!(!rep.has_remaining_markers);
+
+    let rep_base =
+        replace_conflict_hunk(multi.as_bytes(), 1, HunkSideSelector::BaseIndex(1)).unwrap();
+    assert_eq!(
+        String::from_utf8(rep_base.bytes).unwrap(),
+        "top\nbase-b\nbottom\n"
+    );
+}
+
+#[test]
+fn preserves_crlf_line_endings_byte_for_byte() {
+    let crlf = concat!(
+        "line1\r\n",
+        "<<<<<<< ours\r\n",
+        "ours-1\r\n",
+        "||||||| base\r\n",
+        "base-1\r\n",
+        "=======\r\n",
+        "theirs-1\r\n",
+        ">>>>>>> theirs\r\n",
+        "middle\r\n",
+        "<<<<<<< ours\r\n",
+        "ours-2\r\n",
+        "||||||| base\r\n",
+        "base-2\r\n",
+        "=======\r\n",
+        "theirs-2\r\n",
+        ">>>>>>> theirs\r\n",
+        "end\r\n",
+    );
+    let rep = replace_conflict_hunk(crlf.as_bytes(), 2, HunkSideSelector::Base).unwrap();
+    let expected = concat!(
+        "line1\r\n",
+        "<<<<<<< ours\r\n",
+        "ours-1\r\n",
+        "||||||| base\r\n",
+        "base-1\r\n",
+        "=======\r\n",
+        "theirs-1\r\n",
+        ">>>>>>> theirs\r\n",
+        "middle\r\n",
+        "base-2\r\n",
+        "end\r\n",
+    );
+    assert_eq!(rep.bytes, expected.as_bytes());
+    assert_eq!(rep.remaining_hunks, 1);
+}
+
+#[test]
+fn fails_closed_on_nested_malformed_and_out_of_range() {
+    let nested = concat!(
+        "<<<<<<< ours\n",
+        "<<<<<<< ours\n",
+        "inner\n",
+        "=======\n",
+        "other\n",
+        ">>>>>>> theirs\n",
+        ">>>>>>> theirs\n",
+    );
+    assert!(matches!(
+        parse_conflict_hunks(nested.as_bytes()),
+        Err(HunkError::NestedMarker { line: 2 })
+    ));
+
+    let mismatched = concat!(
+        "<<<<<<< ours\n",
+        "a\n",
+        "=======\n",
+        "b\n",
+        ">>>>>>> before agent run\n",
+    );
+    assert!(matches!(
+        parse_conflict_hunks(mismatched.as_bytes()),
+        Err(HunkError::MalformedMarker { line: 5, .. })
+    ));
+
+    let unclosed = "<<<<<<< ours\na\n=======\nb\n";
+    assert!(matches!(
+        parse_conflict_hunks(unclosed.as_bytes()),
+        Err(HunkError::MalformedMarker { line: 1, .. })
+    ));
+
+    let stray = "normal\n>>>>>>> theirs\n";
+    assert!(matches!(
+        parse_conflict_hunks(stray.as_bytes()),
+        Err(HunkError::MalformedMarker { line: 2, .. })
+    ));
+
+    let valid = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+    assert!(matches!(
+        replace_conflict_hunk(valid.as_bytes(), 0, HunkSideSelector::Current),
+        Err(HunkError::HunkOutOfRange {
+            requested: 0,
+            available: 1
+        })
+    ));
+    assert!(matches!(
+        replace_conflict_hunk(valid.as_bytes(), 2, HunkSideSelector::Current),
+        Err(HunkError::HunkOutOfRange {
+            requested: 2,
+            available: 1
+        })
+    ));
+    assert!(matches!(
+        replace_conflict_hunk(valid.as_bytes(), 1, HunkSideSelector::Base),
+        Err(HunkError::SideNotAvailable { hunk: 1, .. })
+    ));
+
+    assert!(matches!(
+        parse_conflict_hunks(b"binary\0data"),
+        Err(HunkError::NotUtf8Text)
+    ));
+}
+
+#[test]
+fn bounded_hunk_and_on_disk_previews_include_hunk_headers() {
+    let input = concat!(
+        "ctx1\n",
+        "<<<<<<< ours\n",
+        "a\n",
+        "||||||| base\n",
+        "b\n",
+        "=======\n",
+        "c\n",
+        ">>>>>>> theirs\n",
+        "ctx2\n",
+    );
+    let single = format_bounded_hunk_preview(input.as_bytes(), 1, 1).unwrap();
+    assert!(single.contains("@@ hunk 1/1 (lines 2-8) @@"));
+    assert!(single.contains("ctx1"));
+    assert!(single.contains("ctx2"));
+
+    let disk = format_bounded_on_disk_preview(input.as_bytes(), 1).unwrap();
+    assert!(disk.contains("@@ lines 1-9 @@"));
+    assert!(disk.contains("<<<<<<< ours"));
+}
