@@ -41,7 +41,6 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
           HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}
         run: |
@@ -59,35 +58,18 @@ jobs:
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             missing_csv=$(IFS=', '; echo "${missing[*]}")
-            fail_closed="false"
-            if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
-              fail_closed="true"
-            elif [[ "$EVENT_NAME" == "push" && "$ENFORCE_PUSH" == "true" ]]; then
-              fail_closed="true"
-            fi
-            if [[ "$fail_closed" == "true" ]]; then
-              echo "::error::SpannerCG SCIP indexing failed closed (event: ${EVENT_NAME}); missing required configuration: ${missing_csv}."
-              {
-                echo "## SpannerCG SCIP Index (FAILED — Missing Credentials)"
-                echo ""
-                echo "- **Event:** \`${EVENT_NAME}\`"
-                echo "- **Missing configuration:**"
-                for var_name in "${missing[@]}"; do
-                  echo "  - \`${var_name}\`"
-                done
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-            echo "::warning::SpannerCG SCIP indexing skipped; missing required configuration: ${missing_csv}."
+            echo "::error::SpannerCG SCIP indexing failed closed (event: ${EVENT_NAME}); missing required configuration: ${missing_csv}."
             {
-              echo "## SpannerCG SCIP Index (SKIPPED)"
+              echo "## SpannerCG SCIP Index (FAILED — Missing Credentials)"
               echo ""
               echo "- **Event:** \`${EVENT_NAME}\`"
               echo "- **Missing configuration:**"
               for var_name in "${missing[@]}"; do
                 echo "  - \`${var_name}\`"
               done
+              echo "- **Setup guidance:** Provision the dedicated SpannerCG write service account via \`infra/pulumi/index.ts\` and configure \`GCP_WIF_PROVIDER\` and \`GCP_WIF_INDEX_SERVICE_ACCOUNT\` in GitHub Actions repository variables (see \`infra/pulumi/README.md\`)."
             } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Authenticate to Google Cloud via keyless WIF
