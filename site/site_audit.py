@@ -1036,9 +1036,8 @@ for (const tag of [
   '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta name="twitter:description" content="',
   '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  'href="/workbench/"',
-  'href="/workbench/#action-log"',
-  'href="/workbench/#working-copy"',
+  'href="#action-log"',
+  'href="#working-copy"',
 ]) {
   if (!wbRoot.text.includes(tag)) {
     errors.push(`GET /workbench/: missing metadata tag ${tag}`);
@@ -1050,8 +1049,9 @@ if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\
 if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
-if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
-if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
+if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: contains non-canonical index.html link');
+}
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
@@ -1116,6 +1116,8 @@ if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
 if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
+if (!nfGet.text.includes('href="/try/"')) errors.push('GET 404: missing link to /try/');
+if (!nfGet.text.includes('href="/workbench/"')) errors.push('GET 404: missing link to /workbench/');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
