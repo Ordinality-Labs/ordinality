@@ -22,7 +22,7 @@ use super::{
 };
 
 pub(super) enum HunkStepOutcome {
-    ResolvedFile,
+    ResolvedFile(ObjectId),
     BackToFileMenu,
     Quit,
 }
@@ -87,6 +87,7 @@ pub(super) fn count_disk_hunks(ctx: &RunContext, path: &[u8]) -> Result<usize, C
 pub(super) fn run_hunk_stepper(
     ctx: &RunContext,
     force: bool,
+    current_rev_id: &ObjectId,
     path: &[u8],
     expected_conflict_id: &ObjectId,
     summary: &conflict::ConflictSummary,
@@ -111,7 +112,15 @@ pub(super) fn run_hunk_stepper(
         };
 
         if hunks.is_empty() {
-            return offer_mark_resolved(ctx, force, path, expected_conflict_id, input, output);
+            return offer_mark_resolved(
+                ctx,
+                force,
+                current_rev_id,
+                path,
+                expected_conflict_id,
+                input,
+                output,
+            );
         }
 
         if current_hunk > hunks.len() {
@@ -184,6 +193,7 @@ pub(super) fn run_hunk_stepper(
                                 return offer_mark_resolved(
                                     ctx,
                                     force,
+                                    current_rev_id,
                                     path,
                                     expected_conflict_id,
                                     input,
@@ -242,6 +252,7 @@ fn apply_single_disk_hunk(
 fn offer_mark_resolved(
     ctx: &RunContext,
     force: bool,
+    current_rev_id: &ObjectId,
     path: &[u8],
     expected_conflict_id: &ObjectId,
     input: &mut dyn BufRead,
@@ -265,18 +276,20 @@ fn offer_mark_resolved(
     }
     let answer = line.trim().to_ascii_lowercase();
     if matches!(answer.as_str(), "y" | "yes") {
-        let (how, report) = commit_wizard_resolution(
+        let (how, new_rev, report) = commit_wizard_resolution(
             ctx,
             force,
+            current_rev_id,
+            true,
             path,
             expected_conflict_id,
             ResolutionMode::MarkResolved {
                 allow_markers: false,
             },
         )?;
-        let rendered = render_resolved(&[(path.to_vec(), how)], Some(&report), style);
+        let rendered = render_resolved(&[(path.to_vec(), how)], report.as_ref(), style);
         write_out(output, &rendered)?;
-        return Ok(HunkStepOutcome::ResolvedFile);
+        return Ok(HunkStepOutcome::ResolvedFile(new_rev));
     }
     Ok(HunkStepOutcome::BackToFileMenu)
 }

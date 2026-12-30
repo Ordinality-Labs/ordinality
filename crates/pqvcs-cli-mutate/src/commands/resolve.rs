@@ -299,16 +299,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         drop(repo);
     }
-    if rev_expr.is_some() {
-        let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
-        let style = ctx.presentation().style();
-        out.push_str(&format!(
-            "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
-            style.warning("note:"),
-        ));
-        return write_stdout(ctx, &out);
-    }
-    resolve_interactive(ctx, args.force, &args.paths)
+    resolve_interactive(ctx, rev_expr, args.force, &args.paths)
 }
 
 /// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
@@ -1664,6 +1655,7 @@ use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 mod json_output;
+mod preview_style;
 mod tool_mode;
 use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
 #[cfg(test)]

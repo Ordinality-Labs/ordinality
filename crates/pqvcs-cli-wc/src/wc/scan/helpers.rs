@@ -120,6 +120,9 @@ pub struct RevisionScan {
     /// When the Working_Copy's Tree differs: the new View and the new
     /// Revision it names, both already stored and flushed.
     pub changed: Option<(View, ObjectId)>,
+    /// All revisions created by this snapshot (the rewritten working copy plus
+    /// any strict descendants replayed when `@` is mid-stack).
+    pub created: Vec<ObjectId>,
     /// The new WC_State, not yet saved. Save it only after the Operation
     /// naming the Revision is appended: until then it describes files the
     /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
@@ -146,6 +149,12 @@ pub struct RevisionScan {
 }
 
 impl RevisionScan {
+    /// All revisions created by this snapshot (the rewritten working copy plus
+    /// any strict descendants replayed when `@` is mid-stack).
+    pub fn created_revisions(&self) -> &[ObjectId] {
+        &self.created
+    }
+
     /// Whether `state` should be persisted to disk even when the working copy
     /// did not change.
     pub fn save_state(&self) -> bool {
@@ -174,6 +183,20 @@ impl RevisionScan {
     pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
         self.snapshot_tree.take()
     }
+
+    /// Returns all created revisions from this scan, falling back to `fallback`.
+    pub fn created_or_single<'a>(&'a self, fallback: &'a ObjectId) -> &'a [ObjectId] {
+        Self::slice_or_single(&self.created, fallback)
+    }
+
+    /// Returns `created` when non-empty, or a single-element slice of `fallback`.
+    pub fn slice_or_single<'a>(created: &'a [ObjectId], fallback: &'a ObjectId) -> &'a [ObjectId] {
+        if created.is_empty() {
+            std::slice::from_ref(fallback)
+        } else {
+            created
+        }
+    }
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -185,8 +208,13 @@ impl RevisionScan {
         state: WcState,
         report: SnapshotReport,
     ) -> Self {
+        let created = changed
+            .as_ref()
+            .map(|(_, rev)| vec![rev.clone()])
+            .unwrap_or_default();
         Self {
             changed,
+            created,
             state,
             save_state: true,
             state_delta: None,

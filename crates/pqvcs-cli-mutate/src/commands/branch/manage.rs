@@ -3,8 +3,9 @@
 
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::remotes::{
-    clear_branch_upstream, rename_branch_tracking_config, set_branch_upstream, validate_upstream,
-    ResolvedUpstream,
+    clear_branch_upstream, read_branch_tracking_config, record_tracking_transitions,
+    rename_branch_tracking_config, set_branch_upstream, validate_upstream, BranchTrackingConfig,
+    BranchTrackingTransition, ResolvedUpstream,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
@@ -15,9 +16,9 @@ use super::{
     validate_branch_name, BranchRenameArgs, BranchTrackArgs, BranchUntrackArgs,
 };
 use crate::bridge_context::DesiredHead;
+use crate::commands::edit::branch_checked_out_elsewhere;
 use crate::commands::integrate::after_snapshot;
 use crate::commands::save::{id_prefix, print_snapshot_warnings, write_stdout};
-use crate::commands::switch::branch_checked_out_elsewhere;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -185,7 +186,30 @@ pub(super) fn rename(args: &BranchRenameArgs, ctx: &RunContext) -> Result<(), Cl
             && let crate::git::config::FoundGitConfig::Ready(git, _) =
                 crate::git::config::find_and_read(&repo)?
         {
-            rename_branch_tracking_config(&git, old_str, new_name, overwrote)?
+            let old_before = read_branch_tracking_config(&git, old_str)?;
+            let new_before = read_branch_tracking_config(&git, new_name)?;
+            let migrated = rename_branch_tracking_config(&git, old_str, new_name, overwrote)?;
+            let old_after = read_branch_tracking_config(&git, old_str)?;
+            let new_after = read_branch_tracking_config(&git, new_name)?;
+            let mut transitions = Vec::new();
+            if old_before != old_after {
+                transitions.push(BranchTrackingTransition {
+                    branch: old_str.to_owned(),
+                    before: old_before,
+                    after: old_after,
+                });
+            }
+            if new_before != new_after {
+                transitions.push(BranchTrackingTransition {
+                    branch: new_name.to_owned(),
+                    before: new_before,
+                    after: new_after,
+                });
+            }
+            if !transitions.is_empty() {
+                record_tracking_transitions(&repo, &op, &transitions)?;
+            }
+            migrated
         } else {
             false
         };
@@ -226,81 +250,165 @@ pub(super) fn track(args: &BranchTrackArgs, ctx: &RunContext) -> Result<(), CliE
     let repo = ctx.open_repo(LockMode::Write)?;
     let (git, resolved) =
         validate_colocated_track(&repo, &args.upstream, "configure upstream tracking")?;
-    let idx = crate::commands::open_index_read_only(&repo)?;
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "branch requires the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
+    let mut idx = crate::commands::open_index_write(&repo)?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let (report, mut bridge) =
+        crate::commands::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
+    print_snapshot_warnings(ctx, &report);
 
-    let branch_name = resolve_target_branch(&repo, &idx, &view, args.branch.as_deref(), "track")?;
-    set_branch_upstream(&git, &branch_name, &resolved)?;
+    let (view, branch_name, before) = (|| -> Result<_, CliError> {
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "branch requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
+        let branch_name =
+            resolve_target_branch(&repo, &idx, &view, args.branch.as_deref(), "track")?;
+        let before = read_branch_tracking_config(&git, &branch_name)?;
+        Ok((view, branch_name, before))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    if ctx.is_json() {
-        let output = json::success(
-            "branch track",
-            Json::Object(vec![
-                ("branch", Json::text(escape(branch_name.as_bytes()))),
-                ("upstream", Json::text(resolved.display)),
-                ("remote", Json::text(resolved.remote)),
-                ("merge", Json::text(resolved.merge)),
-            ]),
-        );
-        write_stdout(ctx, &output)
-    } else {
-        let style = ctx.presentation().style();
-        let output = format!(
-            "{} branch {} to track {}\n",
-            style.ok("configured"),
-            style.branch_badge(&escape(branch_name.as_bytes())),
-            resolved.display,
-        );
-        ctx.print_human(&output)
-    }
+    let op = record(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        op_type::BRANCH,
+        &view,
+        &[],
+        None,
+    )?;
+
+    let post = (|| -> Result<(), CliError> {
+        crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        set_branch_upstream(&git, &branch_name, &resolved)?;
+        let after = BranchTrackingConfig {
+            remote: Some(resolved.remote.clone()),
+            merge: Some(resolved.merge.clone()),
+        };
+        record_tracking_transitions(
+            &repo,
+            &op,
+            &[BranchTrackingTransition {
+                branch: branch_name.clone(),
+                before,
+                after,
+            }],
+        )?;
+
+        if ctx.is_json() {
+            let output = json::success(
+                "branch track",
+                Json::Object(vec![
+                    ("branch", Json::text(escape(branch_name.as_bytes()))),
+                    ("upstream", Json::text(resolved.display)),
+                    ("remote", Json::text(resolved.remote)),
+                    ("merge", Json::text(resolved.merge)),
+                    ("op_id", Json::text(format_object_id(&op))),
+                ]),
+            );
+            write_stdout(ctx, &output)
+        } else {
+            let style = ctx.presentation().style();
+            let output = format!(
+                "{} branch {} to track {}\n",
+                style.ok("configured"),
+                style.branch_badge(&escape(branch_name.as_bytes())),
+                resolved.display,
+            );
+            ctx.print_human(&output)
+        }
+    })();
+    post.map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })
 }
 
 pub(super) fn untrack(args: &BranchUntrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let git = open_colocated_git_for_tracking(&repo, "clear upstream tracking")?;
-    let idx = crate::commands::open_index_read_only(&repo)?;
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "branch requires the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
+    let mut idx = crate::commands::open_index_write(&repo)?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let (report, mut bridge) =
+        crate::commands::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
+    print_snapshot_warnings(ctx, &report);
 
-    let branch_name = resolve_target_branch(&repo, &idx, &view, args.branch.as_deref(), "untrack")?;
-    let cleared = clear_branch_upstream(&git, &branch_name)?;
+    let (view, branch_name, before) = (|| -> Result<_, CliError> {
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "branch requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
+        let branch_name =
+            resolve_target_branch(&repo, &idx, &view, args.branch.as_deref(), "untrack")?;
+        let before = read_branch_tracking_config(&git, &branch_name)?;
+        Ok((view, branch_name, before))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    if ctx.is_json() {
-        let output = json::success(
-            "branch untrack",
-            Json::Object(vec![
-                ("branch", Json::text(escape(branch_name.as_bytes()))),
-                ("cleared", Json::Bool(cleared)),
-            ]),
-        );
-        write_stdout(ctx, &output)
-    } else {
-        let style = ctx.presentation().style();
-        let output = if cleared {
-            format!(
-                "{} upstream tracking for branch {}\n",
-                style.ok("cleared"),
-                style.branch_badge(&escape(branch_name.as_bytes())),
-            )
+    let op = record(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        op_type::BRANCH,
+        &view,
+        &[],
+        None,
+    )?;
+
+    let post = (|| -> Result<(), CliError> {
+        crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        let cleared = clear_branch_upstream(&git, &branch_name)?;
+        if cleared || !before.is_empty() {
+            record_tracking_transitions(
+                &repo,
+                &op,
+                &[BranchTrackingTransition {
+                    branch: branch_name.clone(),
+                    before,
+                    after: BranchTrackingConfig::default(),
+                }],
+            )?;
+        }
+
+        if ctx.is_json() {
+            let output = json::success(
+                "branch untrack",
+                Json::Object(vec![
+                    ("branch", Json::text(escape(branch_name.as_bytes()))),
+                    ("cleared", Json::Bool(cleared)),
+                    ("op_id", Json::text(format_object_id(&op))),
+                ]),
+            );
+            write_stdout(ctx, &output)
         } else {
-            format!(
-                "branch {} has no upstream tracking configured\n",
-                style.branch_badge(&escape(branch_name.as_bytes())),
-            )
-        };
-        ctx.print_human(&output)
-    }
+            let style = ctx.presentation().style();
+            let output = if cleared {
+                format!(
+                    "{} upstream tracking for branch {}\n",
+                    style.ok("cleared"),
+                    style.branch_badge(&escape(branch_name.as_bytes())),
+                )
+            } else {
+                format!(
+                    "branch {} has no upstream tracking configured\n",
+                    style.branch_badge(&escape(branch_name.as_bytes())),
+                )
+            };
+            ctx.print_human(&output)
+        }
+    })();
+    post.map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })
 }
 
 fn resolve_target_branch(

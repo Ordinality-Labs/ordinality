@@ -194,29 +194,7 @@ pub struct FileListData {
     pub conflicted: Vec<String>,
 }
 
-/// Payload of `ord blame <path> --json` (`file annotate`).
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BlameData {
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub lines: Vec<BlameLine>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct BlameLine {
-    pub line_number: u64,
-    pub change_id: String,
-    pub revision: String,
-    #[serde(default)]
-    pub timestamp: String,
-    #[serde(default)]
-    pub signer: String,
-    #[serde(default)]
-    pub content: String,
-}
+pub use crate::model_blame::{BlameData, BlameDelegator, BlameLine, BlameProvenance};
 
 /// Payload of `ord evolog -r <rev> --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
