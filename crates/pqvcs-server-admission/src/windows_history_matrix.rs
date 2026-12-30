@@ -27,6 +27,7 @@ use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_identity::encoding::{push_len_prefixed_saturating, push_u64};
 use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_qualification::evidence_gate::HostPlatform;
 
 /// Stable schema label for verified matrix reports.
 pub const WINDOWS_HISTORY_MATRIX_SCHEMA: &str = "pqvcs/windows-real-process-history-matrix/v1";
@@ -65,34 +66,6 @@ fn native_typed_id(native: NativeHash, bytes: &[u8]) -> TypedId {
             alg: HashAlg::Sha512,
             digest: sha512(bytes),
         },
-    }
-}
-
-/// Host lane that produced one matrix row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MatrixHostPlatform {
-    /// Linux real-process execution. This is fixture-parity evidence, never Windows substitution.
-    Linux,
-    /// Windows real-process execution.
-    Windows,
-}
-
-impl MatrixHostPlatform {
-    /// Stable machine-readable host label.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Linux => "linux",
-            Self::Windows => "windows",
-        }
-    }
-
-    /// Parses a stable machine-readable host label.
-    pub fn parse(label: &str) -> Option<Self> {
-        match label {
-            "linux" => Some(Self::Linux),
-            "windows" => Some(Self::Windows),
-            _ => None,
-        }
     }
 }
 
@@ -284,7 +257,7 @@ pub struct WindowsHistoryCaseEvidence {
     /// Closed matrix case identity.
     pub case: WindowsHistoryMatrixCase,
     /// Host lane honestly recorded by the runner.
-    pub platform: MatrixHostPlatform,
+    pub platform: HostPlatform,
     /// Exact sealed canonical task-6.1 history bytes read back from storage.
     pub canonical_history: Vec<u8>,
     /// Frozen bounded witness returned when the recorder sealed the history.
@@ -308,7 +281,7 @@ pub struct WindowsHistoryCaseReport {
     /// Matrix case.
     pub case: WindowsHistoryMatrixCase,
     /// Host lane.
-    pub platform: MatrixHostPlatform,
+    pub platform: HostPlatform,
     /// Checker outcome recomputed from exact canonical bytes.
     pub outcome: HistoryCheckOutcome,
     /// Validated bounded witness.
@@ -325,7 +298,7 @@ pub struct WindowsHistoryMatrixReport {
     /// Stable schema label.
     pub schema: &'static str,
     /// Uniform host lane for this execution.
-    pub platform: MatrixHostPlatform,
+    pub platform: HostPlatform,
     /// Exact Linux fixture digest shared by every row.
     pub linux_fixture_digest: TypedId,
     /// Required run seed.
@@ -432,7 +405,7 @@ fn matrix_error(
     WindowsHistoryMatrixError::new(kind, field, position)
 }
 
-fn platform_matches(encoded: &[u8], host: MatrixHostPlatform) -> bool {
+fn platform_matches(encoded: &[u8], host: HostPlatform) -> bool {
     let prefix = host.as_str().as_bytes();
     encoded.len() > prefix.len()
         && encoded.starts_with(prefix)
@@ -971,15 +944,9 @@ mod tests {
 
     #[test]
     fn platform_labels_require_os_prefix() {
-        assert!(platform_matches(
-            b"windows-x86_64",
-            MatrixHostPlatform::Windows
-        ));
-        assert!(platform_matches(b"linux-x86_64", MatrixHostPlatform::Linux));
-        assert!(!platform_matches(
-            b"linux-x86_64",
-            MatrixHostPlatform::Windows
-        ));
-        assert!(!platform_matches(b"windows", MatrixHostPlatform::Windows));
+        assert!(platform_matches(b"windows-x86_64", HostPlatform::Windows));
+        assert!(platform_matches(b"linux-x86_64", HostPlatform::Linux));
+        assert!(!platform_matches(b"linux-x86_64", HostPlatform::Windows));
+        assert!(!platform_matches(b"windows", HostPlatform::Windows));
     }
 }
