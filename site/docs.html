@@ -9,7 +9,14 @@
       <div class="micro kicker">01 / Local work</div>
       <h2>Signed <em>history.</em></h2>
       <p>Start a Git-colocated repository with <code>ord init</code> (or pass <code>--no-git</code> for standalone use), save changes, and inspect which run last edited a file.</p>
-      <figure class="reference-example"><code>ord who charts/Sales.tsx</code><figcaption>Shows the revisions and signers for this file.</figcaption></figure>
+      <figure class="reference-example">
+        <div class="reference-example-row">
+          <code id="docs-cmd-who">ord who charts/Sales.tsx</code>
+          <button type="button" class="copy" data-copy-target="docs-cmd-who" aria-label="Copy ord who command" hidden>Copy</button>
+        </div>
+        <figcaption>Shows the revisions and signers for this file.</figcaption>
+        <p class="copy-status" role="status"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="{{docs}}/">Hosted searchable documentation <span aria-hidden="true">&#8599;</span></a></li>
@@ -26,7 +33,14 @@
       <div class="micro kicker">02 / Evidence</div>
       <h2>Portable <em>proofs.</em></h2>
       <p>Reviewing someone else&rsquo;s change? They can send you a proof file so you can check the signed record and permissions on your computer.</p>
-      <figure class="reference-example"><code>ord proof verify change.ocp --trust-anchors signers</code><figcaption>Checks the evidence inside the file against copied public signer keys.</figcaption></figure>
+      <figure class="reference-example">
+        <div class="reference-example-row">
+          <code id="docs-cmd-proof-verify">ord proof verify change.ocp --trust-anchors signers</code>
+          <button type="button" class="copy" data-copy-target="docs-cmd-proof-verify" aria-label="Copy ord proof verify command" hidden>Copy</button>
+        </div>
+        <figcaption>Checks the evidence inside the file against copied public signer keys.</figcaption>
+        <p class="copy-status" role="status"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="{{docs}}/guides/five-minute-demo.html">Five-minute proof demo guide <span aria-hidden="true">&#8599;</span></a></li>
@@ -70,7 +84,14 @@
       <div class="micro kicker">05 / Git colocation</div>
       <h2>Working with <em>Git.</em></h2>
       <p><code>ord init</code> colocates alongside an existing <code>.git</code> repository by default so your team keeps GitHub, GitLab, and CI unchanged. Pass <code>--no-git</code> when you want a standalone repository.</p>
-      <figure class="reference-example"><code>ord git mapping --json</code><figcaption>Lists the matching revision and commit IDs.</figcaption></figure>
+      <figure class="reference-example">
+        <div class="reference-example-row">
+          <code id="docs-cmd-git-mapping">ord git mapping --json</code>
+          <button type="button" class="copy" data-copy-target="docs-cmd-git-mapping" aria-label="Copy ord git mapping command" hidden>Copy</button>
+        </div>
+        <figcaption>Lists the matching revision and commit IDs.</figcaption>
+        <p class="copy-status" role="status"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="{{docs}}/m3/index.html">Git colocation user guide <span aria-hidden="true">&#8599;</span></a></li>
@@ -96,7 +117,14 @@
       <div class="micro kicker">07 / Interactive workbench</div>
       <h2>Explore all <em>12 views.</em></h2>
       <p>Launch the zero-dependency offline desktop workbench directly in your browser. Every view runs against local static fixtures modeled on <code>ord</code> CLI output, with no daemon or server required.</p>
-      <figure class="reference-example"><code>/workbench/#working-copy</code><figcaption>Open any workflow view directly by hash or use the persistent CLI command drawer across all views.</figcaption></figure>
+      <figure class="reference-example">
+        <div class="reference-example-row">
+          <code id="docs-workbench-path">/workbench/#working-copy</code>
+          <button type="button" class="copy" data-copy-target="docs-workbench-path" aria-label="Copy workbench route" hidden>Copy</button>
+        </div>
+        <figcaption>Open any workflow view directly by hash or use the persistent CLI command drawer across all views.</figcaption>
+        <p class="copy-status" role="status"></p>
+      </figure>
     </div>
     <ul>
       <li><a href="/workbench/#working-copy">Working Copy &amp; inline hunk diff <span aria-hidden="true">&#8594;</span></a></li>

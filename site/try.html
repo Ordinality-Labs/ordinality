@@ -7,10 +7,17 @@
   <div class="micro kicker">01 / Setup</div>
   <h2>Choose <em>your install path.</em></h2>
   <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Install prebuilt <code>v0.1.0-preview.N</code> archives from <a href="{{repo}}/releases">GitHub Releases</a>, use Homebrew or the collision-aware installer scripts, launch the published GHCR container, or build natively from <a href="{{repo}}">Ordinality-Labs/ordinality</a>. Want a zero-install tour first? Launch the <a href="{{walkthrough}}">interactive browser walkthrough</a> or browse the <a href="{{docs}}/">hosted documentation</a>.</p>
-  <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
-    <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; Homebrew</button>
-    <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
-    <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
+  <div class="setup-controls">
+    <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
+      <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; Homebrew</button>
+      <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
+      <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
+    </div>
+    <div class="system-picker switch" role="group" aria-label="Setup platform" hidden>
+      <button type="button" value="macos" aria-pressed="true">macOS</button>
+      <button type="button" value="linux" aria-pressed="false">Linux</button>
+      <button type="button" value="windows" aria-pressed="false">Windows</button>
+    </div>
   </div>
   <div class="setup-panel" role="tabpanel" id="panel-prebuilt" aria-labelledby="tab-prebuilt">
     <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
@@ -20,24 +27,54 @@
       <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
       <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
     </ul>
-    <div class="snippet">
-      <div class="row"><span class="micro">Homebrew &middot; macOS &amp; Linux</span><button class="copy" aria-label="Copy Homebrew install commands" hidden>Copy</button></div>
+    <div class="snippet" data-system="macos,linux">
+      <div class="row"><span class="micro">Homebrew &middot; macOS &amp; Linux</span><button type="button" class="copy" aria-label="Copy Homebrew install commands" hidden>Copy</button></div>
       <pre><code>brew tap Ordinality-Labs/tap
 brew install ordinality
 ordinality version --json</code></pre>
       <p role="status"></p>
     </div>
-    <p>Or use the collision-aware installer scripts from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
-    <div class="snippet">
-      <div class="row"><span class="micro">Collision-aware installer scripts &middot; Linux, macOS &amp; Windows</span><button class="copy" aria-label="Copy installer script commands" hidden>Copy</button></div>
-      <pre><code>scripts/install-ord.sh --alias-only       # Linux / macOS
-pwsh scripts/install-ord.ps1 -AliasOnly   # Windows (PowerShell 7)</code></pre>
+    <p>Or clone the repository and use the collision-aware installer script to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>):</p>
+    <div class="snippet" data-system="macos,linux">
+      <div class="row"><span class="micro">Collision-aware installer script &middot; macOS &amp; Linux</span><button type="button" class="copy" aria-label="Copy macOS and Linux installer script commands" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+bash scripts/install-ord.sh --alias-only</code></pre>
       <p role="status"></p>
     </div>
-    <div class="snippet">
-      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance</span><button class="copy" aria-label="Copy archive verification commands" hidden>Copy</button></div>
-      <pre><code>sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify ord-&lt;tag&gt;-&lt;target&gt;.tar.gz --repo Ordinality-Labs/ordinality</code></pre>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">Collision-aware installer script &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows installer script commands" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+Set-Location ordinality
+pwsh scripts/install-ord.ps1 -AliasOnly</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="macos">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; macOS</span><button type="button" class="copy" aria-label="Copy macOS archive verification commands" hidden>Copy</button></div>
+      <pre><code>TAG="v0.1.0-preview.1"
+TARGET="aarch64-apple-darwin"
+ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"
+grep -F "$ARCHIVE" SHA256SUMS | shasum -a 256 -c -
+gh attestation verify "$ARCHIVE" --repo Ordinality-Labs/ordinality</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="linux">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; Linux</span><button type="button" class="copy" aria-label="Copy Linux archive verification commands" hidden>Copy</button></div>
+      <pre><code>TAG="v0.1.0-preview.1"
+TARGET="x86_64-unknown-linux-gnu"
+ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify "$ARCHIVE" --repo Ordinality-Labs/ordinality</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows archive verification commands" hidden>Copy</button></div>
+      <pre><code>$Tag = "v0.1.0-preview.1"
+$Target = "x86_64-pc-windows-msvc"
+$Archive = "ord-$Tag-$Target.zip"
+(Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
+Select-String -SimpleMatch $Archive SHA256SUMS
+gh attestation verify $Archive --repo Ordinality-Labs/ordinality</code></pre>
       <p role="status"></p>
     </div>
   </div>
@@ -45,22 +82,30 @@ gh attestation verify ord-&lt;tag&gt;-&lt;target&gt;.tar.gz --repo Ordinality-La
     <h3>GHCR evaluation container &amp; 5-minute demo</h3>
     <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code> and <code>pqvcs-sign</code>), or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
     <div class="snippet">
-      <div class="row"><span class="micro">GHCR Container &middot; macOS, Linux &amp; Windows</span><button class="copy" aria-label="Copy GHCR container commands" hidden>Copy</button></div>
+      <div class="row"><span class="micro">GHCR Container &middot; Non-interactive checks (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy non-interactive GHCR container commands" hidden>Copy</button></div>
       <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
-docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
-docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview</code></pre>
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet">
+      <div class="row"><span class="micro">GHCR Container &middot; Interactive shell (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy interactive GHCR container shell command" hidden>Copy</button></div>
+      <pre><code>docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview</code></pre>
       <p role="status"></p>
     </div>
     <p>Optional fallback: build the container image locally from a repository checkout with <code>docker build -t ordinality-eval .</code> (pass <code>--build-arg ORD_OFFLINE_ONLY=true</code> for an offline-only image).</p>
-    <p>From a repository checkout, run the automated five-minute agent-proof demo locally:</p>
-    <div class="snippet">
-      <div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span><button class="copy" aria-label="Copy Unix five-minute demo command" hidden>Copy</button></div>
-      <pre><code>bash scripts/m5-demo-contract.sh</code></pre>
+    <p>Or clone the repository and run the automated five-minute agent-proof demo locally:</p>
+    <div class="snippet" data-system="macos,linux">
+      <div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span><button type="button" class="copy" aria-label="Copy Unix five-minute demo command" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+bash scripts/m5-demo-contract.sh</code></pre>
       <p role="status"></p>
     </div>
-    <div class="snippet">
-      <div class="row"><span class="micro">5-minute demo &middot; Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows five-minute demo command" hidden>Copy</button></div>
-      <pre><code>pwsh scripts/m5-demo-contract.ps1</code></pre>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">5-minute demo &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows five-minute demo command" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+Set-Location ordinality
+pwsh scripts/m5-demo-contract.ps1</code></pre>
       <p role="status"></p>
     </div>
   </div>
@@ -102,11 +147,12 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button value="windows" aria-pressed="false">Windows</button>
       </div>
       <div class="panel snippet" data-system="macos">
-        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
         <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d "${TMPDIR:-/tmp}/ord-preview.XXXXXX")"
+  trap 'rm -rf "$DEMO"' EXIT
   echo "$DEMO"
   export ORD_KEY_DIR="$DEMO/ord-keys"
   mkdir "$DEMO/repo"
@@ -122,11 +168,12 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
+        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
         <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d)"
+  trap 'rm -rf "$DEMO"' EXIT
   echo "$DEMO"
   export ORD_KEY_DIR="$DEMO/ord-keys"
   mkdir "$DEMO/repo"
@@ -142,7 +189,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="windows">
-        <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
   $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
@@ -163,6 +210,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   } finally {
     Pop-Location
     $env:ORD_KEY_DIR = $Prior
+    Remove-Item -LiteralPath $Demo -Recurse -Force -ErrorAction SilentlyContinue
   }
 }</code></pre>
         <p role="status"></p>
@@ -189,11 +237,13 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button value="windows" aria-pressed="false">Windows</button>
       </div>
       <div class="panel snippet" data-system="macos">
-        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
         <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
+  trap 'rm -rf "$CHECK"' EXIT
+  echo "$CHECK"
   export ORD_KEY_DIR="$CHECK/ord-keys"
   mkdir "$CHECK/repo" "$CHECK/verify"
   cd "$CHECK/repo"
@@ -208,11 +258,13 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
+        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
         <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d)"
+  trap 'rm -rf "$CHECK"' EXIT
+  echo "$CHECK"
   export ORD_KEY_DIR="$CHECK/ord-keys"
   mkdir "$CHECK/repo" "$CHECK/verify"
   cd "$CHECK/repo"
@@ -227,11 +279,12 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <p role="status"></p>
       </div>
       <div class="panel snippet" data-system="windows">
-        <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
   $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
+  Write-Output $Check
   New-Item -ItemType Directory -Path "$Check\repo", "$Check\verify" | Out-Null
   $Prior = $env:ORD_KEY_DIR
   Push-Location -LiteralPath "$Check\repo"
@@ -247,6 +300,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   } finally {
     Pop-Location
     $env:ORD_KEY_DIR = $Prior
+    Remove-Item -LiteralPath $Check -Recurse -Force -ErrorAction SilentlyContinue
   }
 }</code></pre>
         <p role="status"></p>
@@ -302,25 +356,34 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       <div class="example-bar">
         <code id="example">ord init</code>
         <div class="example-bar-actions">
+          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command" hidden>Copy</button>
           <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
           <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
         </div>
       </div>
+      <p class="copy-status" role="status" id="example-copy-status"></p>
       <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
       <div class="try-sandbox-output" id="try-sandbox-output">
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">Working-copy status &amp; diff</span>
-            <span class="try-status-pill" id="cmd-status-pill">clean &middot; Git-colocated</span>
+            <div class="try-output-actions">
+              <span class="try-status-pill" id="cmd-status-pill">clean &middot; Git-colocated</span>
+              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output" hidden>Copy</button>
+            </div>
           </div>
           <pre><code id="cmd-diff-output">Initialized Git-colocated repository in .ord/ beside .git/
 Working copy: clean (0 modified, 0 conflicted)
 HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
+          <p class="copy-status" role="status"></p>
         </div>
         <div class="try-output-pane">
           <div class="try-output-head">
             <span class="micro">ordinality.cli.v1 JSON output</span>
-            <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
+            <div class="try-output-actions">
+              <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
+              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output" hidden>Copy</button>
+            </div>
           </div>
           <pre><code id="cmd-json-output">{
   "schema_version": "ordinality.cli.v1",
@@ -332,6 +395,7 @@ HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
     "signature_profile": "composite-mldsa87-p384"
   }
 }</code></pre>
+          <p class="copy-status" role="status"></p>
         </div>
       </div>
       <div class="try-sandbox-foot">

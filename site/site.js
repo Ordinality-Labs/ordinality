@@ -275,7 +275,8 @@ if (byId('commands')) {
   function selectSystem(system) {
     for (const button of systems) button.setAttribute('aria-pressed', String(button.value === system));
     for (const snippet of document.querySelectorAll('[data-system]')) {
-      snippet.hidden = snippet.dataset.system !== system;
+      const targets = snippet.dataset.system.split(',').map(value => value.trim()).filter(Boolean);
+      snippet.hidden = !targets.includes(system);
     }
   }
   const availableSystems = new Set(systems.map(button => button.value));
@@ -450,10 +451,13 @@ if (byId('commands')) {
 }
 
 for (const button of document.querySelectorAll('.copy')) {
-  const block = button.closest('.snippet');
-  const code = block.querySelector('code');
-  const note = block.querySelector('[role="status"]');
-  const label = button.getAttribute('aria-label');
+  const targetId = button.dataset.copyTarget;
+  const block = button.closest('.snippet, .reference-example, .try-output-pane, .example');
+  const code = targetId ? byId(targetId) : block?.querySelector('code');
+  const statusId = button.dataset.copyStatus;
+  const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');
+  if (!code) continue;
+  const label = button.getAttribute('aria-label') || 'Copy';
   button.hidden = false;
   let timer;
   button.addEventListener('click', async () => {
@@ -461,17 +465,17 @@ for (const button of document.querySelectorAll('.copy')) {
     try {
       await navigator.clipboard.writeText(code.textContent);
       button.textContent = 'Copied';
-      note.textContent = 'Copied to clipboard.';
+      if (note) note.textContent = 'Copied to clipboard.';
     } catch {
       window.getSelection()?.selectAllChildren(code);
       button.textContent = 'Selected';
-      note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+      if (note) note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
     }
     button.setAttribute('aria-label', label.replace('Copy', button.textContent));
     timer = setTimeout(() => {
       button.textContent = 'Copy';
       button.setAttribute('aria-label', label);
-      note.textContent = '';
+      if (note) note.textContent = '';
     }, 4000);
   });
 }

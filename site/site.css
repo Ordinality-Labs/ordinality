@@ -375,6 +375,13 @@ p + .textlink { margin-top: .75rem }
   padding: .5rem 0 .5rem 1rem;
   border-left: 2px solid var(--cobalt);
 }
+.reference-example-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  flex-wrap: wrap;
+}
 .reference-example b { display: block; font-size: .9375rem; color: var(--ink) }
 .reference-example code { color: var(--cobalt); font-size: .9rem }
 .reference-example figcaption { margin-top: .35rem; font-size: .9rem; color: var(--ink-muted) }
@@ -414,6 +421,16 @@ p + .textlink { margin-top: .75rem }
 .build p { max-width: 72ch; font-size: .96875rem }
 .build .snippet { margin-block: 1.15rem }
 
+.setup-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  margin-top: 1.25rem;
+}
+.setup-controls .setup-tabs,
+.setup-controls .system-picker { margin: 0 }
 .setup-tabs { margin-top: 1.25rem; flex-wrap: wrap }
 .setup-panel { margin-top: .75rem }
 .setup-panel + .setup-panel { margin-top: 1.75rem; padding-top: 1.5rem; border-top: 1px solid var(--hairline) }
@@ -450,7 +467,7 @@ p + .textlink { margin-top: .75rem }
   padding-top: 1rem;
   color: var(--ink);
 }
-.snippet .copy {
+.copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -463,14 +480,17 @@ p + .textlink { margin-top: .75rem }
   background: var(--panel);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-md);
+  flex-shrink: 0;
 }
-.snippet .copy:hover {
+.copy:hover {
   color: var(--cobalt);
   border-color: var(--cobalt);
   background: var(--cobalt-tint);
 }
-.snippet [role="status"] { margin: 0; font-size: .8125rem; color: var(--ok); font-weight: 500 }
+.snippet [role="status"],
+.copy-status { margin: 0; min-height: 0; font-size: .8125rem; color: var(--ok); font-weight: 500 }
 .snippet [role="status"]:not(:empty) { padding-top: .65rem }
+.copy-status:not(:empty) { padding-top: .5rem }
 
 .system-picker { margin-bottom: .85rem }
 .snippet + .snippet { margin-top: 1rem }
@@ -527,6 +547,7 @@ p + .textlink { margin-top: .75rem }
 }
 .example code::before { content: "$ "; color: var(--ink-subtle) }
 .example p { margin-top: .65rem; font-size: .9375rem; max-width: 68ch; min-height: 3em }
+.example .copy-status { margin-top: 0; min-height: 0; font-size: .8125rem; color: var(--ok); font-weight: 500 }
 
 /* Docs Directory */
 .docs .intro { padding-bottom: 2.5rem }
@@ -823,12 +844,19 @@ p + .textlink { margin-top: .75rem }
 }
 .try-output-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: .5rem;
   padding-bottom: .6rem;
   margin-bottom: .65rem;
   border-bottom: 1px solid var(--hairline);
+}
+.try-output-actions {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex-wrap: wrap;
 }
 .try-status-pill {
   font: 500 .72rem/1.2 var(--font-mono);
@@ -876,6 +904,7 @@ p + .textlink { margin-top: .75rem }
   nav { grid-column: 1 / -1; grid-row: 2; width: 100% }
   nav ul { flex-wrap: wrap; justify-content: flex-start; gap: 0 1.25rem; font-size: .875rem }
   nav a { min-width: 2.75rem; min-height: 2.75rem }
+  .copy { min-width: 2.75rem; min-height: 2.75rem }
   .split, .journey li { grid-template-columns: 1fr; gap: 1.75rem }
   .overview-grid { grid-template-columns: 1fr }
   .overview-grid article + article { border-left: 0; border-top: 1px solid var(--hairline) }

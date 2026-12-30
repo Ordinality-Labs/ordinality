@@ -129,6 +129,32 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_copy_and_snippets_passes_on_repo(self) -> None:
+        errors = site_audit.audit_copy_and_snippets(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_broken_setup_snippets_and_missing_copy_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            text = try_html.read_text(encoding="utf-8")
+            mutated = (
+                text.replace('ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"', "ARCHIVE=ord-&lt;tag&gt;-&lt;target&gt;.tar.gz", 1)
+                .replace("trap 'rm -rf \"$CHECK\"' EXIT\n", "", 1)
+                .replace('data-copy-target="cmd-json-output"', "", 1)
+            )
+            try_html.write_text(mutated, encoding="utf-8")
+            docs_html = site_copy / "docs.html"
+            docs_html.write_text(
+                docs_html.read_text(encoding="utf-8").replace('class="copy"', 'class="btn"', 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_copy_and_snippets(site_copy)
+            self.assertTrue(any("<tag>/<target>" in e for e in errors), errors)
+            self.assertTrue(any("EXIT cleanup trap" in e for e in errors), errors)
+            self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
+            self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
