@@ -19,6 +19,10 @@ This writes the deployable Worker bundle to `dist/worker.mjs`. Generated output 
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
 - `handler.mjs` serves the built asset map, redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs`.
-- `site_audit.py` and `test_site_audit.py` validate the Worker build, preview/format parity, install coverage, hosted docs links, mobile CSS cascade ordering, and 404 responses offline.
+- `site_audit.py`, `test_site_audit.py`, `live_parity.mjs`, and `test_live_parity.py` validate the Worker build, preview/format parity, install coverage, hosted docs links, mobile CSS cascade ordering, 404 responses offline, and live SHA-256 route parity against `https://ordinality.dev/`.
 
-Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository.
+## Deployment and live parity
+
+Merges to `main` touching `site/**` or `docs/prototypes/**` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` to Cloudflare Workers inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries. A daily scheduled run also checks live route parity without deploying.
+
+Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository in GitHub Environment secrets and variables.
