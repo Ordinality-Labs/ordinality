@@ -577,7 +577,7 @@
     "crates/pqvcs-server-sim/tests/integration/at20_unpublished_work_accounting.rs": 989,
     "crates/pqvcs-server-sim/tests/integration/atc03_physical_disposal.rs": 1501,
     "crates/pqvcs-server-sim/tests/integration/m6_archive.rs": 2000,
-    "crates/pqvcs-server-sim/tests/integration/m6_cache.rs": 895,
+    "crates/pqvcs-server-sim/tests/integration/m6_cache.rs": 802,
     "crates/pqvcs-server-sim/tests/integration/m6_export.rs": 1354,
     "crates/pqvcs-server-sim/tests/integration/m6_journey.rs": 860,
     "crates/pqvcs-server-sim/tests/integration/m6_pilot.rs": 1024,
