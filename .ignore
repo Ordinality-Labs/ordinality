@@ -70,6 +70,8 @@ crates/pqvcs-nextest-adapter-common/
 crates/pqvcs-m8-production-adapter/
 crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
+crates/pqvcs-build-firewall/
+crates/pqvcs-primitive-boundary/
 
 # Exclude test directories, test-support crates, and standalone test files (pass --no-ignore to search tests).
 crates/*/tests/**
@@ -79,10 +81,18 @@ editors/vscode/test/**
 crates/*-test-support/**
 *-test-support/
 **/tests.rs
+**/tests_*.rs
+**/test_*.rs
 **/*_test*.rs
+**/*_harness.rs
+**/*_fixtures.rs
+**/*_bench.rs
 **/test_*.py
 **/*_test.py
 **/*_test_support.py
+**/*_fixtures.py
+**/*-test.sh
+docs/harness_common.py
 **/*.test.ts
 **/*.spec.ts
 
