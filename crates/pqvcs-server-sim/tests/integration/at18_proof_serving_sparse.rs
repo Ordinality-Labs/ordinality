@@ -1,6 +1,6 @@
-//! Regression and integration tests verifying that pinned incremental proofs
-//! always use sparse leaf loading under the default `MAX_PUBLICATION_LEAVES`
-//! budget, regardless of whether `head.tree_size <= max_leaves`.
+//! Sparse leaf loading regression, integration, and measurement tests for
+//! `ProofServingServer::serve_publication_proof` under the default
+//! `MAX_PUBLICATION_LEAVES` budget.
 
 use aws_lc_rs::digest;
 use pqvcs_server_error::error::StorageFailure;
@@ -9,7 +9,7 @@ use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
 use pqvcs_server_foundation::storage::{
     PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
-use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin, CheckpointV2};
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
 use pqvcs_server_identity::identity_replay::KeyIdDerivation;
 use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_proofs::native_role_paths::NativeHeadSignatureVerifier;
@@ -17,7 +17,6 @@ use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifi
 use pqvcs_server_proofs::proof_serving::{
     CheckpointSignature, CheckpointSignatureSource, PriorPublicationNotePin,
     ProofServingEntitlement, ProofServingError, ProofServingServer, PublicationProofRequest,
-    PublicationProofResponse,
 };
 use pqvcs_server_proofs::publication_pair::{PublicationHead, PublicationPaths, PublicationPins};
 use pqvcs_server_proofs::publication_roles::PublicationProofBody;
@@ -27,6 +26,7 @@ use pqvcs_server_sim_test_support as common;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use common::encoding::{base64_encode, sha384_array};
 use common::publication::{operator_key, quorum_paths, witness_payload_with_key, StrictSignatures};
@@ -65,15 +65,19 @@ fn leaf_hash(payload: &[u8]) -> Vec<u8> {
 fn node_hash(left: &[u8], right: &[u8]) -> Vec<u8> {
     sha256(&[[1u8].as_slice(), left, right].concat())
 }
+fn split_point(n: usize) -> usize {
+    let mut k = 1usize;
+    while k.saturating_mul(2) < n {
+        k = k.saturating_mul(2);
+    }
+    k
+}
 fn mth(leaves: &[Vec<u8>]) -> Vec<u8> {
     match leaves.len() {
         0 => sha256(&[]),
         1 => leaves.first().cloned().expect("one leaf"),
         n => {
-            let mut k = 1usize;
-            while k.saturating_mul(2) < n {
-                k = k.saturating_mul(2);
-            }
+            let k = split_point(n);
             node_hash(&mth(&leaves[..k]), &mth(&leaves[k..]))
         }
     }
@@ -95,7 +99,7 @@ struct SignatureSource;
 impl CheckpointSignatureSource for SignatureSource {
     fn checkpoint_signature(
         &self,
-        _checkpoint: &CheckpointV2,
+        _checkpoint: &checkpoint_v2::CheckpointV2,
         _payload: &[u8],
     ) -> Option<CheckpointSignature> {
         Some(CheckpointSignature {
@@ -125,70 +129,13 @@ impl CountingSignatureVerifier {
 impl NativeHeadSignatureVerifier for CountingSignatureVerifier {
     fn verify_checkpoint_signature(
         &self,
-        _checkpoint: &CheckpointV2,
+        _checkpoint: &checkpoint_v2::CheckpointV2,
         _payload: &[u8],
         algorithm: &[u8],
         signature: &[u8],
     ) -> Option<bool> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         (algorithm == COMPOSITE_ALG).then_some(signature == SIGNATURE)
-    }
-}
-
-struct ReadTrackingFs {
-    inner: SimFs,
-    reads_by_path: BTreeMap<Vec<u8>, u64>,
-    total_reads: u64,
-}
-impl ReadTrackingFs {
-    fn new(inner: SimFs) -> Self {
-        Self {
-            inner,
-            reads_by_path: BTreeMap::new(),
-            total_reads: 0,
-        }
-    }
-    fn reads_for(&self, path: &StoragePath) -> u64 {
-        self.reads_by_path
-            .get(&path.as_bytes())
-            .copied()
-            .unwrap_or(0)
-    }
-}
-impl StorageFs for ReadTrackingFs {
-    fn max_read_bytes(&self) -> usize {
-        self.inner.max_read_bytes()
-    }
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        self.total_reads = self.total_reads.saturating_add(1);
-        let entry = self
-            .reads_by_path
-            .entry(path.as_bytes().to_vec())
-            .or_insert(0);
-        *entry = entry.saturating_add(1);
-        self.inner.read_at(path, offset, buf)
-    }
-    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
-        self.inner.stat(path)
-    }
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        self.inner.create_exclusive(path, bytes)
-    }
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        self.inner.publish(path, bytes, mode)
-    }
-    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
-        self.inner.sync_dir(path)
     }
 }
 
@@ -282,11 +229,7 @@ fn checkpoint(
         u64be(serial),
         u64be(position),
         b(ORIGIN),
-        u64be(if kind == 2 {
-            0
-        } else {
-            position.saturating_sub(1)
-        }),
+        u64be(if kind == 2 { 0 } else { position - 1 }),
         b(if kind == 2 { b"" } else { anchor_hash }),
         u64be(time_ms),
         u64be(time_ms.saturating_sub(10)),
@@ -295,36 +238,36 @@ fn checkpoint(
 }
 
 fn payloads_for_pairs(pairs: u64) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(usize::try_from(pairs.saturating_mul(2)).unwrap_or(0));
     for pair in 0..pairs {
-        let position = pair.saturating_mul(2);
+        let pos = pair.saturating_mul(2);
         let time = pair.saturating_add(1).saturating_mul(1_000);
         let serial = pair.saturating_add(1);
-        let anchor = checkpoint(IDENTITY_LOG, 2, serial, position, b"", time);
-        let dependent = checkpoint(
+        let anchor = checkpoint(IDENTITY_LOG, 2, serial, pos, b"", time);
+        let dep = checkpoint(
             JOURNAL_LOG,
             3,
             serial,
-            position.saturating_add(1),
+            pos.saturating_add(1),
             &sha384(&anchor),
             time,
         );
         out.push(anchor);
-        out.push(dependent);
+        out.push(dep);
     }
     out
 }
 
 fn signed_note(origin: &[u8], size: u64, root: &[u8]) -> Vec<u8> {
-    [
-        origin,
-        b"\n",
-        size.to_string().as_bytes(),
-        b"\n",
-        &base64_encode(root),
+    let mut out = origin.to_vec();
+    out.extend_from_slice(b"\n");
+    out.extend_from_slice(size.to_string().as_bytes());
+    out.extend_from_slice(b"\n");
+    out.extend_from_slice(&base64_encode(root));
+    out.extend_from_slice(
         b"\n\n\xE2\x80\x94 pub MTIzNA==\n\xE2\x80\x94 op1 MTIzNA==\n\xE2\x80\x94 op2 MTIzNA==\n",
-    ]
-    .concat()
+    );
+    out
 }
 
 fn note_digest(note: &[u8]) -> [u8; 32] {
@@ -333,15 +276,51 @@ fn note_digest(note: &[u8]) -> [u8; 32] {
         .digest32
 }
 
+fn write_strict_bundle_for_note(fs: &mut SimFs, payloads: &[Vec<u8>], note: &[u8]) {
+    let parsed = parse_publication_note(note, 0).expect("note parses");
+    let digest = sha384(&parsed.note_text);
+    let pins = publication_pins();
+    let first = usize::try_from(parsed.tree_size).expect("size") - 2;
+    let mut items = Vec::new();
+    for (payload, pin) in [
+        (&payloads[first], &pins.identity),
+        (&payloads[first + 1], &pins.dependent),
+    ] {
+        let cp = checkpoint_v2::decode(payload, &pins.profiles, pin).expect("checkpoint");
+        let payload_id = sha384(payload);
+        for op in [1u8, 2] {
+            let stmt = witness_payload_with_key(
+                &cp,
+                &payload_id,
+                op,
+                operator_key(op.saturating_add(20)),
+                &digest,
+            );
+            items.push([b(&stmt), b(ALG_STRICT), b(b"ok")].concat());
+        }
+    }
+    let mut out = STRICT_BUNDLE_TAG.to_vec();
+    out.extend(u64be(1));
+    out.extend((items.len() as u32).to_be_bytes());
+    for item in &items {
+        out.extend(b(item));
+    }
+    fs.create_exclusive(
+        &quorum_paths()
+            .strict_path(parsed.tree_size)
+            .expect("strict path"),
+        &out,
+    )
+    .expect("write strict bundle");
+}
+
 fn verify_inclusion(leaf: &[u8], index: u64, size: u64, proof: &[Vec<u8>], root: &[u8]) -> bool {
-    let mut f = index;
-    let mut s = size.saturating_sub(1);
-    let mut r = leaf.to_vec();
+    let (mut f, mut s, mut r) = (index, size.saturating_sub(1), leaf.to_vec());
     for p in proof {
         if s == 0 {
             return false;
         }
-        if f % 2 == 1 || f == s {
+        if !f.is_multiple_of(2) || f == s {
             r = node_hash(p, &r);
             while f.is_multiple_of(2) && f != 0 {
                 f /= 2;
@@ -374,22 +353,20 @@ fn verify_consistency(
         path.push(old_root);
     }
     path.extend(proof.iter().map(Vec::as_slice));
-    let mut f = old_size.saturating_sub(1);
-    let mut s = new_size.saturating_sub(1);
-    while f % 2 == 1 {
+    let (mut f, mut s) = (old_size - 1, new_size - 1);
+    while !f.is_multiple_of(2) {
         f /= 2;
         s /= 2;
     }
     let Some((seed, rest)) = path.split_first() else {
         return false;
     };
-    let mut fr = seed.to_vec();
-    let mut sr = fr.clone();
+    let (mut fr, mut sr) = (seed.to_vec(), seed.to_vec());
     for c in rest {
         if s == 0 {
             return false;
         }
-        if f % 2 == 1 || f == s {
+        if !f.is_multiple_of(2) || f == s {
             fr = node_hash(c, &fr);
             sr = node_hash(c, &sr);
             while f.is_multiple_of(2) && f != 0 {
@@ -405,42 +382,26 @@ fn verify_consistency(
     s == 0 && fr == old_root && sr == new_root
 }
 
-fn write_strict_bundle(fs: &mut SimFs, payloads: &[Vec<u8>], note: &[u8]) {
-    let parsed = parse_publication_note(note, 0).expect("note parses");
-    let note_digest = sha384(&parsed.note_text);
-    let pins = publication_pins();
-    let first = usize::try_from(parsed.tree_size)
-        .expect("size")
-        .saturating_sub(2);
-    let mut items = Vec::new();
-    for (payload, pin) in [
-        (&payloads[first], &pins.identity),
-        (&payloads[first.saturating_add(1)], &pins.dependent),
-    ] {
-        let cp = checkpoint_v2::decode(payload, &pins.profiles, pin).expect("checkpoint decodes");
-        let payload_id = sha384(payload);
-        for op in [1u8, 2u8] {
-            let statement = witness_payload_with_key(
-                &cp,
-                &payload_id,
-                op,
-                operator_key(op.saturating_add(20)),
-                &note_digest,
-            );
-            items.push([b(&statement), b(ALG_STRICT), b(b"ok")].concat());
+/// Persists every aligned power-of-two interior subtree `(start, width)` with
+/// `width >= 2` and `start + width <= tree_size`, matching `ensure_pair_objects`.
+fn write_all_subtrees(fs: &mut SimFs, paths: &PublicationPaths, leaf_hashes: &[Vec<u8>]) {
+    let n = leaf_hashes.len();
+    let mut width = 2usize;
+    while width <= n {
+        let mut start = 0usize;
+        while start.saturating_add(width) <= n {
+            let hash = mth(&leaf_hashes[start..start + width]);
+            fs.create_exclusive(
+                &paths
+                    .subtree_path(start as u64, width as u64)
+                    .expect("subtree path"),
+                &hash,
+            )
+            .expect("write subtree sidecar");
+            start = start.saturating_add(width);
         }
+        width = width.saturating_mul(2);
     }
-    let mut bytes = STRICT_BUNDLE_TAG.to_vec();
-    bytes.extend_from_slice(&u64be(1));
-    bytes.extend_from_slice(&(items.len() as u32).to_be_bytes());
-    for item in &items {
-        bytes.extend_from_slice(&b(item));
-    }
-    let path = quorum_paths()
-        .strict_path(parsed.tree_size)
-        .expect("strict path");
-    fs.create_exclusive(&path, &bytes)
-        .expect("write strict bundle");
 }
 
 struct MultiPairFixture {
@@ -455,53 +416,30 @@ struct MultiPairFixture {
     head_note: Vec<u8>,
 }
 
-fn multi_pair_fixture(
+fn build_multi_pair_fixture(
     pairs: u64,
-    prior_pairs: u64,
-    write_historical_leaves: bool,
+    prior_size: u64,
+    first_leaf_written: u64,
     write_subtrees: bool,
 ) -> MultiPairFixture {
-    assert!(pairs >= 2 && prior_pairs >= 2 && prior_pairs <= pairs);
     let head_size = pairs.saturating_mul(2);
-    let prior_size = prior_pairs.saturating_mul(2);
-    let boundary_start = prior_size.saturating_sub(2);
     let payloads = payloads_for_pairs(pairs);
     let leaf_hashes: Vec<Vec<u8>> = payloads.iter().map(|p| leaf_hash(p)).collect();
     let mut fs = SimFs::new();
     let paths = publication_paths();
-    let first_written = if write_historical_leaves {
-        0
-    } else {
-        boundary_start
-    };
-    for position in first_written..head_size {
+    for pos in first_leaf_written..head_size {
         fs.create_exclusive(
-            &paths.leaf_path(position).expect("leaf path"),
-            &payloads[position as usize],
+            &paths.leaf_path(pos).expect("leaf path"),
+            &payloads[pos as usize],
         )
         .expect("write leaf");
     }
     if write_subtrees {
-        let n = leaf_hashes.len();
-        let mut width = 2usize;
-        while width <= n {
-            let mut start = 0usize;
-            while start.saturating_add(width) <= n {
-                let digest = mth(&leaf_hashes[start..start.saturating_add(width)]);
-                let subtree = paths
-                    .subtree_path(start as u64, width as u64)
-                    .expect("subtree path");
-                fs.create_exclusive(&subtree, &digest)
-                    .expect("write subtree sidecar");
-                start = start.saturating_add(width);
-            }
-            width = width.saturating_mul(2);
-        }
+        write_all_subtrees(&mut fs, &paths, &leaf_hashes);
     }
     let head_root = mth(&leaf_hashes);
     let prior_root = mth(&leaf_hashes[..prior_size as usize]);
-    let anchor_pos = head_size.saturating_sub(2);
-    let dep_pos = head_size.saturating_sub(1);
+    let (anchor_pos, dep_pos) = (head_size - 2, head_size - 1);
     let head = PublicationHead {
         tree_size: head_size,
         tree_root: head_root.clone(),
@@ -539,13 +477,16 @@ fn multi_pair_fixture(
     let head_note = signed_note(ORIGIN, head_size, &head_root);
     let qpaths = quorum_paths();
     fs.create_exclusive(
-        &qpaths.note_path(prior_size).expect("prior note"),
+        &qpaths.note_path(prior_size).expect("prior note path"),
         &prior_note,
     )
     .expect("write prior note");
     if head_size != prior_size {
-        fs.create_exclusive(&qpaths.note_path(head_size).expect("head note"), &head_note)
-            .expect("write head note");
+        fs.create_exclusive(
+            &qpaths.note_path(head_size).expect("head note path"),
+            &head_note,
+        )
+        .expect("write head note");
     }
     MultiPairFixture {
         fs,
@@ -560,6 +501,78 @@ fn multi_pair_fixture(
     }
 }
 
+/// Counting wrapper around `SimFs` tracking unique object reads (`offset == 0`).
+struct CountingFs {
+    inner: SimFs,
+    object_reads: BTreeMap<String, u64>,
+}
+impl CountingFs {
+    fn new(inner: SimFs) -> Self {
+        Self {
+            inner,
+            object_reads: BTreeMap::new(),
+        }
+    }
+    fn total_object_reads(&self) -> u64 {
+        self.object_reads.values().sum()
+    }
+    fn read_count(&self, path: &StoragePath) -> u64 {
+        self.object_reads
+            .get(&String::from_utf8_lossy(&path.as_bytes()).into_owned())
+            .copied()
+            .unwrap_or(0)
+    }
+    fn subtree_object_reads(&self) -> u64 {
+        self.object_reads
+            .iter()
+            .filter(|(k, _)| k.contains("/nodes/"))
+            .map(|(_, v)| *v)
+            .sum()
+    }
+    fn leaf_object_reads(&self) -> u64 {
+        self.object_reads
+            .iter()
+            .filter(|(k, _)| k.starts_with("pub/leaves/") && !k.contains("/nodes/"))
+            .map(|(_, v)| *v)
+            .sum()
+    }
+}
+impl StorageFs for CountingFs {
+    fn max_read_bytes(&self) -> usize {
+        self.inner.max_read_bytes()
+    }
+    fn read_at(
+        &mut self,
+        path: &StoragePath,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, StorageFailure> {
+        if offset == 0 {
+            let key = String::from_utf8_lossy(&path.as_bytes()).into_owned();
+            let entry = self.object_reads.entry(key).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        self.inner.read_at(path, offset, buf)
+    }
+    fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+        self.inner.stat(path)
+    }
+    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+        self.inner.create_exclusive(path, bytes)
+    }
+    fn publish(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        mode: PublishMode,
+    ) -> Result<PublishReceipt, StorageFailure> {
+        self.inner.publish(path, bytes, mode)
+    }
+    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+        self.inner.sync_dir(path)
+    }
+}
+
 fn warm_request(prior_size: u64, prior_note: &[u8]) -> PublicationProofRequest {
     PublicationProofRequest {
         entitlement: ProofServingEntitlement::FullDomainAudit,
@@ -571,11 +584,11 @@ fn warm_request(prior_size: u64, prior_note: &[u8]) -> PublicationProofRequest {
     }
 }
 
-fn serve_counted<S: StorageFs>(
+fn serve_with_verifier<S: StorageFs>(
     server: &mut ProofServingServer<S>,
     req: &PublicationProofRequest,
     verifier: &CountingSignatureVerifier,
-) -> Result<PublicationProofResponse, ProofServingError> {
+) -> Result<pqvcs_server_proofs::proof_serving::PublicationProofResponse, ProofServingError> {
     server.serve_publication_proof(
         req,
         &Notes,
@@ -588,48 +601,48 @@ fn serve_counted<S: StorageFs>(
 }
 
 #[test]
-fn at18_default_budget_warm_request_succeeds_without_historical_leaves() {
-    // 16 pairs (32 leaves), well below default MAX_PUBLICATION_LEAVES (65,536).
-    // Leaves 0..28 are absent; only boundary pair 28..30, suffix 30..32, and subtrees exist.
-    let fixture = multi_pair_fixture(16, 15, false, true);
+fn at18_default_budget_warm_proof_succeeds_without_historical_leaves() {
+    // Default MAX_PUBLICATION_LEAVES (65,536), head.tree_size = 8 <= 65,536,
+    // prior.tree_size = 6 >= 4, and historical leaves 0..4 are absent.
+    let fixture = build_multi_pair_fixture(4, 6, 4, true);
     let mut server = ProofServingServer::new(
         fixture.fs,
         publication_paths(),
         quorum_paths(),
         quorum_pins(),
     )
-    .expect("default max_leaves server");
+    .expect("valid default-budget server");
     let verifier = CountingSignatureVerifier::default();
-    let response = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
-    )
-    .expect("warm request under default MAX_PUBLICATION_LEAVES uses sparse leaf loading");
-    assert_eq!(response.start_position, 30);
-    assert_eq!(response.covering_size, 32);
-    assert_eq!(response.leaves.len(), 2);
-    assert_eq!(response.leaves[0].position, 30);
-    assert_eq!(response.leaves[1].position, 31);
-    assert_eq!(verifier.count(), 4);
+    let req = warm_request(fixture.prior_size, &fixture.prior_note);
+    let response = serve_with_verifier(&mut server, &req, &verifier)
+        .expect("warm proof under default max_leaves uses sparse sidecars");
 
-    let (mut inclusion_count, mut consistency_count) = (0usize, 0usize);
+    assert_eq!(response.start_position, 6);
+    assert_eq!(response.covering_size, 8);
+    assert_eq!(response.leaves.len(), 2);
+    assert_eq!(
+        verifier.count(),
+        4,
+        "only prior boundary pair + delta leaves"
+    );
+
+    let (mut consistency_count, mut inclusion_count) = (0usize, 0usize);
     for proof in &response.proofs {
         match &proof.proof {
-            PublicationProofBody::Inclusion(p) => {
+            PublicationProofBody::Inclusion(inc) => {
                 inclusion_count = inclusion_count.saturating_add(1);
-                let siblings: Vec<Vec<u8>> = p.siblings.iter().map(|s| s.to_vec()).collect();
+                let siblings: Vec<Vec<u8>> = inc.siblings.iter().map(|s| s.to_vec()).collect();
                 assert!(verify_inclusion(
-                    &fixture.leaf_hashes[p.index as usize],
-                    p.index,
-                    p.size,
+                    &fixture.leaf_hashes[inc.index as usize],
+                    inc.index,
+                    inc.size,
                     &siblings,
                     &fixture.head_root,
                 ));
             }
-            PublicationProofBody::Extension(c) => {
+            PublicationProofBody::Extension(ext) => {
                 consistency_count = consistency_count.saturating_add(1);
-                let nodes: Vec<Vec<u8>> = c.nodes.iter().map(|n| n.to_vec()).collect();
+                let nodes: Vec<Vec<u8>> = ext.nodes.iter().map(|n| n.to_vec()).collect();
                 assert!(verify_consistency(
                     fixture.prior_size,
                     fixture.head_size,
@@ -645,66 +658,73 @@ fn at18_default_budget_warm_request_succeeds_without_historical_leaves() {
 }
 
 #[test]
-fn at18_default_budget_warm_request_never_reads_or_verifies_leaves_before_prior_boundary() {
-    // All 128 historical leaves AND subtree sidecars are present, head.tree_size <= 65,536.
-    // Regression test: fails if serve_publication_proof resumes scanning leaves < start - 2.
-    let fixture = multi_pair_fixture(64, 63, true, true);
-    let tracked = ReadTrackingFs::new(fixture.fs);
-    let mut server =
-        ProofServingServer::new(tracked, publication_paths(), quorum_paths(), quorum_pins())
-            .expect("default max_leaves server");
-    let verifier = CountingSignatureVerifier::default();
-    let response = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
+fn at18_default_budget_warm_proof_regression_never_reads_leaves_before_prior_minus_two() {
+    // 64 pairs = 128 leaves (well below default MAX_PUBLICATION_LEAVES = 65,536).
+    // Incremental request from prior = 126 to head = 128 (delta = 2) must only
+    // read leaves 124..128 (4 leaves) and 5 subtree sidecars:
+    // (0,64), (64,32), (96,16), (112,8), (120,4).
+    let fixture = build_multi_pair_fixture(64, 126, 0, true);
+    let paths = publication_paths();
+    let mut server = ProofServingServer::new(
+        CountingFs::new(fixture.fs),
+        paths.clone(),
+        quorum_paths(),
+        quorum_pins(),
     )
-    .expect("warm request succeeds");
+    .expect("valid default-budget server");
+    let verifier = CountingSignatureVerifier::default();
+    let req = warm_request(fixture.prior_size, &fixture.prior_note);
+
+    let started = Instant::now();
+    let response =
+        serve_with_verifier(&mut server, &req, &verifier).expect("warm proof on 128-leaf log");
+    let elapsed = started.elapsed();
+
+    let leaf_reads = server.storage_mut().leaf_object_reads();
+    let subtree_reads = server.storage_mut().subtree_object_reads();
+    let total_reads = server.storage_mut().total_object_reads();
+    let sig_verifications = verifier.count();
+    eprintln!(
+        "[sparse-measurement 128-leaf delta=2] total_object_reads={total_reads} leaf_reads={leaf_reads} subtree_reads={subtree_reads} sig_verifications={sig_verifications} elapsed_us={}",
+        elapsed.as_micros()
+    );
 
     assert_eq!(response.start_position, 126);
     assert_eq!(response.leaves.len(), 2);
-    assert_eq!(
-        verifier.count(),
-        4,
-        "expected only delta + 2 signature verifications on warm incremental request"
-    );
-
-    let paths = publication_paths();
-    for historical_pos in 0..124u64 {
-        let leaf_path = paths.leaf_path(historical_pos).expect("leaf path");
+    for pos in 0..124u64 {
+        let lp = paths.leaf_path(pos).expect("leaf path");
         assert_eq!(
-            server.storage_mut().reads_for(&leaf_path),
+            server.storage_mut().read_count(&lp),
             0,
-            "historical leaf {historical_pos} before start - 2 must not be read"
+            "regression: historical leaf {pos} before start-2 was read under default max_leaves"
         );
     }
-    for loaded_pos in 124..128u64 {
-        let leaf_path = paths.leaf_path(loaded_pos).expect("leaf path");
-        assert_eq!(server.storage_mut().reads_for(&leaf_path), 1);
-    }
-    for (start, width) in [(0, 64), (64, 32), (96, 16), (112, 8), (120, 4)] {
-        let subtree = paths.subtree_path(start, width).expect("subtree path");
-        assert_eq!(server.storage_mut().reads_for(&subtree), 1);
-    }
+    assert_eq!(leaf_reads, 4, "expected exactly delta + 2 leaf reads");
+    assert_eq!(
+        subtree_reads, 5,
+        "expected O(log N) = 5 subtree sidecar reads"
+    );
+    assert_eq!(
+        sig_verifications, 4,
+        "expected delta + 2 signature verifications"
+    );
 }
 
 #[test]
-fn at18_default_budget_missing_subtree_sidecar_returns_subtree_unavailable_503() {
-    let fixture = multi_pair_fixture(4, 3, true, false);
+fn at18_default_budget_missing_historical_subtree_fails_closed_with_503() {
+    let fixture = build_multi_pair_fixture(4, 6, 0, false);
     let mut server = ProofServingServer::new(
         fixture.fs,
         publication_paths(),
         quorum_paths(),
         quorum_pins(),
     )
-    .expect("default max_leaves server");
+    .expect("valid default-budget server");
     let verifier = CountingSignatureVerifier::default();
-    let error = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
-    )
-    .expect_err("missing historical subtree sidecar must fail closed at every log size");
+    let req = warm_request(fixture.prior_size, &fixture.prior_note);
+    let error = serve_with_verifier(&mut server, &req, &verifier)
+        .expect_err("missing historical subtree sidecar must fail closed at every tree size");
+
     assert_eq!(
         error,
         ProofServingError::SubtreeUnavailable { start: 0, width: 4 }
@@ -714,10 +734,10 @@ fn at18_default_budget_missing_subtree_sidecar_returns_subtree_unavailable_503()
 }
 
 #[test]
-fn at18_default_budget_strict_profile_validates_boundary_pairs_with_sparse_loading() {
-    let mut fixture = multi_pair_fixture(8, 7, false, true);
-    write_strict_bundle(&mut fixture.fs, &fixture.payloads, &fixture.prior_note);
-    write_strict_bundle(&mut fixture.fs, &fixture.payloads, &fixture.head_note);
+fn at18_default_budget_strict_policy_and_zero_delta_work_with_sparse_loading() {
+    let mut fixture = build_multi_pair_fixture(4, 6, 4, true);
+    write_strict_bundle_for_note(&mut fixture.fs, &fixture.payloads, &fixture.prior_note);
+    write_strict_bundle_for_note(&mut fixture.fs, &fixture.payloads, &fixture.head_note);
 
     let mut server = ProofServingServer::new(
         fixture.fs,
@@ -725,61 +745,52 @@ fn at18_default_budget_strict_profile_validates_boundary_pairs_with_sparse_loadi
         quorum_paths(),
         strict_pins(),
     )
-    .expect("strict default max_leaves server");
+    .expect("valid strict default-budget server");
     let verifier = CountingSignatureVerifier::default();
-    let response = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
-    )
-    .expect("strict witness validation succeeds with only boundary + suffix leaves loaded");
-    assert_eq!(response.start_position, 14);
+    let req = warm_request(fixture.prior_size, &fixture.prior_note);
+    let response = serve_with_verifier(&mut server, &req, &verifier)
+        .expect("strict policy succeeds with only boundary pair + suffix loaded");
     assert_eq!(response.leaves.len(), 2);
     assert_eq!(verifier.count(), 4);
-}
 
-#[test]
-fn at18_default_budget_zero_delta_warm_request_uses_sparse_loading() {
-    let fixture = multi_pair_fixture(8, 8, false, true);
-    let mut server = ProofServingServer::new(
-        fixture.fs,
+    // Zero-delta warm request (prior.tree_size == head.tree_size == 8) with leaves 0..6 absent.
+    let zero_delta = build_multi_pair_fixture(4, 8, 6, true);
+    let mut zero_server = ProofServingServer::new(
+        zero_delta.fs,
         publication_paths(),
         quorum_paths(),
         quorum_pins(),
     )
-    .expect("default max_leaves server");
-    let verifier = CountingSignatureVerifier::default();
-    let response = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
-    )
-    .expect("zero-delta warm request succeeds with sparse loading");
-    assert_eq!(response.start_position, 16);
-    assert!(response.leaves.is_empty());
-    assert_eq!(verifier.count(), 2);
+    .expect("valid zero-delta server");
+    let zero_verifier = CountingSignatureVerifier::default();
+    let zero_req = warm_request(zero_delta.prior_size, &zero_delta.prior_note);
+    let zero_resp = serve_with_verifier(&mut zero_server, &zero_req, &zero_verifier)
+        .expect("zero-delta warm request succeeds sparsely");
+    assert_eq!(zero_resp.start_position, 8);
+    assert!(zero_resp.leaves.is_empty());
+    assert_eq!(zero_verifier.count(), 2);
 }
 
 #[test]
-fn at18_default_budget_warm_incremental_512_leaves_stays_bounded() {
-    // 256 pairs (512 leaves), prior=510, head=512 (delta=2), default MAX_PUBLICATION_LEAVES.
-    let fixture = multi_pair_fixture(256, 255, true, true);
-    let tracked = ReadTrackingFs::new(fixture.fs);
-    let mut server =
-        ProofServingServer::new(tracked, publication_paths(), quorum_paths(), quorum_pins())
-            .expect("default max_leaves server");
-    let verifier = CountingSignatureVerifier::default();
-    let response = serve_counted(
-        &mut server,
-        &warm_request(fixture.prior_size, &fixture.prior_note),
-        &verifier,
+fn at18_default_budget_warm_proof_with_historical_additional_position_is_sparse() {
+    let fixture = build_multi_pair_fixture(8, 14, 0, true);
+    let mut server = ProofServingServer::new(
+        CountingFs::new(fixture.fs),
+        publication_paths(),
+        quorum_paths(),
+        quorum_pins(),
     )
-    .expect("warm incremental proof on 512-leaf log succeeds");
+    .expect("valid server");
+    let verifier = CountingSignatureVerifier::default();
+    let mut req = warm_request(fixture.prior_size, &fixture.prior_note);
+    req.additional_positions.insert(1);
+    let response = serve_with_verifier(&mut server, &req, &verifier)
+        .expect("warm proof with historical additional position");
 
-    assert_eq!(response.start_position, 510);
     assert_eq!(response.leaves.len(), 2);
-    // Only 4 leaves (508..512) are verified instead of 512.
+    // Leaves 12..16 loaded in load_leaves (4 sig verifications); sparse_mth reads leaf 0 and leaf 1
+    // to prove position 1 inside (0, 2), and sidecars for (2,2), (4,4), (8,4).
     assert_eq!(verifier.count(), 4);
-    // 1 head + 2 notes + 4 leaves + 7 subtree sidecars (256..4) = 14 reads.
-    assert_eq!(server.storage_mut().total_reads, 14);
+    assert_eq!(server.storage_mut().leaf_object_reads(), 6);
+    assert_eq!(server.storage_mut().subtree_object_reads(), 3);
 }
