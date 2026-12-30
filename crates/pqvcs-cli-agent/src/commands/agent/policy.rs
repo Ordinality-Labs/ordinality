@@ -110,8 +110,10 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
 pub(super) enum PolicySource {
     Default,
     Global,
+    Conditional(String),
     Local,
     GlobalProfile(String),
+    ConditionalProfile(String, String),
     LocalProfile(String),
     Cli,
 }
@@ -121,8 +123,10 @@ impl PolicySource {
         match self {
             Self::Default => "default".to_owned(),
             Self::Global => "global".to_owned(),
+            Self::Conditional(cond) => cond.clone(),
             Self::Local => "local".to_owned(),
             Self::GlobalProfile(name) => format!("profile:{name} (global)"),
+            Self::ConditionalProfile(name, cond) => format!("profile:{name} ({cond})"),
             Self::LocalProfile(name) => format!("profile:{name} (local)"),
             Self::Cli => "cli".to_owned(),
         }
@@ -211,12 +215,18 @@ pub(super) fn resolve_agent_policy(
         None
     };
 
-    // 1. Resolve name: default < global < local < global profile < local profile < CLI.
+    // 1. Resolve name: default < global < conditional < local < global profile < conditional profile < local profile < CLI.
     let mut name = DEFAULT_AGENT_NAME.to_owned();
     let mut name_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
         name = val.to_owned();
         name_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentDefaultName) {
+            name = val.to_owned();
+            name_source = PolicySource::Conditional(block.condition().label());
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultName) {
         name = val.to_owned();
@@ -231,6 +241,13 @@ pub(super) fn resolve_agent_policy(
             name = val.to_owned();
             name_source = PolicySource::GlobalProfile(prof_name.clone());
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                name = val.to_owned();
+                name_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
+            }
+        }
         if let Some(val) = layered.local().get(&prof_key) {
             name = val.to_owned();
             name_source = PolicySource::LocalProfile(prof_name.clone());
@@ -241,7 +258,7 @@ pub(super) fn resolve_agent_policy(
         name_source = PolicySource::Cli;
     }
 
-    // 2. Resolve TTL (and backward-compatible hours): default < global < local < global profile < local profile < CLI.
+    // 2. Resolve TTL (and backward-compatible hours): default < global < conditional < local < profiles < CLI.
     //    Within each layer, `ttl` overrides `hours`.
     let mut ttl = AgentDuration::DEFAULT_TTL;
     let mut ttl_source = PolicySource::Default;
@@ -253,6 +270,18 @@ pub(super) fn resolve_agent_policy(
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTtl) {
         ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
         ttl_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        let cond_label = block.condition().label();
+        if let Some(val) = block.get(&PrefKey::AgentDefaultHours) {
+            let h = parse_agent_hours("agent.default_hours", val)?;
+            ttl = Duration::from_secs(h.saturating_mul(3_600));
+            ttl_source = PolicySource::Conditional(cond_label.clone());
+        }
+        if let Some(val) = block.get(&PrefKey::AgentDefaultTtl) {
+            ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+            ttl_source = PolicySource::Conditional(cond_label);
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultHours) {
         let h = parse_agent_hours("agent.default_hours", val)?;
@@ -281,6 +310,19 @@ pub(super) fn resolve_agent_policy(
             ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
             ttl_source = PolicySource::GlobalProfile(prof_name.clone());
         }
+        for block in layered.matching_conditionals() {
+            let cond_label = block.condition().label();
+            if let Some(val) = block.get(&hours_key) {
+                let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
+                ttl = Duration::from_secs(h.saturating_mul(3_600));
+                ttl_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), cond_label.clone());
+            }
+            if let Some(val) = block.get(&ttl_key) {
+                ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
+                ttl_source = PolicySource::ConditionalProfile(prof_name.clone(), cond_label);
+            }
+        }
         if let Some(val) = layered.local().get(&hours_key) {
             let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
             ttl = Duration::from_secs(h.saturating_mul(3_600));
@@ -302,12 +344,18 @@ pub(super) fn resolve_agent_policy(
     let hours = ttl.as_secs() / 3_600;
     let hours_source = ttl_source.clone();
 
-    // 3. Resolve wall-clock timeout: default (none) < global < local < global profile < local profile < CLI.
+    // 3. Resolve wall-clock timeout: default (none) < global < conditional < local < profiles < CLI.
     let mut timeout: Option<Duration> = None;
     let mut timeout_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTimeout) {
         timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
         timeout_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentDefaultTimeout) {
+            timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
+            timeout_source = PolicySource::Conditional(block.condition().label());
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTimeout) {
         timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
@@ -323,6 +371,13 @@ pub(super) fn resolve_agent_policy(
             timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
             timeout_source = PolicySource::GlobalProfile(prof_name.clone());
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
+                timeout_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
+            }
+        }
         if let Some(val) = layered.local().get(&prof_key) {
             timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
             timeout_source = PolicySource::LocalProfile(prof_name.clone());
@@ -333,12 +388,18 @@ pub(super) fn resolve_agent_policy(
         timeout_source = PolicySource::Cli;
     }
 
-    // 4. Resolve on_scope_violation: default (revert) < global < local < global profile < local profile < CLI.
+    // 4. Resolve on_scope_violation: default (revert) < global < conditional < local < profiles < CLI.
     let mut on_scope_violation = ScopeViolationAction::DEFAULT;
     let mut on_scope_violation_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentOnScopeViolation) {
         on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
         on_scope_violation_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentOnScopeViolation) {
+            on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
+            on_scope_violation_source = PolicySource::Conditional(block.condition().label());
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentOnScopeViolation) {
         on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
@@ -354,6 +415,13 @@ pub(super) fn resolve_agent_policy(
             on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
             on_scope_violation_source = PolicySource::GlobalProfile(prof_name.clone());
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
+                on_scope_violation_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
+            }
+        }
         if let Some(val) = layered.local().get(&prof_key) {
             on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
             on_scope_violation_source = PolicySource::LocalProfile(prof_name.clone());
@@ -364,12 +432,18 @@ pub(super) fn resolve_agent_policy(
         on_scope_violation_source = PolicySource::Cli;
     }
 
-    // 4b. Resolve remote_actions: default (prompt) < global < local < global profile < local profile.
+    // 4b. Resolve remote_actions: default (prompt) < global < conditional < local < profiles.
     let mut remote_actions = RemoteActionsPolicy::DEFAULT;
     let mut remote_actions_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
         remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
         remote_actions_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentRemoteActions) {
+            remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
+            remote_actions_source = PolicySource::Conditional(block.condition().label());
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
         remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
@@ -385,18 +459,31 @@ pub(super) fn resolve_agent_policy(
             remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
             remote_actions_source = PolicySource::GlobalProfile(prof_name.clone());
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
+                remote_actions_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
+            }
+        }
         if let Some(val) = layered.local().get(&prof_key) {
             remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
             remote_actions_source = PolicySource::LocalProfile(prof_name.clone());
         }
     }
 
-    // 5. Resolve scope: default < global < local < global profile < local profile < CLI.
+    // 5. Resolve scope: default < global < conditional < local < profiles < CLI.
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
     let mut scope_source = PolicySource::Default;
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
         scope = parse_agent_pattern_list("agent.default_scope", val)?;
         scope_source = PolicySource::Global;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentDefaultScope) {
+            scope = parse_agent_pattern_list("agent.default_scope", val)?;
+            scope_source = PolicySource::Conditional(block.condition().label());
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultScope) {
         scope = parse_agent_pattern_list("agent.default_scope", val)?;
@@ -411,6 +498,13 @@ pub(super) fn resolve_agent_policy(
         if let Some(val) = layered.global().get(&prof_key) {
             scope = parse_agent_pattern_list(&key_str, val)?;
             scope_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                scope = parse_agent_pattern_list(&key_str, val)?;
+                scope_source =
+                    PolicySource::ConditionalProfile(prof_name.clone(), block.condition().label());
+            }
         }
         if let Some(val) = layered.local().get(&prof_key) {
             scope = parse_agent_pattern_list(&key_str, val)?;
@@ -446,6 +540,14 @@ pub(super) fn resolve_agent_policy(
                 push_deny(pat, PolicySource::Global);
             }
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&PrefKey::AgentDenyPaths) {
+                let cond_label = block.condition().label();
+                for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+                    push_deny(pat, PolicySource::Conditional(cond_label.clone()));
+                }
+            }
+        }
         if let Some(val) = layered.local().get(&PrefKey::AgentDenyPaths) {
             for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
                 push_deny(pat, PolicySource::Local);
@@ -460,6 +562,17 @@ pub(super) fn resolve_agent_policy(
             if let Some(val) = layered.global().get(&prof_key) {
                 for pat in parse_agent_pattern_list(&key_str, val)? {
                     push_deny(pat, PolicySource::GlobalProfile(prof_name.clone()));
+                }
+            }
+            for block in layered.matching_conditionals() {
+                if let Some(val) = block.get(&prof_key) {
+                    let cond_label = block.condition().label();
+                    for pat in parse_agent_pattern_list(&key_str, val)? {
+                        push_deny(
+                            pat,
+                            PolicySource::ConditionalProfile(prof_name.clone(), cond_label.clone()),
+                        );
+                    }
                 }
             }
             if let Some(val) = layered.local().get(&prof_key) {

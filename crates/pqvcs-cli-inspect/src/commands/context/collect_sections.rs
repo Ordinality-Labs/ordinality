@@ -141,10 +141,7 @@ fn resolve_policy_summary(
     };
 
     let mut name = DEFAULT_AGENT_NAME.to_owned();
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
-        name = val.to_owned();
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultName) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultName) {
         name = val.to_owned();
     }
     if let Some(ref prof) = profile {
@@ -152,10 +149,7 @@ fn resolve_policy_summary(
             name: prof.clone(),
             field: AgentProfileField::Name,
         };
-        if let Some(val) = layered.global().get(&key) {
-            name = val.to_owned();
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             name = val.to_owned();
         }
     }
@@ -167,6 +161,15 @@ fn resolve_policy_summary(
     }
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTtl) {
         ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentDefaultHours) {
+            let h = parse_agent_hours("agent.default_hours", val)?;
+            ttl = Duration::from_secs(h.saturating_mul(3_600));
+        }
+        if let Some(val) = block.get(&PrefKey::AgentDefaultTtl) {
+            ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultHours) {
         let h = parse_agent_hours("agent.default_hours", val)?;
@@ -191,6 +194,15 @@ fn resolve_policy_summary(
         if let Some(val) = layered.global().get(&ttl_key) {
             ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&hours_key) {
+                let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
+                ttl = Duration::from_secs(h.saturating_mul(3_600));
+            }
+            if let Some(val) = block.get(&ttl_key) {
+                ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
+            }
+        }
         if let Some(val) = layered.local().get(&hours_key) {
             let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
             ttl = Duration::from_secs(h.saturating_mul(3_600));
@@ -201,10 +213,7 @@ fn resolve_policy_summary(
     }
 
     let mut timeout: Option<Duration> = None;
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTimeout) {
-        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTimeout) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultTimeout) {
         timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
     }
     if let Some(ref prof) = profile {
@@ -213,19 +222,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::Timeout,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
         }
     }
 
     let mut on_scope_violation = ScopeViolationAction::DEFAULT;
-    if let Some(val) = layered.global().get(&PrefKey::AgentOnScopeViolation) {
-        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentOnScopeViolation) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentOnScopeViolation) {
         on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
     }
     if let Some(ref prof) = profile {
@@ -234,19 +237,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::OnScopeViolation,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
         }
     }
 
     let mut remote_actions = RemoteActionsPolicy::DEFAULT;
-    if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
-        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentRemoteActions) {
         remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
     }
     if let Some(ref prof) = profile {
@@ -255,19 +252,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::RemoteActions,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
         }
     }
 
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
-        scope = parse_agent_pattern_list("agent.default_scope", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultScope) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultScope) {
         scope = parse_agent_pattern_list("agent.default_scope", val)?;
     }
     if let Some(ref prof) = profile {
@@ -276,10 +267,7 @@ fn resolve_policy_summary(
             field: AgentProfileField::Scope,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            scope = parse_agent_pattern_list(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             scope = parse_agent_pattern_list(&key_str, val)?;
         }
     }
@@ -290,13 +278,8 @@ fn resolve_policy_summary(
             deny_paths.push(pat);
         }
     };
-    if let Some(val) = layered.global().get(&PrefKey::AgentDenyPaths) {
-        for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
-            push_deny(pat);
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDenyPaths) {
-        for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+    if let Some((val, _)) = layered.effective_get(&PrefKey::AgentDenyPaths) {
+        for pat in parse_agent_pattern_list("agent.deny_paths", &val)? {
             push_deny(pat);
         }
     }
@@ -306,13 +289,8 @@ fn resolve_policy_summary(
             field: AgentProfileField::DenyPaths,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            for pat in parse_agent_pattern_list(&key_str, val)? {
-                push_deny(pat);
-            }
-        }
-        if let Some(val) = layered.local().get(&key) {
-            for pat in parse_agent_pattern_list(&key_str, val)? {
+        if let Some((val, _)) = layered.effective_get(&key) {
+            for pat in parse_agent_pattern_list(&key_str, &val)? {
                 push_deny(pat);
             }
         }
