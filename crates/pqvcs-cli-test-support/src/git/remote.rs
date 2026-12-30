@@ -424,8 +424,9 @@ pub fn promisor_sparse_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
 }
 
 /// Copies a cross-process disk-cached Ed25519 SSH signing keypair
-/// (`id_ed25519`, `id_ed25519.pub`) and `allowed_signers` file for
-/// `alice@example.test` into `dest_dir`, returning `(ssh_key, allowed_signers)`.
+/// (`id_ed25519`, `id_ed25519.pub`) and `allowed_signers` file for the default
+/// test signing principal into `dest_dir`, returning
+/// `(ssh_key, allowed_signers)`.
 ///
 /// Copying into a per-test directory keeps every test isolated while allowing
 /// `ord git setup-signing` to reuse the existing keypair and skip Ed25519 key
