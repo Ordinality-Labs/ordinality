@@ -171,6 +171,20 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
             }),
             annotations: mutation_annotations("Promote Agent Run", true, false),
         },
+        ToolDefinition {
+            name: "ord_agent_close".to_owned(),
+            description: "Explicitly close one or all dead agent runs (`ord agent close --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "run": { "type": "string", "minLength": 1, "description": "Run_ID hex prefix of the dead agent run to close (mutually exclusive with `all`)." },
+                    "all": { "type": "boolean", "description": "Close all dead agent runs (`--all`; mutually exclusive with `run`)." },
+                    "snapshot": { "type": "boolean", "description": "Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close (`--snapshot`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: mutation_annotations("Close Dead Agent Run", false, true),
+        },
     ]
 }
 
@@ -398,5 +412,36 @@ pub(super) fn build_agent_promote_args(
     }
     out.push("--".to_owned());
     out.push(run.to_owned());
+    Ok(out)
+}
+
+pub(super) fn build_agent_close_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let run = opt_str(map, "run")?;
+    if let Some(r) = run
+        && r.is_empty()
+    {
+        return Err(ToolArgsError::InvalidParams(
+            "`run` must be a non-empty string".to_owned(),
+        ));
+    }
+    let all = opt_bool(map, "all")?;
+    if run.is_some() == all {
+        return Err(ToolArgsError::InvalidParams(
+            "specify exactly one of `run` or `all: true`".to_owned(),
+        ));
+    }
+    let mut out = vec!["agent".to_owned(), "close".to_owned()];
+    if all {
+        out.push("--all".to_owned());
+    }
+    if opt_bool(map, "snapshot")? {
+        out.push("--snapshot".to_owned());
+    }
+    if let Some(r) = run {
+        out.push("--".to_owned());
+        out.push(r.to_owned());
+    }
     Ok(out)
 }
