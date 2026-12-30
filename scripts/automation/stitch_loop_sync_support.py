@@ -10,16 +10,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
-for _loader_path in (
-    ("automation.stitch_module_loader", "scripts.automation.stitch_module_loader", "stitch_module_loader")
-    if not __package__
-    else ("scripts.automation.stitch_module_loader", "automation.stitch_module_loader", "stitch_module_loader")
-):
+if __package__:
+    from . import stitch_module_loader as _LOADER
+else:
     try:
-        _LOADER = __import__(_loader_path, fromlist=("*",))
-        break
+        from automation import stitch_module_loader as _LOADER
     except ModuleNotFoundError:
-        continue
+        try:
+            from scripts.automation import stitch_module_loader as _LOADER
+        except ModuleNotFoundError:
+            import stitch_module_loader as _LOADER
 
 TELEMETRY_SCHEMA = "ordinality.stitch.sync.telemetry.v1"
 PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})

@@ -9,16 +9,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
 
-for _loader_path in (
-    ("stitch_module_loader", "scripts.automation.stitch_module_loader", "automation.stitch_module_loader")
-    if not __package__
-    else ("scripts.automation.stitch_module_loader", "automation.stitch_module_loader", "stitch_module_loader")
-):
+if __package__:
+    from .stitch_module_loader import load_stitch_module
+else:
     try:
-        load_stitch_module = __import__(_loader_path, fromlist=("load_stitch_module",)).load_stitch_module
-        break
+        from stitch_module_loader import load_stitch_module
     except ModuleNotFoundError:
-        continue
+        try:
+            from scripts.automation.stitch_module_loader import load_stitch_module
+        except ModuleNotFoundError:
+            from automation.stitch_module_loader import load_stitch_module
 
 SNAPSHOT_SCHEMA = "ordinality.stitch.snapshot.v1"
 CLI_SCHEMA = "ordinality.cli.v1"
