@@ -229,11 +229,32 @@ if (existsSync(protoIndexUrl)) {
     const assetUrl = new URL(name, protoDir);
     if (!existsSync(assetUrl)) continue;
     const ext = name.slice(name.lastIndexOf('.'));
-    addStaticText(`/workbench/${name}`, mimeByExt[ext], readFileSync(assetUrl, 'utf8'), workbenchAssetUrls);
+    let content = readFileSync(assetUrl, 'utf8');
+    if (ext === '.css' && assetUrls.has('/assets/tokens.css')) {
+      content = content.replaceAll('@import "./tokens.css";', `@import "${assetUrls.get('/assets/tokens.css')}";`);
+    }
+    addStaticText(`/workbench/${name}`, mimeByExt[ext], content, workbenchAssetUrls);
   }
 
+  const workbenchTitle = 'Ordinality — Unified Desktop Workbench (1280px)';
+  const workbenchDescription =
+    'Interactive browser walkthrough of the Ordinality workbench using simulated local fixtures.';
+  const workbenchHeadMeta = [
+    '</title>',
+    `  <meta name="description" content="${workbenchDescription}">`,
+    `  <link rel="canonical" href="${origin}/workbench/">`,
+    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+    '  <meta property="og:type" content="website">',
+    '  <meta property="og:site_name" content="Ordinality">',
+    `  <meta property="og:url" content="${origin}/workbench/">`,
+    `  <meta property="og:title" content="${workbenchTitle}">`,
+    `  <meta property="og:description" content="${workbenchDescription}">`,
+    `  <meta property="og:image" content="${origin}/assets/social.jpg">`
+  ].join('\n');
   let rewrittenIndex = rawIndex
-    .replace('</title>', '</title>\n  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">')
+    .replace('</title>', workbenchHeadMeta)
+    .replaceAll('href="index.html"', 'href="/workbench/"')
+    .replaceAll('href="index.html#', 'href="/workbench/#')
     .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
     .replaceAll('href="TryIt.html"', 'href="/try/"')
     .replaceAll('href="./tokens.css"', `href="${assetUrls.get('/assets/tokens.css')}"`);

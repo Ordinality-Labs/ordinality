@@ -3,12 +3,12 @@ const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
   '/TryIt.html': '/try/',
+  '/workbench/index.html': '/workbench/',
   '/workbench/Home.html': '/workbench/#working-copy',
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
 };
 const aliases = {
-  '/workbench/index.html': '/workbench/',
   '/workbench/tokens.css': '/assets/tokens.css'
 };
 
@@ -145,8 +145,8 @@ export function createHandler(data) {
       if (!found) {
         const [type, offset, byteLength] = textRoutes['/404.html'];
         headers.set('Content-Type', type);
-        headers.set('Content-Length', String(byteLength));
         headers.set('Cache-Control', 'no-store');
+        headers.set('Content-Length', String(byteLength));
         const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
         return new Response(body, { status: 404, headers });
       }
