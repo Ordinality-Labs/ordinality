@@ -9,23 +9,27 @@ Checks:
   3. Platform and install parity: requires Linux, macOS, and Windows plus
      prebuilt v0.1.0-preview.N archives, Homebrew, collision-aware installer
      scripts, GHCR container, and aws-lc-sys native build prerequisites.
-  4. Documentation links: verifies hosted mdBook links against docs/SUMMARY.md,
-     forbids raw GitHub blob links for hosted mdBook pages, and requires the
-     onboarding tutorial, five-minute proof demo, CLI command reference,
-     ord-tui, and ordinality-vscode entries.
+  4. Documentation links: verifies repository docs/ links against
+     docs/SUMMARY.md, requires /workbench/ walkthrough links, forbids dead
+     ordinality-labs.github.io URLs, and requires the onboarding tutorial,
+     five-minute proof demo, CLI command reference, ord-tui, and
+     ordinality-vscode entries.
   5. Mobile CSS cascade: verifies @media (max-width: 36rem) sets nav ul with
      justify-content: space-between and gap: 0 .25rem and is not overridden by
      a later @media (max-width: 54rem) nav ul rule.
   6. Worker runtime: verifies GET/HEAD 404 HTML responses, sitemap exclusion of
-     404, valid 200 HTML routes with no unexpanded template placeholders, and
-     405 for unsupported HTTP methods.
+     404, valid 200 HTML routes with no unexpanded template placeholders or
+     dead GitHub Pages URLs, and 405 for unsupported HTTP methods.
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
+  8. External links (opt-in via `--check-external-links`): verifies every
+     external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
     python3 site/site_audit.py
     python3 site/site_audit.py --json
+    python3 site/site_audit.py --check-external-links
 """
 
 from __future__ import annotations
@@ -35,6 +39,10 @@ import json
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -42,7 +50,10 @@ from typing import Any
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
-DOCS_URL = "https://ordinality-labs.github.io/ordinality"
+DOCS_URL = f"{REPO_URL}/blob/main/docs"
+WALKTHROUGH_URL = "/workbench/"
+FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
+DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -68,28 +79,25 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def _expand_templates(text: str) -> str:
-    return text.replace("{{repo}}", REPO_URL).replace("{{docs}}", DOCS_URL)
+    return (
+        text.replace("{{repo}}", REPO_URL)
+        .replace("{{docs}}", DOCS_URL)
+        .replace("{{walkthrough}}", WALKTHROUGH_URL)
+    )
 
 
-def parse_summary_hosted_pages(summary_md: Path) -> set[str]:
-    """Return the set of hosted mdBook HTML paths derived from docs/SUMMARY.md."""
-    hosted: set[str] = set()
+def parse_summary_docs_paths(summary_md: Path) -> set[str]:
+    """Return the set of canonical relative Markdown paths listed in docs/SUMMARY.md."""
+    paths: set[str] = set()
     if not summary_md.is_file():
-        return hosted
+        return paths
     content = summary_md.read_text(encoding="utf-8")
     for match in re.finditer(r"\[[^\]]+\]\(([^)]+\.md)\)", content):
         rel = match.group(1).strip()
         if rel.startswith("http://") or rel.startswith("https://"):
             continue
-        if rel.endswith("/README.md"):
-            hosted.add(rel[: -len("README.md")] + "index.html")
-        elif rel == "README.md":
-            hosted.add("index.html")
-        else:
-            hosted.add(rel[:-3] + ".html")
-    # pages.yml stages docs/prototypes/ under /prototypes/.
-    hosted.add("prototypes/index.html")
-    return hosted
+        paths.add(rel)
+    return paths
 
 
 def audit_status_and_honesty(site_dir: Path) -> list[str]:
@@ -181,47 +189,82 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     if not docs_path.is_file():
         return ["missing site/docs.html"]
 
-    hosted_pages = parse_summary_hosted_pages(summary_md)
-    raw_html = docs_path.read_text(encoding="utf-8")
-    expanded = _expand_templates(raw_html)
-    hrefs = re.findall(r'href="([^"]+)"', expanded)
+    for name in HTML_SOURCE_FILES + ("build.mjs",):
+        path = site_dir / name
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8")
+            if FORBIDDEN_PAGES_HOST in raw.lower():
+                errors.append(
+                    f"site/{name}: contains dead GitHub Pages host {FORBIDDEN_PAGES_HOST}"
+                )
 
-    if not any(href.startswith(DOCS_URL) for href in hrefs):
-        errors.append(f"site/docs.html: no links point to hosted mdBook at {DOCS_URL}/")
+    summary_docs = parse_summary_docs_paths(summary_md)
+    docs_tree_present = (summary_md.parent / "index.md").is_file()
+
+    for page_name in ("docs.html", "status.html", "try.html"):
+        page_path = site_dir / page_name
+        if not page_path.is_file():
+            errors.append(f"missing site/{page_name}")
+            continue
+        raw_html = page_path.read_text(encoding="utf-8")
+        raw_hrefs = re.findall(r'href="([^"]+)"', raw_html)
+        expanded_hrefs = [_expand_templates(href) for href in raw_hrefs]
+
+        if not any(href.startswith(DOCS_URL + "/") for href in expanded_hrefs):
+            errors.append(
+                f"site/{page_name}: no links point to repository docs at {DOCS_URL}/"
+            )
+        if not any(
+            href == WALKTHROUGH_URL or href.startswith(WALKTHROUGH_URL + "#")
+            for href in expanded_hrefs
+        ):
+            errors.append(
+                f"site/{page_name}: missing {WALKTHROUGH_URL} walkthrough link"
+            )
+
+        for raw_href, expanded_href in zip(raw_hrefs, expanded_hrefs):
+            if FORBIDDEN_PAGES_HOST in expanded_href.lower():
+                errors.append(
+                    f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
+                )
+            elif expanded_href.startswith(DOCS_URL + "/"):
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                if not rel_path:
+                    errors.append(
+                        f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
+                    )
+                    continue
+                if (
+                    (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
+                    and summary_docs
+                    and rel_path not in summary_docs
+                ):
+                    errors.append(
+                        f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
+                    )
+                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
+                    errors.append(
+                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                    )
+
+    docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
+    docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
     required_hrefs = (
-        (f"{DOCS_URL}/guides/tutorial.html", "onboarding tutorial"),
-        (f"{DOCS_URL}/guides/five-minute-demo.html", "five-minute proof demo"),
-        (f"{DOCS_URL}/reference/cli-commands.html", "CLI command reference"),
-        (f"{DOCS_URL}/m2/index.html", "Local CLI guide"),
-        (f"{DOCS_URL}/m3/index.html", "Git colocation guide"),
-        (f"{DOCS_URL}/format-spec/index.html", "Core format specification"),
+        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
+        (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
+        (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
+        (f"{DOCS_URL}/m2/README.md", "Local CLI guide"),
+        (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
+        (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
+        (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
-    href_set = set(hrefs)
     for expected, label in required_hrefs:
-        if expected not in href_set:
+        if expected not in docs_href_set:
             errors.append(f"site/docs.html: missing {label} link ({expected})")
-
-    blob_docs_prefix = f"{REPO_URL}/blob/main/docs/"
-    for href in hrefs:
-        if href.startswith(blob_docs_prefix):
-            rel_md = href[len(blob_docs_prefix) :]
-            if rel_md.endswith("/README.md"):
-                candidate = rel_md[: -len("README.md")] + "index.html"
-            elif rel_md.endswith(".md"):
-                candidate = rel_md[:-3] + ".html"
-            else:
-                candidate = rel_md
-            if candidate in hosted_pages:
-                errors.append(
-                    f"site/docs.html: links raw GitHub blob {href} instead of hosted mdBook {DOCS_URL}/{candidate}"
-                )
-        elif href.startswith(DOCS_URL + "/"):
-            rel_html = href[len(DOCS_URL) + 1 :].split("#", 1)[0]
-            if rel_html and hosted_pages and rel_html not in hosted_pages:
-                errors.append(f"site/docs.html: hosted mdBook link {href} not found in docs/SUMMARY.md")
 
     return errors
 
@@ -448,6 +491,23 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
     if not worker_path.is_file():
         return ["site/dist/worker.mjs was not generated by site/build.mjs"]
 
+    packaged_tokens = build_proc.stdout.strip().split()
+    packaged_assets = (
+        set(packaged_tokens[1:])
+        if packaged_tokens and packaged_tokens[0] == "Packaged"
+        else set()
+    )
+    worker_text = worker_path.read_text(encoding="utf-8")
+    for forbidden in (
+        "/workbench/Home.html",
+        "/workbench/HowItWorks.html",
+        "/workbench/TryIt.html",
+    ):
+        if forbidden in packaged_assets or f'"{forbidden}":[' in worker_text:
+            errors.append(
+                f"site/build.mjs packaged duplicate prototype HTML asset {forbidden}"
+            )
+
     node_probe = """
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -465,6 +525,7 @@ async function check(path, method = 'GET') {
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
     rp: res.headers.get('referrer-policy') || '',
+    xRobotsTag: res.headers.get('x-robots-tag') || '',
     text
   };
 }
@@ -473,8 +534,11 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
+  if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
+  if (r.text.toLowerCase().includes('ordinality-labs.github.io')) errors.push(`${route}: references disabled GitHub Pages host`);
   if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
 }
 
@@ -507,8 +571,8 @@ const expectedRedirects = [
 for (const [fromPath, expectedLocation] of expectedRedirects) {
   for (const method of ['GET', 'HEAD']) {
     const r = await check(fromPath, method);
-    if (r.status !== 308 || r.location !== expectedLocation) {
-      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation}, got ${r.status} -> ${r.location}`);
+    if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
+      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
     }
     if (r.xcto !== 'nosniff' || r.rp !== 'no-referrer') {
       errors.push(`${method} ${fromPath}: missing security headers (xcto=${r.xcto}, rp=${r.rp})`);
@@ -529,17 +593,28 @@ if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
+if (!nfGet.text.includes('<meta name="robots" content="noindex">')) errors.push('GET 404: missing noindex robots meta tag');
+if (nfGet.text.includes('rel="canonical"')) errors.push('GET 404: must not emit rel="canonical"');
+if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
+if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
 if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
+if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
+if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
+if (direct404.text.includes('og:')) errors.push('GET /404.html: must not emit og: tags');
+if (direct404.text.includes('twitter:')) errors.push('GET /404.html: must not emit twitter: tags');
 
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
@@ -603,7 +678,131 @@ console.log(JSON.stringify({ errors }));
     return errors
 
 
-def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict[str, Any]:
+class _AnchorHrefParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        for key, value in attrs:
+            if key.lower() == "href" and value:
+                self.hrefs.append(value.strip())
+
+
+def extract_worker_external_links(site_dir: Path) -> tuple[dict[str, set[str]], list[str]]:
+    """Extract unique external HTTP(S) anchor URLs rendered across all Worker HTML routes."""
+    worker_path = site_dir / "dist" / "worker.mjs"
+    if not worker_path.is_file():
+        return {}, ["external link check: missing site/dist/worker.mjs (run `node site/build.mjs` first)"]
+
+    node_probe = """
+import { pathToFileURL } from 'node:url';
+const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const worker = workerMod.default;
+const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/404.html', '/workbench/'];
+const pages = {};
+for (const route of routes) {
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  pages[route] = await res.text();
+}
+console.log(JSON.stringify({ pages }));
+"""
+    probe_proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        cwd=str(site_dir.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe_proc.returncode != 0:
+        detail = (probe_proc.stderr or probe_proc.stdout).strip()
+        return {}, [f"external link check: worker probe failed (exit {probe_proc.returncode}): {detail}"]
+
+    try:
+        payload = json.loads(probe_proc.stdout)
+    except json.JSONDecodeError as exc:
+        return {}, [f"external link check: worker probe emitted invalid JSON: {exc}"]
+
+    url_routes: dict[str, set[str]] = {}
+    for route, html in payload.get("pages", {}).items():
+        parser = _AnchorHrefParser()
+        parser.feed(html)
+        parser.close()
+        for href in parser.hrefs:
+            if href.startswith("http://") or href.startswith("https://"):
+                clean_url = href.split("#", 1)[0]
+                url_routes.setdefault(clean_url, set()).add(route)
+    return url_routes, []
+
+
+def _probe_external_url(url: str, timeout: float) -> tuple[int | None, str | None]:
+    """Check whether an external URL returns HTTP 200 (HEAD with GET fallback)."""
+    headers = {"User-Agent": "ordinality-site-audit/1.0"}
+    for attempt in range(2):
+        status: int | None = None
+        error_detail: str | None = None
+        for method in ("HEAD", "GET"):
+            req = urllib.request.Request(url, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    status = int(resp.status)
+                    error_detail = None
+            except urllib.error.HTTPError as exc:
+                status = int(exc.code)
+                error_detail = f"HTTP {exc.code}"
+            except urllib.error.URLError as exc:
+                status = None
+                error_detail = str(exc.reason)
+            except OSError as exc:
+                status = None
+                error_detail = str(exc)
+
+            if status == 200:
+                return 200, None
+            if method == "HEAD" and status in (403, 405, 501):
+                continue
+            break
+
+        if status in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(1.0)
+            continue
+        return status, error_detail
+    return None, "unreachable"
+
+
+def audit_external_links(
+    site_dir: Path,
+    *,
+    timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
+    fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
+) -> list[str]:
+    """Verify every external HTTP(S) anchor URL rendered in site/dist/worker.mjs returns HTTP 200."""
+    url_routes, errors = extract_worker_external_links(site_dir)
+    if errors:
+        return errors
+
+    probe = fetcher or _probe_external_url
+    for url in sorted(url_routes):
+        status, detail = probe(url, timeout)
+        if status != 200:
+            routes = ", ".join(sorted(url_routes[url]))
+            reason = f"HTTP {status}" if status is not None else (detail or "request failed")
+            errors.append(
+                f"external link check: {url} returned {reason} (referenced on {routes})"
+            )
+    return errors
+
+
+def run_audit(
+    site_dir: Path = SITE_DIR,
+    summary_md: Path | None = None,
+    *,
+    check_external_links: bool = False,
+    external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
+    external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
+) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
     checks = {
@@ -614,6 +813,12 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
         "tablist_aria": audit_tablist_aria(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
+    if check_external_links:
+        checks["external_links"] = audit_external_links(
+            site_dir,
+            timeout=external_link_timeout,
+            fetcher=external_link_fetcher,
+        )
     all_errors = [err for errs in checks.values() for err in errs]
     return {
         "passed": not all_errors,
@@ -626,9 +831,23 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--check-external-links",
+        action="store_true",
+        help="Verify every external HTTP(S) anchor rendered in site/dist/worker.mjs returns HTTP 200.",
+    )
+    parser.add_argument(
+        "--external-link-timeout",
+        type=float,
+        default=DEFAULT_EXTERNAL_LINK_TIMEOUT,
+        help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).",
+    )
     args = parser.parse_args(argv)
 
-    report = run_audit()
+    report = run_audit(
+        check_external_links=args.check_external_links,
+        external_link_timeout=args.external_link_timeout,
+    )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
