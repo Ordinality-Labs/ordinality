@@ -89,15 +89,21 @@ class CiScopeApplianceContainerTest(CiScopeTestBase):
             ("crates/pqvcs-cli/src/main.rs", "false"),
             ("README.md", "false"),
         ):
-            with self.subTest(graph_cli_path=cli_path):
-                proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"{cli_path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
+            with self.subTest(graph_path=cli_path):
+                self.assertEqual(
+                    self.classify_appliance_container_in_process([cli_path])["appliance_container"],
+                    expected,
                 )
-                self.assertEqual(parse_kv(proc.stdout)["appliance_container"], expected)
+
+        # Retain one direct CLI smoke test for scripts/ci-scope-graph.py stdout formatting.
+        proc = subprocess.run(
+            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+            input="crates/pqvcs-hosted-store/src/lib.rs\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(parse_kv(proc.stdout)["appliance_container"], "true")
 
     def test_classify_stdin_dockerfile_inputs_enable_appliance_container(self) -> None:
         for path in (
