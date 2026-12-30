@@ -236,23 +236,65 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
             sp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             sp.chmod(0o755)
 
-        cargo_stub = f"#!{sys.executable}\n" + textwrap.dedent(
+        cargo_stub = textwrap.dedent(
             """\
-            import json, os, sys
-            from pathlib import Path
-            args = sys.argv[1:]
-            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h:
-                h.write(json.dumps(args) + "\\n")
-            target_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
-            target_dir.mkdir(parents=True, exist_ok=True)
-            if args[:1] == ["build"]:
-                fw = target_dir / "pqvcs-build-firewall"
-                fw.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
-                fw.chmod(0o755)
-            elif args[:1] == ["metadata"]:
-                print('{"packages":[],"workspace_members":[]}')
-            elif args[:1] == ["test"]:
-                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+            #!/bin/sh
+            set -eu
+            json_escape() {
+              _s="$1"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\\\*)
+                    _out="${_out}${_s%%\\\\*}\\\\\\\\"
+                    _s="${_s#*\\\\}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _s="$_out"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\"*)
+                    _out="${_out}${_s%%\\"*}\\\\\\""
+                    _s="${_s#*\\"}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _escaped="$_out"
+            }
+
+            args_json=""
+            sep=""
+            for arg in "$@"; do
+              json_escape "$arg"
+              args_json="${args_json}${sep}\\"${_escaped}\\""
+              sep=", "
+            done
+            printf '%s\\n' "[${args_json}]" >> "$STUB_CARGO_LOG"
+
+            mkdir -p "$CARGO_TARGET_DIR/debug"
+            case "${1:-}" in
+              build)
+                fw="$CARGO_TARGET_DIR/debug/pqvcs-build-firewall"
+                printf '#!/bin/sh\\nexit 0\\n' > "$fw"
+                chmod 0755 "$fw"
+                ;;
+              metadata)
+                printf '%s\\n' '{"packages":[],"workspace_members":[]}'
+                ;;
+              test)
+                printf '%s\\n' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+                ;;
+            esac
             """
         )
         py_stub = "#!/bin/sh\nexit 0\n"
@@ -312,17 +354,53 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
             self.assertIn(skipped, plain)
 
     def test_malformed_package_lists_and_flags_fail_closed(self) -> None:
-        for bad_val in ("", "workspace", "pqvcs-cli,", ",pqvcs-cli", "pqvcs-cli,,pqvcs-sign", "--all-targets", "pqvcs-cli bad"):
+        bad_values = (
+            "",
+            "workspace",
+            "pqvcs-cli,",
+            ",pqvcs-cli",
+            "pqvcs-cli,,pqvcs-sign",
+            "--all-targets",
+            "pqvcs-cli bad",
+        )
+        proc, calls = self._run_check_sh([
+            "--scope-clippy-packages=pqvcs-cli bad",
+            "--scope-sign-https=bogus",
+            "--scope-firewall-provenance=",
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        clippy_calls = [c for c in calls if c[:1] == ["clippy"]]
+        self.assertEqual(len(clippy_calls), 5, clippy_calls)
+        self.assertIn("--workspace", clippy_calls[0])
+
+        check_sh_text = (self.repo / "scripts" / "check.sh").read_text(encoding="utf-8")
+        parser_match = re.search(
+            r'(?ms)^[ \t]*(ci_static_clippy_pkg_args=\(--workspace\)\n[ \t]*if \[\[ "\$ci_static_scope_clippy_packages".*?\n[ \t]*fi)$',
+            check_sh_text,
+        )
+        self.assertIsNotNone(parser_match, "clippy package allowlist parser not found in scripts/check.sh")
+        assert parser_match is not None
+        parser_script = (
+            "set -euo pipefail\n"
+            'for ci_static_scope_clippy_packages in "$@"; do\n'
+            f"{parser_match.group(1)}\n"
+            "  IFS=' '\n"
+            '  printf \'%s\\n\' "${ci_static_clippy_pkg_args[*]}"\n'
+            "done\n"
+        )
+        parser_proc = subprocess.run(
+            ["bash", "-c", parser_script, "_", *bad_values],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(parser_proc.returncode, 0, parser_proc.stdout + parser_proc.stderr)
+        parsed_outputs = parser_proc.stdout.splitlines()
+        self.assertEqual(len(parsed_outputs), len(bad_values), parsed_outputs)
+        for bad_val, resolved in zip(bad_values, parsed_outputs):
             with self.subTest(bad_val=bad_val):
-                proc, calls = self._run_check_sh([
-                    f"--scope-clippy-packages={bad_val}",
-                    "--scope-sign-https=bogus",
-                    "--scope-firewall-provenance=",
-                ])
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                clippy_calls = [c for c in calls if c[:1] == ["clippy"]]
-                self.assertEqual(len(clippy_calls), 5, clippy_calls)
-                self.assertIn("--workspace", clippy_calls[0])
+                self.assertEqual(resolved, "--workspace")
 
         for flag in ("--scope-clippy-packages", "--scope-sign-https", "--scope-firewall-provenance"):
             with self.subTest(flag_without_ci_static=flag):
