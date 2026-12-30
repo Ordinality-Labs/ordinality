@@ -621,8 +621,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
 
     menu = page.locator("#more-views-menu")
     summary = page.locator("#more-views-menu > summary")
-    # With .view-context-bar at the top of #view-offline-proofs, button#proof-meta-file-btn
-    # sits directly underneath the open #more-views-menu popover (SC 2.4.11 Note 2).
+    # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
 
@@ -710,8 +709,7 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     page.evaluate(
         """() => {
             const m = document.getElementById('more-views-menu');
-            const target = document.getElementById('proof-meta-file-btn');
-            target.focus();
+            document.getElementById('proof-meta-file-btn').focus();
             m.open = true;
         }"""
     )
