@@ -5,7 +5,37 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use crate::https_pool::is_stale_io_error;
 use crate::post_https_json;
+
+#[test]
+fn stale_io_error_predicate_recognizes_windows_connection_aborted() {
+    use std::io::ErrorKind;
+
+    for kind in [
+        ErrorKind::UnexpectedEof,
+        ErrorKind::ConnectionReset,
+        ErrorKind::ConnectionAborted,
+        ErrorKind::BrokenPipe,
+    ] {
+        assert!(
+            is_stale_io_error(kind),
+            "expected {kind:?} to be treated as a retryable stale socket error"
+        );
+    }
+
+    for kind in [
+        ErrorKind::TimedOut,
+        ErrorKind::WouldBlock,
+        ErrorKind::PermissionDenied,
+        ErrorKind::InvalidData,
+    ] {
+        assert!(
+            !is_stale_io_error(kind),
+            "expected {kind:?} not to be treated as a stale socket error"
+        );
+    }
+}
 
 #[test]
 fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_socket() {
