@@ -1,13 +1,84 @@
 //! Accessor and merge methods on [`LayeredPreferences`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::agent::merge_additive_deny;
 use super::fix;
-use super::{FixToolConfig, LayeredPreferences, PrefKey, PrefScope};
+use super::{
+    global_preferences_path, local_preferences_path, read_preferences_if_exists, FixToolConfig,
+    LayeredPreferences, PrefKey, PrefScope, Preferences,
+};
 use crate::error::CliError;
 
 impl LayeredPreferences {
+    /// Builds a layered view from preloaded global and local preferences.
+    pub fn from_layers(global: Preferences, local: Preferences) -> Self {
+        Self { global, local }
+    }
+
+    /// Loads global preferences and, if `repo_dir` is `Some`, repository-local
+    /// preferences from `<repo_dir>/preferences`. Missing files load as empty.
+    pub fn load(repo_dir: Option<&Path>) -> Result<Self, CliError> {
+        let global = match global_preferences_path() {
+            Ok(path) => read_preferences_if_exists(&path)?,
+            Err(_) => Preferences::new(),
+        };
+        let local = match repo_dir {
+            Some(dir) => read_preferences_if_exists(&local_preferences_path(dir))?,
+            None => Preferences::new(),
+        };
+        Ok(Self { global, local })
+    }
+
+    /// The user-global layer.
+    pub fn global(&self) -> &Preferences {
+        &self.global
+    }
+
+    /// The repository-local layer.
+    pub fn local(&self) -> &Preferences {
+        &self.local
+    }
+
+    /// Resolves `key` with precedence: Local > Global > Built-in Default.
+    ///
+    /// Additive deny-path keys (`agent.deny_paths` and
+    /// `agent.profile.<name>.deny_paths`) merge global and local values
+    /// additively with [`PrefScope::Merged`] when both layers define the key.
+    pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
+        if key.is_additive_deny() {
+            return match (self.global.get(key), self.local.get(key)) {
+                (Some(global), Some(local)) => {
+                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
+                }
+                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
+                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
+                (None, None) => None,
+            };
+        }
+        if let Some(value) = self.local.get(key) {
+            return Some((value.to_owned(), PrefScope::Local));
+        }
+        if let Some(value) = self.global.get(key) {
+            return Some((value.to_owned(), PrefScope::Global));
+        }
+        key.builtin_default()
+            .map(|default| (default.to_owned(), PrefScope::Default))
+    }
+
+    /// Resolves `key` from explicit layers only (Local > Global), ignoring
+    /// built-in defaults.
+    pub fn configured_get(&self, key: &PrefKey) -> Option<(&str, PrefScope)> {
+        if let Some(value) = self.local.get(key) {
+            return Some((value, PrefScope::Local));
+        }
+        if let Some(value) = self.global.get(key) {
+            return Some((value, PrefScope::Global));
+        }
+        None
+    }
+
     /// Returns all effective entries sorted by key with their winning scope
     /// (Local overrides Global, except additive deny-path keys which combine
     /// into `Merged`).
@@ -129,6 +200,14 @@ impl LayeredPreferences {
         }
     }
 
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!`
+    /// commits below their targets (Local > Global > built-in default `false`).
+    pub fn rebase_auto_squash(&self) -> bool {
+        self.configured_get(&PrefKey::RebaseAutoSquash)
+            .and_then(|(raw, _)| crate::repo::parse_bool_setting(raw))
+            .unwrap_or(false)
+    }
+
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (default `false`).
     pub fn git_auto_sync_lfs(&self) -> bool {
         self.configured_get(&PrefKey::GitAutoSyncLfs)
@@ -143,3 +222,7 @@ impl LayeredPreferences {
             .unwrap_or(false)
     }
 }
+
+#[cfg(test)]
+#[path = "rebase_tests.rs"]
+mod rebase_tests;

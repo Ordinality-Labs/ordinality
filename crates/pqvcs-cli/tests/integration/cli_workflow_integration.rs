@@ -22,6 +22,7 @@ mod cli_evolog_html_export;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;
 mod cli_fix;
+mod cli_fixup_autosquash;
 mod cli_hunk_select;
 mod cli_inline_patches;
 mod cli_integrate;

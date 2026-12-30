@@ -485,20 +485,11 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         } else {
             super::super::rebase::rebase(
                 &RebaseArgs {
-                    revision: None,
-                    source: None,
                     branch: Some("@".to_owned()),
                     destination: vec![upstream_ref.clone()],
-                    insert_after: None,
-                    insert_before: None,
-                    interactive: false,
-                    base: None,
-                    exec: Vec::new(),
-                    continue_rebase: false,
-                    abort: false,
                     force: args.force,
-                    dry_run: false,
                     no_reuse_resolutions: args.no_reuse_resolutions,
+                    ..RebaseArgs::default()
                 },
                 &sub_ctx,
             )?;
@@ -695,20 +686,11 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         PullStrategy::Rebase => {
             super::super::rebase::rebase(
                 &RebaseArgs {
-                    revision: None,
-                    source: None,
                     branch: Some(current_branch.clone()),
                     destination: vec![upstream_ref.clone()],
-                    insert_after: None,
-                    insert_before: None,
-                    interactive: false,
-                    base: None,
-                    exec: Vec::new(),
-                    continue_rebase: false,
-                    abort: false,
                     force: args.force,
-                    dry_run: false,
                     no_reuse_resolutions: args.no_reuse_resolutions,
+                    ..RebaseArgs::default()
                 },
                 &sub_ctx,
             )?;
