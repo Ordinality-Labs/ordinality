@@ -1,56 +1,15 @@
-import os
 import re
-import shutil
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
-
-from ci_scope_test_support import BASH, CHECK_WORKFLOW, SCRIPT, git, parse_kv
 
 try:
+    from scripts.automation.ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, git
     from scripts.automation.harness_helpers import extract_workflow_job_body
 except ModuleNotFoundError:
+    from ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, git
     from harness_helpers import extract_workflow_job_body
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("bash"),
-    "ci-scope.sh tests need git and bash",
-)
-class SentrySidecarCiScopeTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
-
-    def init_repo(self) -> tuple[Path, str]:
-        repo = self.tmp_root / "repo"
-        repo.mkdir()
-        git(repo, "init")
-        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(repo, "config", "user.name", "Scope Test")
-        git(repo, "config", "user.email", "scope-test@example.invalid")
-        git(repo, "config", "commit.gpgsign", "false")
-        (repo / "README.md").write_text("init\n", encoding="utf-8")
-        git(repo, "add", "README.md")
-        git(repo, "commit", "-m", "initial")
-        return repo, git(repo, "rev-parse", "HEAD")
-
-    def run_classify_stdin(
-        self,
-        paths: str,
-        mode: str = "check",
-    ) -> dict[str, str]:
-        result = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--mode", mode, "--classify-stdin"],
-            input=paths,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return parse_kv(result.stdout)
-
+class SentrySidecarCiScopeTest(CiScopeTestBase):
     def test_classify_stdin_sentry_sidecar_paths(self) -> None:
         sidecar_source_paths = (
             "sidecars/sentry-telemetry/src/main.rs",
@@ -59,7 +18,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
         )
         for path in sidecar_source_paths:
             with self.subTest(sidecar_source=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["sentry_sidecar"], "true")
                 self.assertEqual(out["rust"], "false")
                 self.assertEqual(out["linux_rust"], "false")
@@ -72,7 +31,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "sidecars/sentry-telemetry/Cargo.lock",
         ):
             with self.subTest(sidecar_manifest=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["sentry_sidecar"], "true")
                 self.assertEqual(out["docs_static"], "true")
                 self.assertEqual(out["rust"], "false")
@@ -89,7 +48,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "sidecars/other/Cargo.lock",
         ):
             with self.subTest(workspace_or_unknown_manifest=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["deps"], "true")
                 self.assertEqual(out["rust"], "true")
 
@@ -98,7 +57,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             ".github/workflows/check.yml",
         ):
             with self.subTest(shared_trigger=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["sentry_sidecar"], "true")
                 self.assertEqual(out["rust"], "true")
 
@@ -111,12 +70,12 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "scripts/ci-scope.sh",
         ):
             with self.subTest(non_sidecar_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out["sentry_sidecar"], "false")
 
         for mode in ("check", "codeql"):
             with self.subTest(empty_fail_open=mode):
-                empty_out = self.run_classify_stdin("", mode=mode)
+                empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
                 self.assertEqual(empty_out["sentry_sidecar"], "true")
 
         for codeql_path in (
@@ -128,30 +87,10 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 codeql_out = self.run_classify_stdin(
                     f"{codeql_path}\n",
                     mode="codeql",
+                    include_metadata=True,
                 )
                 self.assertEqual(codeql_out["rust"], "true")
                 self.assertEqual(codeql_out["sentry_sidecar"], "true")
-
-    def run_gha_mode(
-        self,
-        cwd: Path,
-        env_overrides: dict[str, str],
-        mode: str = "check",
-    ) -> dict[str, str]:
-        output_file = self.tmp_root / f"github_output_{len(list(self.tmp_root.iterdir()))}.txt"
-        output_file.write_text("", encoding="utf-8")
-        env = os.environ.copy()
-        env["GITHUB_OUTPUT"] = str(output_file)
-        env.update(env_overrides)
-        result = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--mode", mode],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return parse_kv(output_file.read_text(encoding="utf-8"))
 
     def test_check_mode_gha_emits_sentry_sidecar_output(self) -> None:
         repo, base = self.init_repo()
@@ -177,6 +116,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                     repo,
                     {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": last_head},
                     mode="check",
+                    extra_keys=("sentry_sidecar", "macos_rust"),
                 )
                 self.assertEqual(out["sentry_sidecar"], exp_sidecar)
                 self.assertEqual(out["rust"], exp_rust)
@@ -193,6 +133,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             repo,
             {"EVENT_NAME": "workflow_dispatch", "BASE_SHA": last_head, "HEAD_SHA": last_head},
             mode="check",
+            extra_keys=("sentry_sidecar",),
         )
         self.assertEqual(fail_open["sentry_sidecar"], "true")
 
@@ -340,11 +281,11 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
         }
-        linux_cases = (
-            ("sidecar_only_passes", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "success"}, 0),
-            ("sidecar_only_fails_when_skipped", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "skipped"}, 1),
-            ("sidecar_only_fails_when_failed", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "failure"}, 1),
-            ("docs_only_skips_sidecar_passes", {}, 0),
+        linux_cases = [
+            ("sidecar_only_passes", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "success"}, 0, "verify=false"),
+            ("sidecar_only_fails_when_skipped", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "skipped"}, 1, None),
+            ("sidecar_only_fails_when_failed", {"SCOPE_SENTRY_SIDECAR": "true", "LINUX_SENTRY_SIDECAR_RESULT": "failure"}, 1, None),
+            ("docs_only_skips_sidecar_passes", {}, 0, "verify=false"),
             ("rust_and_sidecar_passes", {
                 "SCOPE_LINUX_RUST": "true",
                 "SCOPE_SENTRY_SIDECAR": "true",
@@ -359,7 +300,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "LINUX_SHARD_RESULT": "success",
                 "LINUX_CLI_SMOKE_RESULT": "success",
                 "LINUX_SENTRY_SIDECAR_RESULT": "success",
-            }, 0),
+            }, 0, "verify=false"),
             ("rust_and_sidecar_fails_on_sidecar_error", {
                 "SCOPE_LINUX_RUST": "true",
                 "SCOPE_SENTRY_SIDECAR": "true",
@@ -374,29 +315,15 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "LINUX_SHARD_RESULT": "success",
                 "LINUX_CLI_SMOKE_RESULT": "success",
                 "LINUX_SENTRY_SIDECAR_RESULT": "failure",
-            }, 1),
+            }, 1, None),
+        ]
+        self.run_gate_script_cases(
+            linux_gate_script,
+            linux_cases,
+            base_env=linux_base,
+            use_github_output=True,
+            subtest_key="linux_sidecar_gate",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, overrides, expected_rc in linux_cases:
-                with self.subTest(linux_sidecar_gate=label):
-                    gh_output = Path(tmp) / f"{label}.out"
-                    gh_output.write_text("", encoding="utf-8")
-                    env = os.environ.copy()
-                    env.update(linux_base)
-                    env.update(overrides)
-                    env["GITHUB_OUTPUT"] = str(gh_output)
-                    proc = subprocess.run(
-                        [BASH, "-e", "-c", linux_gate_script],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        expected_rc,
-                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                    )
 
         windows_base = {
             "EVENT_NAME": "pull_request",
@@ -423,12 +350,12 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "SCOPE_VSCODE_EXTENSION": "false",
             "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
         }
-        windows_cases = (
-            ("sidecar_only_passes", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "success"}, 0),
-            ("sidecar_only_fails_when_skipped", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"}, 1),
-            ("sidecar_only_fails_when_failed", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "failure"}, 1),
-            ("docs_only_skips_sidecar_passes", {}, 0),
-            ("draft_pr_skips_sidecar_passes", {"SCOPE_SKIP": "true", "SCOPE_WINDOWS_RUST": "", "SCOPE_SENTRY_SIDECAR": ""}, 0),
+        windows_cases = [
+            ("sidecar_only_passes", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "success"}, 0, None),
+            ("sidecar_only_fails_when_skipped", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"}, 1, None),
+            ("sidecar_only_fails_when_failed", {"SCOPE_SENTRY_SIDECAR": "true", "WINDOWS_SENTRY_SIDECAR_RESULT": "failure"}, 1, None),
+            ("docs_only_skips_sidecar_passes", {}, 0, None),
+            ("draft_pr_skips_sidecar_passes", {"SCOPE_SKIP": "true", "SCOPE_WINDOWS_RUST": "", "SCOPE_SENTRY_SIDECAR": ""}, 0, None),
             ("rust_and_sidecar_passes", {
                 "SCOPE_WINDOWS_RUST": "true",
                 "SCOPE_SENTRY_SIDECAR": "true",
@@ -441,7 +368,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "WINDOWS_PR_CORE_BUILD_RESULT": "success",
                 "WINDOWS_PR_CORE_SHARD_RESULT": "success",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "success",
-            }, 0),
+            }, 0, None),
             ("rust_and_sidecar_fails_on_sidecar_error", {
                 "SCOPE_WINDOWS_RUST": "true",
                 "SCOPE_SENTRY_SIDECAR": "true",
@@ -454,25 +381,15 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "WINDOWS_PR_CORE_BUILD_RESULT": "success",
                 "WINDOWS_PR_CORE_SHARD_RESULT": "success",
                 "WINDOWS_SENTRY_SIDECAR_RESULT": "failure",
-            }, 1),
+            }, 1, None),
+        ]
+        self.run_gate_script_cases(
+            windows_gate_script,
+            windows_cases,
+            base_env=windows_base,
+            use_github_output=False,
+            subtest_key="windows_sidecar_gate",
         )
-        for label, overrides, expected_rc in windows_cases:
-            with self.subTest(windows_sidecar_gate=label):
-                env = os.environ.copy()
-                env.update(windows_base)
-                env.update(overrides)
-                proc = subprocess.run(
-                    [BASH, "-e", "-c", windows_gate_script],
-                    env=env,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(
-                    proc.returncode,
-                    expected_rc,
-                    f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                )
 
 
 if __name__ == "__main__":
