@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -115,9 +116,10 @@ fn leaf_dirty_scan_performs_zero_historical_change_reads_with_warm_commit_graph(
 
     // Full `store_changed_view_with_replay` on leaf `@` also performs 0 store.get reads.
     counting.reset();
+    let mut tree_cache = TreeCache::new(&counting);
     let stored = store_changed_view_with_replay(
         &repo,
-        &counting,
+        &mut tree_cache,
         &multi_ref_view,
         &leaf_ws,
         &leaf_change,

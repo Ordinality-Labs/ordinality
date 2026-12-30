@@ -1,6 +1,8 @@
 name: Storefront Sync & Hygiene Remediation
 
 on:
+  schedule:
+    - cron: '17 5 * * *'
   workflow_dispatch:
     inputs:
       apply:
@@ -43,7 +45,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: storefront-sync-${{ github.run_id }}
+  group: storefront-sync
   cancel-in-progress: false
 
 jobs:
@@ -59,9 +61,9 @@ jobs:
         env:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
-          STALE_DAYS: ${{ inputs.stale_days || '7' }}
-          MAX_BRANCH_DELETIONS: ${{ inputs.max_branch_deletions || '0' }}
-          MAX_PR_CLOSURES: ${{ inputs.max_pr_closures || '0' }}
+          STALE_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.stale_days || '7' }}
+          MAX_BRANCH_DELETIONS: ${{ github.event_name == 'schedule' && '50' || inputs.max_branch_deletions || '0' }}
+          MAX_PR_CLOSURES: ${{ github.event_name == 'schedule' && '25' || inputs.max_pr_closures || '0' }}
         run: |
           python3 scripts/automation/storefront_sync.py \
             --dry-run \
@@ -83,7 +85,7 @@ jobs:
   apply:
     name: Apply storefront sync (maintainer-gated)
     needs: plan
-    if: ${{ inputs.apply == true }}
+    if: ${{ github.event_name == 'schedule' || inputs.apply == true }}
     environment:
       name: storefront-remediation
     runs-on: ubuntu-latest
@@ -93,13 +95,17 @@ jobs:
         with:
           fetch-depth: 1
       - name: Verify STOREFRONT_SYNC_TOKEN is configured
+        id: token_check
         shell: bash
         env:
           STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ -z "${STOREFRONT_SYNC_TOKEN//[[:space:]]/}" ]; then
-            echo "::error::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment." >&2
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              echo "token_configured=false" >> "${GITHUB_OUTPUT}"
+            fi
             guidance=$(cat <<'EOF'
           ## Storefront Sync Blocked: Missing `STOREFRONT_SYNC_TOKEN`
 
@@ -115,21 +121,31 @@ jobs:
           See `docs/github-storefront-and-branch-hygiene.md` for the full runbook (including running `python3 scripts/automation/storefront_sync.py --apply` locally with admin `gh` credentials).
           EOF
             )
-            printf '%s\n' "${guidance}" >&2
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               printf '%s\n' "${guidance}" >> "${GITHUB_STEP_SUMMARY}"
             fi
+            if [ "${EVENT_NAME:-}" = "schedule" ]; then
+              echo "::warning::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment; skipping scheduled storefront sync mutations."
+              printf '%s\n' "${guidance}" >&2
+              exit 0
+            fi
+            echo "::error::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment." >&2
+            printf '%s\n' "${guidance}" >&2
             exit 1
           fi
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "token_configured=true" >> "${GITHUB_OUTPUT}"
+          fi
       - name: Reconcile storefront settings and approved hygiene actions
+        if: steps.token_check.outputs.token_configured == 'true'
         env:
           STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
-          PRUNE_BRANCHES: ${{ inputs.prune_branches }}
-          CLOSE_STALE_BOT_PRS: ${{ inputs.close_stale_bot_prs }}
-          STALE_DAYS: ${{ inputs.stale_days || '7' }}
-          MAX_BRANCH_DELETIONS: ${{ inputs.max_branch_deletions || '0' }}
-          MAX_PR_CLOSURES: ${{ inputs.max_pr_closures || '0' }}
-          PAGES_WAIT_SECONDS: ${{ inputs.pages_wait_seconds || '180' }}
+          PRUNE_BRANCHES: ${{ github.event_name == 'schedule' && 'true' || inputs.prune_branches }}
+          CLOSE_STALE_BOT_PRS: ${{ github.event_name == 'schedule' && 'true' || inputs.close_stale_bot_prs }}
+          STALE_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.stale_days || '7' }}
+          MAX_BRANCH_DELETIONS: ${{ github.event_name == 'schedule' && '50' || inputs.max_branch_deletions || '0' }}
+          MAX_PR_CLOSURES: ${{ github.event_name == 'schedule' && '25' || inputs.max_pr_closures || '0' }}
+          PAGES_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '180' || inputs.pages_wait_seconds || '180' }}
         run: |
           set -euo pipefail
           args=(
@@ -151,6 +167,7 @@ jobs:
           fi
           python3 scripts/automation/storefront_sync.py "${args[@]}"
       - name: Verify zero storefront drift after apply
+        if: steps.token_check.outputs.token_configured == 'true'
         env:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
