@@ -329,7 +329,7 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-fn build_test_oidc_fixture(
+pub(crate) fn build_test_oidc_fixture(
     issuer: &str,
     repo: &str,
     eph: &pqvcs_kernel::crypto::KeyPair,
@@ -425,7 +425,7 @@ fn build_test_oidc_fixture(
 
 /// Serializes unit tests that observe or dispatch to `OidcVerifyPool::global()`
 /// so `cargo test`'s in-process test threads do not race on `dispatch_count()`.
-static OIDC_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static OIDC_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn make_test_jwks_resolver(issuer: &str, jwks_json: &str) -> JwksResolver {
     let jwks = crate::oidc::OfflineJwks::parse(jwks_json).unwrap();
@@ -919,10 +919,10 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     );
     let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
     assert_eq!(err.stable_kind(), "tlog_verification_failed");
-
     fs::remove_dir_all(&dir).unwrap();
 }
 
+mod bundle_overlap;
 mod key_file;
 mod oidc_overlap;
 mod probe_deferral;
