@@ -11,7 +11,10 @@ use pqvcs_kernel::KernelError;
 use super::super::{
     plan_tree_diffs, read_file_if_within_limit, DiffChangeKind, MAX_SIMILARITY_BLOB_BYTES,
 };
-use super::{match_rename_pairs, resolve_rename_source, DEFAULT_RENAME_THRESHOLD};
+use super::{
+    match_rename_pairs, resolve_rename_source, resolve_rename_source_cached, RenameDiffCache,
+    DEFAULT_RENAME_THRESHOLD,
+};
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
@@ -534,4 +537,209 @@ fn plan_tree_diffs_copy_detection_skips_chunks_for_oversized_files_and_matches_e
     assert!(copied
         .similarity
         .is_some_and(|s| s >= DEFAULT_RENAME_THRESHOLD));
+}
+
+fn file_entry(target: ObjectId) -> Entry {
+    Entry {
+        kind: EntryKind::File,
+        target,
+    }
+}
+
+#[test]
+fn match_rename_pairs_exact_duplicate_object_ids_tie_break_and_respect_prematched_flags() {
+    let store = BlobCountingStore::new();
+    let dup = store.put_blob(b"duplicate content\n");
+    let other = store.put_blob(b"completely different content\n");
+
+    // Indices 0, 1, 2 share `dup`; index 0 is pre-matched so Pass 1 must consume 1 then 2.
+    let deleted = vec![
+        (b"a_prematched.txt".to_vec(), file_entry(dup.clone())),
+        (b"b_dup.txt".to_vec(), file_entry(dup.clone())),
+        (b"c_dup.txt".to_vec(), file_entry(dup.clone())),
+        (b"d_other.txt".to_vec(), file_entry(other.clone())),
+    ];
+    // Index 0 is pre-matched; indices 1..=3 have `dup`, so excess index 3 stays unmatched.
+    let added = vec![
+        (b"w_prematched.txt".to_vec(), file_entry(dup.clone())),
+        (b"x_first.txt".to_vec(), file_entry(dup.clone())),
+        (b"y_second.txt".to_vec(), file_entry(dup.clone())),
+        (b"z_excess.txt".to_vec(), file_entry(dup)),
+        (b"z_other.txt".to_vec(), file_entry(other)),
+    ];
+
+    let mut matched_del = vec![true, false, false, false];
+    let mut matched_add = vec![true, false, false, false, false];
+
+    store.reset_counts();
+    let pairs = match_rename_pairs(
+        &store,
+        &deleted,
+        &added,
+        DEFAULT_RENAME_THRESHOLD,
+        &mut matched_del,
+        &mut matched_add,
+    )
+    .unwrap();
+
+    assert_eq!(
+        pairs
+            .iter()
+            .map(|p| (p.deleted_idx, p.added_idx, p.similarity))
+            .collect::<Vec<_>>(),
+        vec![(1, 1, 100), (2, 2, 100), (3, 4, 100)]
+    );
+    assert_eq!(matched_del, vec![true, true, true, true]);
+    assert_eq!(matched_add, vec![true, true, true, false, true]);
+    assert_eq!(store.blob_reads.get(), 0);
+}
+
+#[test]
+fn resolve_rename_source_cached_reuses_edge_diff_across_exact_and_fuzzy_lookups() {
+    let store = BlobCountingStore::new();
+    let dup_blob = store.put_blob(b"shared exact content\n");
+    let unique_blob = store.put_blob(b"unique exact content\n");
+    let fuzzy_old = store.put_blob(b"line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n");
+    let fuzzy_new = store.put_blob(b"line1\nline2\nline3\nline4\nline5\nline6\nline7\nEDITED\n");
+
+    let parent_tree = store.put_tree(&[
+        (b"z_dup.txt", EntryKind::File, &dup_blob),
+        (b"a_dup.txt", EntryKind::File, &dup_blob),
+        (b"m_unique.txt", EntryKind::File, &unique_blob),
+        (b"f_old.txt", EntryKind::File, &fuzzy_old),
+    ]);
+    let child_tree = store.put_tree(&[
+        (b"new_dup.txt", EntryKind::File, &dup_blob),
+        (b"new_unique.txt", EntryKind::File, &unique_blob),
+        (b"new_fuzzy.txt", EntryKind::File, &fuzzy_new),
+    ]);
+
+    let mut tree_cache = TreeCache::new(&store);
+    let mut diff_cache = RenameDiffCache::new();
+
+    // Identical parent and child trees fast-return without populating the cache.
+    let same = resolve_rename_source_cached(
+        &store,
+        &mut tree_cache,
+        &mut diff_cache,
+        &parent_tree,
+        &parent_tree,
+        &file_entry(unique_blob.clone()),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap();
+    assert!(same.is_none());
+    assert!(diff_cache.entries.is_empty());
+
+    // First lookup populates the cached edge diff and breaks duplicate ties lexicographically.
+    store.reset_counts();
+    let dup_match = resolve_rename_source_cached(
+        &store,
+        &mut tree_cache,
+        &mut diff_cache,
+        &parent_tree,
+        &child_tree,
+        &file_entry(dup_blob),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("duplicate exact rename should match");
+    assert_eq!(dup_match.old_path, b"a_dup.txt");
+    assert_eq!(dup_match.similarity, 100);
+    assert_eq!(store.blob_reads.get(), 0);
+    assert_eq!(diff_cache.entries.len(), 1);
+
+    // Subsequent lookups reuse the cached diff without invoking `diff_trees_with`
+    // (proven by passing a TreeCache backed by an empty store).
+    let empty_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mut empty_tree_cache = TreeCache::new(&empty_store);
+
+    let unique_match = resolve_rename_source_cached(
+        &store,
+        &mut empty_tree_cache,
+        &mut diff_cache,
+        &parent_tree,
+        &child_tree,
+        &file_entry(unique_blob),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("cached exact rename should match without tree diff");
+    assert_eq!(unique_match.old_path, b"m_unique.txt");
+    assert_eq!(unique_match.similarity, 100);
+    assert_eq!(store.blob_reads.get(), 0);
+
+    let fuzzy_match = resolve_rename_source_cached(
+        &store,
+        &mut empty_tree_cache,
+        &mut diff_cache,
+        &parent_tree,
+        &child_tree,
+        &file_entry(fuzzy_new),
+        DEFAULT_RENAME_THRESHOLD,
+    )
+    .unwrap()
+    .expect("cached fuzzy rename should match without tree diff");
+    assert_eq!(fuzzy_match.old_path, b"f_old.txt");
+    assert!(fuzzy_match.similarity >= DEFAULT_RENAME_THRESHOLD);
+    assert_eq!(diff_cache.entries.len(), 1);
+}
+
+#[test]
+fn rename_diff_cache_evicts_least_recently_used_edge_at_capacity() {
+    let store = BlobCountingStore::new();
+    let (b1, b2, b3) = (
+        store.put_blob(b"one\n"),
+        store.put_blob(b"two\n"),
+        store.put_blob(b"three\n"),
+    );
+    let p1 = store.put_tree(&[(b"old1.txt", EntryKind::File, &b1)]);
+    let c1 = store.put_tree(&[(b"new1.txt", EntryKind::File, &b1)]);
+    let p2 = store.put_tree(&[(b"old2.txt", EntryKind::File, &b2)]);
+    let c2 = store.put_tree(&[(b"new2.txt", EntryKind::File, &b2)]);
+    let p3 = store.put_tree(&[(b"old3.txt", EntryKind::File, &b3)]);
+    let c3 = store.put_tree(&[(b"new3.txt", EntryKind::File, &b3)]);
+
+    let (e1, e2, e3) = (file_entry(b1), file_entry(b2), file_entry(b3));
+    let mut tree_cache = TreeCache::new(&store);
+    let mut diff_cache = RenameDiffCache::with_capacity(2);
+    let empty_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mut empty_tc = TreeCache::new(&empty_store);
+    let t = DEFAULT_RENAME_THRESHOLD;
+
+    // Populate edges 1 and 2, then refresh edge 1 so edge 2 becomes LRU.
+    let m1 =
+        resolve_rename_source_cached(&store, &mut tree_cache, &mut diff_cache, &p1, &c1, &e1, t)
+            .unwrap();
+    let m2 =
+        resolve_rename_source_cached(&store, &mut tree_cache, &mut diff_cache, &p2, &c2, &e2, t)
+            .unwrap();
+    assert_eq!(m1.map(|m| m.old_path), Some(b"old1.txt".to_vec()));
+    assert_eq!(m2.map(|m| m.old_path), Some(b"old2.txt".to_vec()));
+    assert_eq!(diff_cache.entries.len(), 2);
+
+    let m1_hit =
+        resolve_rename_source_cached(&store, &mut empty_tc, &mut diff_cache, &p1, &c1, &e1, t)
+            .unwrap();
+    assert_eq!(m1_hit.map(|m| m.old_path), Some(b"old1.txt".to_vec()));
+
+    // Inserting edge 3 must evict edge 2 while keeping edges 1 and 3 cached.
+    let m3 =
+        resolve_rename_source_cached(&store, &mut tree_cache, &mut diff_cache, &p3, &c3, &e3, t)
+            .unwrap();
+    assert_eq!(m3.map(|m| m.old_path), Some(b"old3.txt".to_vec()));
+    assert_eq!(diff_cache.entries.len(), 2);
+    assert!(diff_cache.entries.contains_key(&(p1.clone(), c1.clone())));
+    assert!(!diff_cache.entries.contains_key(&(p2.clone(), c2.clone())));
+    assert!(diff_cache.entries.contains_key(&(p3.clone(), c3.clone())));
+
+    assert!(
+        resolve_rename_source_cached(&store, &mut empty_tc, &mut diff_cache, &p1, &c1, &e1, t)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        resolve_rename_source_cached(&store, &mut empty_tc, &mut diff_cache, &p2, &c2, &e2, t)
+            .is_err()
+    );
 }
