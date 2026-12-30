@@ -553,10 +553,9 @@ test("LogTreeProvider expands revisions to changed files and opens historical di
     await openRevDiff(...children[1].command.arguments); // modified
     await openRevDiff(...children[2].command.arguments); // deleted
 
-    assert.equal(harness.executedCommands.length, 3);
-    const [addedLeft, addedRight] = harness.executedCommands[0].args as [MockUri, MockUri];
-    const [modLeft, modRight] = harness.executedCommands[1].args as [MockUri, MockUri];
-    const [delLeft, delRight] = harness.executedCommands[2].args as [MockUri, MockUri];
+    const diffCalls = harness.executedCommands.filter((c) => c.command === "vscode.diff");
+    assert.equal(diffCalls.length, 3);
+    const [[addedLeft, addedRight], [modLeft, modRight], [delLeft, delRight]] = diffCalls.map((c) => c.args as [MockUri, MockUri]);
     // added: empty left -> toRev right
     assert.match(addedLeft.query, /empty=1/);
     assert.match(addedRight.query, /rev=rev_2222bbbb/);

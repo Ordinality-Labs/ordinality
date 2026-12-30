@@ -11,6 +11,7 @@ EXPECTED_NPM_TOOLS_VERSIONS: dict[str, str] = {
     "@google-cloud/spannercg": "0.1.19",
     "@sourcegraph/scip-python": "0.6.8",
     "@sourcegraph/scip-typescript": "0.6.2",
+    "wrangler": "4.177.0",
 }
 EXPECTED_VSCODE_OVSX_VERSION = "0.10.10"
 

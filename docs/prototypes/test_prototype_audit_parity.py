@@ -224,28 +224,37 @@ class PrototypeAuditParityTest(unittest.TestCase):
             / "log_export_html"
             / "assets.rs"
         )
+        base_assets_text = shipped_assets.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
+            bad_assets = tmp / "assets.rs"
+            bad_assets.write_text(
+                base_assets_text.replace("--lane-color-0: #38bdf8;", "--lane-color-0: #1e293b;")
+                .replace("--run-accent-0: #93c5fd;", "--run-accent-0: #1e293b;")
+                .replace("--run-pill-bg-0: #2151da;", "--run-pill-bg-0: #facc15;"),
+                encoding="utf-8",
+            )
             bad_html = tmp / "log_export_html.rs"
             bad_html.write_text(
-                'const LANE_COLORS: [&str; 2] = ["#1e293b", "#059669"];\n'
-                'const RUN_ACCENTS: [&str; 2] = ["#9a3412", "#facc15"];\n'
                 'let s = "<svg id=\\"dag-svg\\" role=\\"img\\" aria-label=\\"DAG\\">";\n'
                 'let n = "<g class=\\"dag-node\\" tabindex=\\"0\\" role=\\"button\\">";\n',
                 encoding="utf-8",
             )
             report = audit_html_dag_viewer(
-                SUITE_CLUTTER_PATTERNS, assets_rs=shipped_assets, html_rs=bad_html
+                SUITE_CLUTTER_PATTERNS, assets_rs=bad_assets, html_rs=bad_html
             )
             self.assertFalse(report["passed"])
-            # LANE_COLORS[0] fails dark --bg, RUN_ACCENTS[0] fails dark --bg, RUN_ACCENTS[1] fails white pill text.
+            # Dark --lane-color-0 and --run-accent-0 fail --bg; light --run-pill-bg-0 fails --run-pill-fg.
             self.assertGreaterEqual(report["contrast_error_count"], 3, report["contrast_errors"])
             joined_contrast = "\n".join(report["contrast_errors"])  # type: ignore[arg-type]
-            self.assertIn("LANE_COLORS[0]", joined_contrast)
-            self.assertIn("RUN_ACCENTS[0]", joined_contrast)
-            self.assertIn("RUN_ACCENTS[1]", joined_contrast)
+            self.assertIn("--lane-color-0", joined_contrast)
+            self.assertIn("--run-accent-0", joined_contrast)
+            self.assertIn("--run-pill-bg-0", joined_contrast)
             self.assertEqual(report["aria_error_count"], 1, report["aria_errors"])
             self.assertIn('role="img"', report["aria_errors"][0])  # type: ignore[index]
+            joined_a11y = "\n".join(report["a11y_errors"])  # type: ignore[arg-type]
+            self.assertIn("Ordinality Evolution DAG Viewer", joined_a11y)
+            self.assertIn(".run-cluster-pill", joined_a11y)
 
     def test_html_dag_viewer_rejects_low_opacity_dimming_and_clipped_narrow_reflow(self) -> None:
         shipped_assets = (
