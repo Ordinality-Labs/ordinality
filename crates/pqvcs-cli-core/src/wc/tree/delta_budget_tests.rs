@@ -731,3 +731,5 @@ fn tree_stats_index_v2_conflict_states_and_v1_degradation() {
     assert_eq!(recovered.get(&id(5)), Some(upper_only));
     assert!(!recovered.get(&id(5)).unwrap().max_depth_exact());
 }
+
+mod dirty_keys_tests;

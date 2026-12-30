@@ -532,6 +532,18 @@ jobs:
             --set oidc.jwksRefreshSecs=300 \
             -s templates/bootstrap-job.yaml)"
           printf "%s\n" "$rendered_pilot" | grep -Fq -- "--local-evaluation-pilot"
+          rendered_siem="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set admin.existingTokenSecret=ordinality-admin-tokens \
+            --set audit.siemPush.webhookUrl=https://siem.example.com/services/collector/event \
+            --set audit.siemPush.format=splunk_hec \
+            --set audit.siemPush.existingAuthSecret=ordinality-siem-auth \
+            -s templates/hosted-service.yaml)"
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-admin-tokens"
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "https://siem.example.com/services/collector/event"'
+          printf "%s\n" "$rendered_siem" | grep -Fq 'value: "splunk_hec"'
+          printf "%s\n" "$rendered_siem" | grep -Fq "name: ordinality-siem-auth"
           if helm template ordinality-ci deploy/helm/ordinality-appliance \
             --set postgres.password=ci-lint-placeholder \
             --set license.existingSecret=ci-vendor-license \
@@ -6261,8 +6273,10 @@ jobs:
           fi
       - name: Test fault injection (pqvcs-cli)
         if: matrix.lane == 'FaultInjection'
+        env:
+          ORD_TEST_WORKERS: 2
         run: |
-          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          cargo nextest run --locked --profile ci-fault -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi

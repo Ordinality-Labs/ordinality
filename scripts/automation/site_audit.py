@@ -16,6 +16,7 @@ Verifies that the ordinality.dev Cloudflare Worker source under `site/`:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -24,8 +25,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SITE_DIR = REPO_ROOT / "site"
-REPO_DOCS_URL = "https://github.com/Ordinality-Labs/ordinality/blob/main/docs"
+REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+REPO_DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
+DISABLED_PAGES_HOST = "ordinality-labs.github.io"
 MAX_WORKER_BUNDLE_BYTES = 512 * 1024
 
 SITE_SOURCE_FILES: tuple[str, ...] = (
@@ -214,9 +217,37 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
         if "{{walkthrough}}" not in docs_html and WALKTHROUGH_URL not in docs_html:
             findings.append("site/docs.html: missing /workbench/ walkthrough link")
 
+    docs_dir = site_dir.parent / "docs"
+    blob_docs_prefix = f"{REPO_DOCS_URL}/"
+    for name in ("docs.html", "status.html", "try.html"):
+        page_path = site_dir / name
+        if not page_path.is_file():
+            continue
+        expanded = (
+            page_path.read_text(encoding="utf-8")
+            .replace("{{repo}}", REPO_URL)
+            .replace("{{docs}}", REPO_DOCS_URL)
+            .replace("{{walkthrough}}", WALKTHROUGH_URL)
+        )
+        for href in re.findall(r'href="([^"]+)"', expanded):
+            if DISABLED_PAGES_HOST in href.lower():
+                findings.append(f"site/{name}: links to disabled GitHub Pages URL ({href})")
+            elif href.startswith(blob_docs_prefix):
+                rel_doc = href[len(blob_docs_prefix) :].split("#", 1)[0].split("?", 1)[0]
+                if not rel_doc:
+                    findings.append(f"site/{name}: empty docs path in {href}")
+                elif docs_dir.is_dir() and not (docs_dir / rel_doc).is_file():
+                    findings.append(
+                        f"site/{name}: linked doc does not exist at docs/{rel_doc} ({href})"
+                    )
+
     build_path = site_dir / "build.mjs"
     if build_path.is_file():
         build_js = build_path.read_text(encoding="utf-8")
+        if DISABLED_PAGES_HOST in build_js.lower():
+            findings.append(
+                f"site/build.mjs: hardcodes disabled GitHub Pages host ({DISABLED_PAGES_HOST!r})"
+            )
         if REPO_DOCS_URL not in build_js:
             findings.append(
                 f"site/build.mjs: missing repository docs URL ({REPO_DOCS_URL!r})"
@@ -275,18 +306,44 @@ def check_site_build(
     return findings
 
 
+def find_live_site_drift(origin: str = "https://ordinality.dev") -> list[str]:
+    """Run live-site drift and external link checks against ordinality.dev."""
+    live_audit_script = DEFAULT_SITE_DIR / "live_audit.py"
+    proc = subprocess.run(
+        [sys.executable, str(live_audit_script), "--origin", origin, "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        detail = (proc.stderr or proc.stdout).strip()
+        return [
+            f"site/live_audit.py: failed to parse JSON output (exit {proc.returncode}): {detail}"
+        ]
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        return [f"site/live_audit.py: unexpected JSON output shape: {parsed!r}"]
+    return parsed
+
+
 def find_site_drift(
     site_dir: Path = DEFAULT_SITE_DIR,
     *,
     run_build: bool = True,
     node_bin: str | None = None,
+    check_live: bool = False,
+    live_origin: str = "https://ordinality.dev",
 ) -> list[str]:
-    """Run all site/ honesty, onboarding coverage, and build checks."""
+    """Run all site/ honesty, onboarding coverage, build, and optional live-site checks."""
     findings: list[str] = []
     findings.extend(check_site_honesty(site_dir))
     findings.extend(check_site_content(site_dir))
     if run_build:
         findings.extend(check_site_build(site_dir, node_bin=node_bin))
+    if check_live:
+        findings.extend(find_live_site_drift(origin=live_origin))
     return findings
 
 

@@ -41,8 +41,10 @@ pub(crate) enum ConflictState {
     Conflicted,
 }
 
+/// Verified [`TreeStats`] paired with its persisted subtree conflict state for
+/// deferred `.ord/tree-stats.cache` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TreeStatsRecord {
+pub struct TreeStatsRecord {
     stats: TreeStats,
     conflict: ConflictState,
 }
@@ -299,6 +301,13 @@ impl TreeStatsIndex {
         Self::persist_entries_to(repo.dir(), entries);
     }
 
+    /// Merges `records` (ordered oldest-to-newest, preserving conflict state)
+    /// into `.ord/tree-stats.cache` and writes it atomically. No-op when
+    /// `records` is empty.
+    pub fn persist_records(repo: &Repo, records: &[(ObjectId, TreeStatsRecord)]) {
+        Self::persist_records_to(repo.dir(), records);
+    }
+
     fn persist_entries_to(dir: &Path, entries: &[(ObjectId, TreeStats)]) {
         if entries.is_empty() {
             return;
@@ -482,7 +491,7 @@ impl TreeCache<'_> {
                 );
                 let stats_changed = existing_stats != Some(merged_stats);
                 if !already_clean || stats_changed {
-                    self.stats_dirty = true;
+                    self.dirty_stats_keys.insert(id.clone());
                 }
                 self.stats.insert(id.clone(), Some(merged_stats));
                 self.conflict_summaries
@@ -497,7 +506,7 @@ impl TreeCache<'_> {
                 if !already_conflicted
                     && self.stats.entries.get(&id).and_then(|&(v, _)| v).is_some()
                 {
-                    self.stats_dirty = true;
+                    self.dirty_stats_keys.insert(id.clone());
                 }
             }
         }
@@ -536,8 +545,8 @@ impl TreeCache<'_> {
         self.stats.get(id).copied().flatten()
     }
 
-    /// Records newly computed [`TreeStats`] in memory and marks the cache
-    /// dirty when a new verified entry is added.
+    /// Records newly computed [`TreeStats`] in memory and marks the key
+    /// dirty when a new verified entry is added or changed.
     pub(super) fn record_computed_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
         let merged = match (self.stats.entries.get(&id).and_then(|&(v, _)| v), stats) {
             (Some(existing), Some(new_stats)) => Some(existing.merge_same_tree(new_stats)),
@@ -546,7 +555,7 @@ impl TreeCache<'_> {
         if let Some(new_stats) = merged
             && self.stats.entries.get(&id).and_then(|&(v, _)| v) != Some(new_stats)
         {
-            self.stats_dirty = true;
+            self.dirty_stats_keys.insert(id.clone());
         }
         self.stats.insert(id, merged);
     }
@@ -575,38 +584,40 @@ impl TreeCache<'_> {
         }
     }
 
-    fn take_dirty_records(&self) -> Vec<(ObjectId, TreeStatsRecord)> {
-        if !self.stats_dirty {
+    /// Extracts newly computed verified [`TreeStatsRecord`] entries (preserving
+    /// subtree conflict state) in LRU recency order for dirty keys only, or an
+    /// empty `Vec` when no keys were modified.
+    pub fn take_dirty_records(&self) -> Vec<(ObjectId, TreeStatsRecord)> {
+        if self.dirty_stats_keys.is_empty() {
             return Vec::new();
         }
         let mut items: Vec<(u64, ObjectId, TreeStatsRecord)> = self
-            .stats
-            .entries
+            .dirty_stats_keys
             .iter()
-            .filter_map(|(id, &(opt_stats, tick))| {
-                let stats = opt_stats?;
-                let conflict = match self.conflict_summaries.entries.get(id) {
-                    Some(&(SubtreeConflictSummary::Clean(_), _)) => ConflictState::Clean,
-                    Some(&(SubtreeConflictSummary::Conflicted, _)) => ConflictState::Conflicted,
-                    None => ConflictState::Unknown,
-                };
-                Some((tick, id.clone(), TreeStatsRecord { stats, conflict }))
+            .filter_map(|id| {
+                if let Some(&(Some(stats), tick)) = self.stats.entries.get(id) {
+                    let conflict = match self.conflict_summaries.entries.get(id) {
+                        Some(&(SubtreeConflictSummary::Clean(_), _)) => ConflictState::Clean,
+                        Some(&(SubtreeConflictSummary::Conflicted, _)) => ConflictState::Conflicted,
+                        None => ConflictState::Unknown,
+                    };
+                    Some((tick, id.clone(), TreeStatsRecord { stats, conflict }))
+                } else if let Some(&(SubtreeConflictSummary::Clean(stats), tick)) =
+                    self.conflict_summaries.entries.get(id)
+                {
+                    Some((
+                        tick,
+                        id.clone(),
+                        TreeStatsRecord {
+                            stats,
+                            conflict: ConflictState::Clean,
+                        },
+                    ))
+                } else {
+                    None
+                }
             })
             .collect();
-        for (id, &(summary, tick)) in &self.conflict_summaries.entries {
-            if let SubtreeConflictSummary::Clean(stats) = summary
-                && !self.stats.entries.contains_key(id)
-            {
-                items.push((
-                    tick,
-                    id.clone(),
-                    TreeStatsRecord {
-                        stats,
-                        conflict: ConflictState::Clean,
-                    },
-                ));
-            }
-        }
         items.sort_unstable_by_key(|&(tick, _, _)| tick);
         items
             .into_iter()
@@ -615,16 +626,20 @@ impl TreeCache<'_> {
     }
 
     /// Extracts newly computed verified [`TreeStats`] entries in LRU recency
-    /// order if this cache computed any new stats, or an empty `Vec` otherwise.
+    /// order for dirty keys only, or an empty `Vec` otherwise.
     pub fn take_dirty_stats(&self) -> Vec<(ObjectId, TreeStats)> {
-        if !self.stats_dirty {
+        if self.dirty_stats_keys.is_empty() {
             return Vec::new();
         }
         let mut items: Vec<(u64, ObjectId, TreeStats)> = self
-            .stats
-            .entries
+            .dirty_stats_keys
             .iter()
-            .filter_map(|(id, &(opt_stats, tick))| opt_stats.map(|s| (tick, id.clone(), s)))
+            .filter_map(|id| {
+                self.stats
+                    .entries
+                    .get(id)
+                    .and_then(|&(opt_stats, tick)| opt_stats.map(|s| (tick, id.clone(), s)))
+            })
             .collect();
         items.sort_unstable_by_key(|&(tick, _, _)| tick);
         items
@@ -636,7 +651,7 @@ impl TreeCache<'_> {
     /// Persists any newly computed verified [`TreeStats`] entries to
     /// `.ord/tree-stats.cache` via an atomic write-and-rename.
     pub fn persist_local_stats(&self, repo: &Repo) {
-        if !self.stats_dirty {
+        if self.dirty_stats_keys.is_empty() {
             return;
         }
         self.persist_local_stats_to(repo.dir());
