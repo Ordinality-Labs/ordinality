@@ -7,6 +7,29 @@ use crate::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification,
     m4_feature_qualification_ref, QUALIFICATION_SCHEMA_VERSION,
 };
+use crate::validation::valid_test_selector;
+
+#[test]
+fn valid_test_selector_requires_at_least_two_valid_ident_segments() {
+    assert!(valid_test_selector("a::b"));
+    assert!(valid_test_selector("mod_1::tests::case_2"));
+    assert!(valid_test_selector("_a::B9::c_0::d"));
+
+    assert!(!valid_test_selector(""));
+    assert!(!valid_test_selector("single"));
+    assert!(!valid_test_selector("_single_ident"));
+    assert!(!valid_test_selector("::"));
+    assert!(!valid_test_selector("a::::b"));
+    assert!(!valid_test_selector("::a::b"));
+    assert!(!valid_test_selector("a::b::"));
+    assert!(!valid_test_selector("a:b"));
+    assert!(!valid_test_selector("a:::b"));
+    assert!(!valid_test_selector("a::bad-name"));
+    assert!(!valid_test_selector("9bad::ok"));
+    assert!(!valid_test_selector("a::9bad"));
+    assert!(!valid_test_selector("a::b::9bad"));
+    assert!(!valid_test_selector("a::b::has space"));
+}
 
 #[test]
 fn cached_decoder_corpus_matches_uncached_compilation() {
