@@ -8,6 +8,7 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   doctest=<true|false>
   sign_action=<true|false>
   verify_proof_action=<true|false>
+  verify_provenance_action=<true|false>
   ord_tui=<true|false>
   vscode_extension=<true|false>
   appliance_container=<true|false>
@@ -99,16 +100,12 @@ E5_STATIC_ROOTS = frozenset({
     "pqvcs-server-proofs-witness", "pqvcs-server-qualification",
 })
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
-VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
-ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
-VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
+VERIFY_PROOF_ACTION_ROOTS = VERIFY_PROVENANCE_ACTION_ROOTS = ORD_TUI_ROOTS = VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
-ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
+ACTION_LANES = frozenset({"sign_action", "verify_proof_action", "verify_provenance_action"})
 VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
 NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
-ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
-    {"verify_proof_action", "ord_tui", "vscode_extension"}
-)
+ROOT_NON_LIB_EXCLUDED_LANES = frozenset({"verify_proof_action", "verify_provenance_action", "ord_tui", "vscode_extension"})
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
 
@@ -394,6 +391,7 @@ def _load_workspace_graph_data(
             | E5_STATIC_ROOTS
             | SIGN_ACTION_ROOTS
             | VERIFY_PROOF_ACTION_ROOTS
+            | VERIFY_PROVENANCE_ACTION_ROOTS
             | ORD_TUI_ROOTS
             | VSCODE_EXTENSION_ROOTS
             | APPLIANCE_CONTAINER_ROOTS
@@ -467,6 +465,7 @@ def _load_workspace_graph_data(
         "doctest": compute_closure(doctest_roots),
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
         "verify_proof_action": compute_closure(VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False),
+        "verify_provenance_action": compute_closure(VERIFY_PROVENANCE_ACTION_ROOTS, with_root_dev=False),
         "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
         "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
@@ -582,7 +581,7 @@ def classify_action_lanes_for_graph(
     graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     return _classify_lanes_for_graph(
-        graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped
+        graph, paths, ("sign_action", "verify_proof_action", "verify_provenance_action"), check_workflow_scoped=check_workflow_scoped
     )
 
 
@@ -900,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "vscode_extension"))):
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")), (visual_tool_lanes, ("ord_tui", "vscode_extension"))):
         for key in keys:
             print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
