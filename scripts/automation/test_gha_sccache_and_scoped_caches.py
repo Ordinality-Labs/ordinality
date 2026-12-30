@@ -328,7 +328,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 16)
+        self.assertEqual(export_count, 17)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
@@ -336,6 +336,7 @@ cat "{caches_file.as_posix()}"
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
+            "linux_ord_mcp": ("Restore ord-mcp target cache", "ord_mcp_target_cache"),
             "linux_vscode_extension": ("Restore target cache", "target_cache"),
             "windows_build": ("Restore target cache", "target_cache"),
             "windows_e5": ("Restore target cache", "target_cache"),
@@ -388,7 +389,7 @@ cat "{caches_file.as_posix()}"
                     job_body.index("- name: Restore source mtimes from verify-proof target cache"),
                     "linux_verify_proof_action must configure sccache before restoring source mtimes",
                 )
-            elif job_name == "linux_ord_tui":
+            elif job_name in ("linux_ord_tui", "linux_ord_mcp"):
                 cold_ord_expr = (
                     "(needs.scope.outputs.linux_rust != 'true' && "
                     "steps.ord_cache.outputs.cache-hit != 'true' && "
@@ -405,12 +406,12 @@ cat "{caches_file.as_posix()}"
                 self.assertLess(
                     job_body.index("- name: Restore source mtimes from target cache"),
                     job_body.index(f"- name: {restore_name}"),
-                    "linux_ord_tui must restore ord-tui target cache after restoring target cache mtimes",
+                    f"{job_name} must restore sidecar target cache after restoring target cache mtimes",
                 )
                 self.assertLess(
                     job_body.index("- name: Configure sccache"),
                     job_body.index("- name: Build ord CLI binary"),
-                    "linux_ord_tui must configure sccache before building ord CLI binary",
+                    f"{job_name} must configure sccache before building ord CLI binary",
                 )
             elif job_name == "linux_vscode_extension":
                 prefix = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
@@ -917,9 +918,8 @@ cat "{caches_file.as_posix()}"
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 5)
-
-        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_vscode_extension"):
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 6)
+        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension"):
             with self.subTest(job=job_name):
                 match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",

@@ -319,6 +319,7 @@
       if (
         cmdHead === 'stash' ||
         cmdHead === 'shelve' ||
+        (cmdHead === 'git' && args[0] === 'sparse') ||
         cmdHead === 'sparse' ||
         cmdHead === 'bisect' ||
         cmdHead === 'workspace'
@@ -391,7 +392,7 @@
       var helpOut =
         'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify ' +
         activeProofPath +
-        ' | ord stash list | ord shelve show | ord sparse list | ord bisect status | ord workspace list | ord pr list | ord rehearse pr 1786 | ord clone https://github.com/' +
+        ' | ord stash list | ord shelve show | ord git sparse list | ord bisect status | ord workspace list | ord pr list | ord pr view 1786 | ord clone https://github.com/' +
         activeRepoName +
         '.git | ord pull --dry-run';
       appendCliLog(displayCmd, helpOut);
