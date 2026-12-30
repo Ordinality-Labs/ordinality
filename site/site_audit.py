@@ -547,7 +547,12 @@ console.log(JSON.stringify({ errors }));
     return errors
 
 
-def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict[str, Any]:
+def run_audit(
+    site_dir: Path = SITE_DIR,
+    summary_md: Path | None = None,
+    *,
+    skip_build: bool = False,
+) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
     checks = {
@@ -556,8 +561,9 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
-        "build_and_worker": audit_build_and_worker(site_dir),
     }
+    if not skip_build:
+        checks["build_and_worker"] = audit_build_and_worker(site_dir)
     all_errors = [err for errs in checks.values() for err in errs]
     return {
         "passed": not all_errors,
@@ -570,9 +576,14 @@ def run_audit(site_dir: Path = SITE_DIR, summary_md: Path | None = None) -> dict
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Run static parity checks only and skip Node build/Worker runtime probe.",
+    )
     args = parser.parse_args(argv)
 
-    report = run_audit()
+    report = run_audit(skip_build=args.skip_build)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
