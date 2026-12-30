@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -773,57 +774,51 @@ except ModuleNotFoundError:
     )
 
 _INTERACTIVE_PANEL_TAGS = frozenset({"button", "input", "select", "textarea"})
-_INTERACTIVE_PANEL_ROLES = frozenset(
-    {
-        "button",
-        "link",
-        "checkbox",
-        "radio",
-        "switch",
-        "tab",
-        "menuitem",
-        "textbox",
-        "combobox",
-        "slider",
-        "spinbutton",
-        "option",
-    }
-)
+_INTERACTIVE_PANEL_ROLES = frozenset({
+    "button",
+    "link",
+    "checkbox",
+    "radio",
+    "switch", "tab",
+    "menuitem", "textbox", "combobox", "slider", "spinbutton", "option",
+})
 _JS_INTERACTIVE_CONTROL_RE = re.compile(
     r"""(?:<button\b|<input\b|<select\b|<textarea\b|role\s*=\s*["']button["']|\baddEventListener\s*\()""",
     re.IGNORECASE,
 )
 
 
-class _PanelInteractiveControlParser(HTMLParser):
-    """Inspect a specific `data-view-panel` subtree for interactive controls and mount IDs."""
+class _AllPanelsInteractiveControlParser(HTMLParser):
+    """Index every `data-view-panel` subtree for interactive controls and mount IDs in one pass."""
 
-    def __init__(self, target_panel: str) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.target_panel = target_panel
-        self.found_panel = False
-        self.has_interactive_control = False
-        self.mount_ids: list[str] = []
+        self.panels: dict[str, tuple[bool, list[str]]] = {}
         self._stack: list[str] = []
-        self._panel_depth: int | None = None
+        self._active_panels: list[tuple[str, int]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if self._panel_depth is None and attr_map.get("data-view-panel") == self.target_panel:
-            self.found_panel = True
-            self._panel_depth = len(self._stack)
-        if self._panel_depth is not None:
+        if "data-view-panel" in attr_map:
+            panel_name = attr_map["data-view-panel"]
+            if not any(active_name == panel_name for active_name, _ in self._active_panels):
+                self.panels.setdefault(panel_name, (False, []))
+                self._active_panels.append((panel_name, len(self._stack)))
+        if self._active_panels:
             el_id = attr_map.get("id", "").strip()
-            if el_id:
-                self.mount_ids.append(el_id)
             role = attr_map.get("role", "").strip().lower()
-            if (
+            is_interactive = (
                 tag_l in _INTERACTIVE_PANEL_TAGS
                 or (tag_l == "a" and "href" in attr_map)
                 or role in _INTERACTIVE_PANEL_ROLES
-            ):
-                self.has_interactive_control = True
+            )
+            for active_name, _ in self._active_panels:
+                has_ctrl, mount_ids = self.panels[active_name]
+                if el_id:
+                    mount_ids.append(el_id)
+                if is_interactive and not has_ctrl:
+                    self.panels[active_name] = (True, mount_ids)
         if tag_l not in _VOID_HTML_TAGS:
             self._stack.append(tag_l)
 
@@ -831,34 +826,39 @@ class _PanelInteractiveControlParser(HTMLParser):
         tag_l = tag.lower()
         while self._stack:
             popped = self._stack.pop()
-            if self._panel_depth is not None and len(self._stack) == self._panel_depth:
-                self._panel_depth = None
+            while self._active_panels and self._active_panels[-1][1] >= len(self._stack):
+                self._active_panels.pop()
             if popped == tag_l:
                 break
 
 
-def panel_has_interactive_controls(
-    panel_name: str,
-    html_text: str,
-    app_js_text: str = "",
-) -> bool:
-    """Return True when `data-view-panel="<panel_name>"` has an interactive control or verified JS binding."""
-    parser = _PanelInteractiveControlParser(panel_name)
+def index_panel_interactive_controls(html_text: str) -> dict[str, tuple[bool, tuple[str, ...]]]:
+    """Parse `html_text` once and map each `data-view-panel` name to `(has_interactive_control, mount_ids)`."""
+    parser = _AllPanelsInteractiveControlParser()
     parser.feed(html_text)
     parser.close()
-    if not parser.found_panel:
+    return {name: (has_ctrl, tuple(ids)) for name, (has_ctrl, ids) in parser.panels.items()}
+
+
+def panel_has_interactive_controls(
+    panel_name: str, html_text: str, app_js_text: str = "",
+    *, panel_index: Mapping[str, tuple[bool, tuple[str, ...]]] | None = None,
+) -> bool:
+    """Return True when `data-view-panel="<panel_name>"` has an interactive control or verified JS binding."""
+    panels = index_panel_interactive_controls(html_text) if panel_index is None else panel_index
+    entry = panels.get(panel_name)
+    if entry is None:
         return False
-    if parser.has_interactive_control:
+    has_interactive_control, mount_ids = entry
+    if has_interactive_control:
         return True
-    if not app_js_text or not parser.mount_ids:
+    if not app_js_text or not mount_ids:
         return False
-    for mount_id in parser.mount_ids:
+    for mount_id in mount_ids:
         ref_pat = re.compile(
             rf"""(?:getElementById\s*\(\s*["']{re.escape(mount_id)}["']\s*\)|querySelector\s*\(\s*["']#{re.escape(mount_id)}["']\s*\))"""
         )
         match = ref_pat.search(app_js_text)
-        if match is not None:
-            window = app_js_text[match.start() : match.start() + 4000]
-            if _JS_INTERACTIVE_CONTROL_RE.search(window):
-                return True
+        if match is not None and _JS_INTERACTIVE_CONTROL_RE.search(app_js_text[match.start() : match.start() + 4000]):
+            return True
     return False
