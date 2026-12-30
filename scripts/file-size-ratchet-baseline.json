@@ -348,12 +348,11 @@
     "scripts/prune_target_cache.py": 983,
     "scripts/rust_lexer.py": 812,
     "scripts/validate_artifact_schemas.py": 840,
-    "sidecars/ord-tui/src/app.rs": 816,
     "sidecars/ord-tui/src/app_modal_worker.rs": 850,
     "sidecars/ord-tui/src/app_remote.rs": 873,
     "sidecars/ord-tui/src/client.rs": 895,
     "sidecars/ord-tui/src/model.rs": 896,
-    "sidecars/ord-tui/src/ui_views.rs": 842
+    "sidecars/ord-tui/src/ui_views.rs": 831
   },
   "test_allowlist": {
     "crates/pqvcs-build-firewall/src/firewall/tests/mod.rs": 892,
