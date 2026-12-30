@@ -453,9 +453,15 @@ GitHub Actions (`integration_id: 15368`) with
 - `Gitleaks secret scan`
 - `Privacy & hygiene guard`
 
-`.github/workflows/ruleset-drift.yml` remains strictly read-only
-(`contents: read`, `RULESET_AUDIT_TOKEN`, `--verify` only) and never mutates
-live GitHub settings.
+The `ruleset-drift` verification job in `.github/workflows/ruleset-drift.yml`
+remains strictly read-only (`contents: read`, `RULESET_AUDIT_TOKEN`,
+`--verify --json-report` only) and never mutates live GitHub settings. It
+uploads the structured JSON report artifact (`ruleset-drift-audit-result`) for
+a downstream least-privilege `drift-alert` job (`contents: read`,
+`issues: write`) running `scripts/automation/ruleset_drift_issue.py`, which
+creates or updates one deduplicated tracking issue with the live findings and
+remediation steps when drift is detected and automatically closes it once
+`--verify` reports zero findings.
 
 ### Maintainer-gated remediation workflow (`.github/workflows/ruleset-sync.yml`)
 
@@ -495,6 +501,9 @@ Maintainers with a local admin token (`gh auth login` or `GH_TOKEN` with
 locally:
 
 ```bash
+# 0. Offline unit tests for required checks, JSON drift report, and issue alert logic.
+python3 -m unittest scripts/automation/test_required_checks.py
+
 # 1. Read-only drift check (exits non-zero if live ruleset differs from contract).
 python3 scripts/automation/ruleset_sync.py --verify
 
