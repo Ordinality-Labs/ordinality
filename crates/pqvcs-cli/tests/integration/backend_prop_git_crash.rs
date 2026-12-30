@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 mod helpers;
 use helpers::{
     assert_staged_input_preserved, build_cached_crash_template, commit_interference_in_process,
-    stage_rescue_input, CrashTemplate, RepositoryPayloads,
+    stage_rescue_input, write_loose_object_unsynced, CrashTemplate, RepositoryPayloads,
 };
 
 use pqvcs_cli::commands::save::record_save_commit;
@@ -31,7 +31,7 @@ use pqvcs_cli::git::binary::Git;
 use pqvcs_cli::git::config::GitConfig;
 use pqvcs_cli::git::index::dirc::{serialize_dirc, DircEntry, StatFields};
 use pqvcs_cli::git::objects::zlib::read_loose_zlib;
-use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, LooseWriter, NewCommit};
+use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, NewCommit};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{self, OpIndex};
@@ -342,15 +342,16 @@ fn initialize_case_history(ord: &OrdHarness, signer: &Signer, git_config: &GitCo
         let bytes = format!("git-side input for seed {seed:#x}\n").into_bytes();
         fs::write(ord.work().join("git-only.txt"), &bytes).unwrap();
 
-        let writer = LooseWriter::new(ord.work().join(".git/objects"), FORMAT);
-        let blob_id = writer.write(GitObjectType::Blob, &bytes).unwrap();
+        let objs = ord.work().join(".git/objects");
+        let put = |ty, body: &[u8]| write_loose_object_unsynced(&objs, FORMAT, ty, body).unwrap();
+        let blob_id = put(GitObjectType::Blob, &bytes);
         let tree_bytes = tree_body(&[GitTreeEntry {
             mode: 0o100644,
             name: path.to_vec(),
             id: blob_id.clone(),
         }])
         .unwrap();
-        let tree_id = writer.write(GitObjectType::Tree, &tree_bytes).unwrap();
+        let tree_id = put(GitObjectType::Tree, &tree_bytes);
         let commit_bytes = commit_body(&NewCommit {
             tree: tree_id,
             parents: Vec::new(),
@@ -363,8 +364,7 @@ fn initialize_case_history(ord: &OrdHarness, signer: &Signer, git_config: &GitCo
             ord_agent_run: None,
         })
         .unwrap();
-        let commit_id = writer.write(GitObjectType::Commit, &commit_bytes).unwrap();
-        writer.flush().unwrap();
+        let commit_id = put(GitObjectType::Commit, &commit_bytes);
 
         let ref_path = ord.work().join(".git/refs/heads/main");
         if let Some(parent) = ref_path.parent() {
