@@ -684,7 +684,7 @@ exit 1
             ),
         );
 
-        let reply_dry = ord_command(
+        let reply_dry = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -696,10 +696,8 @@ exit 1
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(reply_dry.status.success(), "{reply_dry:?}");
         let reply_dry_json = stdout(&reply_dry);
         assert!(reply_dry_json.contains("\"number\":77"), "{reply_dry_json}");
@@ -712,7 +710,7 @@ exit 1
             "{reply_dry_json}"
         );
 
-        let reply_live = ord_command(
+        let reply_live = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -723,14 +721,12 @@ exit 1
                 "Inferred reply",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(reply_live.status.success(), "{reply_live:?}");
         assert!(stdout(&reply_live).contains("\"number\":77"));
 
-        let resolve_live = ord_command(
+        let resolve_live = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -739,16 +735,14 @@ exit 1
                 "PRRT_kwDO_inf",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(resolve_live.status.success(), "{resolve_live:?}");
         let resolve_json = stdout(&resolve_live);
         assert!(resolve_json.contains("\"number\":77"), "{resolve_json}");
         assert!(resolve_json.contains("\"resolved\":true"), "{resolve_json}");
 
-        let unresolve_live = ord_command(
+        let unresolve_live = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -758,10 +752,8 @@ exit 1
                 "--undo",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(unresolve_live.status.success(), "{unresolve_live:?}");
         let unresolve_json = stdout(&unresolve_live);
         assert!(unresolve_json.contains("\"number\":77"), "{unresolve_json}");
