@@ -24,7 +24,10 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. External links (opt-in via `--check-external-links`): verifies every
+  8. CLI sandbox parity: verifies site/try.html and site/site.js fixtures match
+     the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
+     config keys, version fields, restore defaults, and refs/ord/parked rules.
+  9. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -51,6 +54,13 @@ from site_audit_links import (
     _probe_external_url,
     audit_external_links,
     extract_worker_external_links,
+)
+from site_audit_sandbox import (
+    _TrySandboxParser,
+    _extract_cli_fixtures,
+    _extract_rust_brace_block,
+    _parse_clap_struct_flags,
+    audit_cli_sandbox_parity,
 )
 
 SITE_DIR = Path(__file__).resolve().parent
@@ -115,7 +125,7 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
     if not status_path.is_file():
         return ["missing site/status.html"]
 
-    for name in HTML_SOURCE_FILES + ("build.mjs",):
+    for name in HTML_SOURCE_FILES + ("build.mjs", "site.js"):
         path = site_dir / name
         if not path.is_file():
             errors.append(f"missing site/{name}")
@@ -699,6 +709,7 @@ console.log(JSON.stringify({ errors }));
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
+    repo_root: Path | None = None,
     *,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
@@ -706,12 +717,15 @@ def run_audit(
 ) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
+    if repo_root is None:
+        repo_root = site_dir.parent if (site_dir.parent / "crates").is_dir() else REPO_ROOT
     checks = {
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "build_and_worker": audit_build_and_worker(site_dir),
     }
     if check_external_links:
