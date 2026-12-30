@@ -1,7 +1,12 @@
 import * as path from "node:path";
 import type * as vscode from "vscode";
+import { formatRelativeTime } from "./formatting";
+import { renderInlineBlameHover } from "./inlineBlameHover";
 import { OrdClient } from "./ordClient";
-import { BlameData, BlameLine, BlameProvenance } from "./types";
+import { BlameData, BlameLine, BlameProvenance, ShowData } from "./types";
+
+const MAX_SHOW_CACHE_ENTRIES = 128;
+const HOVER_SHOW_DEBOUNCE_MS = 50;
 
 interface CachedBlame {
   version: number;
@@ -151,6 +156,8 @@ export class InlineBlameController
   private readonly getClient: (repoRoot?: string) => OrdClient | undefined;
   private readonly cache = new Map<string, CachedBlame>();
   private readonly inflight = new Map<string, Promise<BlameData | undefined>>();
+  private readonly showCache = new Map<string, ShowData>();
+  private readonly showInflight = new Map<string, Promise<ShowData | undefined>>();
   private readonly disposables: vscode.Disposable[] = [];
   private readonly decorationType?: vscode.TextEditorDecorationType;
   private readonly gutterDecorationTypes = new Map<
@@ -364,6 +371,8 @@ export class InlineBlameController
   public invalidateAll(): void {
     this.cache.clear();
     this.inflight.clear();
+    this.showCache.clear();
+    this.showInflight.clear();
     if (this.enabled || this.gutterEnabled) {
       void this.updateEditor(this.vscodeApi.window.activeTextEditor);
     }
@@ -466,7 +475,8 @@ export class InlineBlameController
       return;
     }
     const provenanceTag = formatProvenanceTag(lineInfo.provenance);
-    const contentText = `${shortId(lineInfo.change_id, 8)} · ${lineInfo.signer} · ${lineInfo.timestamp}${provenanceTag}`;
+    const relativeTime = formatRelativeTime(lineInfo.time, lineInfo.timestamp);
+    const contentText = `${shortId(lineInfo.change_id, 8)} · ${lineInfo.signer} · ${relativeTime}${provenanceTag}`;
     const lineEndChar =
       typeof doc.lineAt === "function"
         ? doc.lineAt(activeLine).range.end.character
@@ -486,13 +496,15 @@ export class InlineBlameController
 
   public async provideHover(
     document: vscode.TextDocument,
-    position: vscode.Position
+    position: vscode.Position,
+    token?: vscode.CancellationToken
   ): Promise<vscode.Hover | undefined> {
     if (
       this.disposed ||
       !this.enabled ||
       !this.vscodeApi.workspace.isTrusted ||
-      document.uri.scheme !== "file"
+      document.uri.scheme !== "file" ||
+      token?.isCancellationRequested
     ) {
       return undefined;
     }
@@ -507,70 +519,128 @@ export class InlineBlameController
       }
     }
     const blame = await this.getBlameForDocument(document);
-    if (!blame) {
+    if (this.disposed || !blame || token?.isCancellationRequested) {
       return undefined;
     }
     const lineInfo = this.findLine(blame, position.line + 1);
     if (!lineInfo) {
       return undefined;
     }
-    const lines = [
-      `**Ordinality Blame** (line ${lineInfo.line_number})`,
-      "",
-      `- **Change ID:** \`${lineInfo.change_id}\``,
-      `- **Revision:** \`${lineInfo.revision}\``,
-      `- **Signer:** ${lineInfo.signer}`,
-      `- **Timestamp:** ${lineInfo.timestamp}`,
-    ];
-    if (lineInfo.origin_path) {
-      lines.push(`- **Origin Path:** \`${lineInfo.origin_path}\``);
+
+    const repoRoot = this.getRepoRootForUri(document.uri);
+    const relPath =
+      repoRoot && document.uri.fsPath
+        ? toPosixRelPath(repoRoot, document.uri.fsPath)
+        : undefined;
+    const showData = repoRoot
+      ? await this.getShowForRevision(repoRoot, lineInfo.revision, token)
+      : undefined;
+    if (this.disposed || token?.isCancellationRequested) {
+      return undefined;
     }
-    const prov = lineInfo.provenance;
-    if (prov) {
-      lines.push(`- **Signer Kind:** \`${prov.signer_kind}\``);
-      lines.push(`- **Trust Status:** \`${prov.trust_status}\``);
-      if (prov.key_id) {
-        const localNote = prov.is_local_device ? " (local device)" : "";
-        lines.push(`- **Key ID:** \`${prov.key_id}\`${localNote}`);
-      }
-      if (prov.label) {
-        lines.push(`- **Label:** ${prov.label}`);
-      }
-      if (prov.revocation_reason) {
-        lines.push(`- **Revocation Reason:** ${prov.revocation_reason}`);
-      }
-      if (prov.run_id) {
-        lines.push(`- **Agent Run ID:** \`${prov.run_id}\``);
-      }
-      if (prov.workload) {
-        lines.push(`- **Workload:** \`${prov.workload}\``);
-      }
-      if (prov.delegator) {
-        const del = prov.delegator;
-        const delParts: string[] = [];
-        if (del.label) {
-          delParts.push(del.label);
-        }
-        if (del.key_id) {
-          delParts.push(`\`${del.key_id}\``);
-        }
-        delParts.push(`(${del.trust_status})`);
-        if (del.revocation_reason) {
-          delParts.push(`— ${del.revocation_reason}`);
-        }
-        lines.push(`- **Delegator:** ${delParts.join(" ")}`);
-      }
-      if (prov.operation_tag) {
-        lines.push(`- **Operation Tag:** \`${prov.operation_tag}\``);
-      }
+
+    return renderInlineBlameHover(
+      this.vscodeApi,
+      lineInfo,
+      showData,
+      repoRoot,
+      relPath
+    );
+  }
+
+  private waitHoverDebounce(token?: vscode.CancellationToken): Promise<boolean> {
+    if (token?.isCancellationRequested) {
+      return Promise.resolve(false);
     }
-    const markdown =
-      typeof this.vscodeApi.MarkdownString === "function"
-        ? new this.vscodeApi.MarkdownString(lines.join("\n"))
-        : ({ value: lines.join("\n") } as vscode.MarkdownString);
-    return typeof this.vscodeApi.Hover === "function"
-      ? new this.vscodeApi.Hover(markdown)
-      : ({ contents: [markdown] } as vscode.Hover);
+    return new Promise((resolve) => {
+      let settled = false;
+      let cancelSub: vscode.Disposable | undefined;
+      const finish = (proceed: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        cancelSub?.dispose();
+        resolve(proceed);
+      };
+      const timer = setTimeout(() => finish(true), HOVER_SHOW_DEBOUNCE_MS);
+      if (typeof token?.onCancellationRequested === "function") {
+        cancelSub = token.onCancellationRequested(() => finish(false));
+      }
+    });
+  }
+
+  private async getShowForRevision(
+    repoRoot: string,
+    revision: string,
+    token?: vscode.CancellationToken
+  ): Promise<ShowData | undefined> {
+    if (
+      this.disposed ||
+      !this.vscodeApi.workspace.isTrusted ||
+      !revision ||
+      token?.isCancellationRequested
+    ) {
+      return undefined;
+    }
+
+    const key = `${repoRoot}:${revision}`;
+    const cached = this.showCache.get(key);
+    if (cached) {
+      return cached;
+    }
+
+    const existing = this.showInflight.get(key);
+    if (existing) {
+      return existing;
+    }
+
+    const client = this.getClient(repoRoot);
+    if (!client || typeof client.show !== "function") {
+      return undefined;
+    }
+
+    const shouldProceed = await this.waitHoverDebounce(token);
+    if (
+      !shouldProceed ||
+      this.disposed ||
+      !this.vscodeApi.workspace.isTrusted ||
+      token?.isCancellationRequested
+    ) {
+      return undefined;
+    }
+
+    const cachedAfterWait = this.showCache.get(key);
+    if (cachedAfterWait) {
+      return cachedAfterWait;
+    }
+    const inflightAfterWait = this.showInflight.get(key);
+    if (inflightAfterWait) {
+      return inflightAfterWait;
+    }
+
+    const promise = client
+      .show(revision, { stat: true })
+      .then((data) => {
+        if (!this.disposed && data) {
+          if (this.showCache.size >= MAX_SHOW_CACHE_ENTRIES) {
+            const oldestKey = this.showCache.keys().next().value;
+            if (oldestKey !== undefined) {
+              this.showCache.delete(oldestKey);
+            }
+          }
+          this.showCache.set(key, data);
+        }
+        return data;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.showInflight.delete(key);
+      });
+
+    this.showInflight.set(key, promise);
+    return promise;
   }
 
   private async getBlameForDocument(
@@ -636,6 +706,8 @@ export class InlineBlameController
     }
     this.cache.clear();
     this.inflight.clear();
+    this.showCache.clear();
+    this.showInflight.clear();
     for (const d of this.disposables) {
       d.dispose();
     }
