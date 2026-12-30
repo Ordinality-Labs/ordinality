@@ -15,7 +15,8 @@ use crate::wc::tree::{join, CachedObject, TreeBudget, TreeCache, TreeDiffEntry};
 /// diff and submodule-filtered source removal candidates collected in one pass.
 #[derive(Debug, Default)]
 pub(super) struct Plan {
-    pub(super) budget: TreeBudget,
+    pub(super) from_budget: TreeBudget,
+    pub(super) to_budget: TreeBudget,
     /// Leaves that can be written here, by path, excluding paths at or below a
     /// submodule in either `from` or `to`.
     pub(super) wanted: BTreeMap<Vec<u8>, Entry>,
@@ -75,7 +76,7 @@ fn collect_from_tree_leaves(
     record_diff: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.budget.enter_raw(
+    plan.from_budget.enter_raw(
         depth,
         prefix.len(),
         tree.entries().iter().map(|entry| entry.name.len()),
@@ -160,7 +161,10 @@ pub(super) fn plan_and_diff_trees(
     in_to_submodule: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.budget.enter(to, prefix)?;
+    if let Some(from) = from {
+        plan.from_budget.enter(from, prefix)?;
+    }
+    plan.to_budget.enter(to, prefix)?;
     let names: Vec<&[u8]> = to.entries().iter().map(|e| e.name.as_slice()).collect();
     let losers: BTreeSet<usize> = if folding.any() {
         clash_losers(&names, folding)
@@ -177,11 +181,6 @@ pub(super) fn plan_and_diff_trees(
             (Some(&from_e), Some(&(i, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
-                    plan.budget.enter_raw(
-                        depth,
-                        prefix.len(),
-                        std::iter::once(from_e.name.len()),
-                    )?;
                     collect_from_entry_leaves(
                         cache,
                         from_e,
@@ -234,8 +233,6 @@ pub(super) fn plan_and_diff_trees(
             },
             (Some(&from_e), None) => {
                 from_iter.next();
-                plan.budget
-                    .enter_raw(depth, prefix.len(), std::iter::once(from_e.name.len()))?;
                 collect_from_entry_leaves(
                     cache,
                     from_e,
