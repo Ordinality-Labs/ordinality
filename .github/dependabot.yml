@@ -5,6 +5,7 @@ updates:
       - "/"
       - "/actions/cargo-registry-cache"
       - "/actions/compare-repro-records"
+      - "/actions/push-and-attest-ghcr"
       - "/actions/restore-aws-lc-prefix"
       - "/actions/setup-ci-tools"
       - "/actions/setup-rust-toolchain"

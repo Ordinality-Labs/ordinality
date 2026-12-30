@@ -10,7 +10,7 @@ driver="${ORD_LINUX_LINKER_DRIVER:-cc}"
 
 if [ "${ORD_DISABLE_MOLD:-0}" != "1" ] && command -v mold >/dev/null 2>&1; then
     rc=0
-    "$driver" -fuse-ld=mold "$@" || rc=$?
+    "$driver" "$@" -fuse-ld=mold || rc=$?
     if [ "$rc" -eq 0 ]; then
         exit 0
     fi
@@ -27,7 +27,7 @@ if [ "${ORD_DISABLE_MOLD:-0}" != "1" ] && command -v mold >/dev/null 2>&1; then
 fi
 
 if command -v ld.lld >/dev/null 2>&1; then
-    exec "$driver" -fuse-ld=lld "$@"
+    exec "$driver" "$@" -fuse-ld=lld
 fi
 
 exec "$driver" "$@"

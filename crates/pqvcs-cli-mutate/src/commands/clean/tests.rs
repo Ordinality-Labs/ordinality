@@ -7,24 +7,24 @@ use pqvcs_cli_core::wc::ignore::IgnoreRules;
 use pqvcs_cli_core::wc::portable::NameFolding;
 
 use super::{
-    contains_nested_repo_cached, render_clean_human, total_candidate_bytes, CleanCandidate,
-    CleanReason, CleanWalker, ProtectedPaths,
+    render_clean_human, total_candidate_bytes, CleanCandidate, CleanReason, CleanWalker,
+    ProtectedPaths,
 };
 use crate::term::{strip_ansi, Style};
 
-static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
 
-struct TempTestDir(PathBuf);
+struct TestDir(PathBuf);
 
-impl TempTestDir {
+impl TestDir {
     fn new(label: &str) -> Self {
-        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "ord-clean-unit-{label}-{}-{id}",
+            "ord-clean-test-{label}-{}-{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).expect("create test temp dir");
         Self(dir)
     }
 
@@ -33,7 +33,7 @@ impl TempTestDir {
     }
 }
 
-impl Drop for TempTestDir {
+impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -132,107 +132,10 @@ fn total_candidate_bytes_saturates_without_overflow() {
     assert_eq!(total_candidate_bytes(&candidates), u64::MAX);
 }
 
-#[test]
-fn contains_nested_repo_memoizes_deep_ignored_tree_reads_each_dir_at_most_once() {
-    let tmp = TempTestDir::new("deep-memo");
-    let depth = 50usize;
-    let ignored_root = tmp.path().join("ignored_root");
-    let mut spine_dirs = vec![ignored_root.clone()];
-    let mut clean_siblings = Vec::new();
-
-    let mut cur = ignored_root;
-    for level in 0..depth {
-        cur = cur.join(format!("d{level:02}"));
-        let sibling = cur.join("clean_sibling");
-        let sibling_leaf = sibling.join("sub");
-        fs::create_dir_all(&sibling_leaf).unwrap();
-        fs::write(sibling_leaf.join("junk.tmp"), "junk\n").unwrap();
-        spine_dirs.push(cur.clone());
-        clean_siblings.push(sibling);
-    }
-
-    let nested_git = cur.join(".git");
-    fs::create_dir_all(&nested_git).unwrap();
-    fs::write(nested_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-
-    let mut cache = HashMap::new();
-    let mut read_counts: HashMap<PathBuf, usize> = HashMap::new();
-    let mut count_read = |p: &Path| {
-        let entry = read_counts.entry(p.to_path_buf()).or_insert(0);
-        *entry = entry.saturating_add(1);
-    };
-
-    // Simulate top-down CleanWalker::walk_dir descending through every spine directory
-    // and checking every sibling directory along the way.
-    for dir in &spine_dirs {
-        assert!(
-            contains_nested_repo_cached(dir, &mut cache, &mut count_read),
-            "expected nested repo under {}",
-            dir.display()
-        );
-    }
-    for sibling in &clean_siblings {
-        assert!(
-            !contains_nested_repo_cached(sibling, &mut cache, &mut count_read),
-            "expected clean sibling {}",
-            sibling.display()
-        );
-    }
-
-    // Re-querying any directory must be served entirely from cache.
-    for dir in &spine_dirs {
-        assert!(contains_nested_repo_cached(
-            dir,
-            &mut cache,
-            &mut count_read
-        ));
-    }
-    for sibling in &clean_siblings {
-        assert!(!contains_nested_repo_cached(
-            sibling,
-            &mut cache,
-            &mut count_read
-        ));
-    }
-
-    assert!(!read_counts.is_empty());
-    for (path, count) in &read_counts {
-        assert_eq!(
-            *count,
-            1,
-            "directory {} was scanned {count} times instead of once",
-            path.display()
-        );
-    }
-}
-
-#[test]
-fn clean_walker_collapses_siblings_and_caches_nested_repo_outcomes() {
-    let tmp = TempTestDir::new("walker-memo");
-    let depth = 20usize;
-    let ignored_root = tmp.path().join("ignored_root");
-    let mut spine_dirs = vec![ignored_root.clone()];
-    let mut clean_siblings = Vec::new();
-
-    let mut cur = ignored_root;
-    for level in 0..depth {
-        cur = cur.join(format!("d{level:02}"));
-        let sibling = cur.join("clean_sibling");
-        fs::create_dir_all(&sibling).unwrap();
-        fs::write(sibling.join("junk.tmp"), "junk\n").unwrap();
-        spine_dirs.push(cur.clone());
-        clean_siblings.push(sibling);
-    }
-    let leaf_repo = cur.join("leaf_repo");
-    let nested_git = leaf_repo.join(".git");
-    fs::create_dir_all(&nested_git).unwrap();
-    fs::write(nested_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    spine_dirs.push(leaf_repo);
-
+fn build_walker(ignore_contents: &[u8]) -> CleanWalker {
     let mut rules = IgnoreRules::with_ignore_case(false);
-    rules.add_file(b"", b"ignored_root/\n");
-
-    let mut walker = CleanWalker {
+    rules.add_file(b"", ignore_contents);
+    CleanWalker {
         rules,
         protected: ProtectedPaths::new(NameFolding::default()),
         filters: Vec::new(),
@@ -243,70 +146,97 @@ fn clean_walker_collapses_siblings_and_caches_nested_repo_outcomes() {
         include_too_large: false,
         candidates: Vec::new(),
         nested_repo_cache: HashMap::new(),
-    };
+        nested_repo_read_counts: HashMap::new(),
+    }
+}
 
-    walker.walk_dir(tmp.path(), b"", false).unwrap();
+#[test]
+fn clean_walker_memoizes_nested_repo_scans_across_deep_ignored_tree() {
+    let tmp = TestDir::new("deep-memoize");
+    let root = tmp.path();
+    let depth = 50usize;
+    let siblings_per_level = 5usize;
 
-    assert_eq!(walker.candidates.len(), depth);
-    for cand in &walker.candidates {
-        assert!(cand.is_dir);
-        assert_eq!(cand.reason, CleanReason::Ignored);
-        assert!(cand.rel_path.ends_with(b"/clean_sibling"));
+    let mut cur = root.join("deep");
+    fs::create_dir_all(&cur).unwrap();
+    for level in 0..depth {
+        for sib in 0..siblings_per_level {
+            let sib_dir = cur.join(format!("sib_{sib}")).join("sub").join("leaf");
+            fs::create_dir_all(&sib_dir).unwrap();
+            fs::write(sib_dir.join("junk.tmp"), "junk\n").unwrap();
+        }
+        cur = cur.join(format!("d{level:02}"));
+        fs::create_dir_all(&cur).unwrap();
     }
-    for dir in &spine_dirs {
-        assert_eq!(walker.nested_repo_cache.get(dir), Some(&true));
+    let nested_git = cur.join(".git");
+    fs::create_dir_all(&nested_git).unwrap();
+    fs::write(nested_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let mut walker = build_walker(b"deep/\n");
+    walker.walk_dir(root, b"", false).unwrap();
+
+    assert!(
+        !walker.nested_repo_read_counts.is_empty(),
+        "expected contains_nested_repo to scan ignored directories"
+    );
+    for (dir, &count) in &walker.nested_repo_read_counts {
+        assert_eq!(
+            count,
+            1,
+            "directory {} was scanned {count} times by contains_nested_repo",
+            dir.display()
+        );
     }
-    for sibling in &clean_siblings {
-        assert_eq!(walker.nested_repo_cache.get(sibling), Some(&false));
-    }
+
+    // Every clean sibling directory at every level should be collapsed into a single directory candidate.
+    assert_eq!(walker.candidates.len(), depth * siblings_per_level);
+    assert!(walker.candidates.iter().all(|c| c.is_dir));
+    assert!(walker
+        .candidates
+        .iter()
+        .all(|c| !c.rel_path.ends_with(b".git")));
 }
 
 #[cfg(unix)]
 #[test]
-fn contains_nested_repo_caches_fail_closed_unreadable_directory() {
-    use std::os::unix::fs::PermissionsExt;
+fn clean_walker_caches_unreadable_directory_as_fail_closed() {
+    use std::os::unix::fs::PermissionsExt as _;
 
-    let tmp = TempTestDir::new("unreadable-memo");
-    let parent = tmp.path().join("ignored/mid");
-    let locked = parent.join("locked");
-    fs::create_dir_all(&locked).unwrap();
-    fs::write(locked.join("secret.txt"), "secret\n").unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-
-    if fs::read_dir(&locked).is_err() {
-        let mut cache = HashMap::new();
-        let mut read_counts: HashMap<PathBuf, usize> = HashMap::new();
-        let mut count_read = |p: &Path| {
-            let entry = read_counts.entry(p.to_path_buf()).or_insert(0);
-            *entry = entry.saturating_add(1);
-        };
-
-        assert!(contains_nested_repo_cached(
-            &parent,
-            &mut cache,
-            &mut count_read
-        ));
-        assert!(contains_nested_repo_cached(
-            &locked,
-            &mut cache,
-            &mut count_read
-        ));
-        assert!(contains_nested_repo_cached(
-            &parent,
-            &mut cache,
-            &mut count_read
-        ));
-        assert_eq!(cache.get(&parent), Some(&true));
-        assert_eq!(cache.get(&locked), Some(&true));
-        for (path, count) in &read_counts {
-            assert_eq!(
-                *count,
-                1,
-                "directory {} was scanned {count} times instead of once",
-                path.display()
-            );
+    struct RestorePerm(PathBuf);
+    impl Drop for RestorePerm {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
         }
     }
 
-    let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+    let tmp = TestDir::new("unreadable-memoize");
+    let root = tmp.path();
+    let unreadable = root.join("deep/a/b/locked");
+    fs::create_dir_all(&unreadable).unwrap();
+    fs::write(unreadable.join("secret.txt"), "keep\n").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestorePerm(unreadable.clone());
+
+    // Root bypasses mode 0o000; skip only when `read_dir` still succeeds.
+    if fs::read_dir(&unreadable).is_ok() {
+        return;
+    }
+
+    let mut walker = build_walker(b"deep/\n");
+    let err = walker
+        .walk_dir(root, b"", false)
+        .expect_err("walk_dir must fail closed and report I/O error on unreadable dir");
+    assert!(
+        err.to_string().contains("locked"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(walker.nested_repo_cache.get(&unreadable), Some(&true));
+    for (dir, &count) in &walker.nested_repo_read_counts {
+        assert_eq!(
+            count,
+            1,
+            "directory {} was scanned {count} times by contains_nested_repo",
+            dir.display()
+        );
+    }
 }

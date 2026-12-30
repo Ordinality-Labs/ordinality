@@ -39,9 +39,11 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
     fs::write(ord.work().join("notes.txt"), b"unsaved draft\n").unwrap();
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
     let head_before = fs::read(ord.work().join(".ord/head")).unwrap();
+    let graph_path = ord.work().join(".ord/commit-graph.cache");
+    let graph_before = fs::read(&graph_path).unwrap();
 
     // Default `ord switch other`, `ord switch -c feat`, `ord switch --detach`, and `--force` all refuse
-    // without mutating `.ord/oplog`, `.ord/head`, or disk files.
+    // without mutating `.ord/oplog`, `.ord/head`, `.ord/commit-graph.cache`, or disk files.
     for args in [
         &["switch", "other"][..],
         &["switch", "-c", "feat"][..],
@@ -65,7 +67,27 @@ fn dirty_switch_is_guarded_without_mutating_state_and_supports_carry_and_discard
             oplog_before
         );
         assert_eq!(fs::read(ord.work().join(".ord/head")).unwrap(), head_before);
+        assert_eq!(fs::read(&graph_path).unwrap(), graph_before);
     }
+
+    // Corrupting or deleting `.ord/commit-graph.cache` still refuses dirty switch cleanly
+    // without writing or repairing `.ord/` on the refused command.
+    fs::write(&graph_path, b"corrupt-commit-graph").unwrap();
+    let corrupt_refused = run_ord(&ord, &["switch", "other"]);
+    assert_eq!(corrupt_refused.status.code(), Some(1));
+    assert_eq!(fs::read(&graph_path).unwrap(), b"corrupt-commit-graph");
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    fs::remove_file(&graph_path).unwrap();
+    let missing_refused = run_ord(&ord, &["switch", "other"]);
+    assert_eq!(missing_refused.status.code(), Some(1));
+    assert!(!graph_path.exists());
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
 
     // Dry-run JSON error envelope on dirty switch refusal.
     let dry_err_json = run_ord(&ord, &["switch", "other", "--dry-run", "--json"]);

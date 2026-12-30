@@ -198,6 +198,8 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         include_too_large,
         candidates: Vec::new(),
         nested_repo_cache: HashMap::new(),
+        #[cfg(test)]
+        nested_repo_read_counts: HashMap::new(),
     };
     walker.walk_dir(repo.root(), b"", false)?;
     walker
@@ -228,6 +230,8 @@ struct CleanWalker {
     include_too_large: bool,
     candidates: Vec<CleanCandidate>,
     nested_repo_cache: HashMap<PathBuf, bool>,
+    #[cfg(test)]
+    nested_repo_read_counts: HashMap<PathBuf, usize>,
 }
 
 impl CleanWalker {
@@ -382,10 +386,6 @@ impl CleanWalker {
         result
     }
 
-    fn contains_nested_repo(&mut self, dir: &Path) -> bool {
-        contains_nested_repo_cached(dir, &mut self.nested_repo_cache, &mut |_| {})
-    }
-
     fn filter_state(&self, path: &[u8]) -> FilterState {
         if self.filters.is_empty() || self.filters.iter().any(|f| f.is_empty()) {
             return FilterState::InScope;
@@ -404,6 +404,51 @@ impl CleanWalker {
         } else {
             FilterState::Outside
         }
+    }
+    fn contains_nested_repo(&mut self, dir: &Path) -> bool {
+        if let Some(&cached) = self.nested_repo_cache.get(dir) {
+            return cached;
+        }
+        #[cfg(test)]
+        {
+            *self
+                .nested_repo_read_counts
+                .entry(dir.to_path_buf())
+                .or_insert(0) += 1;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            self.nested_repo_cache.insert(dir.to_path_buf(), true);
+            return true; // fail closed if unreadable
+        };
+        let mut found = false;
+        for entry in rd.flatten() {
+            if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
+                found = true;
+                break;
+            }
+            let is_real_dir = match entry.file_type() {
+                Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
+                Ok(_) => {
+                    #[cfg(windows)]
+                    {
+                        fs::symlink_metadata(entry.path())
+                            .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        true
+                    }
+                }
+                Err(_) => fs::symlink_metadata(entry.path())
+                    .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+            };
+            if is_real_dir && self.contains_nested_repo(&entry.path()) {
+                found = true;
+                break;
+            }
+        }
+        self.nested_repo_cache.insert(dir.to_path_buf(), found);
+        found
     }
 }
 
@@ -466,49 +511,6 @@ fn load_protected_paths(
         protected.insert(path);
     }
     Ok(protected)
-}
-
-fn contains_nested_repo_cached(
-    dir: &Path,
-    cache: &mut HashMap<PathBuf, bool>,
-    on_read_dir: &mut impl FnMut(&Path),
-) -> bool {
-    if let Some(&cached) = cache.get(dir) {
-        return cached;
-    }
-    on_read_dir(dir);
-    let Ok(rd) = fs::read_dir(dir) else {
-        cache.insert(dir.to_path_buf(), true);
-        return true; // fail closed if unreadable
-    };
-    for entry in rd.flatten() {
-        if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
-            cache.insert(dir.to_path_buf(), true);
-            return true;
-        }
-        let is_real_dir = match entry.file_type() {
-            Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
-            Ok(_) => {
-                #[cfg(windows)]
-                {
-                    fs::symlink_metadata(entry.path())
-                        .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
-                }
-                #[cfg(not(windows))]
-                {
-                    true
-                }
-            }
-            Err(_) => fs::symlink_metadata(entry.path())
-                .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
-        };
-        if is_real_dir && contains_nested_repo_cached(&entry.path(), cache, on_read_dir) {
-            cache.insert(dir.to_path_buf(), true);
-            return true;
-        }
-    }
-    cache.insert(dir.to_path_buf(), false);
-    false
 }
 
 fn fold_path(folding: NameFolding, path: &[u8]) -> Vec<u8> {

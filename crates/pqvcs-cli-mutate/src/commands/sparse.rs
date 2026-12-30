@@ -290,11 +290,29 @@ fn path_matches_cone_dirs(path: &[u8], dirs: &[String], include_root_files: bool
     false
 }
 
+fn dir_may_match_cone_dirs(dir: &[u8], dirs: &[String]) -> bool {
+    for raw in dirs {
+        let trimmed = raw.trim_matches('/');
+        if trimmed.is_empty() {
+            return true;
+        }
+        let prefix = trimmed.as_bytes();
+        if dir == prefix
+            || (dir.starts_with(prefix) && dir.get(prefix.len()) == Some(&b'/'))
+            || (prefix.starts_with(dir) && prefix.get(dir.len()) == Some(&b'/'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn prefetch_promisor_for_sparse(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
-    filter: impl Fn(&[u8]) -> bool,
+    include_path: impl Fn(&[u8]) -> bool,
+    include_dir: impl Fn(&[u8]) -> bool,
 ) -> Result<Option<pqvcs_kernel::hash::ObjectId>, CliError> {
     if !cfg.is_partial_clone() {
         return Ok(None);
@@ -302,7 +320,8 @@ fn prefetch_promisor_for_sparse(
     let Some(tree_id) = current_wc_tree(repo)? else {
         return Ok(None);
     };
-    let entries = collect_promisor_entries_in_tree(repo.store(), &tree_id, filter)?;
+    let entries =
+        collect_promisor_entries_in_tree(repo.store(), &tree_id, include_path, include_dir)?;
     if !entries.is_empty() {
         let oids: Vec<_> = entries.iter().map(|e| e.promisor.id.clone()).collect();
         fetch_promisor_oids(git, cfg, &oids)?;
@@ -316,6 +335,7 @@ fn hydrate_in_cone_promisor_entries(
     cfg: &GitConfig,
     tree_id: Option<&pqvcs_kernel::hash::ObjectId>,
     skipped: &[Vec<u8>],
+    include_dir: impl Fn(&[u8]) -> bool,
 ) -> Result<(), CliError> {
     if !cfg.is_partial_clone() {
         return Ok(());
@@ -324,10 +344,12 @@ fn hydrate_in_cone_promisor_entries(
         return Ok(());
     };
     let skipped_set: HashSet<&[u8]> = skipped.iter().map(Vec::as_slice).collect();
-    let entries: Vec<PromisorEntry> =
-        collect_promisor_entries_in_tree(repo.store(), tree_id, |path| {
-            !skipped_set.contains(path)
-        })?;
+    let entries: Vec<PromisorEntry> = collect_promisor_entries_in_tree(
+        repo.store(),
+        tree_id,
+        |path| !skipped_set.contains(path),
+        include_dir,
+    )?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -396,13 +418,25 @@ fn sparse_with_prefix(
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
             let cfg = read_uncached(&git)?;
-            let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |path| {
-                if args.no_cone {
-                    true
-                } else {
-                    path_matches_cone_dirs(path, &args.paths, true)
-                }
-            })?;
+            let tree_id = prefetch_promisor_for_sparse(
+                &repo,
+                &git,
+                &cfg,
+                |path| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        path_matches_cone_dirs(path, &args.paths, true)
+                    }
+                },
+                |dir| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        dir_may_match_cone_dirs(dir, &args.paths)
+                    }
+                },
+            )?;
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("set")];
             if args.no_cone {
                 git_args.push(OsStr::new("--no-cone"));
@@ -420,6 +454,13 @@ fn sparse_with_prefix(
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
+                |dir| {
+                    if args.no_cone {
+                        true
+                    } else {
+                        dir_may_match_cone_dirs(dir, &args.paths)
+                    }
+                },
             )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} set");
@@ -430,9 +471,13 @@ fn sparse_with_prefix(
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
             let cfg = read_uncached(&git)?;
-            let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |path| {
-                path_matches_cone_dirs(path, &args.paths, false)
-            })?;
+            let tree_id = prefetch_promisor_for_sparse(
+                &repo,
+                &git,
+                &cfg,
+                |path| path_matches_cone_dirs(path, &args.paths, false),
+                |dir| dir_may_match_cone_dirs(dir, &args.paths),
+            )?;
             let mut git_args: Vec<&OsStr> = vec![
                 OsStr::new("sparse-checkout"),
                 OsStr::new("add"),
@@ -450,6 +495,7 @@ fn sparse_with_prefix(
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
+                |_| true,
             )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} add");
@@ -465,7 +511,7 @@ fn sparse_with_prefix(
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
             let cfg = read_uncached(&git)?;
-            let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |_| true)?;
+            let tree_id = prefetch_promisor_for_sparse(&repo, &git, &cfg, |_| true, |_| true)?;
             run_git_sparse(
                 &git,
                 &cfg,
@@ -479,6 +525,7 @@ fn sparse_with_prefix(
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
+                |_| true,
             )?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
             let command = format!("{command_prefix} disable");
@@ -486,3 +533,6 @@ fn sparse_with_prefix(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
