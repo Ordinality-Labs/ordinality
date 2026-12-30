@@ -313,6 +313,7 @@ pub enum PickerAction {
     GitMenu,
     StashMenu,
     StashSelect { op: String },
+    CleanMode,
     PullMode,
     PushMode,
     PrCreateMode,
@@ -398,7 +399,15 @@ pub enum ConfirmAction {
     Revert {
         revsets: Vec<String>,
     },
-    Clean,
+    Clean {
+        ignored: bool,
+    },
+    StashPop {
+        target: String,
+    },
+    StashApply {
+        target: String,
+    },
     StashDrop {
         target: String,
     },

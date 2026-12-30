@@ -125,13 +125,13 @@ impl App {
                 value: "push".to_owned(),
             },
             PickerItem {
-                label: "Stash Pop (`ord stash pop`)".to_owned(),
-                detail: "Pick a stash to apply and drop".to_owned(),
+                label: "Stash Pop (dry-run confirm)".to_owned(),
+                detail: "Pick a stash to preview, apply, and drop".to_owned(),
                 value: "pop".to_owned(),
             },
             PickerItem {
-                label: "Stash Apply (`ord stash apply`)".to_owned(),
-                detail: "Pick a stash to apply while keeping it".to_owned(),
+                label: "Stash Apply (dry-run confirm)".to_owned(),
+                detail: "Pick a stash to preview and apply while keeping it".to_owned(),
                 value: "apply".to_owned(),
             },
             PickerItem {
@@ -150,39 +150,11 @@ impl App {
     }
 
     fn open_stash_picker(&mut self, op: &str) {
-        match self.client.stash_list() {
-            Ok(data) => {
-                if data.stashes.is_empty() {
-                    self.set_info("no stashes found");
-                    return;
-                }
-                let items: Vec<PickerItem> = data
-                    .stashes
-                    .iter()
-                    .map(|s| {
-                        let label = s.label.clone().unwrap_or_else(|| s.name.clone());
-                        let detail = if s.message.is_empty() {
-                            short_id(s.revision.as_deref().unwrap_or("-"), 8).to_owned()
-                        } else {
-                            s.message.clone()
-                        };
-                        PickerItem {
-                            label,
-                            detail,
-                            value: s.name.clone(),
-                        }
-                    })
-                    .collect();
-                self.modal = Some(ActiveModal::Picker(PickerModal {
-                    title: format!(" Select Stash ({op}) "),
-                    subtitle: format!("Choose a stash for `ord stash {op}`:"),
-                    items,
-                    selected: 0,
-                    action: PickerAction::StashSelect { op: op.to_owned() },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        self.dispatch_modal_read(
+            RequestKind::StashList { op: op.to_owned() },
+            " Loading Stashes ",
+            "Running `ord stash list`...",
+        );
     }
 
     /// Opens a prompt to specify revset(s) for `ord merge --dry-run`.
@@ -201,49 +173,22 @@ impl App {
         };
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
             " Merge Revisions ",
-            "Branch or revset(s) to merge into `@` (space-separated):",
+            "Branch or revset(s) to merge into `@` (one per line):",
             default_target,
-            "Enter: Preview `ord merge --dry-run` | Esc: Cancel",
+            "Enter: Preview `ord merge --dry-run` | Shift+Enter / Ctrl+J: Newline | Esc: Cancel",
             PromptAction::MergeRevsets,
-            false,
+            true,
         )));
     }
 
-    /// Runs `ord merge --dry-run --json` and opens a confirmation modal.
+    /// Dispatches `ord merge --dry-run --json` on the modal worker pool.
     pub fn preview_merge(&mut self, revsets: Vec<String>) {
-        match self.client.merge(&revsets, None, true) {
-            Ok(plan) => {
-                if plan.up_to_date {
-                    self.set_info("already up to date (nothing to merge)");
-                    return;
-                }
-                let mut lines = Vec::new();
-                if let Some(summary) = plan.summary.as_deref() {
-                    lines.push(summary.to_owned());
-                }
-                if !plan.conflicts.is_empty() {
-                    let count: usize = plan.conflicts.iter().map(|c| c.paths.len()).sum();
-                    lines.push(format!("Warning: merge would produce {count} conflict(s)."));
-                }
-                for wc in &plan.working_copy_changes {
-                    lines.push(format!("  - [{}] {}", wc.action, wc.path));
-                }
-                if lines.is_empty() {
-                    lines.push(format!("Merge {} into `@`.", revsets.join(", ")));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Merge ".to_owned(),
-                    header: format!("Dry-Run Preview: ord merge {}", revsets.join(" ")),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord merge --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Merge { revsets },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let message = format!("Running `ord merge --dry-run {}`...", revsets.join(" "));
+        self.dispatch_modal_read(
+            RequestKind::MergeDryRun { revsets },
+            " Loading Merge Preview ",
+            message,
+        );
     }
 
     /// Opens a prompt to specify paths for `ord split --dry-run`.
@@ -265,66 +210,36 @@ impl App {
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
             " Split Revision ",
             format!(
-                "File path(s) to move into first split revision of {} (space-separated):",
+                "File path(s) to move into first split revision of {} (one per line):",
                 short_id(&revision, 12)
             ),
             default_path,
-            "Enter: Preview `ord split --dry-run` | Esc: Cancel",
+            "Enter: Preview `ord split --dry-run` | Shift+Enter / Ctrl+J: Newline | Esc: Cancel",
             PromptAction::SplitPaths { revision },
-            false,
+            true,
         )));
     }
 
-    /// Runs `ord split --dry-run --json` and opens a confirmation modal.
+    /// Dispatches `ord split --dry-run --json` on the modal worker pool.
     pub fn preview_split(&mut self, options: SplitOptions) {
         let preview_opts = SplitOptions {
             dry_run: true,
-            ..options.clone()
+            ..options
         };
-        match self.client.split(&preview_opts) {
-            Ok(plan) => {
-                let mut lines = vec![
-                    format!("Target change: {}", plan.target_change_prefix),
-                    format!(
-                        "First revision:  {} ({})",
-                        plan.first_change_prefix, plan.first_revision_prefix
-                    ),
-                    format!(
-                        "Second revision: {} ({})",
-                        plan.second_change_prefix, plan.second_revision_prefix
-                    ),
-                    format!("Paths: {}", options.paths.join(", ")),
-                ];
-                if !plan.conflicts.is_empty() {
-                    lines.push(format!(
-                        "Warning: {} replayed revision(s) would conflict.",
-                        plan.conflicts.len()
-                    ));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Split ".to_owned(),
-                    header: format!(
-                        "Dry-Run Preview: ord split -r {}",
-                        options.revision.as_deref().unwrap_or("@")
-                    ),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord split --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Split {
-                        options: SplitOptions {
-                            dry_run: false,
-                            ..options
-                        },
-                    },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let message = format!(
+            "Running `ord split -r {} --dry-run`...",
+            preview_opts.revision.as_deref().unwrap_or("@")
+        );
+        self.dispatch_modal_read(
+            RequestKind::SplitDryRun {
+                options: preview_opts,
+            },
+            " Loading Split Preview ",
+            message,
+        );
     }
 
-    /// Runs `ord revert --dry-run --json` for the selected Log revision (or `@`) and opens confirmation modal.
+    /// Dispatches `ord revert --dry-run --json` for the selected Log revision (or `@`).
     pub fn preview_revert_selected(&mut self) {
         let rev = if self.active_tab == Tab::Log {
             self.selected_log_revision()
@@ -336,76 +251,58 @@ impl App {
         self.preview_revert(vec![rev]);
     }
 
-    /// Runs `ord revert --dry-run --json` for `revsets` and opens a confirmation modal.
+    /// Dispatches `ord revert --dry-run --json` for `revsets` on the modal worker pool.
     pub fn preview_revert(&mut self, revsets: Vec<String>) {
-        match self.client.revert(&revsets, true) {
-            Ok(plan) => {
-                let mut lines = Vec::new();
-                for s in &plan.summary {
-                    lines.push(format!("  - {s}"));
-                }
-                if !plan.conflicts.is_empty() {
-                    let count: usize = plan.conflicts.iter().map(|c| c.paths.len()).sum();
-                    lines.push(format!(
-                        "Warning: revert would produce {count} conflict(s)."
-                    ));
-                }
-                for wc in &plan.working_copy_changes {
-                    lines.push(format!("  - [{}] {}", wc.action, wc.path));
-                }
-                if lines.is_empty() {
-                    lines.push(format!("Revert revision(s): {}", revsets.join(", ")));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Revert ".to_owned(),
-                    header: format!("Dry-Run Preview: ord revert {}", revsets.join(" ")),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord revert --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Revert { revsets },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+        let message = format!("Running `ord revert --dry-run {}`...", revsets.join(" "));
+        self.dispatch_modal_read(
+            RequestKind::RevertDryRun { revsets },
+            " Loading Revert Preview ",
+            message,
+        );
     }
 
-    /// Runs `ord clean --dry-run --ignored --json` and opens a confirmation modal before deleting files.
-    pub fn preview_clean(&mut self) {
-        match self.client.clean(true, true) {
-            Ok(plan) => {
-                if plan.paths.is_empty() {
-                    self.set_info("nothing to clean (no ignored/untracked files)");
-                    return;
-                }
-                let mut lines = vec![format!(
-                    "Would permanently remove {} path(s):",
-                    plan.paths.len()
-                )];
-                for c in &plan.paths {
-                    lines.push(format!("  - [{}] {} ({} B)", c.kind, c.path, c.bytes));
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Clean Files ".to_owned(),
-                    header: "Dry-Run Preview: ord clean --force --ignored".to_owned(),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to permanently delete listed files, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::Clean,
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
+    /// Opens the clean mode picker modal, defaulting to untracked files only (`ignored = false`).
+    pub fn open_clean_mode_picker(&mut self) {
+        let items = vec![
+            PickerItem {
+                label: "Clean untracked files only".to_owned(),
+                detail: "Preview `ord clean --dry-run` (preserves ignored files)".to_owned(),
+                value: "untracked".to_owned(),
+            },
+            PickerItem {
+                label: "Clean untracked and ignored files".to_owned(),
+                detail: "Preview `ord clean --dry-run --ignored` (includes ignored files)"
+                    .to_owned(),
+                value: "ignored".to_owned(),
+            },
+        ];
+        self.modal = Some(ActiveModal::Picker(PickerModal {
+            title: " Clean Working Copy ".to_owned(),
+            subtitle: "Choose which files to preview for `ord clean --dry-run`:".to_owned(),
+            items,
+            selected: 0,
+            action: PickerAction::CleanMode,
+        }));
+    }
+
+    /// Dispatches `ord clean --dry-run [--ignored] --json` on the modal worker pool.
+    pub fn preview_clean(&mut self, ignored: bool) {
+        let message = if ignored {
+            "Running `ord clean --dry-run --ignored`..."
+        } else {
+            "Running `ord clean --dry-run`..."
+        };
+        self.dispatch_modal_read(
+            RequestKind::CleanDryRun { ignored },
+            " Loading Clean Preview ",
+            message,
+        );
     }
 
     pub(crate) fn submit_ops_prompt(&mut self, prompt: TextPromptModal) {
-        let trimmed = prompt.input.trim().to_owned();
         match prompt.action {
             PromptAction::MergeRevsets => {
-                let revsets: Vec<String> = trimmed.split_whitespace().map(str::to_owned).collect();
+                let revsets = parse_multiline_items(&prompt.input);
                 if revsets.is_empty() {
                     self.set_info("merge canceled: specify at least one branch or revset");
                     return;
@@ -413,7 +310,7 @@ impl App {
                 self.preview_merge(revsets);
             }
             PromptAction::SplitPaths { revision } => {
-                let paths: Vec<String> = trimmed.split_whitespace().map(str::to_owned).collect();
+                let paths = parse_multiline_items(&prompt.input);
                 if paths.is_empty() {
                     self.set_info("split canceled: specify at least one file path");
                     return;
@@ -426,19 +323,17 @@ impl App {
                 });
             }
             PromptAction::StashPushMessage => {
-                let msg = if trimmed.is_empty() {
+                let trimmed = prompt.input.trim().to_owned();
+                let message = if trimmed.is_empty() {
                     None
                 } else {
-                    Some(trimmed.as_str())
+                    Some(trimmed)
                 };
-                match self.client.stash_push(msg, false) {
-                    Ok(res) => {
-                        let name = res.name.as_deref().unwrap_or("stash");
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("stashed working copy as {name}"));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                self.dispatch_write_mutation(
+                    RequestKind::StashPush { message },
+                    " Stashing Working Copy ",
+                    "Running `ord stash push`...",
+                );
             }
             _ => {}
         }
@@ -487,41 +382,40 @@ impl App {
                 "pop" | "apply" | "drop" => self.open_stash_picker(&item.value),
                 _ => {}
             },
-            PickerAction::StashSelect { op } => match op.as_str() {
-                "pop" => match self.client.stash_pop(Some(&item.value), false) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("popped stash {}", res.label));
+            PickerAction::StashSelect { op } => {
+                let target = item.value;
+                match op.as_str() {
+                    "pop" => {
+                        let msg = format!("Running `ord stash pop --dry-run {target}`...");
+                        self.dispatch_modal_read(
+                            RequestKind::StashPopDryRun { target },
+                            " Loading Stash Pop Preview ",
+                            msg,
+                        );
                     }
-                    Err(err) => self.set_active_error(&err),
-                },
-                "apply" => match self.client.stash_apply(Some(&item.value), false) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("applied stash {}", res.label));
+                    "apply" => {
+                        let msg = format!("Running `ord stash apply --dry-run {target}`...");
+                        self.dispatch_modal_read(
+                            RequestKind::StashApplyDryRun { target },
+                            " Loading Stash Apply Preview ",
+                            msg,
+                        );
                     }
-                    Err(err) => self.set_active_error(&err),
-                },
-                "drop" => match self.client.stash_drop(Some(&item.value), true) {
-                    Ok(plan) => {
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Drop Stash ".to_owned(),
-                            header: format!("Dry-Run Preview: ord stash drop {}", plan.label),
-                            lines: vec![
-                                format!("Would drop stash `{}` ({}).", plan.label, item.value),
-                                "This removes the stash entry from the stash list.".to_owned(),
-                            ],
-                            confirm_prompt:
-                                "Press [y] to execute `ord stash drop --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::StashDrop { target: item.value },
-                        }));
+                    "drop" => {
+                        let msg = format!("Running `ord stash drop --dry-run {target}`...");
+                        self.dispatch_modal_read(
+                            RequestKind::StashDropDryRun { target },
+                            " Loading Stash Drop Preview ",
+                            msg,
+                        );
                     }
-                    Err(err) => self.set_active_error(&err),
-                },
-                _ => {}
-            },
+                    _ => {}
+                }
+            }
+            PickerAction::CleanMode => {
+                let ignored = item.value == "ignored";
+                self.preview_clean(ignored);
+            }
             _ => {}
         }
     }
@@ -537,59 +431,68 @@ impl App {
                 options.dry_run = false;
                 self.dispatch_git_push(options);
             }
-            ConfirmAction::Merge { revsets } => match self.client.merge(&revsets, None, false) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "merged {} (op {})",
-                        revsets.join(", "),
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Split { options } => match self.client.split(&options) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "split {} into {} + {} (op {})",
-                        res.target_change_prefix,
-                        res.first_change_prefix,
-                        res.second_change_prefix,
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Revert { revsets } => match self.client.revert(&revsets, false) {
-                Ok(res) => {
-                    let op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "reverted {} (op {})",
-                        revsets.join(", "),
-                        short_id(op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
-            ConfirmAction::Clean => match self.client.clean(false, true) {
-                Ok(res) => {
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!("cleaned {} path(s)", res.removed));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
+            ConfirmAction::Merge { revsets } => {
+                let message = format!("Running `ord merge {}`...", revsets.join(" "));
+                self.dispatch_write_mutation(
+                    RequestKind::Merge { revsets },
+                    " Merging Revisions ",
+                    message,
+                );
+            }
+            ConfirmAction::Split { options } => {
+                let message = format!(
+                    "Running `ord split -r {}`...",
+                    options.revision.as_deref().unwrap_or("@")
+                );
+                self.dispatch_write_mutation(
+                    RequestKind::Split { options },
+                    " Splitting Revision ",
+                    message,
+                );
+            }
+            ConfirmAction::Revert { revsets } => {
+                let message = format!("Running `ord revert {}`...", revsets.join(" "));
+                self.dispatch_write_mutation(
+                    RequestKind::Revert { revsets },
+                    " Reverting Revisions ",
+                    message,
+                );
+            }
+            ConfirmAction::Clean { ignored } => {
+                let message = if ignored {
+                    "Running `ord clean --force --ignored`..."
+                } else {
+                    "Running `ord clean --force`..."
+                };
+                self.dispatch_write_mutation(
+                    RequestKind::Clean { ignored },
+                    " Cleaning Files ",
+                    message,
+                );
+            }
+            ConfirmAction::StashPop { target } => {
+                let message = format!("Running `ord stash pop {target}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::StashPop { target },
+                    " Popping Stash ",
+                    message,
+                );
+            }
+            ConfirmAction::StashApply { target } => {
+                let message = format!("Running `ord stash apply {target}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::StashApply { target },
+                    " Applying Stash ",
+                    message,
+                );
+            }
             ConfirmAction::StashDrop { target } => {
-                match self.client.stash_drop(Some(&target), false) {
-                    Ok(res) => {
-                        self.invalidate_and_refresh_active();
-                        self.set_info(format!("dropped stash {}", res.label));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                let message = format!("Running `ord stash drop {target}`...");
+                self.dispatch_write_mutation(
+                    RequestKind::StashDrop { target },
+                    " Dropping Stash ",
+                    message,
+                );
             }
             _ => {}
         }
@@ -617,7 +520,7 @@ impl App {
                 self.preview_revert_selected();
             }
             KeyCode::Char('X') if self.active_tab == Tab::Status => {
-                self.preview_clean();
+                self.open_clean_mode_picker();
             }
             _ => {}
         }
@@ -741,4 +644,13 @@ impl App {
             _ => {}
         }
     }
+}
+
+fn parse_multiline_items(input: &str) -> Vec<String> {
+    input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

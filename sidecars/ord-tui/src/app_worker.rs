@@ -717,6 +717,22 @@ impl App {
             | WorkerPayload::PrSync { .. }
             | WorkerPayload::PrCheckout { .. }
             | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
+            payload @ (WorkerPayload::StashList { .. }
+            | WorkerPayload::MergeDryRun { .. }
+            | WorkerPayload::SplitDryRun { .. }
+            | WorkerPayload::RevertDryRun { .. }
+            | WorkerPayload::CleanDryRun { .. }
+            | WorkerPayload::StashPopDryRun { .. }
+            | WorkerPayload::StashApplyDryRun { .. }
+            | WorkerPayload::StashDropDryRun { .. }
+            | WorkerPayload::Merge { .. }
+            | WorkerPayload::Split(_)
+            | WorkerPayload::Revert { .. }
+            | WorkerPayload::Clean(_)
+            | WorkerPayload::StashPush(_)
+            | WorkerPayload::StashPop(_)
+            | WorkerPayload::StashApply(_)
+            | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
             other => self.apply_modal_worker_payload(id, other),
         }
     }
