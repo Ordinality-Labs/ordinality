@@ -372,7 +372,7 @@ window.ORD_FIXTURES = {
       recordedAt: '2026-12-21T15:52:10Z',
       acwId: 'acw_4092_8f2a',
       checks: [
-        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,840 bytes <= 1,048,576 limit' },
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: (window.OrdCliBuilders ? window.OrdCliBuilders.formatEnvelopeBoundsDetail(2840) : '2,840 bytes <= 268,435,456 limit (256 MiB)') },
         { key: 'signature', name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
         { key: 'treeHash', name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches working-copy snapshot' },
         { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/auth/*' },
@@ -410,7 +410,7 @@ window.ORD_FIXTURES = {
       recordedAt: '2026-12-21T15:48:03Z',
       acwId: 'acw_4092_7c1b',
       checks: [
-        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '2,412 bytes <= 1,048,576 limit' },
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: (window.OrdCliBuilders ? window.OrdCliBuilders.formatEnvelopeBoundsDetail(2412) : '2,412 bytes <= 268,435,456 limit (256 MiB)') },
         { key: 'signature', name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'device key agent-runner-04' },
         { key: 'treeHash', name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches session snapshot' },
         { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'all touched paths within src/session/*' },
@@ -448,7 +448,7 @@ window.ORD_FIXTURES = {
       recordedAt: '2026-12-21T15:20:41Z',
       acwId: 'human-direct-sign',
       checks: [
-        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: '1,980 bytes <= 1,048,576 limit' },
+        { key: 'envelope', name: 'Canonical .ocp envelope bounds', status: 'PASS', detail: (window.OrdCliBuilders ? window.OrdCliBuilders.formatEnvelopeBoundsDetail(1980) : '1,980 bytes <= 268,435,456 limit (256 MiB)') },
         { key: 'signature', name: 'ML-DSA-87 + ECDSA P-384 signature check', status: 'PASS', detail: 'local device key human-local-4092' },
         { key: 'treeHash', name: 'SHA-384 tree hash match', status: 'PASS', detail: 'matches synced tree 72b09f3e55c0' },
         { key: 'warrantScope', name: 'Local ACW warrant scope', status: 'PASS', detail: 'human direct operation within README.md' },
