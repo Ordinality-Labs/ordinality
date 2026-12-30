@@ -15,6 +15,9 @@ use crate::error::ToolError;
 use crate::json::{parse_json, render_json_value, write_json_object_field, JsonValue, JsonWriter};
 use crate::keys::{create_temp, sync_dir};
 use crate::regular_file::read_regular_file_bounded;
+use crate::rfc3161::{
+    check_rfc3161_imprint, validate_rfc3161_der, verify_parsed_rfc3161_timestamp, TrustedTsaKeys,
+};
 
 /// Schema identifier for `.pqbundle` files.
 pub const BUNDLE_SCHEMA: &str = "ordinality.bundle.v1";
@@ -140,6 +143,22 @@ impl PqBundle {
             .as_ref()
             .map(render_json_value)
     }
+
+    /// Decodes the embedded RFC 3161 DER timestamp token bytes, if present.
+    pub(crate) fn rfc3161_timestamp_der(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(ref ts_b64) = self.verification_material.rfc3161_timestamp_b64 else {
+            return Ok(None);
+        };
+        let decoded = decode_standard_whitespace(ts_b64)
+            .map_err(|e| format!("invalid base64 in rfc3161_timestamp_b64: {e}"))?;
+        if decoded.is_empty() {
+            return Err("verification_material.rfc3161_timestamp_b64 must not be empty".to_owned());
+        }
+        if decoded.len() > MAX_TIMESTAMP_TOKEN_LEN {
+            return Err("embedded RFC 3161 timestamp token exceeds 64 KiB".to_owned());
+        }
+        Ok(Some(decoded))
+    }
 }
 
 /// Returns `true` if `bytes` look like a JSON `.pqbundle` document.
@@ -181,11 +200,27 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
     if schema != BUNDLE_SCHEMA {
         return Err(format!("unsupported bundle schema '{schema}'"));
     }
+    let media_type = obj
+        .get("media_type")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "bundle missing media_type".to_owned())?;
+    if media_type != BUNDLE_MEDIA_TYPE {
+        return Err(format!("unsupported bundle media_type '{media_type}'"));
+    }
+    let kind = obj
+        .get("kind")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| "bundle missing kind".to_owned())?;
 
     let sig_field = obj.get("signature_b64");
     let dsse_field = obj.get("dsse_envelope");
     let content = match (sig_field, dsse_field) {
         (Some(sig_val), None) => {
+            if kind != "signature" {
+                return Err(format!(
+                    "bundle kind '{kind}' does not match signature_b64 payload (expected 'signature')"
+                ));
+            }
             let b64 = sig_val
                 .as_str()
                 .ok_or_else(|| "signature_b64 must be a string".to_owned())?;
@@ -200,6 +235,11 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
             BundleContent::Signature(raw)
         }
         (None, Some(dsse_val)) => {
+            if kind != "dsse_attestation" {
+                return Err(format!(
+                    "bundle kind '{kind}' does not match dsse_envelope payload (expected 'dsse_attestation')"
+                ));
+            }
             if dsse_val.as_object().is_none() {
                 return Err("dsse_envelope must be a JSON object".to_owned());
             }
@@ -242,6 +282,11 @@ pub(crate) fn parse_bundle_json(text: &str) -> Result<PqBundle, String> {
             })?;
             let decoded = decode_standard_whitespace(ts_str)
                 .map_err(|e| format!("invalid base64 in rfc3161_timestamp_b64: {e}"))?;
+            if decoded.is_empty() {
+                return Err(
+                    "verification_material.rfc3161_timestamp_b64 must not be empty".to_owned(),
+                );
+            }
             if decoded.len() > MAX_TIMESTAMP_TOKEN_LEN {
                 return Err("embedded RFC 3161 timestamp token exceeds 64 KiB".to_owned());
             }
@@ -419,4 +464,60 @@ pub(crate) fn write_bundle_atomic(
         source,
     })?;
     Ok(())
+}
+
+/// Validates and optionally verifies an embedded `rfc3161_timestamp_b64` token
+/// inside a `.pqbundle` against `expected_timestamped_data`.
+///
+/// - Always validates ASN.1 DER structure and checks `TSTInfo.messageImprint`
+///   against `expected_timestamped_data` when an embedded token is present.
+/// - When `tsa_keys` is `Some`, verifies the CMS signature against the trusted
+///   TSA keys and returns `Ok(Some(gen_time_secs))`.
+/// - When no embedded timestamp is present and `tsa_keys` is `Some` for a
+///   non-OIDC bundle (`!oidc_mode`), fails closed.
+pub(crate) fn verify_bundle_rfc3161_timestamp(
+    bundle: &PqBundle,
+    bundle_path: &Path,
+    expected_timestamped_data: &[u8],
+    tsa_keys: Option<&TrustedTsaKeys>,
+    oidc_mode: bool,
+) -> Result<Option<u64>, ToolError> {
+    let embedded_der = bundle.rfc3161_timestamp_der().map_err(|reason| {
+        ToolError::Bundle(format!(
+            "invalid bundle {}: {reason}",
+            bundle_path.display()
+        ))
+    })?;
+    let Some(der) = embedded_der else {
+        if tsa_keys.is_some() && !oidc_mode {
+            return Err(ToolError::Bundle(format!(
+                "--tsa-cert was specified, but bundle {} contains no embedded RFC 3161 timestamp token",
+                bundle_path.display()
+            )));
+        }
+        return Ok(None);
+    };
+    let parsed = validate_rfc3161_der(&der).map_err(|reason| {
+        ToolError::Bundle(format!(
+            "invalid embedded RFC 3161 timestamp in {}: {reason}",
+            bundle_path.display()
+        ))
+    })?;
+    check_rfc3161_imprint(&parsed, expected_timestamped_data).map_err(|reason| {
+        ToolError::Bundle(format!(
+            "invalid embedded RFC 3161 timestamp in {}: {reason}",
+            bundle_path.display()
+        ))
+    })?;
+    if let Some(keys) = tsa_keys {
+        let verified = verify_parsed_rfc3161_timestamp(&parsed, expected_timestamped_data, keys)
+            .map_err(|reason| {
+                ToolError::Bundle(format!(
+                    "RFC 3161 timestamp verification failed for {}: {reason}",
+                    bundle_path.display()
+                ))
+            })?;
+        return Ok(Some(verified.gen_time_secs));
+    }
+    Ok(None)
 }
