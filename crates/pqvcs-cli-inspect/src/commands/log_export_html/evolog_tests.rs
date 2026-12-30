@@ -1,7 +1,9 @@
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
 use super::render_html_with_mode;
-use crate::commands::log_export::{ExportFile, ExportMode, ExportNode};
+use crate::commands::log_export::{
+    bound_export_patch, ExportFile, ExportMode, ExportNode, MAX_EXPORT_PATCH_BYTES_PER_FILE,
+};
 use crate::commands::log_graph::NodeKind;
 use crate::display::escape;
 
@@ -33,11 +35,13 @@ fn evolog_nodes() -> Vec<ExportNode> {
                     path: escape(b"src/lib.rs"),
                     status: "M".to_owned(),
                     stat: Some("+5 -2".to_owned()),
+                    patch: None,
                 },
                 ExportFile {
                     path: escape(b"assets/logo.bin"),
                     status: "A".to_owned(),
                     stat: Some("Bin".to_owned()),
+                    patch: None,
                 },
             ],
             files_overflow: 4,
@@ -62,6 +66,7 @@ fn evolog_nodes() -> Vec<ExportNode> {
                 path: escape(b"src/lib.rs"),
                 status: "M".to_owned(),
                 stat: None,
+                patch: Some("@@ -1,2 +1,2 @@\n-old\n+new".to_owned()),
             }],
             files_overflow: 0,
             op_type: Some("run closed".to_owned()),
@@ -117,20 +122,36 @@ fn evolog_html_emits_mode_op_metadata_files_and_evolution_labels() {
         "\"files\":[{\"path\":\"src/lib.rs\",\"status\":\"M\",\"stat\":\"+5 -2\"},{\"path\":\"assets/logo.bin\",\"status\":\"A\",\"stat\":\"Bin\"}],\"filesOverflow\":4"
     ));
     assert!(html1.contains(
-        "\"files\":[{\"path\":\"src/lib.rs\",\"status\":\"M\",\"stat\":null}],\"filesOverflow\":0"
+        "\"files\":[{\"path\":\"src/lib.rs\",\"status\":\"M\",\"stat\":null,\"patch\":\"@@ -1,2 +1,2 @@\\n-old\\n+new\"}],\"filesOverflow\":0"
     ));
 
-    // Evolog detail labels and badges.
+    // Evolog SVG aria-label, deduplicated card op markers, and interactive run pills.
+    assert!(html1.contains("role=\"group\" aria-label=\"Ordinality evolution DAG\""));
+    assert!(html1.contains("[rescue] [main]"));
+    assert!(!html1.contains("[rescue] [rescue]"));
+    assert!(html1.contains(
+        "class=\"run-cluster-pill run-accent-0\" data-run=\"aabbccdd\" role=\"button\" tabindex=\"0\" aria-pressed=\"false\""
+    ));
+
+    // Evolog detail labels, interactive deduplicated op-filter pills, range-compare CLI actions, and inline patch view.
     assert!(html1.contains("addKv(detailBody, 'Predecessors'"));
     assert!(html1.contains("Initial revision (no displayed predecessors)"));
     assert!(html1.contains("addKv(detailBody, 'Successors'"));
     assert!(html1.contains("Latest revision (no displayed successors)"));
     assert!(html1.contains(".badge.op-type"));
     assert!(html1.contains(".badge.op-tag"));
-    assert!(
-        html1.contains("if (node.opType) badges.appendChild(makeBadge(node.opType, 'op-type'));")
-    );
-    assert!(html1.contains("if (node.opTag) badges.appendChild(makeBadge(node.opTag, 'op-tag'));"));
+    assert!(html1.contains("makeFilterPill(node.opType, 'badge op-type'"));
+    assert!(html1.contains("node.opTag.trim().toLowerCase() !== node.opType.trim().toLowerCase()"));
+    assert!(html1.contains("'ord diff --from ' + safeRev + ' --to ' + safeRevB"));
+    assert!(html1.contains("if (node.change !== compareNode.change)"));
+    assert!(html1.contains("function buildPatchView("));
+    assert!(html1.contains("file-patch-toggle"));
+
+    // Bounded patch helper caps oversized patches on UTF-8 boundaries.
+    let huge = "x".repeat(MAX_EXPORT_PATCH_BYTES_PER_FILE + 256);
+    let bounded = bound_export_patch(&huge);
+    assert!(bounded.ends_with("\n... (patch truncated)"));
+    assert!(bounded.len() <= MAX_EXPORT_PATCH_BYTES_PER_FILE + 32);
 
     // Flat token and offline guarantees still hold.
     assert!(!html1.contains("rgba("));

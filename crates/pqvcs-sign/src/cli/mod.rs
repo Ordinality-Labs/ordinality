@@ -100,7 +100,7 @@ pub(crate) enum Command {
     Sign(SignArgs),
     /// Verify files against Key_IDs the project publishes.
     Verify(Box<VerifyArgs>),
-    /// Show what a .pqsig file says, without verifying anything.
+    /// Show what a .pqsig or .pqbundle file says, without verifying anything.
     Inspect(InspectArgs),
     /// Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI).
     Key(KeyArgs),
@@ -197,7 +197,7 @@ impl TopCommand {
                 .about("Verify files against Key_IDs the project publishes")
                 .long_about(None),
             Self::Inspect => cmd
-                .about("Show what a .pqsig file says, without verifying anything")
+                .about("Show what a .pqsig or .pqbundle file says, without verifying anything")
                 .long_about(None),
             Self::Key => cmd
                 .about("Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI)")
@@ -773,5 +773,7 @@ pub(crate) fn run_binary() -> ExitCode {
 mod error_dispatch_tests;
 #[cfg(test)]
 mod fast_path_tests;
+#[cfg(test)]
+mod inspect_help_tests;
 #[cfg(test)]
 mod tests;

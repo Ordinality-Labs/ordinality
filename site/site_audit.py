@@ -43,6 +43,8 @@ Usage:
     python3 site/site_audit.py
     python3 site/site_audit.py --json
     python3 site/site_audit.py --check-external-links
+    python3 site/site_audit.py --check-links
+    python3 site/site_audit.py --check-live
 """
 
 from __future__ import annotations
@@ -2081,6 +2083,9 @@ def run_audit(
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
+    check_links: bool = False,
+    check_live: bool = False,
+    live_origin: str = "https://ordinality.dev",
 ) -> dict[str, Any]:
     if summary_md is None:
         summary_md = site_dir.parent / "docs" / "SUMMARY.md"
@@ -2103,6 +2108,13 @@ def run_audit(
             timeout=external_link_timeout,
             fetcher=external_link_fetcher,
         )
+    if check_links or check_live:
+        import live_audit
+
+        if check_links and "external_links" not in checks:
+            checks["external_links"] = live_audit.audit_rendered_external_links(site_dir)
+        if check_live:
+            checks["live_site"] = live_audit.audit_live_site(origin=live_origin)
     all_errors = [err for errs in checks.values() for err in errs]
     return {
         "passed": not all_errors,
@@ -2126,11 +2138,29 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_EXTERNAL_LINK_TIMEOUT,
         help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).",
     )
+    parser.add_argument(
+        "--check-links",
+        action="store_true",
+        help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.",
+    )
+    parser.add_argument(
+        "--check-live",
+        action="store_true",
+        help="Audit live ordinality.dev routes and external links for production drift.",
+    )
+    parser.add_argument(
+        "--live-origin",
+        default="https://ordinality.dev",
+        help="Origin to audit when --check-live is enabled (default: https://ordinality.dev).",
+    )
     args = parser.parse_args(argv)
 
     report = run_audit(
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
+        check_links=args.check_links,
+        check_live=args.check_live,
+        live_origin=args.live_origin,
     )
     if args.json:
         print(json.dumps(report, indent=2))
