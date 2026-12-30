@@ -2,20 +2,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pqvcs_hosted_net::tls::{PeerPin, TlsClient, TlsIdentityMaterial, TlsTrust};
 use pqvcs_hosted_net::{
     AuthenticatedClient, CancellationToken, Deadline, HostedRequest, HostedResponse,
-    HostedTransport, PeerCredential, PeerRole, TransportError,
+    HostedTransport, PeerCredential, PeerRole, PooledEntry, TransportError,
 };
 use pqvcs_wire::hosted_enrollment::{LocalEnrollmentPin, TransferKind};
+#[cfg(test)]
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConnection, StreamOwned};
+
+use crate::https_pool::{
+    checkin_https_stream, checkout_https_stream, execute_https_on_stream, finalize_https_response,
+    load_cached_https_client_config, HttpsExchangeError, HttpsPoolKey,
+};
 
 /// Exact schema identifier for local appliance transport profiles (`.ord/hosted-transport`).
 pub const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
@@ -413,6 +419,59 @@ fn https_request(
     }
 
     let (host, port) = parse_host_port(authority)?;
+    let ca_der = ca_cert_der.ok_or(TransportError::AuthenticationFailed)?;
+    let (tls_config, ca_digest) = load_cached_https_client_config(ca_der)?;
+
+    let sni_host = server_name_override.unwrap_or(host);
+    let server_name = ServerName::try_from(sni_host.to_owned())
+        .map_err(|_| TransportError::AuthenticationFailed)?;
+
+    let mut req_head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: keep-alive\r\nUser-Agent: ordinality-ord/1\r\n"
+    );
+    if let Some(ct) = content_type {
+        req_head.push_str(&format!(
+            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
+            req_body.len()
+        ));
+    }
+    req_head.push_str("\r\n");
+
+    let pool_key = HttpsPoolKey {
+        host: host.to_owned(),
+        port,
+        sni_host: sni_host.to_owned(),
+        ca_digest,
+    };
+    let start = Instant::now();
+
+    if let Some(mut pooled) = checkout_https_stream(&pool_key) {
+        match execute_https_on_stream(
+            &mut pooled.conn,
+            method,
+            req_head.as_bytes(),
+            req_body,
+            start,
+            timeout,
+            max_bytes,
+            true,
+        ) {
+            Ok((status_code, body, can_reuse)) => {
+                if can_reuse && !(300..400).contains(&status_code) && start.elapsed() < timeout {
+                    checkin_https_stream(pool_key, pooled);
+                }
+                return finalize_https_response(method, status_code, body);
+            }
+            Err(HttpsExchangeError::StalePooled(_)) => {
+                drop(pooled);
+            }
+            Err(HttpsExchangeError::Fatal(err)) => {
+                drop(pooled);
+                return Err(err);
+            }
+        }
+    }
+
     let connect_target = format!("{host}:{port}");
     let addresses = connect_target
         .to_socket_addrs()
@@ -423,27 +482,13 @@ fn https_request(
         .copied()
         .ok_or_else(|| TransportError::Io("no address resolved".to_owned()))?;
 
-    let mut roots = RootCertStore::empty();
-    if let Some(ca_der) = ca_cert_der {
-        roots
-            .add(CertificateDer::from(ca_der.to_vec()))
-            .map_err(|_| TransportError::AuthenticationFailed)?;
-    } else {
-        return Err(TransportError::AuthenticationFailed);
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if remaining.is_zero() {
+        return Err(TransportError::DeadlineExceeded);
     }
-
-    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| TransportError::AuthenticationFailed)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-
-    let sni_host = server_name_override.unwrap_or(host);
-    let server_name = ServerName::try_from(sni_host.to_owned())
-        .map_err(|_| TransportError::AuthenticationFailed)?;
-    let start = Instant::now();
-    let stream = TcpStream::connect_timeout(&addr, timeout)
+    let stream = TcpStream::connect_timeout(&addr, remaining)
         .map_err(|err| TransportError::Io(err.to_string()))?;
+    let _ = stream.set_nodelay(true);
     let remaining = timeout.saturating_sub(start.elapsed());
     if remaining.is_zero() {
         return Err(TransportError::DeadlineExceeded);
@@ -455,107 +500,29 @@ fn https_request(
         .set_write_timeout(Some(remaining))
         .map_err(|err| TransportError::Io(err.to_string()))?;
 
-    let conn = ClientConnection::new(Arc::new(config), server_name)
+    let conn = ClientConnection::new(tls_config, server_name)
         .map_err(|_| TransportError::AuthenticationFailed)?;
-    let mut tls = StreamOwned::new(conn, stream);
+    let mut fresh = PooledEntry::new(StreamOwned::new(conn, stream), Instant::now());
 
-    let mut req_head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nUser-Agent: ordinality-ord/1\r\n"
-    );
-    if let Some(ct) = content_type {
-        req_head.push_str(&format!(
-            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
-            req_body.len()
-        ));
-    }
-    req_head.push_str("\r\n");
-    tls.write_all(req_head.as_bytes())
-        .and_then(|()| {
-            if !req_body.is_empty() {
-                tls.write_all(req_body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| tls.flush())
-        .map_err(|err| TransportError::Io(err.to_string()))?;
-
-    let header_budget = 8_192usize;
-    let total_budget = max_bytes.saturating_add(header_budget);
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        if start.elapsed() >= timeout {
-            return Err(TransportError::DeadlineExceeded);
+    let (status_code, body, can_reuse) = match execute_https_on_stream(
+        &mut fresh.conn,
+        method,
+        req_head.as_bytes(),
+        req_body,
+        start,
+        timeout,
+        max_bytes,
+        false,
+    ) {
+        Ok(res) => res,
+        Err(HttpsExchangeError::StalePooled(err) | HttpsExchangeError::Fatal(err)) => {
+            return Err(err);
         }
-        match tls.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let slice = buf.get(..n).ok_or(TransportError::FrameTooLarge)?;
-                if raw.len().saturating_add(slice.len()) > total_budget {
-                    return Err(TransportError::FrameTooLarge);
-                }
-                raw.extend_from_slice(slice);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(TransportError::DeadlineExceeded);
-            }
-            Err(err) => return Err(TransportError::Io(err.to_string())),
-        }
+    };
+    if can_reuse && !(300..400).contains(&status_code) && start.elapsed() < timeout {
+        checkin_https_stream(pool_key, fresh);
     }
-
-    let split = find_header_end(&raw).ok_or(TransportError::MalformedFrame(
-        "missing HTTP header terminator",
-    ))?;
-    let header_bytes = raw
-        .get(..split)
-        .ok_or(TransportError::MalformedFrame("http headers"))?;
-    let body_start = split
-        .checked_add(4)
-        .ok_or(TransportError::MalformedFrame("http body offset"))?;
-    let body = raw
-        .get(body_start..)
-        .ok_or(TransportError::MalformedFrame("http body"))?;
-    if body.len() > max_bytes {
-        return Err(TransportError::FrameTooLarge);
-    }
-
-    let header_text = std::str::from_utf8(header_bytes)
-        .map_err(|_| TransportError::MalformedFrame("http headers utf8"))?;
-    let status_line = header_text
-        .lines()
-        .next()
-        .ok_or(TransportError::MalformedFrame("missing HTTP status line"))?;
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or(TransportError::MalformedFrame("invalid HTTP status code"))?;
-    if (300..400).contains(&status_code) {
-        return Err(TransportError::RedirectDenied);
-    }
-    if status_code != 200 {
-        let detail = std::str::from_utf8(body).unwrap_or("").trim();
-        if detail.is_empty() {
-            return Err(TransportError::Rejected(format!(
-                "HTTPS {method} returned HTTP {status_code}"
-            )));
-        }
-        return Err(TransportError::Rejected(format!(
-            "HTTPS {method} returned HTTP {status_code}: {detail}"
-        )));
-    }
-    Ok(body.to_vec())
-}
-
-fn find_header_end(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+    finalize_https_response(method, status_code, body)
 }
 
 fn parse_host_port(authority: &str) -> Result<(&str, u16), TransportError> {
