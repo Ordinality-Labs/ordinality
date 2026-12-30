@@ -704,7 +704,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["scripts/rust_lexer.py"],
                 [
                     "test_check_cli_mldsa_cfg",
-                    "test_check_rust_static_guards",
+                    "test_check_rust_static_guards", "test_check_test_harness_ratchet",
                     "test_file_size_ratchet",
                     "test_rust_lexer",
                     "test_visibility_ratchet",
