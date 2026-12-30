@@ -624,13 +624,13 @@
 .btn-patch-cmd-primary {
   background: var(--cobalt);
   border-color: var(--cobalt);
-  color: #ffffff;
+  color: var(--panel);
 }
 
 .btn-patch-cmd-primary:hover {
   background: var(--cobalt-hover);
   border-color: var(--cobalt-hover);
-  color: #ffffff;
+  color: var(--panel);
 }
 
 .hunk-absorb-target {

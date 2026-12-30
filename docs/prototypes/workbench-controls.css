@@ -47,7 +47,7 @@
 .dirty-badge {
   display: inline-flex;
   align-items: center;
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  font-family: var(--font-sans);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.25;
@@ -62,15 +62,15 @@
 }
 
 .dirty-badge-repo {
-  background: #FFFBEB;
-  color: #92400E;
-  border: 1px solid #FCD34D;
+  background: var(--amber-tint);
+  color: var(--amber);
+  border: 1px solid var(--amber-border);
 }
 
 .dirty-badge-ws {
-  background: #EFF6FF;
-  color: #1D4ED8;
-  border: 1px solid #BFDBFE;
+  background: var(--cobalt-tint);
+  color: var(--cobalt);
+  border: 1px solid var(--cobalt-border);
   font-family: var(--font-mono);
   font-size: 10px;
 }
@@ -103,9 +103,9 @@
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
-  color: #1D4ED8;
-  background: #F8FAFC;
-  border: 1px solid #BFDBFE;
+  color: var(--cobalt);
+  background: var(--canvas);
+  border: 1px solid var(--cobalt-border);
   border-radius: var(--radius-sm);
   padding: 2px 7px;
   white-space: nowrap;
@@ -784,5 +784,98 @@
 .blame-rev-btn.is-active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--panel);
+}
+
+/* ── Cross-view impact badges, sync banner, and PR sync gate pill ──────── */
+.nav-impact-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--surface-low);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.nav-impact-badge.is-danger {
+  background: var(--del-bg);
+  color: var(--del-num);
+  border-color: var(--del-border);
+}
+
+.proof-sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--surface-low);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.proof-sync-banner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proof-sync-banner-link {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.impact-row-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  margin-left: 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  background: var(--surface-low);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+}
+
+.pr-sync-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  margin-left: auto;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pr-sync-gate-pill.is-enabled {
+  background: var(--cobalt-tint);
+  color: var(--cobalt);
+  border: 1px solid var(--cobalt-border);
+}
+
+.pr-sync-gate-pill.is-local-only {
+  background: var(--del-bg);
+  color: var(--del-num);
+  border: 1px solid var(--del-border);
+}
+
+.btn.is-sync-gated {
+  border-color: var(--danger-border);
+  color: var(--del-num);
 }
