@@ -287,6 +287,27 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), `bisect` (`null`, or an active bisect session object with `state` `"isolated"`, `"in_progress"`, or `"ambiguous"`, `original_revision`, `original_revision_prefix`, `current`, `current_prefix`, `culprit`, `culprit_prefix`, `bad`, `bad_prefix`, `good_count`, `skipped_count`, and `steps_count`), `rebase` (`null`, or an active paused-rebase object with `state`, `current_head`, `current_head_prefix`, `original_view`, `original_view_prefix`, `remaining_steps`, `continue_command`, and `abort_command`), and `warnings`.
 
+### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--json]`
+
+Emits a single read-only, budget-capped repository orientation packet under a shared read lock. `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
+
+Sections included by default:
+
+- `status`: working-copy changes, conflicts, unmaterialized/pending paths, rescues, portability warnings, colocated Git status, and active bisect/rebase state.
+- `diffstat`: per-file line insertions/deletions and summary counts against `@-` (without unified patch hunks).
+- `branches`: active branch/HEAD state, linear stack summary, and tracked branch list with upstream status.
+- `log`: recent revision summaries starting from `@` (capped by `--log-limit`, default `10`).
+- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set) and resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile).
+- `workspaces`: sibling workspaces sharing the same `.ord` store and any active agent runs per workspace.
+
+Flags:
+
+- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `1024`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
+- `--log-limit <n>`: maximum number of recent revisions to include in `log` (default `10`).
+- `--section <section>`: restrict output to specific sections (`status`, `diffstat`, `branches`, `log`, `agent`, `workspaces`; repeatable or comma-separated).
+- `--profile <name>`: resolve agent guardrails with the named `agent.profile.<name>.*` profile active.
+- `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"context"`.
+
 ### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
 
 Shows unified line-level diffs or per-file change summaries under a shared read lock. `ord diff` never takes a persisted working-copy snapshot and never records an operation.
@@ -524,7 +545,7 @@ ord: nothing to redo
 
 Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
-### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] -- <command>...`
+### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] [--isolated] [--workspace <name>] [--base <rev>] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
 
@@ -541,6 +562,9 @@ Flags and defaults:
 - `-m <text>` / `--message <text>`: optional human-readable description or task label for this agent run (1 to 4096 UTF-8 bytes).
 - `--no-default-deny`: clear inherited preference and profile deny paths for this run only.
 - `--allow-expired-exit`: preserve the child process exit status even if the delegation expires before the run closes.
+- `--isolated`: provision an ephemeral managed secondary workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree when colocated), run the child command inside it, and leave the caller's working copy untouched (rolling back the workspace if child launch fails).
+- `--workspace <name>`: custom name for the isolated workspace (requires `--isolated`; defaults to `agent-<run_prefix>`).
+- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@`).
 
 Example:
 
@@ -591,7 +615,7 @@ In addition to running a child command, `ord agent` provides eleven subcommands 
 - `ord agent checkpoint <name> [-m | --message <text>] [--json]` / `ord agent checkpoint list [--json]`: inside an active agent run, saves a named local checkpoint under `.ord/runs/<run_id>/checkpoints` referencing a standard snapshot (or the current run operation when clean) without creating saved revisions in the DAG. Use `list` (optionally with `--run` for another run) to inspect recorded checkpoints.
 - `ord agent rollback (<name> | --to-start) [--run <prefix>] [-n | --dry-run] [-f | --force] [--json]`: restores the working copy to a named checkpoint or to the run's `run start` state by appending a forward operation-restore record. Pass `--dry-run` to preview the file diff without mutating disk or operation-log state.
 - `ord agent compare <Run_ID prefix> <Run_ID prefix>... [--stat] [--patch] [--path <path>...] [--json]`: compares two or more recorded agent runs side by side under a shared read lock without modifying `.ord/` or the working copy. Resolves each run's actual workspace working-copy tree, reports status, exit codes, timeout state, duration, checkpoints, base-view alignment, diffstats, and file overlap (shared vs. unique paths), and emits deterministic `ordinality.cli.v1` JSON when `--json` is passed.
-- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history or deleting secondary workspaces). Pass `-n`/`--dry-run` to preview writes, removals, and discard targets without acquiring a write lock or modifying `.ord/`.
+- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history). After promotion succeeds, automatically removes ephemeral workspaces created by `ord agent --isolated` for the promoted and `--discard` runs unless `--keep-workspaces` is passed; user-managed workspaces created with `ord workspace add` are never deleted. Pass `-n`/`--dry-run` to preview writes, removals, discard targets, and ephemeral workspace cleanups without acquiring a write lock or modifying `.ord/`.
 
 ### Ctrl-C and the run closed case
 
@@ -833,7 +857,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 

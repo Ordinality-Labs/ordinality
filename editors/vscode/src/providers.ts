@@ -273,7 +273,9 @@ export class LogFileTreeItem extends vscode.TreeItem {
 }
 
 export class LogTreeItem extends vscode.TreeItem {
-  constructor(public readonly revision: LogRevision) {
+  public readonly repoRoot?: string;
+
+  constructor(public readonly revision: LogRevision, repoRoot?: string) {
     const marker = revision.working_copy
       ? "@ "
       : revision.has_conflict
@@ -285,6 +287,7 @@ export class LogTreeItem extends vscode.TreeItem {
       `${marker}${shortId(revision.change_id, 8)} ${firstLine}`,
       vscode.TreeItemCollapsibleState.Collapsed
     );
+    this.repoRoot = repoRoot;
     const refs = [...revision.branches, ...revision.tags].join(", ");
     this.description = refs
       ? `[${refs}] ${revision.signer}`
@@ -340,6 +343,10 @@ export class LogTreeProvider
       return [];
     }
     try {
+      const repoRoot =
+        typeof client.getRepoDir === "function"
+          ? client.getRepoDir()
+          : undefined;
       if (element instanceof LogTreeItem) {
         const shown = await client.show(element.revision.revision, {
           stat: true,
@@ -349,17 +356,14 @@ export class LogTreeProvider
           empty.iconPath = new vscode.ThemeIcon("dash");
           return [empty];
         }
-        const repoRoot =
-          typeof client.getRepoDir === "function"
-            ? client.getRepoDir()
-            : undefined;
+        const itemRepoRoot = element.repoRoot ?? repoRoot;
         const fromRev = shown.from ?? element.revision.parents[0] ?? null;
         return shown.files.map(
-          (f) => new LogFileTreeItem(f, fromRev, shown.to || element.revision.revision, repoRoot)
+          (f) => new LogFileTreeItem(f, fromRev, shown.to || element.revision.revision, itemRepoRoot)
         );
       }
       const log = await client.log(50);
-      return log.revisions.map((r) => new LogTreeItem(r));
+      return log.revisions.map((r) => new LogTreeItem(r, repoRoot));
     } catch (err) {
       return [errorItem(err)];
     }
