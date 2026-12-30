@@ -513,8 +513,8 @@ pub(crate) fn verify_rfc6962_inclusion(
 }
 
 /// Verifies an `ordinality.rekor-proof.v1` JSON document offline against `sig_bytes`.
-#[allow(dead_code)]
-pub(crate) fn verify_rekor_proof_json(
+#[cfg(test)]
+fn verify_rekor_proof_json(
     text: &str,
     sig_bytes: &[u8],
     pinned_log_key: Option<&KeyId>,
