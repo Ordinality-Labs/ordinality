@@ -10,7 +10,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::colocate;
-use crate::git::config;
+use crate::git::config::{self, FoundGitConfig};
 use crate::git::refs::{self, GitState};
 use crate::helpers::load_view;
 use crate::ops::OpIndex;
@@ -49,10 +49,7 @@ pub(crate) fn discover_stale_git_tracking_branches(repo: &Repo, idx: &OpIndex) -
     let Ok(view) = load_view(repo.store(), view_id) else {
         return Vec::new();
     };
-    let Ok(git) = Git::find(repo.root()) else {
-        return Vec::new();
-    };
-    let Ok(cfg) = config::read(&git, repo) else {
+    let Ok(FoundGitConfig::Ready(git, cfg)) = config::find_and_read_read_only(repo) else {
         return Vec::new();
     };
     let Ok(live_state) = refs::read_state(git.git_dir(), &cfg, &git) else {

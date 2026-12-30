@@ -138,7 +138,7 @@ pub(super) fn plan_interrupted_git_export(
         });
         return;
     }
-    if let Ok(FoundGitConfig::Unavailable(reason)) = git_config::find_and_read(repo) {
+    if let Ok(FoundGitConfig::Unavailable(reason)) = git_config::find_and_read_read_only(repo) {
         plan.skipped.push(SkippedItem {
             id: item.id(),
             reason: format!("refused: Git is unavailable ({})", reason.0),

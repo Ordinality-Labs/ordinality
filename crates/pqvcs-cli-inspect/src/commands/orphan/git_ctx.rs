@@ -11,7 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::git::config;
+use crate::git::config::{self, FoundGitConfig};
 use crate::git::mapping::{self, Mapping};
 use crate::git::refs::{self, GitState};
 use crate::ops::OpIndex;
@@ -31,15 +31,12 @@ pub(super) fn load_git_read_only(
     idx: &OpIndex,
 ) -> Result<Option<GitReadOnlyContext>, CliError> {
     let mapping = mapping::load_read_only(repo, idx)?;
-    let (git, live_state) = match Git::find(repo.root()) {
-        Ok(git) => {
-            let state = match config::read(&git, repo) {
-                Ok(cfg) => refs::read_state(git.git_dir(), &cfg, &git).ok(),
-                Err(_) => None,
-            };
+    let (git, live_state) = match config::find_and_read_read_only(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => {
+            let state = refs::read_state(git.git_dir(), &cfg, &git).ok();
             (Some(git), state)
         }
-        Err(_) => (None, None),
+        _ => (None, None),
     };
 
     let exported_reachable = collect_exported_reachable(repo, &mapping, live_state.as_ref())?;
