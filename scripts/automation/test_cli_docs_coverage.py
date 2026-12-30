@@ -884,7 +884,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             "- `--verify`: Verify.\n",
             encoding="utf-8",
         )
-        for action_name in ("sign", "verify-proof"):
+        for action_name in ("sign", "verify-proof", "verify-provenance"):
             action_dir = tmp_root / "actions" / action_name
             action_dir.mkdir(parents=True)
             (action_dir / "action.yml").write_text(
@@ -938,13 +938,12 @@ class CliDocsCoverageTests(unittest.TestCase):
                 + "\nUses `cargo build --release --locked`.\n",
                 encoding="utf-8",
             )
+            prov_readme = tmp_root / "actions" / "verify-provenance" / "README.md"
+            prov_readme.write_text(prov_readme.read_text(encoding="utf-8").replace("| `profile` | `default` | Profile |\n", ""), encoding="utf-8")
 
             errors = self.mod.check_onramp_and_actions_parity(root=tmp_root)
-            self.assertTrue(any("--tlog-url" in e for e in errors), errors)
-            self.assertTrue(any("git-signer" in e for e in errors), errors)
-            self.assertTrue(any("input `profile`" in e for e in errors), errors)
-            self.assertTrue(any("output `attestations`" in e for e in errors), errors)
-            self.assertTrue(any("cargo build --release --locked" in e for e in errors), errors)
+            for needle in ("--tlog-url", "git-signer", "input `profile`", "output `attestations`", "cargo build --release --locked", "actions/verify-provenance"):
+                self.assertTrue(any(needle in e for e in errors), (needle, errors))
 
 
 if __name__ == "__main__":
