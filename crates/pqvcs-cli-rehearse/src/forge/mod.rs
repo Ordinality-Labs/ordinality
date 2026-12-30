@@ -34,8 +34,6 @@ mod thread_and_checks_tests;
 pub(crate) use self::capabilities::{
     require_capability, require_planned_op_capability, ForgeCapabilities,
 };
-#[cfg(test)]
-pub(crate) use self::exec::{format_forge_command_failure, MAX_FORGE_STDERR_BYTES};
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
