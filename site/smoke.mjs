@@ -99,6 +99,10 @@ const expectedRedirects = [
   ['/Home.html', '/workbench/#working-copy'],
   ['/HowItWorks.html', '/how-it-works/'],
   ['/TryIt.html', '/try/'],
+  ['/workbench/Home.html', '/workbench/#working-copy'],
+  ['/workbench/Home.html?ref=smoke', '/workbench/?ref=smoke#working-copy'],
+  ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/TryIt.html', '/try/'],
   ['/docs', '/docs/'],
   ['/how-it-works?ref=smoke', '/how-it-works/?ref=smoke'],
 ];
@@ -112,6 +116,17 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
     expectedLocation,
     `GET ${fromPath}: unexpected Location`
   );
+
+  const headRes = await worker.fetch(new Request(`${origin}${fromPath}`, { method: 'HEAD' }));
+  assert.equal(headRes.status, 308, `HEAD ${fromPath}: expected 308 redirect`);
+  assertSecurityHeaders(headRes, `HEAD ${fromPath}`);
+  assert.equal(
+    headRes.headers.get('Location'),
+    expectedLocation,
+    `HEAD ${fromPath}: unexpected Location`
+  );
+  const headBytes = new Uint8Array(await headRes.arrayBuffer());
+  assert.equal(headBytes.byteLength, 0, `HEAD ${fromPath}: expected empty body`);
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html']) {
