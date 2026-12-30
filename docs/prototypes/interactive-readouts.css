@@ -5,7 +5,17 @@
 /* ── 1. #offline-proofs Diagnostic JSON Viewer Density (1280x800 above-the-fold) ── */
 
 #view-offline-proofs aside.card .card-header {
-  padding: 7px 12px;
+  padding: 7px 10px;
+  gap: 6px;
+}
+
+#view-offline-proofs aside.card .card-header .panel-heading {
+  font-size: 13.5px;
+}
+
+#view-offline-proofs aside.card .card-header #proof-create-toggle-btn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 #view-offline-proofs aside.card .card-section {
@@ -88,7 +98,7 @@
 }
 
 #view-action-log .dry-run-file-row.is-active .dry-run-file-btn:hover {
-  background-color: rgba(33, 81, 218, 0.08);
+  background-color: var(--accent-hover-tint);
 }
 
 #view-action-log .dry-run-file-main {
