@@ -8,7 +8,8 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddrV4, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -114,6 +115,26 @@ fn run_pause(args: &[OsString]) -> i32 {
     code
 }
 
+fn run_loopback_pause(args: &[OsString]) -> io::Result<i32> {
+    let addr = env::var("TEST_GIT_PAUSE_ADDR")
+        .ok()
+        .and_then(|value| value.parse::<SocketAddrV4>().ok())
+        .filter(|addr| addr.ip().is_loopback())
+        .ok_or_else(|| io::Error::other("missing or invalid Git probe loopback address"))?;
+    let mut stream = TcpStream::connect_timeout(&addr.into(), PAUSE_TIMEOUT)?;
+    stream.set_read_timeout(Some(PAUSE_TIMEOUT))?;
+    stream.set_write_timeout(Some(PAUSE_TIMEOUT))?;
+    stream.write_all(b"R")?;
+    let mut release = [0];
+    stream.read_exact(&mut release)?;
+    if release != *b"G" {
+        return Err(io::Error::other("invalid Git probe release"));
+    }
+    let code = run_real_git(args);
+    stream.write_all(b"D")?;
+    Ok(code)
+}
+
 fn main() {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let verb = detect_verb(&args);
@@ -147,6 +168,13 @@ fn main() {
         }
         "pause" if matches!(verb, "update-ref" | "fetch" | "push") => {
             std::process::exit(run_pause(&args));
+        }
+        "pause-update-ref-loopback" if verb == "update-ref" => {
+            let code = run_loopback_pause(&args).unwrap_or_else(|error| {
+                eprintln!("Git probe pause failed: {error}");
+                44
+            });
+            std::process::exit(code);
         }
         _ => {}
     }
