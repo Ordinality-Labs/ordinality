@@ -33,8 +33,12 @@ const DEFAULT_WATCH_INTERVAL_SECS: u64 = 10;
 const MIN_WATCH_INTERVAL_SECS: u64 = 1;
 /// Default timeout in seconds for `ord pr checks --watch`.
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 1800;
+/// Test-only: watch polling interval in milliseconds, overriding `--interval`.
+pub(crate) const WATCH_INTERVAL_ENV: &str = "ORD_TEST_PR_WATCH_INTERVAL_MS";
+/// Test-only: watch timeout in milliseconds, overriding `--timeout`.
+pub(crate) const WATCH_TIMEOUT_ENV: &str = "ORD_TEST_PR_WATCH_TIMEOUT_MS";
 /// Default maximum bytes of failure log output retained per failing check.
-const DEFAULT_MAX_LOG_BYTES: usize = 16_384;
+pub(super) const DEFAULT_MAX_LOG_BYTES: usize = 16_384;
 /// Upper bound on `--max-log-bytes` (1 MiB) to protect terminal/JSON buffers.
 const MAX_LOG_BYTES_CAP: usize = 1_048_576;
 /// Deterministic non-zero exit status when `ord pr checks --watch` sees failing checks.
@@ -103,10 +107,10 @@ struct StackChecksRow {
     checks: Vec<CheckWithLog>,
 }
 
-struct WatchOutcome {
-    watched: bool,
-    timed_out: bool,
-    polls: u64,
+pub(super) struct WatchOutcome {
+    pub(super) watched: bool,
+    pub(super) timed_out: bool,
+    pub(super) polls: u64,
 }
 
 pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -410,15 +414,36 @@ fn checks_stack(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
     finish_watch_exit(&watch_outcome, &aggregate)
 }
 
-fn poll_until_settled<F>(
+pub(super) fn resolve_watch_duration(seconds: u64, env_override: Option<&str>) -> Duration {
+    if let Some(ms) = env_override
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(seconds)
+}
+
+pub(super) fn resolve_watch_timings(args: &PrChecksArgs) -> (Duration, Duration) {
+    let interval = resolve_watch_duration(
+        args.interval,
+        crate::env::var(WATCH_INTERVAL_ENV).ok().as_deref(),
+    );
+    let timeout = resolve_watch_duration(
+        args.timeout,
+        crate::env::var(WATCH_TIMEOUT_ENV).ok().as_deref(),
+    );
+    (interval, timeout)
+}
+
+pub(super) fn poll_until_settled<F>(
     args: &PrChecksArgs,
     mut fetch: F,
 ) -> Result<(Vec<CheckStatus>, WatchOutcome), CliError>
 where
     F: FnMut() -> Result<Vec<CheckStatus>, CliError>,
 {
-    let interval = Duration::from_secs(args.interval);
-    let timeout = Duration::from_secs(args.timeout);
+    let (interval, timeout) = resolve_watch_timings(args);
     let start = Instant::now();
     let mut polls: u64 = 0;
 
@@ -463,15 +488,14 @@ where
     }
 }
 
-fn poll_stack_until_settled<F>(
+pub(super) fn poll_stack_until_settled<F>(
     args: &PrChecksArgs,
     mut fetch: F,
 ) -> Result<(Vec<Vec<CheckStatus>>, WatchOutcome), CliError>
 where
     F: FnMut() -> Result<Vec<Vec<CheckStatus>>, CliError>,
 {
-    let interval = Duration::from_secs(args.interval);
-    let timeout = Duration::from_secs(args.timeout);
+    let (interval, timeout) = resolve_watch_timings(args);
     let start = Instant::now();
     let mut polls: u64 = 0;
 

@@ -71,6 +71,254 @@ function escapeHtmlAttr(value) {
     .replaceAll('>', '&gt;');
 }
 
+function decodeHtmlEntities(text) {
+  return text
+    .replaceAll('&mdash;', '\u2014')
+    .replaceAll('&ndash;', '\u2013')
+    .replaceAll('&rsquo;', '\u2019')
+    .replaceAll('&lsquo;', '\u2018')
+    .replaceAll('&middot;', '\u00b7')
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'");
+}
+
+function stripHtml(html) {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+}
+
+function extractStatusLimitationsFaq(statusHtml) {
+  const asideMatch = statusHtml.match(/<aside\b[^>]*class="[^"]*\blimitations\b[^"]*"[^>]*>([\s\S]*?)<\/aside>/i);
+  if (!asideMatch) {
+    throw new Error('Could not find limitations aside in site/status.html');
+  }
+  const entries = [];
+  const pairRe = /<dt>([\s\S]*?)<\/dt>\s*<dd>([\s\S]*?)<\/dd>/gi;
+  for (const match of asideMatch[1].matchAll(pairRe)) {
+    entries.push({
+      '@type': 'Question',
+      name: stripHtml(match[1]),
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: stripHtml(match[2])
+      }
+    });
+  }
+  if (entries.length !== 5) {
+    throw new Error(`Expected 5 status limitation FAQ entries, found ${entries.length}`);
+  }
+  return entries;
+}
+
+function breadcrumb(name, url) {
+  return {
+    '@type': 'BreadcrumbList',
+    '@id': `${url}#breadcrumb`,
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+      { '@type': 'ListItem', position: 2, name, item: url }
+    ]
+  };
+}
+
+function renderJsonLd(graph) {
+  if (!graph || graph.length === 0) return '';
+  const payload = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@graph': graph
+  }).replaceAll('<', '\\u003c');
+  return `  <script type="application/ld+json">${payload}</script>\n`;
+}
+
+function buildRouteJsonLd(path, title, description, mainHtml) {
+  if (path === '/404.html') return '';
+  const url = `${origin}${path}`;
+  if (path === '/') {
+    return renderJsonLd([
+      {
+        '@type': 'Organization',
+        '@id': `${origin}/#organization`,
+        name: 'Ordinality Labs',
+        url: `${origin}/`,
+        logo: `${origin}/assets/ordinality-icon.svg`,
+        sameAs: [repo]
+      },
+      {
+        '@type': 'WebSite',
+        '@id': `${origin}/#website`,
+        url: `${origin}/`,
+        name: 'Ordinality',
+        description,
+        publisher: { '@id': `${origin}/#organization` },
+        inLanguage: 'en'
+      },
+      {
+        '@type': 'SoftwareApplication',
+        '@id': `${origin}/#software`,
+        name: 'Ordinality',
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'macOS, Linux, Windows',
+        softwareVersion: '0.1.0',
+        url: `${origin}/`,
+        downloadUrl: `${repo}/releases`,
+        codeRepository: repo,
+        license: `${repo}/blob/main/LICENSE`,
+        description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
+        author: { '@id': `${origin}/#organization` },
+        publisher: { '@id': `${origin}/#organization` },
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: 'USD'
+        }
+      }
+    ]);
+  }
+  if (path === '/how-it-works/') {
+    return renderJsonLd([
+      {
+        '@type': 'HowTo',
+        '@id': `${url}#howto`,
+        name: 'Follow edits from snapshot to selective undo and offline proof verification',
+        description,
+        url,
+        inLanguage: 'en',
+        step: [
+          {
+            '@type': 'HowToStep',
+            position: 1,
+            name: 'Save dashboard',
+            text: 'Save the initial sales dashboard bar chart as your signed baseline.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 2,
+            name: 'Try line chart (Agent run 8f2a)',
+            text: 'Let coding agent run 8f2a edit charts/Sales.tsx to try a line chart while Ordinality records its work under that run.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 3,
+            name: 'Add CSV export',
+            text: 'Add a CSV export feature in toolbar/Export.tsx as a separate human-authored change.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 4,
+            name: 'Undo run 8f2a (dry-run and selective undo)',
+            text: 'Run ord undo --run 8f2a --dry-run and apply selective undo to revert charts/Sales.tsx while preserving toolbar/Export.tsx.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 5,
+            name: 'Verify change.ocp offline',
+            text: 'Verify the offline proof file change.ocp to check its ML-DSA-87 + ECDSA P-384 signature profile, intact SHA-384 record, and allowed file scope.'
+          }
+        ]
+      },
+      breadcrumb('How it works', url)
+    ]);
+  }
+  if (path === '/try/') {
+    return renderJsonLd([
+      {
+        '@type': 'HowTo',
+        '@id': `${url}#howto`,
+        name: 'Install Ordinality, record a signed change, and verify a proof offline',
+        description,
+        url,
+        inLanguage: 'en',
+        step: [
+          {
+            '@type': 'HowToStep',
+            position: 1,
+            name: 'Choose your install path',
+            text: 'Install the 0.1.0 early developer preview on macOS, Linux, or Windows using prebuilt v0.1.0-preview.N archives, collision-aware installer scripts (scripts/install-ord.sh or scripts/install-ord.ps1), the GHCR container (ghcr.io/ordinality-labs/ordinality:preview), or a native Cargo source build.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 2,
+            name: 'Record your first signed change in a Git-colocated repository',
+            text: 'Create a temporary Git repository, initialize Git-colocated Ordinality with ord init, save a file with ord save -m "first signed change", verify the signed history with ord verify, and inspect ord git mapping --json.'
+          },
+          {
+            '@type': 'HowToStep',
+            position: 3,
+            name: 'Create and verify an offline proof bundle',
+            text: 'Produce change.ocp with ord proof create -m "signed change" --output change.ocp, copy change.ocp and .ord/signers into a clean folder, and verify offline with ord proof verify change.ocp --trust-anchors signers --json.'
+          }
+        ]
+      },
+      breadcrumb('Try it', url)
+    ]);
+  }
+  if (path === '/docs/') {
+    return renderJsonLd([
+      {
+        '@type': 'TechArticle',
+        '@id': `${url}#article`,
+        headline: title,
+        description,
+        url,
+        inLanguage: 'en',
+        author: { '@id': `${origin}/#organization` },
+        publisher: { '@id': `${origin}/#organization` },
+        isPartOf: { '@id': `${origin}/#website` },
+        about: { '@id': `${origin}/#software` },
+        articleSection: [
+          'Signed history',
+          'Portable proofs',
+          'Artifact signing',
+          'File formats (Draft)',
+          'Git colocation',
+          'TUI, editor & walkthrough',
+          'Interactive workbench'
+        ]
+      },
+      breadcrumb('Docs', url)
+    ]);
+  }
+  if (path === '/status/') {
+    return renderJsonLd([
+      {
+        '@type': 'FAQPage',
+        '@id': `${url}#faq`,
+        name: title,
+        description,
+        url,
+        inLanguage: 'en',
+        mainEntity: extractStatusLimitationsFaq(mainHtml)
+      },
+      breadcrumb('Project status', url)
+    ]);
+  }
+  return '';
+}
+
+function buildWorkbenchJsonLd() {
+  const url = `${origin}/workbench/`;
+  return renderJsonLd([
+    {
+      '@type': 'WebApplication',
+      '@id': `${url}#app`,
+      name: 'Ordinality Interactive Desktop Workbench',
+      url,
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'Any (Web Browser)',
+      browserRequirements: 'Requires JavaScript',
+      isAccessibleForFree: true,
+      description: 'Interactive 12-view client-side Ordinality workbench backed by local static fixtures modeled on ord CLI output, with no daemon or server required.',
+      publisher: { '@id': `${origin}/#organization` },
+      isPartOf: { '@id': `${origin}/#website` },
+      about: { '@id': `${origin}/#software` }
+    },
+    breadcrumb('Workbench', url)
+  ]);
+}
+
 function storeBlob(content) {
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
@@ -162,6 +410,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
       .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
       .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
   }
+  const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const parts = {
     id: bodyClass,
     nav,
@@ -173,6 +422,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     docs,
     walkthrough,
     seoHead,
+    jsonld,
     main: mainHtml
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
@@ -266,6 +516,7 @@ for (const name of protoHtmlFiles) {
     ].join('\n');
     content = content
       .replace(/<title>[^<]*<\/title>/, workbenchHead)
+      .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
       .replaceAll('href="index.html"', 'href="/workbench/"')
       .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
