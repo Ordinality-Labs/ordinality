@@ -15,6 +15,11 @@ set -eu
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# Cache host OS detection once per hook process (kept unexported so child
+# processes and test stubs never inherit a stale value).
+unset hook_host_uname_s
+hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+
 step() {
     name="$1"
     shift
@@ -69,7 +74,10 @@ _exec_without_hook_git_environment() {
 }
 
 without_hook_git_environment() {
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
             ;;
@@ -82,7 +90,10 @@ without_hook_git_environment() {
 without_hook_git_environment_command() {
     _launcher_python="$1"
     shift
-    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${OS:-}:${hook_host_uname_s}" in
         Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
             "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
             ;;
@@ -250,7 +261,10 @@ ${_candidate}
 }
 
 is_windows_host() {
-    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+    if [ "${hook_host_uname_s+set}" != "set" ]; then
+        hook_host_uname_s="$(uname -s 2>/dev/null || true)"
+    fi
+    case "${hook_host_uname_s:-${OS:-}}" in
         MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
         *) return 1 ;;
     esac
