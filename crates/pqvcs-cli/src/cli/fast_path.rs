@@ -61,10 +61,23 @@ impl FastPath {
             FastPathCommand::Version
             | FastPathCommand::ConfigPath { .. }
             | FastPathCommand::ConfigGet { .. } => StartupPrefsMode::None,
-            FastPathCommand::Status { .. } | FastPathCommand::ConfigList { .. } => {
+            FastPathCommand::ConfigList { global: true, .. } => StartupPrefsMode::GlobalOnly,
+            FastPathCommand::Status { .. } | FastPathCommand::ConfigList { global: false, .. } => {
                 StartupPrefsMode::Repository
             }
         }
+    }
+
+    pub(super) fn is_directory_free(&self) -> bool {
+        self.change_dir.is_empty()
+            && self.repository.is_none()
+            && matches!(
+                self.command,
+                FastPathCommand::Version
+                    | FastPathCommand::ConfigList { global: true, .. }
+                    | FastPathCommand::ConfigPath { global: true, .. }
+                    | FastPathCommand::ConfigGet { global: true, .. }
+            )
     }
 
     pub(super) fn json_command(&self) -> Option<&'static str> {
@@ -396,6 +409,9 @@ pub(super) fn run_fast_path(
 ) -> Result<(), CliError> {
     let resolved = match preloaded_ctx {
         Some(ctx) => ctx,
+        None if fast.is_directory_free() && caller_cwd.is_none() => {
+            RunContext::without_directory(presentation)
+        }
         None => match caller_cwd {
             Some(cwd) => {
                 RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?
@@ -446,10 +462,14 @@ pub(super) fn run_fast_path(
             )
         }
         FastPathCommand::ConfigList { global, local } => {
-            presentation.verbose(&format!(
-                "working directory: {}",
-                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-            ));
+            if fast.is_directory_free() {
+                presentation.verbose("running command: config");
+            } else {
+                presentation.verbose(&format!(
+                    "working directory: {}",
+                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+                ));
+            }
             config::config(
                 &ConfigCommand::List(ConfigListArgs {
                     global: *global,
@@ -461,10 +481,14 @@ pub(super) fn run_fast_path(
             )
         }
         FastPathCommand::ConfigPath { global, local } => {
-            presentation.verbose(&format!(
-                "working directory: {}",
-                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-            ));
+            if fast.is_directory_free() {
+                presentation.verbose("running command: config");
+            } else {
+                presentation.verbose(&format!(
+                    "working directory: {}",
+                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+                ));
+            }
             config::config(
                 &ConfigCommand::Path(ConfigPathArgs {
                     global: *global,
@@ -476,10 +500,14 @@ pub(super) fn run_fast_path(
             )
         }
         FastPathCommand::ConfigGet { key, global, local } => {
-            presentation.verbose(&format!(
-                "working directory: {}",
-                crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
-            ));
+            if fast.is_directory_free() {
+                presentation.verbose("running command: config");
+            } else {
+                presentation.verbose(&format!(
+                    "working directory: {}",
+                    crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+                ));
+            }
             config::config(
                 &ConfigCommand::Get(ConfigGetArgs {
                     key: key.clone(),
@@ -527,6 +555,8 @@ pub(super) fn execute_fast_path_binary(
                 })
                 .flatten(),
         }
+    } else if prefs_mode == StartupPrefsMode::GlobalOnly && fast.is_directory_free() {
+        startup_state.load_global_ui_preferences_without_directory()
     } else {
         startup_state.load_ui_preferences(&fast.change_dir, fast.repository.as_deref(), prefs_mode)
     };

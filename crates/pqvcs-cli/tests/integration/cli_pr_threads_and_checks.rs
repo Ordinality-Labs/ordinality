@@ -4,12 +4,23 @@
 
 #[cfg(unix)]
 mod unix_pr_threads_and_checks_tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
+    use pqvcs_cli_test_support::git::{
+        git_ok, init_git, ok_ord_in_process, run_ord_in_process_with_env,
+    };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
+    }
 
     fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, shared_keys());
@@ -68,19 +79,21 @@ exit 1
 "#,
         );
 
-        let gh_json_out = ord_command(&gh_ord, &["pr", "comments", "42", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let gh_json_out = run_ord_with_env(
+            &gh_ord,
+            &["pr", "comments", "42", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_json_out.status.success(), "{gh_json_out:?}");
         let gh_json = stdout(&gh_json_out);
         assert!(gh_json.contains("\"id\":\"PRRT_kwDO_abc\""), "{gh_json}");
         assert!(gh_json.contains("\"id\":\"PRRC_kwDO_123\""), "{gh_json}");
 
-        let gh_human_out = ord_command(&gh_ord, &["pr", "comments", "42"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let gh_human_out = run_ord_with_env(
+            &gh_ord,
+            &["pr", "comments", "42"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_human_out.status.success(), "{gh_human_out:?}");
         let gh_human = stdout(&gh_human_out);
         assert!(gh_human.contains("(id: PRRT_kwDO_abc)"), "{gh_human}");
@@ -111,19 +124,21 @@ exit 1
 "#,
         );
 
-        let gl_json_out = ord_command(&gl_ord, &["pr", "comments", "99", "--json"])
-            .env("ORD_GLAB", &gl)
-            .output()
-            .unwrap();
+        let gl_json_out = run_ord_with_env(
+            &gl_ord,
+            &["pr", "comments", "99", "--json"],
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_json_out.status.success(), "{gl_json_out:?}");
         let gl_json = stdout(&gl_json_out);
         assert!(gl_json.contains("\"id\":\"disc-abc123\""), "{gl_json}");
         assert!(gl_json.contains("\"id\":\"501\""), "{gl_json}");
 
-        let gl_human_out = ord_command(&gl_ord, &["pr", "comments", "99"])
-            .env("ORD_GLAB", &gl)
-            .output()
-            .unwrap();
+        let gl_human_out = run_ord_with_env(
+            &gl_ord,
+            &["pr", "comments", "99"],
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_human_out.status.success(), "{gl_human_out:?}");
         let gl_human = stdout(&gl_human_out);
         assert!(gl_human.contains("(id: disc-abc123)"), "{gl_human}");
@@ -154,7 +169,7 @@ exit 1
         );
 
         // 1. Dry-run reply must not invoke fake gh.
-        let gh_reply_dry = ord_command(
+        let gh_reply_dry = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -167,10 +182,8 @@ exit 1
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_reply_dry.status.success(), "{gh_reply_dry:?}");
         let gh_reply_dry_json = stdout(&gh_reply_dry);
         assert!(
@@ -184,7 +197,7 @@ exit 1
         assert!(read_log(&gh_log).is_empty());
 
         // 2. Live reply
-        let gh_reply = ord_command(
+        let gh_reply = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -196,10 +209,8 @@ exit 1
                 "Fixed",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_reply.status.success(), "{gh_reply:?}");
         let gh_reply_json = stdout(&gh_reply);
         assert!(
@@ -212,7 +223,7 @@ exit 1
         );
 
         // 3. Resolve and unresolve (--undo)
-        let gh_resolve = ord_command(
+        let gh_resolve = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -222,14 +233,12 @@ exit 1
                 "PRRT_kwDO_abc",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_resolve.status.success(), "{gh_resolve:?}");
         assert!(stdout(&gh_resolve).contains("\"resolved\":true"));
 
-        let gh_unresolve = ord_command(
+        let gh_unresolve = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -240,10 +249,8 @@ exit 1
                 "--undo",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_unresolve.status.success(), "{gh_unresolve:?}");
         assert!(stdout(&gh_unresolve).contains("\"resolved\":false"));
 
@@ -277,7 +284,7 @@ exit 1
             ),
         );
 
-        let gl_reply_dry = ord_command(
+        let gl_reply_dry = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -290,15 +297,13 @@ exit 1
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &gl)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_reply_dry.status.success(), "{gl_reply_dry:?}");
         assert!(stdout(&gl_reply_dry).contains("discussions/disc-abc123/notes"));
         assert!(read_log(&gl_log).is_empty());
 
-        let gl_reply = ord_command(
+        let gl_reply = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -310,13 +315,11 @@ exit 1
                 "Updated",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &gl)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_reply.status.success(), "{gl_reply:?}");
 
-        let gl_resolve = ord_command(
+        let gl_resolve = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -326,14 +329,12 @@ exit 1
                 "disc-abc123",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &gl)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_resolve.status.success(), "{gl_resolve:?}");
         assert!(stdout(&gl_resolve).contains("\"resolved\":true"));
 
-        let gl_unresolve = ord_command(
+        let gl_unresolve = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -344,10 +345,8 @@ exit 1
                 "--undo",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &gl)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_unresolve.status.success(), "{gl_unresolve:?}");
         assert!(stdout(&gl_unresolve).contains("\"resolved\":false"));
 
@@ -403,7 +402,7 @@ exit 1
         // 1. pending -> pass (exit 0)
         fs::write(&mode_file, "pass").unwrap();
         let _ = fs::remove_file(&counter_file);
-        let pass_out = ord_command(
+        let pass_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -416,10 +415,11 @@ exit 1
                 "5",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_TEST_PR_WATCH_INTERVAL_MS", Some(OsStr::new("10"))),
+            ],
+        );
         assert_eq!(pass_out.status.code(), Some(0), "{pass_out:?}");
         let pass_json = stdout(&pass_out);
         assert!(pass_json.contains("\"watched\":true"), "{pass_json}");
@@ -429,7 +429,7 @@ exit 1
         // 2. pending -> fail (exit 1)
         fs::write(&mode_file, "fail").unwrap();
         let _ = fs::remove_file(&counter_file);
-        let fail_out = ord_command(
+        let fail_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -442,10 +442,11 @@ exit 1
                 "5",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_TEST_PR_WATCH_INTERVAL_MS", Some(OsStr::new("10"))),
+            ],
+        );
         assert_eq!(fail_out.status.code(), Some(1), "{fail_out:?}");
         let fail_json = stdout(&fail_out);
         assert!(fail_json.contains("\"watched\":true"), "{fail_json}");
@@ -454,7 +455,7 @@ exit 1
         // 3. always pending -> timeout (exit 124)
         fs::write(&mode_file, "timeout").unwrap();
         let _ = fs::remove_file(&counter_file);
-        let timeout_out = ord_command(
+        let timeout_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -467,10 +468,12 @@ exit 1
                 "1",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_TEST_PR_WATCH_INTERVAL_MS", Some(OsStr::new("10"))),
+                ("ORD_TEST_PR_WATCH_TIMEOUT_MS", Some(OsStr::new("25"))),
+            ],
+        );
         assert_eq!(timeout_out.status.code(), Some(124), "{timeout_out:?}");
         let timeout_json = stdout(&timeout_out);
         assert!(timeout_json.contains("\"watched\":true"), "{timeout_json}");
@@ -545,7 +548,7 @@ exit 1
             ),
         );
 
-        let stack_json_out = ord_command(
+        let stack_json_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -560,10 +563,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert_eq!(stack_json_out.status.code(), Some(0), "{stack_json_out:?}");
         let stack_json = stdout(&stack_json_out);
         let pos_base = stack_json.find("\"head_ref\":\"feat/base\"").unwrap();
@@ -586,7 +587,7 @@ exit 1
             "must not fetch logs for passing checks: {calls}"
         );
 
-        let stack_human_out = ord_command(
+        let stack_human_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -600,10 +601,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(stack_human_out.status.success(), "{stack_human_out:?}");
         let stack_human = stdout(&stack_human_out);
         assert!(
@@ -636,7 +635,7 @@ exit 1
 "#,
         );
 
-        let gl_out = ord_command(
+        let gl_out = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -647,15 +646,126 @@ exit 1
                 "20",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &gl)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(gl.as_os_str()))],
+        );
         assert!(gl_out.status.success(), "{gl_out:?}");
         let gl_json = stdout(&gl_out);
         assert!(gl_json.contains("\"job_id\":\"9001\""), "{gl_json}");
         assert!(gl_json.contains("\"run_id\":\"400\""), "{gl_json}");
         assert!(gl_json.contains("\"truncated\":true"), "{gl_json}");
         assert!(gl_json.contains("\"returned_bytes\":20"), "{gl_json}");
+    }
+
+    #[test]
+    fn cli_pr_reply_and_resolve_thread_infer_pr_number_from_branch() {
+        let ord = make_colocated_with_remote("pr-threads-infer", "git@github.com:acme/widgets.git");
+        git_ok(&ord, &["checkout", "-b", "feat/infer-threads"]);
+        let tools = TestDir::new_executable("pr-threads-infer-tools");
+        let log = tools.path().join("gh.log");
+        let gh = write_executable(
+            &tools,
+            "fake-gh.sh",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "{log}"
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  printf '77\tInfer thread PR\tOPEN\talice\tmain\tfeat/infer-threads\tabcd1234\thttps://github.com/acme/widgets/pull/77\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
+  printf '%s\n' '{{"data":{{"ok":true}}}}'
+  exit 0
+fi
+echo "unexpected gh args: $*" >&2
+exit 1
+"#,
+                log = log.display()
+            ),
+        );
+
+        let reply_dry = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "reply",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--body",
+                "Inferred reply",
+                "--dry-run",
+                "--json",
+            ],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
+        assert!(reply_dry.status.success(), "{reply_dry:?}");
+        let reply_dry_json = stdout(&reply_dry);
+        assert!(reply_dry_json.contains("\"number\":77"), "{reply_dry_json}");
+        assert!(
+            reply_dry_json.contains("\"dry_run\":true"),
+            "{reply_dry_json}"
+        );
+        assert!(
+            reply_dry_json.contains("addPullRequestReviewThreadReply"),
+            "{reply_dry_json}"
+        );
+
+        let reply_live = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "reply",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--body",
+                "Inferred reply",
+                "--json",
+            ],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
+        assert!(reply_live.status.success(), "{reply_live:?}");
+        assert!(stdout(&reply_live).contains("\"number\":77"));
+
+        let resolve_live = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "resolve-thread",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--json",
+            ],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
+        assert!(resolve_live.status.success(), "{resolve_live:?}");
+        let resolve_json = stdout(&resolve_live);
+        assert!(resolve_json.contains("\"number\":77"), "{resolve_json}");
+        assert!(resolve_json.contains("\"resolved\":true"), "{resolve_json}");
+
+        let unresolve_live = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "resolve-thread",
+                "--thread",
+                "PRRT_kwDO_inf",
+                "--undo",
+                "--json",
+            ],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
+        assert!(unresolve_live.status.success(), "{unresolve_live:?}");
+        let unresolve_json = stdout(&unresolve_live);
+        assert!(unresolve_json.contains("\"number\":77"), "{unresolve_json}");
+        assert!(
+            unresolve_json.contains("\"resolved\":false"),
+            "{unresolve_json}"
+        );
+
+        let calls = read_log(&log);
+        assert!(calls.contains("--head feat/infer-threads"), "{calls}");
+        assert!(calls.contains("addPullRequestReviewThreadReply"), "{calls}");
+        assert!(calls.contains("resolveReviewThread"), "{calls}");
+        assert!(calls.contains("unresolveReviewThread"), "{calls}");
     }
 }

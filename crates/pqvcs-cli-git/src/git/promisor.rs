@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
@@ -20,6 +20,14 @@ use super::config::GitConfig;
 use super::convert::{self, AttributeScratch, Smudged};
 use super::objects::CatFile;
 
+mod equivalence;
+mod hydration_cache;
+
+pub use self::equivalence::{
+    diff_trees_promisor_aware, trees_promisor_equivalent, PromisorEquivalence,
+};
+use self::hydration_cache::{smudge_context_hash, HydrationCache, SmudgeContextHash};
+
 /// One deferred [`GitPromisorRef`] leaf entry discovered in an Ordinality tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromisorEntry {
@@ -33,40 +41,29 @@ pub struct PromisorEntry {
     pub promisor: GitPromisorRef,
 }
 
-/// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
-/// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
-pub fn try_load_promisor_ref(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<Option<GitPromisorRef>, CliError> {
-    let raw = store.get(id)?;
-    let tag = GitPromisorRef::TAG.name().as_bytes();
-    if raw
-        .strip_prefix(tag)
-        .is_some_and(|rest| rest.first() == Some(&0))
-    {
-        let decoded = GitPromisorRef::decode(&raw).map_err(KernelError::from)?;
-        return Ok(Some(decoded));
-    }
-    Ok(None)
-}
+/// Leading canonical domain tag bytes (`pqvcs/gitpromisor/v1\0`) shared by
+/// every [`GitPromisorRef`] object.
+const PROMISOR_PREFIX: &[u8] = b"pqvcs/gitpromisor/v1\0";
 
-/// Returns the recorded [`GitId`] when `entry` is a file/executable/symlink
-/// whose target is a [`GitPromisorRef`] matching `expected_format`.
-pub(crate) fn try_load_promisor_id_for_entry(
-    store: &dyn ObjectStore,
-    entry: &pqvcs_kernel::history::TreeEntry,
+/// Conservative upper bound on encoded [`GitPromisorRef`] byte length used as a
+/// fast-filter hint for compressed loose and packed objects whose leading tag
+/// bytes cannot be read without decompressing.
+///
+/// Typical `GitPromisorRef` objects are 50–100 bytes; 8 KiB comfortably
+/// accommodates unusually long partial-clone filter specifications while
+/// rejecting regular blobs above 8 KiB without decompression or hashing.
+const MAX_PROMISOR_PROBE_LEN: u64 = 8 * 1024;
+
+/// Decodes a [`GitPromisorRef`] and checks its `ObjectFormat` from already
+/// fetched canonical object bytes without touching the object store again.
+pub(crate) fn try_decode_promisor_id(
+    encoded: &[u8],
     expected_format: pqvcs_kernel::git::ObjectFormat,
 ) -> Result<Option<GitId>, CliError> {
-    if !matches!(
-        entry.kind,
-        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-    ) {
+    if !encoded.starts_with(PROMISOR_PREFIX) {
         return Ok(None);
     }
-    let Some(promisor) = try_load_promisor_ref(store, &entry.target)? else {
-        return Ok(None);
-    };
+    let promisor = GitPromisorRef::decode(encoded).map_err(KernelError::from)?;
     if promisor.id.format() != expected_format {
         return Err(CliError::GitData(
             "promisor object format does not match Git",
@@ -75,17 +72,35 @@ pub(crate) fn try_load_promisor_id_for_entry(
     Ok(Some(promisor.id))
 }
 
+/// Returns `Ok(Some(GitPromisorRef))` if `id` in `store` is a canonical
+/// `pqvcs/gitpromisor/v1` object, or `Ok(None)` for any other object kind.
+pub fn try_load_promisor_ref(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+) -> Result<Option<GitPromisorRef>, CliError> {
+    let Some(raw) = store.get_if_prefix(id, PROMISOR_PREFIX, Some(MAX_PROMISOR_PROBE_LEN))? else {
+        return Ok(None);
+    };
+    let decoded = GitPromisorRef::decode(&raw).map_err(KernelError::from)?;
+    Ok(Some(decoded))
+}
+
 /// Walks `tree_id` iteratively and collects all deferred [`GitPromisorRef`]
-/// leaf entries whose `/`-separated path satisfies `include_path`.
-pub fn collect_promisor_entries_in_tree<F>(
+/// leaf entries whose `/`-separated path satisfies `include_path`, pruning any
+/// subdirectory for which `include_dir` returns `false` without loading its
+/// [`Tree`] object and deduplicating leaf `ObjectId` probes per walk.
+pub fn collect_promisor_entries_in_tree<F, D>(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
     include_path: F,
+    include_dir: D,
 ) -> Result<Vec<PromisorEntry>, CliError>
 where
     F: Fn(&[u8]) -> bool,
+    D: Fn(&[u8]) -> bool,
 {
     let mut out = Vec::new();
+    let mut seen: HashMap<ObjectId, Option<GitPromisorRef>> = HashMap::new();
     let mut stack: Vec<(Vec<u8>, ObjectId)> = vec![(Vec::new(), tree_id.clone())];
     while let Some((dir, id)) = stack.pop() {
         let raw = store.get(&id)?;
@@ -104,13 +119,22 @@ where
             };
             match entry.kind {
                 EntryKind::Directory => {
-                    stack.push((path, entry.target.clone()));
+                    if include_dir(&path) {
+                        stack.push((path, entry.target.clone()));
+                    }
                 }
                 EntryKind::File | EntryKind::Executable | EntryKind::Symlink => {
                     if !include_path(&path) {
                         continue;
                     }
-                    if let Some(promisor) = try_load_promisor_ref(store, &entry.target)? {
+                    let promisor = if let Some(cached) = seen.get(&entry.target) {
+                        cached.clone()
+                    } else {
+                        let loaded = try_load_promisor_ref(store, &entry.target)?;
+                        seen.insert(entry.target.clone(), loaded.clone());
+                        loaded
+                    };
+                    if let Some(promisor) = promisor {
                         out.push(PromisorEntry {
                             path,
                             kind: entry.kind,
@@ -208,7 +232,9 @@ pub fn hydrate_promisor_entries(
     let hash_alg = repo.config().hash;
     let params = ChunkerParams::default();
     let mut replacements: HashMap<ObjectId, ObjectId> = HashMap::with_capacity(entries.len());
-    let mut pending_smudge: Vec<(&PromisorEntry, &[u8])> = Vec::new();
+    let mut cache_updates: Vec<(ObjectId, SmudgeContextHash, ObjectId)> =
+        Vec::with_capacity(entries.len());
+    let mut pending_smudge: Vec<(&PromisorEntry, &[u8], Option<SmudgeContextHash>)> = Vec::new();
 
     for entry in entries {
         if replacements.contains_key(&entry.target) {
@@ -227,20 +253,34 @@ pub fn hydrate_promisor_entries(
                     }
                     .encode()?,
                 )?;
+                if let Some(ctx) = smudge_context_hash(entry.kind, &entry.path, None, cfg, hash_alg)
+                {
+                    cache_updates.push((entry.target.clone(), ctx, blob_id.clone()));
+                }
                 replacements.insert(entry.target.clone(), blob_id);
             }
             EntryKind::File | EntryKind::Executable => {
                 let attrs_for_path = attrs.for_path(&entry.path)?;
+                let ctx = smudge_context_hash(
+                    entry.kind,
+                    &entry.path,
+                    Some(&attrs_for_path),
+                    cfg,
+                    hash_alg,
+                );
                 if convert::asks_git(&attrs_for_path) {
-                    pending_smudge.push((entry, raw_blob.as_slice()));
+                    pending_smudge.push((entry, raw_blob.as_slice(), ctx));
                 } else {
                     match convert::smudge(&attrs_for_path, cfg, raw_blob)? {
                         Smudged::Bytes(bytes) => {
                             let id = store_file(store, hash_alg, &bytes, &params)?;
+                            if let Some(ctx) = ctx {
+                                cache_updates.push((entry.target.clone(), ctx, id.clone()));
+                            }
                             replacements.insert(entry.target.clone(), id);
                         }
                         Smudged::AskGit => {
-                            pending_smudge.push((entry, raw_blob.as_slice()));
+                            pending_smudge.push((entry, raw_blob.as_slice(), ctx));
                         }
                     }
                 }
@@ -253,14 +293,21 @@ pub fn hydrate_promisor_entries(
         let mut scratch = AttributeScratch::new(repo, cfg);
         let items: Vec<(&[u8], &GitId)> = pending_smudge
             .iter()
-            .map(|(entry, _)| (entry.path.as_slice(), &entry.promisor.id))
+            .map(|(entry, _, _)| (entry.path.as_slice(), &entry.promisor.id))
             .collect();
         let smudged_bytes =
             convert::smudge_batch_with_attributes(git, &mut scratch, &attrs, &items)?;
-        for ((entry, _), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
+        for ((entry, _, ctx), bytes) in pending_smudge.into_iter().zip(smudged_bytes) {
             let id = store_file(store, hash_alg, &bytes, &params)?;
+            if let Some(ctx) = ctx {
+                cache_updates.push((entry.target.clone(), ctx, id.clone()));
+            }
             replacements.insert(entry.target.clone(), id);
         }
+    }
+
+    if repo.lock_mode() == LockMode::Write && !cache_updates.is_empty() {
+        HydrationCache::merge_and_save(repo, &cache_updates)?;
     }
 
     Ok(replacements)
