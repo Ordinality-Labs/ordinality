@@ -383,7 +383,7 @@ impl fmt::Display for OperationId {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::u64_to_be_bytes16;
 
     #[test]
     fn u64_to_be_bytes16_matches_zero_padded_big_endian_layout() {

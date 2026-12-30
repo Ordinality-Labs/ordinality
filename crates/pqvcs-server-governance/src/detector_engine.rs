@@ -46,19 +46,19 @@ use pqvcs_server_ops::scan_input::{plan_windows, LogicalInput};
 
 /// Default scanning window width in bytes.
 #[doc(hidden)]
-pub const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
+pub(crate) const DEFAULT_WINDOW_BYTES: usize = 64 * 1024;
 /// Default maximum bytes in one rule pattern.
 #[doc(hidden)]
-pub const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
+pub(crate) const DEFAULT_MAX_RULE_BYTES: usize = 16 * 1024;
 /// Default maximum compiled matcher states in one rule.
 #[doc(hidden)]
-pub const DEFAULT_MAX_STATES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_STATES: usize = 4_096;
 /// Default deterministic work budget for one scan.
 #[doc(hidden)]
-pub const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
+pub(crate) const DEFAULT_MAX_WORK_UNITS: usize = 1_000_000_000;
 /// Default maximum number of distinct matches returned by one scan.
 #[doc(hidden)]
-pub const DEFAULT_MAX_MATCHES: usize = 4_096;
+pub(crate) const DEFAULT_MAX_MATCHES: usize = 4_096;
 
 const MAX_REGEX_DEPTH: usize = 64;
 const MAX_REPEAT: usize = 4_096;
