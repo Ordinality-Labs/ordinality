@@ -13,11 +13,15 @@ body, h1, h2, h3, p, figure, pre, dl, dd, ul, ol { margin: 0 }
 ul, ol { padding: 0 }
 
 body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   font: 1rem/1.6 var(--font-sans);
   background: var(--canvas);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
+main { flex: 1 0 auto }
 
 ::selection { background: var(--cobalt-tint); color: var(--ink) }
 a { color: inherit; text-decoration: none }
@@ -29,7 +33,7 @@ svg, img { display: block }
 
 pre, code { font: inherit; font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap }
 pre { tab-size: 2 }
-p code, summary code, li code, dd code {
+p code, summary code, li code, dd code, td code, th code {
   font-size: .875em;
   color: var(--ink);
   background: var(--surface-low);
@@ -258,7 +262,9 @@ p + .textlink { margin-top: .75rem }
 .hero .intro { padding-block: 4rem 3.5rem }
 .hero h1 { font-size: clamp(2.75rem, 5vw, 3.75rem); letter-spacing: -.03em }
 .hero p { font-size: 1.1875rem; max-width: 52ch }
-.preview-note {
+.preview-note,
+.hero .preview-note,
+.intro .preview-note {
   margin-top: 1.5rem;
   max-width: 62ch;
   font-size: .875rem;
@@ -300,49 +306,7 @@ p + .textlink { margin-top: .75rem }
 }
 .overview-grid p { font-size: .875rem; line-height: 1.6; color: var(--ink-muted) }
 
-/* How It Works — Journey, Dashboard Charts, Proof Card */
-.journey { list-style: none; padding-bottom: var(--space) }
-.journey li {
-  display: grid;
-  align-items: center;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: clamp(2rem, 5vw, 4.5rem);
-  padding-block: 2.25rem;
-  border-top: 1px solid var(--hairline);
-}
-.journey h2 { font-size: clamp(1.375rem, 2vw, 1.75rem); margin-bottom: .5rem }
-.journey code {
-  display: inline-block;
-  margin-top: .75rem;
-  font-size: .875rem;
-  color: var(--cobalt);
-  background: var(--cobalt-tint);
-  border: 1px solid var(--cobalt-border);
-  padding: .2rem .5rem;
-  border-radius: var(--radius-sm);
-}
-
-.dashboard {
-  padding: 1.25rem;
-  border-radius: var(--radius-md);
-  background: var(--panel);
-  border: 1px solid var(--hairline);
-  color: var(--ink);
-}
-.dashboard .row { min-height: 1.75rem; gap: .5rem }
-.dashboard .row b { font-size: .9375rem; font-weight: 600; color: var(--ink) }
-.dashboard .row span {
-  color: var(--cobalt);
-  background: var(--cobalt-tint);
-  border: 1px solid var(--cobalt-border);
-  padding: .25rem .6rem;
-  border-radius: var(--radius-sm);
-  font-size: .8125rem;
-  font-weight: 600;
-}
-.dashboard svg { width: 100%; margin-top: 1rem; color: var(--cobalt) }
-.dashboard text { font: 12px var(--font-mono); fill: var(--ink-muted) }
-
+/* How It Works — Proof Card & Reference Example */
 .proof-file { padding: 1.75rem }
 .proof-file figcaption {
   font: 600 1.25rem/1.3 var(--font-sans);
@@ -571,6 +535,7 @@ p + .textlink { margin-top: .75rem }
   padding: 1rem 1.25rem;
   border-bottom: 1px solid var(--hairline);
   overflow-wrap: anywhere;
+  vertical-align: top;
 }
 .availability th[scope="col"] {
   background: var(--surface);
@@ -587,7 +552,7 @@ p + .textlink { margin-top: .75rem }
   position: absolute;
   content: "";
   left: 1.15rem;
-  top: calc(50% - .25rem);
+  top: 1.5rem;
   width: .5rem;
   height: .5rem;
   border-radius: 50%;
@@ -605,7 +570,7 @@ p + .textlink { margin-top: .75rem }
   border-top: 1px solid var(--hairline);
 }
 .limitations dt { font-weight: 600; color: var(--ink); font-size: .9375rem }
-.limitations dd { color: var(--ink-muted); font-size: .9375rem; line-height: 1.6; overflow-wrap: anywhere }
+.limitations dd { color: var(--ink-muted); font-size: .9375rem; line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere }
 .limitations dd a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 .limitations dd a:hover { color: var(--cobalt-hover) }
 
@@ -823,6 +788,7 @@ p + .textlink { margin-top: .75rem }
 }
 .try-output-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: .5rem;
@@ -831,7 +797,7 @@ p + .textlink { margin-top: .75rem }
   border-bottom: 1px solid var(--hairline);
 }
 .try-status-pill {
-  font: 500 .72rem/1.2 var(--font-mono);
+  font: 500 .75rem/1.2 var(--font-mono);
   padding: .18rem .5rem;
   border-radius: var(--radius-sm);
   background: var(--surface-low);
@@ -876,7 +842,7 @@ p + .textlink { margin-top: .75rem }
   nav { grid-column: 1 / -1; grid-row: 2; width: 100% }
   nav ul { flex-wrap: wrap; justify-content: flex-start; gap: 0 1.25rem; font-size: .875rem }
   nav a { min-width: 2.75rem; min-height: 2.75rem }
-  .split, .journey li { grid-template-columns: 1fr; gap: 1.75rem }
+  .split { grid-template-columns: 1fr; gap: 1.75rem }
   .overview-grid { grid-template-columns: 1fr }
   .overview-grid article + article { border-left: 0; border-top: 1px solid var(--hairline) }
   .proof-file { width: 100% }
@@ -901,7 +867,7 @@ p + .textlink { margin-top: .75rem }
   .availability :is(th, td) { padding: .85rem .75rem }
   .availability th:first-child { width: 46% }
   .availability td { padding-left: 1.5rem; font-size: .875rem }
-  .availability td::before { left: .55rem; width: .42rem; height: .42rem }
+  .availability td::before { left: .55rem; top: 1.3rem; width: .42rem; height: .42rem }
 }
 
 @media (max-width: 36rem) {
