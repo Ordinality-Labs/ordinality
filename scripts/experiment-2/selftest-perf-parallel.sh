@@ -1,6 +1,95 @@
 # shellcheck shell=bash
-# Regression checks for parallel base/remote preparation and filter-branch
-# environment defaults. Sourced by scripts/experiment-2/selftest-perf.sh.
+# Regression checks for parallel postchecks, parallel pair preparation, and
+# filter-branch warning suppression. Sourced by
+# scripts/experiment-2/selftest-perf.sh.
+
+parallel_postchecks_order_and_notes() {
+    local dir="$tmp/postchecks-parallel"
+    mkdir -p "$dir/bin" "$dir/row-fail/colocated/.ord" "$dir/row-fail/plain" \
+        "$dir/row-undoc/colocated" "$dir/row-undoc/plain" \
+        "$dir/row-doc/colocated" "$dir/row-doc/plain"
+    cat > "$dir/bin/fake-git" <<'SH'
+#!/bin/sh
+repo=""
+if [ "${1:-}" = "-C" ]; then repo="$2"; shift 2; fi
+[ "${1:-}" = "fsck" ] || exit 0
+case "$repo" in
+    */colocated)
+        sleep 0.1
+        printf 'fsck-c-out\n'
+        printf 'fsck-c-err\n' >&2
+        [ -n "${ORDER_LOG:-}" ] && printf 'fsck-c-done\n' >> "$ORDER_LOG"
+        exit "${FSCK_C_RC:-0}"
+        ;;
+    */plain)
+        printf 'fsck-p-out\n'
+        printf 'fsck-p-err\n' >&2
+        exit "${FSCK_P_RC:-0}"
+        ;;
+esac
+SH
+    cat > "$dir/bin/fake-ord" <<'SH'
+#!/bin/sh
+case "$*" in
+    "git sync")
+        [ -n "${ORDER_LOG:-}" ] && printf 'ord-sync-start\n' >> "$ORDER_LOG"
+        printf 'sync-out\n'
+        printf 'sync-err\n' >&2
+        [ -n "${ORDER_LOG:-}" ] && printf 'ord-sync-done\n' >> "$ORDER_LOG"
+        exit "${ORD_SYNC_RC:-0}"
+        ;;
+    status)
+        [ -n "${ORDER_LOG:-}" ] && printf 'ord-status-start\n' >> "$ORDER_LOG"
+        sleep 0.1
+        printf 'status-out\n'
+        printf 'status-err\n' >&2
+        exit "${ORD_STATUS_RC:-0}"
+        ;;
+    verify)
+        [ -n "${ORDER_LOG:-}" ] && printf 'ord-verify-start\n' >> "$ORDER_LOG"
+        printf 'verify-out\n'
+        printf 'verify-err\n' >&2
+        exit "${ORD_VERIFY_RC:-0}"
+        ;;
+esac
+exit 9
+SH
+    chmod +x "$dir/bin/fake-git" "$dir/bin/fake-ord"
+    (
+        export E2E_GIT_BIN="$dir/bin/fake-git" E2E_ORD_BIN="$dir/bin/fake-ord"
+        # 1. All 5 checks fail in reverse completion order -> deterministic E2E_ROW_PROBLEMS order & preserved artifacts
+        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
+        ORDER_LOG="$dir/row-fail/order.log" FSCK_C_RC=1 FSCK_P_RC=1 ORD_SYNC_RC=2 ORD_STATUS_RC=3 ORD_VERIFY_RC=4 \
+            e2e_run_postchecks "$dir/row-fail" "$dir/row-fail/colocated" "$dir/row-fail/plain" change - -
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 5 ] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[0]}" == *"fsck --strict failed in the colocated repository: fsck-c-err" ]] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[1]}" == *"fsck --strict failed in the plain repository: fsck-p-err" ]] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[2]}" == *"ord git sync failed"*"sync-err" ]] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[3]}" == *"ord status failed"*"status-err" ]] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[4]}" == *"ord verify failed"*"verify-err" ]] || exit 1
+        [ "$(cat "$dir/row-fail/fsck-colocated.out")" = "fsck-c-out" ] && [ "$(cat "$dir/row-fail/fsck-plain.out")" = "fsck-p-out" ] || exit 1
+        [ "$(cat "$dir/row-fail/ord-sync.out")" = "sync-out" ] && [ "$(cat "$dir/row-fail/ord-status.out")" = "status-out" ] && [ "$(cat "$dir/row-fail/ord-verify.out")" = "verify-out" ] || exit 1
+        # Verify ord git sync ran after fsck-colocated and before ord status/verify
+        [ "$(sed -n '1p' "$dir/row-fail/order.log")" = "fsck-c-done" ] || exit 1
+        [ "$(sed -n '2p' "$dir/row-fail/order.log")" = "ord-sync-start" ] || exit 1
+        [ "$(sed -n '3p' "$dir/row-fail/order.log")" = "ord-sync-done" ] || exit 1
+
+        # 2. Missing .ord with guide='-' records problem and skips ord postchecks
+        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
+        e2e_run_postchecks "$dir/row-undoc" "$dir/row-undoc/colocated" "$dir/row-undoc/plain" change - -
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] && [ "${#E2E_ROW_NOTES[@]}" -eq 0 ] || exit 1
+        [[ "${E2E_ROW_PROBLEMS[0]}" == *"removed .ord unexpectedly"* ]] || exit 1
+        [ ! -e "$dir/row-undoc/ord-sync.out" ] || exit 1
+
+        # 3. Missing .ord with documented guide records note and skips ord postchecks
+        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
+        e2e_run_postchecks "$dir/row-doc" "$dir/row-doc/colocated" "$dir/row-doc/plain" change '#doc' -
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] && [ "${#E2E_ROW_NOTES[@]}" -eq 1 ] || exit 1
+        [[ "${E2E_ROW_NOTES[0]}" == *".ord was removed by the documented scenario"* ]] || exit 1
+        [ ! -e "$dir/row-doc/ord-sync.out" ] || exit 1
+    )
+}
+check 'e2e_run_postchecks preserves deterministic problem order, sync ordering, and .ord removal notes' parallel_postchecks_order_and_notes
 
 parallel_prepare_pair_checks() {
     local dir="$tmp/prepare-pair"

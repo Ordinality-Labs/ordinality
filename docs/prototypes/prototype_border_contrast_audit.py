@@ -1,4 +1,4 @@
-"""WCAG 2.2 SC 1.4.11 non-text contrast audit for interactive control borders in workbench-extensions.css."""
+"""WCAG 2.2 SC 1.4.11 non-text contrast audit for interactive control borders across prototype stylesheets."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ REQUIRED_CONTROL_BORDER_SELECTORS: tuple[str, ...] = (
 )
 LIGHT_SURFACE_TOKENS: tuple[str, ...] = ("--surface", "--panel", "--canvas")
 _INTERACTIVE_CONTROL_SELECTOR_RE = re.compile(
-    r"(?:^|[\s>+,])\.[a-z0-9_-]*(?:-input|-popover)(?::[a-z-]+)?$",
+    r"(?:^|[\s>+,])\.(?:btn(?:[a-z0-9_-]*)?(?:\.[a-z0-9_-]+)*|[a-z0-9_-]*(?:-input|-popover))(?::[a-z-]+(?:\([^)]*\))?)*$",
     re.IGNORECASE,
 )
 
@@ -84,7 +84,10 @@ def _extract_border_color_expr(decls: dict[str, str]) -> str | None:
     if not raw:
         return None
     lower = raw.strip().lower()
-    if lower in {"none", "0", "transparent"}:
+    if lower in {"none", "0", "transparent", "currentcolor"}:
+        return None
+    tokens_in_raw = set(lower.split())
+    if "transparent" in tokens_in_raw or "currentcolor" in tokens_in_raw:
         return None
     var_match = _VAR_REF_RE.search(raw)
     if var_match:
@@ -124,12 +127,57 @@ def _parse_rules(css_text: str) -> dict[str, dict[str, str]]:
     return rules
 
 
+def _audit_single_stylesheet(
+    filename: str,
+    rules: dict[str, dict[str, str]],
+    tokens: dict[str, str],
+    surface_hexes: list[tuple[str, str]],
+    min_contrast: float,
+    required_selectors: tuple[str, ...] = (),
+) -> list[str]:
+    errors: list[str] = []
+    inspected: list[str] = list(required_selectors)
+    for sel in rules:
+        if sel in inspected:
+            continue
+        if _INTERACTIVE_CONTROL_SELECTOR_RE.search(sel):
+            inspected.append(sel)
+
+    for sel in inspected:
+        decls = rules.get(sel)
+        if decls is None:
+            errors.append(f"{filename}: missing required interactive control rule '{sel}'")
+            continue
+        border_expr = _extract_border_color_expr(decls)
+        if border_expr is None:
+            if sel in required_selectors:
+                errors.append(
+                    f"{filename}: '{sel}' must declare a visible border color "
+                    f"(>= {min_contrast:.1f}:1 non-text contrast)"
+                )
+            continue
+        border_hex = _resolve_color_expr(border_expr, tokens)
+        if border_hex is None:
+            errors.append(
+                f"{filename}: '{sel}' border color {border_expr!r} could not be resolved to hex"
+            )
+            continue
+        for surface_token, surface_hex in surface_hexes:
+            ratio = _contrast_ratio(border_hex, surface_hex)
+            if ratio < min_contrast:
+                errors.append(
+                    f"{filename}: '{sel}' border {border_expr} ({border_hex}) "
+                    f"has contrast {ratio:.2f}:1 < {min_contrast:.1f}:1 against {surface_token} ({surface_hex})"
+                )
+    return errors
+
+
 def audit_control_border_contrast(
     tokens_css_text: str,
-    extensions_css_text: str,
+    css_sources: str | dict[str, str],
     min_contrast: float = 3.0,
 ) -> list[str]:
-    """Verify interactive input and popover borders in workbench-extensions.css meet WCAG 2.2 SC 1.4.11."""
+    """Verify interactive input, popover, and .btn* borders across prototype stylesheets meet WCAG 2.2 SC 1.4.11."""
     errors: list[str] = []
     tokens = _parse_root_tokens(tokens_css_text)
 
@@ -141,39 +189,79 @@ def audit_control_border_contrast(
         else:
             surface_hexes.append((surface_token, hex_val))
 
-    rules = _parse_rules(extensions_css_text)
-    inspected: list[str] = list(REQUIRED_CONTROL_BORDER_SELECTORS)
-    for sel in rules:
-        if sel in inspected:
-            continue
-        if _INTERACTIVE_CONTROL_SELECTOR_RE.search(sel):
-            inspected.append(sel)
+    if isinstance(css_sources, str):
+        sources: dict[str, str] = {"workbench-extensions.css": css_sources}
+    else:
+        sources = css_sources
 
-    for sel in inspected:
-        decls = rules.get(sel)
-        if decls is None:
-            errors.append(f"workbench-extensions.css: missing required interactive control rule '{sel}'")
+    found_required: set[str] = set()
+    for filename, css_text in sorted(sources.items()):
+        if filename == "tokens.css":
             continue
-        border_expr = _extract_border_color_expr(decls)
-        if border_expr is None:
-            if sel in REQUIRED_CONTROL_BORDER_SELECTORS:
-                errors.append(
-                    f"workbench-extensions.css: '{sel}' must declare a visible border color "
-                    f"(>= {min_contrast:.1f}:1 non-text contrast)"
-                )
-            continue
-        border_hex = _resolve_color_expr(border_expr, tokens)
-        if border_hex is None:
-            errors.append(
-                f"workbench-extensions.css: '{sel}' border color {border_expr!r} could not be resolved to hex"
+        rules = _parse_rules(css_text)
+        req_here = tuple(sel for sel in REQUIRED_CONTROL_BORDER_SELECTORS if sel in rules)
+        found_required.update(req_here)
+        errors.extend(
+            _audit_single_stylesheet(
+                filename,
+                rules,
+                tokens,
+                surface_hexes,
+                min_contrast,
+                required_selectors=req_here,
             )
-            continue
-        for surface_token, surface_hex in surface_hexes:
-            ratio = _contrast_ratio(border_hex, surface_hex)
-            if ratio < min_contrast:
-                errors.append(
-                    f"workbench-extensions.css: '{sel}' border {border_expr} ({border_hex}) "
-                    f"has contrast {ratio:.2f}:1 < {min_contrast:.1f}:1 against {surface_token} ({surface_hex})"
-                )
+        )
+
+    for missing_sel in REQUIRED_CONTROL_BORDER_SELECTORS:
+        if missing_sel not in found_required:
+            errors.append(f"workbench-extensions.css: missing required interactive control rule '{missing_sel}'")
 
     return errors
+
+
+def audit_prototype_css(
+    prototype_dir: object,
+    style_files: tuple[str, ...],
+    tokens_css_text: str,
+) -> list[str]:
+    """Run border contrast, token hygiene, and @media cascade audits across all prototype stylesheets."""
+    try:
+        from docs.prototypes.prototype_css_audit import audit_css_media_cascade, audit_css_token_hygiene
+    except ModuleNotFoundError:
+        from prototype_css_audit import audit_css_media_cascade, audit_css_token_hygiene  # type: ignore[import-not-found,no-redef]
+
+    style_sources = {
+        name: (prototype_dir / name).read_text(encoding="utf-8")
+        for name in style_files
+        if name != "tokens.css" and (prototype_dir / name).exists()
+    }
+    errors: list[str] = []
+    errors.extend(audit_control_border_contrast(tokens_css_text, style_sources))
+    errors.extend(audit_css_token_hygiene(tokens_css_text, style_sources))
+    errors.extend(audit_css_media_cascade(style_sources))
+    return errors
+
+
+def audit_mobile_grid_collapse_css(layout_css_text: str, required_selectors: tuple[str, ...] = (".al-workbench-grid",)) -> list[str]:
+    """Verify required multi-column grids collapse to minmax(0, 1fr) under @media (max-width: 960px)."""
+    stripped = re.sub(r"/\*.*?\*/", "", layout_css_text, flags=re.DOTALL)
+    collapsed: set[str] = set()
+    for media_match in re.finditer(r"@media\s*\(\s*max-width\s*:\s*960px\s*\)\s*\{", stripped):
+        depth = 1
+        idx = media_match.end()
+        while idx < len(stripped) and depth > 0:
+            if stripped[idx] == "{":
+                depth += 1
+            elif stripped[idx] == "}":
+                depth -= 1
+            idx += 1
+        media_body = stripped[media_match.end() : idx - 1]
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", media_body):
+            declarations = rule_match.group(2)
+            if re.search(r"grid-template-columns\s*:\s*minmax\(\s*0\s*,\s*1fr\s*\)", declarations):
+                collapsed.update(item.strip() for item in rule_match.group(1).split(","))
+    return [
+        f"workbench-layout.css: @media (max-width: 960px) must collapse '{sel}' with grid-template-columns: minmax(0, 1fr)"
+        for sel in required_selectors
+        if sel not in collapsed
+    ]
