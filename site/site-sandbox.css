@@ -232,7 +232,7 @@
   border-bottom: 1px solid var(--hairline);
 }
 .try-status-pill {
-  font: 500 .72rem/1.2 var(--font-mono);
+  font: 500 .75rem/1.2 var(--font-mono);
   padding: .18rem .5rem;
   border-radius: var(--radius-sm);
   background: var(--surface-low);
