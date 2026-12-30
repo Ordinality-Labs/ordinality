@@ -710,32 +710,32 @@
 .doctor-toggle-btn:hover,
 .doctor-toggle-btn[aria-expanded="true"] {
   background: var(--cobalt-tint);
-  border-color: var(--cobalt-hover);
-  color: var(--cobalt-hover);
+  border-color: var(--cobalt-hover); color: var(--cobalt-hover);
+}
+
+@media (max-width: 480px) {
+  .unified-header .doctor-toggle-btn {
+    width: 32px; height: 32px; min-width: 32px; min-height: 32px;
+    padding: 0; justify-content: center; gap: 0;
+  }
+  .unified-header .doctor-toggle-btn > span { display: none; }
 }
 
 .doctor-drawer {
-  display: none;
-  position: fixed;
-  top: var(--doctor-drawer-top, 84px);
-  right: 0;
-  bottom: 0;
-  width: 300px;
-  max-width: 100vw;
-  z-index: 35;
-  background: var(--panel);
-  border-left: 1px solid var(--border-strong);
-  flex-direction: column;
-  overflow-y: auto;
+  display: none; position: fixed; top: var(--doctor-drawer-top, 84px); right: 0; bottom: 0;
+  width: 300px; max-width: 100vw; z-index: 35;
+  background: var(--panel); border-left: 1px solid var(--border-strong);
+  flex-direction: column; overflow-y: auto;
 }
 
-.doctor-drawer.is-open {
-  display: flex;
-}
+.doctor-drawer.is-open { display: flex; }
 
 @media (min-width: 961px) {
-  html.doctor-drawer-open .app-shell {
+  html.doctor-drawer-open .app-shell > main {
     padding-right: 300px;
+  }
+  html.doctor-drawer-open .app-shell > footer.shell-footer-disclosure {
+    padding-right: 316px;
   }
 }
 
