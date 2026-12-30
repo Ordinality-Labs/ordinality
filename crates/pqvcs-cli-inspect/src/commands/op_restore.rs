@@ -24,9 +24,9 @@ use crate::error::CliError;
 use crate::json;
 use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
-use crate::ops::{record, IndexedOp};
+use crate::ops::{IndexedOp, PendingOp};
 use crate::repo::LockMode;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
 
 pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
@@ -56,39 +56,43 @@ pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), C
         let current_view = load_view(repo.store(), &current)?;
         let from = working_copy_tree(&repo, repo.store(), &current_view)?;
         let to = working_copy_tree(&repo, repo.store(), &view)?;
-        checkout::begin(&repo, &from, &to)?;
         Ok((target, view, current_view, from, to))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    let op = record(
-        &repo,
-        &mut idx,
-        signer
-            .resolve()
-            .map_err(|error| after_snapshot(report.op.as_ref(), error))?,
-        op_type::OP_RESTORE,
-        &view,
-        &[],
-        Some(&target.op_id),
-    )
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
-
-    let (checkout_report, wc_state, cached_trees) = checkout::checkout_with_state(
+    let pending_op = PendingOp {
+        op_type: op_type::OP_RESTORE,
+        view: &view,
+        created: &[],
+        second_input: Some(&target.op_id),
+    };
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
         &signer,
-        &from,
-        &to,
-        bridge.take_wc_state(),
-        bridge.take_cached_trees(),
+        CheckoutTx {
+            from: &from,
+            to: &to,
+            ops: std::slice::from_ref(&pending_op),
+            batch: None,
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: false,
+        },
     )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(report.op.as_ref(), other),
     })?;
-    bridge.set_wc_state(wc_state);
-    bridge.set_cached_trees(cached_trees);
+    if let Some(wc_state) = tx_res.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
+    let checkout_report = tx_res.report;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
             let branches = diff_branches(Some(&current_view), &view);
