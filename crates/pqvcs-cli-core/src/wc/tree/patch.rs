@@ -9,152 +9,20 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
 use crate::wc::state::{Entry, FlatEntries};
 
-use super::{
-    tree_entry_to_entry, EmptyDirs, TreeBudget, TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES,
-    MAX_PATH_BYTES,
-};
+use super::{tree_entry_to_entry, EmptyDirs, TreeBudget, TreeCache, TreeStats};
 
 mod scoped;
+mod stats_delta;
+pub(super) use stats_delta::StatsDelta;
 
 #[derive(Default)]
 struct TreePatchNode<'a> {
     leaf: Option<Option<&'a Entry>>,
     children: BTreeMap<&'a [u8], TreePatchNode<'a>>,
-}
-
-/// Exact additive entry-count, path-byte, and depth-bound delta computed along
-/// modified ancestor paths during delta-validated [`TreeCache::patch_tree`] and
-/// [`TreeCache::splice`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct StatsDelta {
-    added_entries: u128,
-    removed_entries: u128,
-    added_path_bytes: u128,
-    removed_path_bytes: u128,
-    max_added_depth: usize,
-    max_removed_depth: usize,
-}
-
-impl StatsDelta {
-    pub(super) fn add_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
-        let l = u128::try_from(name_len).unwrap_or(u128::MAX);
-        self.added_entries = self.added_entries.saturating_add(1);
-        self.added_path_bytes = self.added_path_bytes.saturating_add(l);
-        if let Some(c) = child {
-            let ce = u128::try_from(c.entries).unwrap_or(u128::MAX);
-            let cpb = u128::try_from(c.path_bytes).unwrap_or(u128::MAX);
-            self.added_entries = self.added_entries.saturating_add(ce);
-            self.added_path_bytes = self
-                .added_path_bytes
-                .saturating_add(ce.saturating_mul(l.saturating_add(1)))
-                .saturating_add(cpb);
-            let d = c.max_depth.saturating_add(1);
-            if d > self.max_added_depth {
-                self.max_added_depth = d;
-            }
-        }
-    }
-
-    pub(super) fn remove_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
-        let l = u128::try_from(name_len).unwrap_or(u128::MAX);
-        self.removed_entries = self.removed_entries.saturating_add(1);
-        self.removed_path_bytes = self.removed_path_bytes.saturating_add(l);
-        if let Some(c) = child {
-            let ce = u128::try_from(c.entries).unwrap_or(u128::MAX);
-            let cpb = u128::try_from(c.path_bytes).unwrap_or(u128::MAX);
-            self.removed_entries = self.removed_entries.saturating_add(ce);
-            self.removed_path_bytes = self
-                .removed_path_bytes
-                .saturating_add(ce.saturating_mul(l.saturating_add(1)))
-                .saturating_add(cpb);
-            let d = c.max_depth.saturating_add(1);
-            if d > self.max_removed_depth {
-                self.max_removed_depth = d;
-            }
-        }
-    }
-
-    pub(super) fn lift_child(
-        &mut self,
-        name_len: usize,
-        child: Self,
-        dir_kept: bool,
-        dir_pruned: bool,
-    ) {
-        let prefix_step = u128::try_from(name_len)
-            .unwrap_or(u128::MAX)
-            .saturating_add(1);
-        self.added_entries = self.added_entries.saturating_add(child.added_entries);
-        self.added_path_bytes = self
-            .added_path_bytes
-            .saturating_add(child.added_path_bytes)
-            .saturating_add(child.added_entries.saturating_mul(prefix_step));
-        self.removed_entries = self.removed_entries.saturating_add(child.removed_entries);
-        self.removed_path_bytes = self
-            .removed_path_bytes
-            .saturating_add(child.removed_path_bytes)
-            .saturating_add(child.removed_entries.saturating_mul(prefix_step));
-        if dir_kept {
-            let d = child.max_added_depth.saturating_add(1);
-            if d > self.max_added_depth {
-                self.max_added_depth = d;
-            }
-            if child.max_removed_depth > 0 {
-                let rd = child.max_removed_depth.saturating_add(1);
-                if rd > self.max_removed_depth {
-                    self.max_removed_depth = rd;
-                }
-            }
-        } else if dir_pruned {
-            let rd = child.max_removed_depth.saturating_add(1);
-            if rd > self.max_removed_depth {
-                self.max_removed_depth = rd;
-            }
-        }
-    }
-
-    pub(super) fn apply_to(
-        self,
-        base: TreeStats,
-    ) -> Result<(usize, usize, Option<usize>), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if self.max_added_depth >= MAX_DEPTH {
-            return Err(exceeded("working-copy tree depth limit").into());
-        }
-        let base_entries = u128::try_from(base.entries).unwrap_or(u128::MAX);
-        let base_path_bytes = u128::try_from(base.path_bytes).unwrap_or(u128::MAX);
-        let new_entries_u128 = base_entries
-            .saturating_add(self.added_entries)
-            .checked_sub(self.removed_entries)
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        let new_entries = usize::try_from(new_entries_u128)
-            .ok()
-            .filter(|&n| n <= MAX_ENTRIES)
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        let new_path_bytes_u128 = base_path_bytes
-            .saturating_add(self.added_path_bytes)
-            .checked_sub(self.removed_path_bytes)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        let new_path_bytes = usize::try_from(new_path_bytes_u128)
-            .ok()
-            .filter(|&n| n <= MAX_PATH_BYTES)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        let exact_max_depth = if new_entries == 0 {
-            Some(0)
-        } else if self.max_added_depth >= base.max_depth {
-            Some(self.max_added_depth)
-        } else if self.max_removed_depth < base.max_depth {
-            Some(base.max_depth)
-        } else {
-            None
-        };
-        Ok((new_entries, new_path_bytes, exact_max_depth))
-    }
 }
 
 impl TreeCache<'_> {
@@ -302,25 +170,13 @@ impl TreeCache<'_> {
         if let Some(base_stats) = self.cached_root_stats(old_root) {
             let (entries, delta) =
                 self.patch_level_delta(write_store, Some(&old), &root_patch, 0)?;
-            let (new_entries, new_path_bytes, exact_max_depth) = delta.apply_to(base_stats)?;
+            let new_stats = delta.apply_to(base_stats)?;
             if entries == old.entries() {
                 return Ok(old_root.clone());
             }
             let tree = Tree::new(entries)?;
             let id = write_store.put(&tree.encode()?)?;
             self.trees.insert(id.clone(), Some(Rc::new(tree)));
-            let new_stats = match exact_max_depth {
-                Some(max_depth) => TreeStats {
-                    entries: new_entries,
-                    path_bytes: new_path_bytes,
-                    max_depth,
-                },
-                None => self.subtree_stats_lenient(&id, 0)?.unwrap_or(TreeStats {
-                    entries: new_entries,
-                    path_bytes: new_path_bytes,
-                    max_depth: base_stats.max_depth,
-                }),
-            };
             new_stats.check_at(0, 0)?;
             self.record_computed_stats(id.clone(), Some(new_stats));
             return Ok(id);
@@ -481,16 +337,9 @@ impl TreeCache<'_> {
                 let target = write_store.put(&sub_tree.encode()?)?;
                 self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
                 if let Some(old_sub_stats) = self.cached_root_stats(&oe.target)
-                    && let Ok((ne, npb, Some(md))) = sub_delta.apply_to(old_sub_stats)
+                    && let Ok(sub_stats) = sub_delta.apply_to(old_sub_stats)
                 {
-                    self.record_computed_stats(
-                        target.clone(),
-                        Some(TreeStats {
-                            entries: ne,
-                            path_bytes: npb,
-                            max_depth: md,
-                        }),
-                    );
+                    self.record_computed_stats(target.clone(), Some(sub_stats));
                 }
                 out.push(TreeEntry {
                     name: name.to_vec(),
@@ -506,12 +355,7 @@ impl TreeCache<'_> {
                 }
                 return Ok(());
             }
-            let (ne, npb, md) = sub_delta.apply_to(TreeStats::default())?;
-            let sub_stats = TreeStats {
-                entries: ne,
-                path_bytes: npb,
-                max_depth: md.unwrap_or(sub_delta.max_added_depth),
-            };
+            let sub_stats = sub_delta.apply_to(TreeStats::default())?;
             if old_entry.is_some() {
                 delta.remove_entry(name.len(), None);
             }
@@ -696,9 +540,12 @@ impl TreeCache<'_> {
         if let Some(&cached) = self.stats.get(root_id) {
             if let Some(stats) = cached {
                 budget.check_depth(initial_depth)?;
-                return Ok(Some(stats));
+                if !stats.needs_exact_depth_at(initial_depth) {
+                    return Ok(Some(stats));
+                }
+            } else {
+                return Ok(None);
             }
-            return Ok(None);
         }
         let Some(root_tree) = self.try_load(root_id)? else {
             self.stats.insert(root_id.clone(), None);
@@ -732,13 +579,19 @@ impl TreeCache<'_> {
 
         let mut stack = Vec::new();
         let root_frame = make_frame(root_id.clone(), &root_tree, None, initial_depth)?;
-        if budget.check_depth(initial_depth.saturating_add(1)).is_ok() {
+        let next_depth = initial_depth.saturating_add(1);
+        if budget.check_depth(next_depth).is_ok() {
             let candidates: Vec<&ObjectId> = root_frame
                 .pending_dirs
                 .iter()
                 .rev()
                 .map(|(_, id)| id)
-                .filter(|id| !self.stats.entries.contains_key(*id))
+                .filter(|id| {
+                    !matches!(
+                        self.stats.entries.get(*id),
+                        Some((Some(s), _)) if !s.needs_exact_depth_at(next_depth)
+                    ) && !matches!(self.stats.entries.get(*id), Some((None, _)))
+                })
                 .collect();
             self.prefetch_trees(&candidates);
         }
@@ -750,19 +603,24 @@ impl TreeCache<'_> {
                     return Ok(None);
                 };
                 while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
+                    let child_depth = frame.depth.saturating_add(1);
                     if let Some(&cached) = self.stats.get(&child_id) {
-                        if cached.is_some() {
-                            budget.check_depth(frame.depth.saturating_add(1))?;
+                        if let Some(child_stats) = cached {
+                            budget.check_depth(child_depth)?;
+                            if !child_stats.needs_exact_depth_at(child_depth) {
+                                frame.stats.add_entry(name_len, Some(child_stats))?;
+                                continue;
+                            }
+                        } else {
+                            frame.stats.add_entry(name_len, None)?;
+                            continue;
                         }
-                        frame.stats.add_entry(name_len, cached)?;
-                        continue;
                     }
                     let Some(sub_tree) = self.try_load(&child_id)? else {
                         self.stats.insert(child_id, None);
                         frame.stats.add_entry(name_len, None)?;
                         continue;
                     };
-                    let child_depth = frame.depth.saturating_add(1);
                     budget.check_depth(child_depth)?;
                     next_child = Some((name_len, child_id, sub_tree, child_depth));
                     break;
@@ -770,13 +628,19 @@ impl TreeCache<'_> {
             }
             if let Some((name_len, child_id, sub_tree, child_depth)) = next_child {
                 let child_frame = make_frame(child_id, &sub_tree, Some(name_len), child_depth)?;
-                if budget.check_depth(child_depth.saturating_add(1)).is_ok() {
+                let grandchild_depth = child_depth.saturating_add(1);
+                if budget.check_depth(grandchild_depth).is_ok() {
                     let candidates: Vec<&ObjectId> = child_frame
                         .pending_dirs
                         .iter()
                         .rev()
                         .map(|(_, id)| id)
-                        .filter(|id| !self.stats.entries.contains_key(*id))
+                        .filter(|id| {
+                            !matches!(
+                                self.stats.entries.get(*id),
+                                Some((Some(s), _)) if !s.needs_exact_depth_at(grandchild_depth)
+                            ) && !matches!(self.stats.entries.get(*id), Some((None, _)))
+                        })
                         .collect();
                     self.prefetch_trees(&candidates);
                 }
