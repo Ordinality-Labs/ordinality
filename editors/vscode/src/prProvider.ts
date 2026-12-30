@@ -242,7 +242,7 @@ export class PrTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> 
         : undefined;
     const client = this.getClient(elementRepoRoot);
     if (!client) {
-      return [new vscode.TreeItem("Open a folder containing an .ord repository")];
+      return [];
     }
     const repoRoot =
       elementRepoRoot ??
