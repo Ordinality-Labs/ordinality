@@ -9,7 +9,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
-use crate::client_ext::{GitPullOptions, GitPushOptions};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
@@ -17,10 +16,7 @@ use crate::model::{
     ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
     StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WatchEvent, WorkspaceListData,
 };
-use crate::model_ext::{
-    GitColocateData, GitFetchData as GitFetchExtData, GitPullData, GitPushData as GitPushExtData,
-    GitSyncData as GitSyncExtData,
-};
+use crate::model_ext::GitColocateData;
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
     PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
@@ -55,7 +51,6 @@ pub enum CancelSlot {
     OpShow,
     UndoDryRun,
     UndoConfirm,
-    GitRemote,
     Workspaces,
     RemoteSync,
     PrStatus,
@@ -124,17 +119,6 @@ pub enum RequestKind {
         run_id: String,
     },
     GitColocate,
-    GitSyncExt,
-    GitFetchExt {
-        remote: Option<String>,
-        prune: bool,
-    },
-    GitPull {
-        options: GitPullOptions,
-    },
-    GitPushOpts {
-        options: GitPushOptions,
-    },
     Workspaces,
     GitFetch {
         prune: bool,
@@ -320,16 +304,6 @@ pub enum WorkerPayload {
         result: Result<UndoPlanData, ClientError>,
     },
     GitColocate(Result<GitColocateData, ClientError>),
-    GitSyncExt(Result<GitSyncExtData, ClientError>),
-    GitFetchExt(Result<GitFetchExtData, ClientError>),
-    GitPull {
-        options: GitPullOptions,
-        result: Result<GitPullData, ClientError>,
-    },
-    GitPushOpts {
-        options: GitPushOptions,
-        result: Result<GitPushExtData, ClientError>,
-    },
     Workspaces(Result<WorkspaceListData, ClientError>),
     GitFetch(Result<GitFetchData, ClientError>),
     Pull {
