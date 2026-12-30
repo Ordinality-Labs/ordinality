@@ -502,3 +502,131 @@ fn dsse_attest_verify_and_inspect_slsa_spdx_cyclonedx() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pqbundle_header_validation_rejects_mismatched_media_type_kind_and_empty_timestamp() {
+    let dir = temp_dir("headers");
+    let (key_path, key_id) = keygen(&dir, "ci.key");
+    let artifact = dir.join("release.bin");
+    fs::write(&artifact, b"header validation payload").unwrap();
+
+    assert!(run_cli(&[
+        "sign",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--bundle",
+        artifact.to_str().unwrap(),
+    ])
+    .status
+    .success());
+    let sig_text = fs::read_to_string(dir.join("release.bin.pqbundle")).unwrap();
+
+    let dsse_path = dir.join("release.intoto.pqbundle");
+    assert!(run_cli(&[
+        "attest",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--out",
+        dsse_path.to_str().unwrap(),
+        artifact.to_str().unwrap(),
+    ])
+    .status
+    .success());
+    let dsse_text = fs::read_to_string(&dsse_path).unwrap();
+
+    for (name, text, needle) in [
+        (
+            "wrong-media",
+            sig_text.replacen(
+                "application/vnd.ordinality.bundle.v1+json",
+                "application/json",
+                1,
+            ),
+            "media_type",
+        ),
+        (
+            "missing-media",
+            sig_text.replacen(
+                r#""media_type":"application/vnd.ordinality.bundle.v1+json","#,
+                "",
+                1,
+            ),
+            "media_type",
+        ),
+        (
+            "wrong-kind",
+            sig_text.replacen(r#""kind":"signature""#, r#""kind":"dsse_attestation""#, 1),
+            "kind",
+        ),
+        (
+            "missing-kind",
+            sig_text.replacen(r#""kind":"signature","#, "", 1),
+            "kind",
+        ),
+        (
+            "empty-ts",
+            sig_text.replacen(
+                r#""verification_material":{}"#,
+                r#""verification_material":{"rfc3161_timestamp_b64":""}"#,
+                1,
+            ),
+            "must not be empty",
+        ),
+    ] {
+        let p = dir.join(format!("sig-{name}.pqbundle"));
+        fs::write(&p, &text).unwrap();
+        let out = run_cli(&[
+            "verify",
+            "--bundle",
+            p.to_str().unwrap(),
+            "--key",
+            &key_id,
+            "--offline",
+            artifact.to_str().unwrap(),
+        ]);
+        assert!(!out.status.success(), "sig case {name} must fail");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(needle));
+        assert!(!run_cli(&["inspect", p.to_str().unwrap()]).status.success());
+    }
+
+    for (name, text, needle) in [
+        (
+            "wrong-media",
+            dsse_text.replacen(
+                "application/vnd.ordinality.bundle.v1+json",
+                "application/json",
+                1,
+            ),
+            "media_type",
+        ),
+        (
+            "wrong-kind",
+            dsse_text.replacen(r#""kind":"dsse_attestation""#, r#""kind":"signature""#, 1),
+            "kind",
+        ),
+        (
+            "empty-ts",
+            dsse_text.replacen(
+                r#""verification_material":{}"#,
+                r#""verification_material":{"rfc3161_timestamp_b64":""}"#,
+                1,
+            ),
+            "must not be empty",
+        ),
+    ] {
+        let p = dir.join(format!("dsse-{name}.pqbundle"));
+        fs::write(&p, &text).unwrap();
+        let out = run_cli(&[
+            "verify-attestation",
+            "--bundle",
+            p.to_str().unwrap(),
+            "--key",
+            &key_id,
+            "--offline",
+            artifact.to_str().unwrap(),
+        ]);
+        assert!(!out.status.success(), "dsse case {name} must fail");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(needle));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
