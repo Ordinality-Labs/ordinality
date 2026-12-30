@@ -558,3 +558,41 @@
 .btn-patch-undo[hidden] {
   display: none;
 }
+
+.view-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 4px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.view-context-title {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .view-context-bar {
+    flex-wrap: wrap;
+    padding: 4px 12px;
+  }
+
+  .view-context-title {
+    white-space: normal;
+  }
+}
