@@ -9,9 +9,8 @@
 
 #[cfg(unix)]
 mod unix_pr_daily_workflow_tests {
-
+    use std::ffi::OsStr;
     use std::fs;
-
     use std::path::Path;
 
     use pqvcs_cli_test_support::git::{
@@ -157,7 +156,10 @@ fi
                 "1",
                 "--required",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_TEST_PR_WATCH_INTERVAL_MS", Some(OsStr::new("10"))),
+            ],
         );
         assert!(ok.status.success(), "{ok:?}");
         assert!(read_log(&log_file).contains("--required"));
