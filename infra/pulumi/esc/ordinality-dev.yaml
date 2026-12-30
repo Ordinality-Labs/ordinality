@@ -1,11 +1,12 @@
+# Non-secret SpannerCG defaults for Pulumi ESC (`ordinality/dev`).
+# For optional local endpoint/secret overrides (`SPANNERCG_API_URL`, `STITCH_API_URL`,
+# `STITCH_API_KEY`), copy `infra/pulumi/esc/ordinality-dev.example.yaml` and configure
+# real values in your Pulumi ESC environment or GitHub Actions secrets/variables.
 values:
   environmentVariables:
-    STITCH_API_KEY: "PASTE_STITCH_API_KEY_HERE"
-    STITCH_API_URL: "https://stitch.example/v1/snapshots"
     SPANNERCG_PROJECT: "ordinality-spannercg"
     SPANNERCG_INSTANCE: "spannercg-free"
     SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"
-    SPANNERCG_API_URL: "https://spannercg.example/v1/status"
     SPANNERCG_IGNORE_FILE: ".spannercgignore"
   pulumiConfig:
     gcp:project: "ordinality-spannercg"
