@@ -266,16 +266,26 @@ fn verify_no_symlink_components_handles_case_variant_paths() {
 #[cfg(windows)]
 #[test]
 fn verify_no_symlink_components_walks_external_and_parent_dir_junctions() {
+    use std::path::PathBuf;
     use std::process::Command;
 
     let dir = TestDir::new("hook-win-external-junction");
-    let base = fs::canonicalize(dir.path()).unwrap();
+    // Resolve any OS reparse points / 8.3 short names in %TEMP%, then strip
+    // the `\\?\` verbatim prefix so `Path::join("..")` preserves `link\..`
+    // instead of lexically popping `link` before `verify_no_symlink_components`
+    // inspects the path.
+    let canon = fs::canonicalize(dir.path()).unwrap();
+    let canon_str = canon.to_str().unwrap();
+    let base = PathBuf::from(canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str));
     let root = base.join("repo");
     let external = base.join("external");
     let real_target = base.join("real-target");
     fs::create_dir_all(&root).unwrap();
-    fs::create_dir_all(&external).unwrap();
+    fs::create_dir_all(external.join("dir").join("sub")).unwrap();
     fs::create_dir_all(real_target.join("sub")).unwrap();
+
+    let valid_external = external.join("dir").join("sub").join("pre-commit.cmd");
+    write_hook(&valid_external, "", "@echo off\r\n");
 
     let target_hook = real_target.join("sub").join("pre-commit.cmd");
     write_hook(&target_hook, "", "@echo off\r\n");
@@ -291,7 +301,11 @@ fn verify_no_symlink_components_walks_external_and_parent_dir_junctions() {
         .unwrap();
     assert!(status.success(), "mklink /J failed");
 
-    // 1. External path with junction two levels above the hook file is refused.
+    // 1. Valid multi-level external hook path passes.
+    verify_no_symlink_components(&root, &valid_external, "pre-save", "git pre-commit")
+        .expect("valid external hook path should succeed");
+
+    // 2. External path with junction two levels above the hook file is refused.
     let external_via_junction = link.join("sub").join("pre-commit.cmd");
     let err =
         verify_no_symlink_components(&root, &external_via_junction, "pre-save", "git pre-commit")
@@ -299,15 +313,17 @@ fn verify_no_symlink_components_walks_external_and_parent_dir_junctions() {
     assert!(
         matches!(
             err,
-            CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")
+            CliError::HookFailed { ref reason, .. }
+                if reason.contains("refusing symlink") && reason.contains("link")
         ),
         "expected symlink refusal for external junction, got {err:?}"
     );
 
-    // 2. Path with `..` traversing a junction before climbing back out is refused.
+    // 3. Path with `..` traversing a junction before climbing back out to a real
+    //    hook file is refused.
     let dotdot_via_junction = link
         .join("..")
-        .join("real-target")
+        .join("dir")
         .join("sub")
         .join("pre-commit.cmd");
     let err =
@@ -316,8 +332,19 @@ fn verify_no_symlink_components_walks_external_and_parent_dir_junctions() {
     assert!(
         matches!(
             err,
-            CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")
+            CliError::HookFailed { ref reason, .. }
+                if reason.contains("refusing symlink") && reason.contains("link")
         ),
         "expected symlink refusal for `..` path traversing junction, got {err:?}"
     );
+
+    // 4. Valid `..` path with no junction ancestors succeeds.
+    let valid_dotdot = external
+        .join("dir")
+        .join("..")
+        .join("dir")
+        .join("sub")
+        .join("pre-commit.cmd");
+    verify_no_symlink_components(&root, &valid_dotdot, "pre-save", "git pre-commit")
+        .expect("valid `..` path without junctions should succeed");
 }
