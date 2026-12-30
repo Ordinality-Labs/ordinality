@@ -244,17 +244,11 @@ fn op_restore_dry_run_and_live_render_styled_feedback_deltas_stat_patch_and_resp
 
 #[test]
 fn op_restore_escapes_control_bytes_in_paths_and_branch_names() {
-    let ord = OrdHarness::new("op-restore-escape");
+    let ord = OrdHarness::shared("op-restore-escape");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_dir = ord.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let alg = default_composite_algorithm();
-    let (secret, _) = KeyStore::file(key_dir)
+    let (secret, _) = KeyStore::file(ord.key_dir())
         .load_or_create(device_entry_name(alg), Profile::Default)
         .unwrap();
     let device = Signer::Device(secret.key_pair().unwrap());
@@ -391,17 +385,11 @@ fn op_restore_escapes_control_bytes_in_paths_and_branch_names() {
 
 #[test]
 fn op_log_filters_match_in_human_and_json_modes_and_stay_read_only() {
-    let ord = OrdHarness::new("op-log-filters");
+    let ord = OrdHarness::shared("op-log-filters");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_dir = ord.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let alg = default_composite_algorithm();
-    let (secret, _) = KeyStore::file(key_dir)
+    let (secret, _) = KeyStore::file(ord.key_dir())
         .load_or_create(device_entry_name(alg), Profile::Default)
         .unwrap();
     let device = Signer::Device(secret.key_pair().unwrap());
