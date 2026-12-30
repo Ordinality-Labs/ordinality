@@ -558,7 +558,7 @@ pub fn record_batch_coalesced_with_op_ids(
     }
     let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
     let stale_base_view_id = idx.current_view().cloned();
-    let refreshed = idx.refresh_under_lock(repo)?;
+    let refresh_outcome = idx.refresh_under_lock(repo)?;
 
     let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
@@ -581,7 +581,7 @@ pub fn record_batch_coalesced_with_op_ids(
 
     // Rebase each pending View delta onto the latest View if another workspace appended concurrently.
     let rebased_views = crate::ops_rebase::rebase_if_refreshed(
-        refreshed,
+        refresh_outcome,
         store,
         stale_base_view_id.as_ref(),
         idx.current_view(),
