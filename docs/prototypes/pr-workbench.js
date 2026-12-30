@@ -84,7 +84,7 @@
               '<span class="code-chip" id="pr-view-cmd-chip">ord pr view 1786</span>' +
             '</div>' +
             '<div class="pr-rehearsal-strip" id="pr-rehearsal-strip">' +
-              '<span id="pr-rehearsal-text">ord rehearse pr 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
+              '<span id="pr-rehearsal-text">ord pr view 1786: Clean merge into main (0 conflicts, 0 objects written)</span>' +
               '<button type="button" class="btn btn-xs" id="pr-rehearse-btn">Rehearse</button>' +
             '</div>' +
             '<div class="pr-checks-strip" id="pr-checks-strip">' +
@@ -502,14 +502,13 @@
       var attachProofText = document.getElementById('pr-attach-proof-label');
 
       var viewCmd = 'ord pr view ' + pr.number + forgeSuffix();
-      var rehearseCmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
 
       if (titleEl) {
         titleEl.textContent = forge.itemTerm + ' ' + forge.itemPrefix + pr.number + ' · ' + pr.title;
       }
       if (viewCmdEl) viewCmdEl.textContent = viewCmd;
       if (rehearsalStrip) rehearsalStrip.classList.toggle('is-warn', !pr.rehearsal.clean);
-      if (rehearsalText) rehearsalText.textContent = rehearseCmd + ': ' + pr.rehearsal.summary;
+      if (rehearsalText) rehearsalText.textContent = viewCmd + ': ' + pr.rehearsal.summary;
       renderChecksBar(pr);
       renderLifecycleBar(pr);
       if (diffFileEl) diffFileEl.textContent = pr.diffFile;
@@ -723,7 +722,7 @@
     bindClick('pr-rehearse-btn', function () {
       var forge = getForge();
       var pr = getSelectedPr();
-      var cmd = 'ord rehearse pr ' + pr.number + forgeSuffix();
+      var cmd = 'ord pr view ' + pr.number + forgeSuffix();
       setOutput(cmd, {
         forge: forge.id,
         number: pr.number,
