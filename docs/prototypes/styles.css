@@ -4,9 +4,7 @@
 
 @import "./tokens.css";
 
-*,
-*::before,
-*::after {
+*, *::before, *::after {
   box-sizing: border-box;
 }
 
