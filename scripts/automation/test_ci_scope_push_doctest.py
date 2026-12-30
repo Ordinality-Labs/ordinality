@@ -231,7 +231,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
             ),
         )
 
-        # Empty commit push fails closed to all secondary lanes.
+        # Verified empty commit push (matching tree hashes) emits all-false lane flags.
         git(repo, "checkout", "-B", "empty-push", head)
         git(repo, "commit", "--allow-empty", "-m", "empty commit")
         empty_head = git(repo, "rev-parse", "HEAD")
@@ -254,13 +254,13 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
         self.assertEqual(
             empty_push_out,
             expected_check_outputs(
-                True,
-                True,
-                cache_pruning=True,
-                fault=True,
-                no_default=True,
-                e5=True,
-                doctest=True,
+                False,
+                False,
+                cache_pruning=False,
+                fault=False,
+                no_default=False,
+                e5=False,
+                doctest=False,
             ),
         )
 
@@ -469,6 +469,10 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                     "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
+                    "SCOPE_ORD_TUI": "false",
+                    "WINDOWS_ORD_TUI_RESULT": "skipped",
+                    "SCOPE_VSCODE_EXTENSION": "false",
+                    "WINDOWS_VSCODE_EXTENSION_RESULT": "skipped",
                 }
             )
             win_proc = subprocess.run(

@@ -170,7 +170,6 @@ Human-readable output is for people and may change between releases. Machine con
 
 The only commands excluded from `--json` support are:
 
-- `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|compare|promote|close>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`);
