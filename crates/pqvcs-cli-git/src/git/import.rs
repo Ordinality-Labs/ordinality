@@ -794,7 +794,6 @@ pub fn filter_wc_state(
 }
 
 pub use pqvcs_cli_bridge_api::ImportSummary;
-
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct Prepared {

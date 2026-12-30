@@ -205,29 +205,26 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             ),
             _ => nested,
         }),
-        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
-            "show" | "diff" | "review" | "close" => {
-                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
-            }
-            "compare" | "watch" => {
-                with_arg_completer(nested, "runs", ArgValueCompleter::new(complete_runs))
-            }
-            "promote" => with_args_completer(
-                nested,
-                &["run", "discard"],
-                ArgValueCompleter::new(complete_runs),
-            ),
-            "rollback" => {
-                let nested =
-                    with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs));
-                with_arg_completer(nested, "name", ArgValueCompleter::new(complete_checkpoints))
-            }
-            "checkpoint" => nested.mut_subcommands(|leaf| match leaf.get_name() {
-                "list" => with_arg_completer(leaf, "run", ArgValueCompleter::new(complete_runs)),
-                _ => leaf,
-            }),
-            _ => nested,
-        }),
+        "agent" => {
+            let runs = ArgValueCompleter::new(complete_runs);
+            let sub = with_arg_completer(sub, "base", ArgValueCompleter::new(complete_revisions));
+            sub.mut_subcommands(|nested| match nested.get_name() {
+                "show" | "diff" | "review" | "close" => {
+                    with_arg_completer(nested, "run", runs.clone())
+                }
+                "compare" | "watch" => with_arg_completer(nested, "runs", runs.clone()),
+                "promote" => with_args_completer(nested, &["run", "discard"], runs.clone()),
+                "rollback" => {
+                    let nested = with_arg_completer(nested, "run", runs.clone());
+                    with_arg_completer(nested, "name", ArgValueCompleter::new(complete_checkpoints))
+                }
+                "checkpoint" => nested.mut_subcommands(|leaf| match leaf.get_name() {
+                    "list" => with_arg_completer(leaf, "run", runs.clone()),
+                    _ => leaf,
+                }),
+                _ => nested,
+            })
+        }
         "blame" => with_args_completer(
             sub,
             &["revision", "ignore_revs"],
