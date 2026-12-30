@@ -690,7 +690,6 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let resolved =
         resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
     let change = load_change(&resolved.overlay, &resolved.rev_id)?;
-
     let Some((kind, target_id)) = tree_path::lookup_in_store(
         &resolved.overlay,
         &change.tree,
@@ -703,6 +702,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut reader = super::promisor_hydrate::open_show_file(
         &repo,
         &resolved.overlay,
+        &change.tree,
         &names,
         kind,
         &target_id,
