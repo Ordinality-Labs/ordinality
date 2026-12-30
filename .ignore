@@ -126,3 +126,4 @@ site/**/*.pdf
 site/**/*.woff
 site/**/*.woff2
 site/ordinality-icon.svg
+site/try-fixtures.generated.json
